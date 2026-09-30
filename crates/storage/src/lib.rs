@@ -13,14 +13,14 @@ use std::{
 
 use renovel_domain::{
     EntityId, Job, Model, Project, ResultRecord, Run, Source, SourceRevision, Template,
-    TemplateRevision,
+    TemplateRevision, TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -120,6 +120,24 @@ CREATE INDEX IF NOT EXISTS idx_source_revisions_project ON source_revisions(proj
 CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_run ON jobs(run_id);
 CREATE INDEX IF NOT EXISTS idx_results_job ON results(job_id);
+"#;
+
+const MIGRATION_2: &str = r#"
+ALTER TABLE templates ADD COLUMN external_id TEXT;
+ALTER TABLE templates ADD COLUMN deleted_at INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_templates_external_id
+    ON templates(external_id) WHERE external_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS template_snapshots (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+    template_revision INTEGER NOT NULL CHECK (template_revision >= 1),
+    blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    created_at INTEGER NOT NULL,
+    UNIQUE(project_id, template_id, template_revision)
+);
+CREATE INDEX IF NOT EXISTS idx_template_snapshots_project
+    ON template_snapshots(project_id);
 "#;
 
 #[derive(Debug, Error)]
@@ -447,17 +465,172 @@ impl Storage {
     }
 
     pub fn create_template(&self, name: &str) -> Result<Template, StorageError> {
+        self.create_template_with_external_id(name, None)
+    }
+
+    /// Create a template and optionally retain the stable ID from an imported
+    /// portable document.  The UUID remains the database identity; the
+    /// external ID is used for V2 import conflict matching.
+    pub fn create_template_with_external_id(
+        &self,
+        name: &str,
+        external_id: Option<&str>,
+    ) -> Result<Template, StorageError> {
         let id = Uuid::new_v4();
         let connection = self.lock()?;
         connection.execute(
-            "INSERT INTO templates(id, name, current_revision) VALUES (?1, ?2, 0)",
-            params![id.to_string(), name],
+            "INSERT INTO templates(id, name, current_revision, external_id, deleted_at) VALUES (?1, ?2, 0, ?3, NULL)",
+            params![id.to_string(), name, external_id],
         )?;
         Ok(Template {
             id,
             name: name.to_owned(),
             current_revision: 0,
         })
+    }
+
+    pub fn get_template(&self, template_id: EntityId) -> Result<Template, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, name, current_revision FROM templates WHERE id = ?1",
+                [template_id.to_string()],
+                template_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            })
+    }
+
+    pub fn list_templates(&self, include_deleted: bool) -> Result<Vec<Template>, StorageError> {
+        let connection = self.lock()?;
+        let query = if include_deleted {
+            "SELECT id, name, current_revision FROM templates ORDER BY name, id"
+        } else {
+            "SELECT id, name, current_revision FROM templates WHERE deleted_at IS NULL ORDER BY name, id"
+        };
+        let mut statement = connection.prepare(query)?;
+        let rows = statement.query_map([], template_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn find_template_by_name(&self, name: &str) -> Result<Option<Template>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, name, current_revision FROM templates WHERE lower(trim(name)) = lower(trim(?1)) AND deleted_at IS NULL ORDER BY id LIMIT 1",
+                [name],
+                template_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn find_template_by_external_id(
+        &self,
+        external_id: &str,
+    ) -> Result<Option<Template>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, name, current_revision FROM templates WHERE external_id = ?1 AND deleted_at IS NULL",
+                [external_id],
+                template_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn template_external_id(
+        &self,
+        template_id: EntityId,
+    ) -> Result<Option<String>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT external_id FROM templates WHERE id = ?1",
+                [template_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            })
+    }
+
+    pub fn rename_template(
+        &self,
+        template_id: EntityId,
+        expected_revision: i64,
+        name: &str,
+    ) -> Result<Template, StorageError> {
+        let changed = {
+            let connection = self.lock()?;
+            connection.execute(
+                "UPDATE templates SET name = ?1 WHERE id = ?2 AND current_revision = ?3 AND deleted_at IS NULL",
+                params![name, template_id.to_string(), expected_revision],
+            )?
+        };
+        if changed != 1 {
+            let current = self.get_template(template_id)?.current_revision;
+            return Err(StorageError::CasConflict {
+                entity: "template",
+                expected: expected_revision,
+                current,
+            });
+        }
+        self.get_template(template_id)
+    }
+
+    /// Soft delete keeps all revisions and project snapshots intact.
+    pub fn soft_delete_template(
+        &self,
+        template_id: EntityId,
+        expected_revision: i64,
+    ) -> Result<(), StorageError> {
+        let changed = {
+            let connection = self.lock()?;
+            connection.execute(
+                "UPDATE templates SET deleted_at = ?1 WHERE id = ?2 AND current_revision = ?3 AND deleted_at IS NULL",
+                params![now(), template_id.to_string(), expected_revision],
+            )?
+        };
+        if changed == 1 {
+            return Ok(());
+        }
+        let current = self.get_template(template_id)?.current_revision;
+        Err(StorageError::CasConflict {
+            entity: "template",
+            expected: expected_revision,
+            current,
+        })
+    }
+
+    pub fn restore_deleted_template(
+        &self,
+        template_id: EntityId,
+        expected_revision: i64,
+    ) -> Result<Template, StorageError> {
+        let changed = {
+            let connection = self.lock()?;
+            connection.execute(
+                "UPDATE templates SET deleted_at = NULL WHERE id = ?1 AND current_revision = ?2",
+                params![template_id.to_string(), expected_revision],
+            )?
+        };
+        if changed != 1 {
+            let current = self.get_template(template_id)?.current_revision;
+            return Err(StorageError::CasConflict {
+                entity: "template",
+                expected: expected_revision,
+                current,
+            });
+        }
+        self.get_template(template_id)
     }
 
     pub fn append_template_revision(
@@ -471,17 +644,23 @@ impl Storage {
         let transaction = connection.unchecked_transaction()?;
         let current = transaction
             .query_row(
-                "SELECT current_revision FROM templates WHERE id = ?1",
+                "SELECT current_revision, deleted_at FROM templates WHERE id = ?1",
                 [template_id.to_string()],
-                |row| row.get::<_, i64>(0),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
             )
             .optional()?;
-        let Some(current) = current else {
+        let Some((current, deleted_at)) = current else {
             return Err(StorageError::NotFound {
                 entity: "template",
                 id: template_id.to_string(),
             });
         };
+        if deleted_at.is_some() {
+            return Err(StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            });
+        }
         if current != expected_revision {
             return Err(StorageError::CasConflict {
                 entity: "template",
@@ -515,6 +694,171 @@ impl Storage {
             blob_hash: blob.hash,
             created_at: timestamp,
         })
+    }
+
+    /// Append a revision and update the display name in the same transaction.
+    /// A name uniqueness error therefore cannot leave a new content revision
+    /// without the requested metadata change.
+    pub fn append_template_revision_with_name(
+        &self,
+        template_id: EntityId,
+        expected_revision: i64,
+        name: &str,
+        content: &[u8],
+    ) -> Result<TemplateRevision, StorageError> {
+        let blob = self.publish_and_register_blob(content)?;
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current = transaction
+            .query_row(
+                "SELECT current_revision, deleted_at FROM templates WHERE id = ?1",
+                [template_id.to_string()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+            )
+            .optional()?;
+        let Some((current, deleted_at)) = current else {
+            return Err(StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            });
+        };
+        if deleted_at.is_some() {
+            return Err(StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            });
+        }
+        if current != expected_revision {
+            return Err(StorageError::CasConflict {
+                entity: "template",
+                expected: expected_revision,
+                current,
+            });
+        }
+        let revision = current + 1;
+        let id = Uuid::new_v4();
+        let timestamp = now();
+        transaction.execute(
+            "INSERT INTO template_revisions(id, template_id, revision, blob_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.to_string(), template_id.to_string(), revision, blob.hash, timestamp],
+        )?;
+        let changed = transaction.execute(
+            "UPDATE templates SET name = ?1, current_revision = ?2, current_revision_id = ?3 WHERE id = ?4 AND current_revision = ?5",
+            params![name, revision, id.to_string(), template_id.to_string(), expected_revision],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::CasConflict {
+                entity: "template",
+                expected: expected_revision,
+                current,
+            });
+        }
+        transaction.commit()?;
+        Ok(TemplateRevision {
+            id,
+            template_id,
+            revision,
+            blob_hash: blob.hash,
+            created_at: timestamp,
+        })
+    }
+
+    pub fn read_template_revision(
+        &self,
+        template_id: EntityId,
+        revision: i64,
+    ) -> Result<Vec<u8>, StorageError> {
+        let blob_hash = {
+            let connection = self.lock()?;
+            connection
+                .query_row(
+                    "SELECT blob_hash FROM template_revisions WHERE template_id = ?1 AND revision = ?2",
+                    params![template_id.to_string(), revision],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "template revision",
+                    id: format!("{template_id}:{revision}"),
+                })?
+        };
+        self.read_blob(&blob_hash)
+    }
+
+    pub fn restore_template_revision(
+        &self,
+        template_id: EntityId,
+        expected_revision: i64,
+        source_revision: i64,
+    ) -> Result<TemplateRevision, StorageError> {
+        let bytes = self.read_template_revision(template_id, source_revision)?;
+        self.append_template_revision(template_id, expected_revision, &bytes)
+    }
+
+    pub fn create_template_snapshot(
+        &self,
+        project_id: EntityId,
+        template_id: EntityId,
+        template_revision: i64,
+    ) -> Result<TemplateSnapshot, StorageError> {
+        let blob_hash = {
+            let connection = self.lock()?;
+            ensure_exists(&connection, "projects", project_id)?;
+            connection
+                .query_row(
+                    "SELECT blob_hash FROM template_revisions WHERE template_id = ?1 AND revision = ?2",
+                    params![template_id.to_string(), template_revision],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "template revision",
+                    id: format!("{template_id}:{template_revision}"),
+                })?
+        };
+        let connection = self.lock()?;
+        if let Some(snapshot) = connection
+            .query_row(
+                "SELECT id, project_id, template_id, template_revision, blob_hash, created_at FROM template_snapshots WHERE project_id = ?1 AND template_id = ?2 AND template_revision = ?3",
+                params![project_id.to_string(), template_id.to_string(), template_revision],
+                template_snapshot_from_row,
+            )
+            .optional()?
+        {
+            return Ok(snapshot);
+        }
+        let id = Uuid::new_v4();
+        let created_at = now();
+        connection.execute(
+            "INSERT INTO template_snapshots(id, project_id, template_id, template_revision, blob_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id.to_string(), project_id.to_string(), template_id.to_string(), template_revision, blob_hash, created_at],
+        )?;
+        Ok(TemplateSnapshot {
+            id,
+            project_id,
+            template_id,
+            template_revision,
+            blob_hash,
+            created_at,
+        })
+    }
+
+    pub fn read_template_snapshot(&self, snapshot_id: EntityId) -> Result<Vec<u8>, StorageError> {
+        let blob_hash = {
+            let connection = self.lock()?;
+            connection
+                .query_row(
+                    "SELECT blob_hash FROM template_snapshots WHERE id = ?1",
+                    [snapshot_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "template snapshot",
+                    id: snapshot_id.to_string(),
+                })?
+        };
+        self.read_blob(&blob_hash)
     }
 
     pub fn create_model(
@@ -701,10 +1045,24 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     supported: SCHEMA_VERSION,
                 });
             }
-            transaction.execute(
-                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
-                params![SCHEMA_VERSION, now()],
+            if latest < 1 {
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![1_i64, now()],
+                )?;
+            }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
             )?;
+            if latest < 2 {
+                transaction.execute_batch(MIGRATION_2)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![2_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -766,6 +1124,25 @@ fn source_from_row(row: &Row<'_>) -> rusqlite::Result<Source> {
         id: parse_id_value(row.get::<_, String>(0)?)?,
         project_id: parse_id_value(row.get::<_, String>(1)?)?,
         current_revision: row.get(2)?,
+    })
+}
+
+fn template_from_row(row: &Row<'_>) -> rusqlite::Result<Template> {
+    Ok(Template {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        name: row.get(1)?,
+        current_revision: row.get(2)?,
+    })
+}
+
+fn template_snapshot_from_row(row: &Row<'_>) -> rusqlite::Result<TemplateSnapshot> {
+    Ok(TemplateSnapshot {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        template_id: parse_id_value(row.get::<_, String>(2)?)?,
+        template_revision: row.get(3)?,
+        blob_hash: row.get(4)?,
+        created_at: row.get(5)?,
     })
 }
 
@@ -868,10 +1245,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 1);
+            assert_eq!(storage.schema_version().expect("schema version"), 2);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 1);
+        assert_eq!(storage.schema_version().expect("schema version"), 2);
     }
 
     #[test]
@@ -998,7 +1375,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 1);
+        assert_eq!(restored.schema_version().expect("schema"), 2);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

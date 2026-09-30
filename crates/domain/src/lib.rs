@@ -48,6 +48,20 @@ pub struct TemplateRevision {
     pub created_at: i64,
 }
 
+/// An immutable project-local copy of a template revision.
+///
+/// Projects keep this record so later edits to the global template library do
+/// not change a run that has already frozen its configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateSnapshot {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub template_id: EntityId,
+    pub template_revision: i64,
+    pub blob_hash: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
     pub id: EntityId,

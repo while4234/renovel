@@ -6,6 +6,7 @@ members = [
   "crates/capabilities",
   "crates/providers",
   "crates/storage",
+  "crates/templates",
   "apps/server",
   "apps/native/src-tauri",
 ]

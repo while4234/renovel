@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-09-30 19:15 Asia/Shanghai
+Last updated: 2026-09-30 20:25 Asia/Shanghai
 Project root: D:\renovel
 Branch: main
 Status: ready_for_review
@@ -9,7 +9,7 @@ Status: ready_for_review
 Rebuild the novel tool from the supplied Tauri/Rust contract through the serial PR pipeline.
 
 ## Current Position
-PR-00 through PR-05 are implemented and locally committed. PR-04 adds host-independent provider protocol adapters, model discovery, revisioned provider CRUD, URL policy, cancellation, and fail-closed credential references. PR-05 adds the evidence-backed versioned capability registry, conservative unknown-model validation, parameter audits, mock connection-test records, and a passed-only verified model list; no push was performed by this child agent.
+PR-00 through PR-06 are implemented and locally committed. PR-06 adds typed template documents, safe V1/V2 migration, revisioned CRUD, conflict strategies, project snapshots, and soft deletion. The parent orchestrator must verify and push the PR-06 commit before PR-07.
 
 ## Recent Actions
 - Added reusable UI components for buttons, cards, fields, segmented controls, dialogs, tooltips, and loading/empty/error states.
@@ -23,6 +23,9 @@ PR-00 through PR-05 are implemented and locally committed. PR-04 adds host-indep
 - Recorded PR-04 validation, migration/rollback, unverified platform/live API items, and review in `docs/pr/PR-04-report.md`.
 - Added `renovel-capabilities` with exact baseline model profiles, distinct default/none semantics, temperature policy states, max-token/timeout validation, connection-test evidence, and verified-model separation.
 - Recorded PR-05 validation, migration/rollback, native test blocker, unverified live API items, and review in `docs/pr/PR-05-report.md`.
+- Added `renovel-templates` with typed V2 documents, double-parsed V1 legacy fields, summary preservation, safe import/export, conflict strategies, revision restore, project snapshots, and soft-delete recovery.
+- Extended storage migration v2 with template external IDs, deleted markers, and immutable project template snapshots.
+- Recorded PR-06 validation, migration/rollback, unverified platform items, and review in `docs/pr/PR-06-report.md`.
 
 ## Changed / Relevant Files
 - `apps/ui/src/App.tsx`: responsive workbench shell and runtime/project demo states.
@@ -35,6 +38,10 @@ PR-00 through PR-05 are implemented and locally committed. PR-04 adds host-indep
 - `docs/pr/PR-03-report.md`: PR-03 evidence and remaining risks.
 - `crates/capabilities/src/lib.rs`: versioned model profiles and conservative parameter validation.
 - `docs/pr/PR-05-report.md`: PR-05 evidence, migration, rollback, blockers, and review.
+- `crates/templates/src/lib.rs`: template schema, parser, importer/exporter, CRUD manager, revisions, snapshots, and tests.
+- `crates/domain/src/lib.rs`: `TemplateSnapshot` persistence-neutral record.
+- `crates/storage/src/lib.rs`: schema v2, template external IDs, soft deletion, revision reads, and snapshot APIs.
+- `docs/pr/PR-06-report.md`: PR-06 evidence, migration, rollback, blockers, and review.
 
 ## Validation
 - `npm.cmd run lint` -> PASS with the installed MSVC Rust toolchain bin on `PATH`.
@@ -57,6 +64,9 @@ PR-00 through PR-05 are implemented and locally committed. PR-04 adds host-indep
 - PR-05 `cargo test -p renovel-capabilities --no-fail-fast` -> PASS: 7 tests.
 - PR-05 `cargo clippy -p renovel-capabilities --all-targets -- -D warnings` -> PASS.
 - PR-05 `cargo test --workspace --exclude renovel-native --no-fail-fast` -> PASS; root `npm.cmd run test:unit` remains BLOCKED by native `embed-resource` rustc discovery (exit 101).
+- PR-06 `cargo test -p renovel-templates --no-fail-fast` -> PASS: 6 tests.
+- PR-06 `cargo clippy -p renovel-templates --all-targets -- -D warnings` -> PASS.
+- PR-06 `cargo test --workspace --exclude renovel-native --no-fail-fast` -> PASS.
 
 ## Blockers / Risks
 - No browser runner is available for screenshot and interactive focus verification; this remains a PR-02 limitation.
@@ -66,8 +76,8 @@ PR-00 through PR-05 are implemented and locally committed. PR-04 adds host-indep
 - The capability registry uses the contract baseline sources dated 2026-09-30; live model endpoints, SDK versions, and third-party gateway mappings remain unverified.
 
 ## Next Steps
-1. Parent agent verifies the scoped PR-05 commit and worktree.
-2. Continue with PR-06 template CRUD/import/export only after PR-05 is accepted.
+1. Parent agent verifies the scoped PR-06 commit and worktree, then pushes it to `github/main`.
+2. Continue with PR-07 TXT ingestion and source revisions only after PR-06 is accepted.
 
 ## Notes For Next Session
 - Use the centralized CSS custom properties for later screens; avoid reintroducing one-off colors.
