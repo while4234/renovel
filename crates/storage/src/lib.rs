@@ -12,16 +12,17 @@ use std::{
 };
 
 use renovel_domain::{
-    EntityId, Job, Model, Project, ProjectCreationRequest, ProjectSnapshot, ProjectWizardDraft,
-    ResultRecord, Run, Source, SourceDependent, SourceRevision, SplitRevision, Template,
-    TemplateRevision, TemplateSnapshot,
+    EntityId, Job, Model, PipelineAttempt, PipelineEvent, PipelineJob, PipelineJobSpec,
+    PipelineLease, PipelineResult, PipelineRun, Project, ProjectCreationRequest, ProjectSnapshot,
+    ProjectWizardDraft, ResultRecord, Run, Source, SourceDependent, SourceRevision, SplitRevision,
+    Template, TemplateRevision, TemplateSnapshot,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 7;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -219,6 +220,115 @@ CREATE INDEX IF NOT EXISTS idx_project_snapshots_source
     ON project_snapshots(source_id, source_revision, split_revision);
 "#;
 
+const MIGRATION_6: &str = r#"
+-- Persistent scheduler records. These tables are additive so PR-09 data and
+-- all immutable source/template revisions remain valid during rollback.
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL CHECK (generation >= 1),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'stopping', 'paused', 'interrupted', 'completed', 'completed_with_issues', 'cancelled')),
+    snapshot_json TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    stop_requested INTEGER NOT NULL DEFAULT 0 CHECK (stop_requested IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    UNIQUE(project_id, generation)
+);
+
+CREATE TABLE IF NOT EXISTS pipeline_project_locks (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL UNIQUE REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL CHECK (generation >= 1),
+    acquired_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pipeline_jobs (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL CHECK (length(trim(stage)) > 0),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'leased', 'running', 'retry_wait', 'succeeded', 'failed', 'cancelled', 'skipped')),
+    input_hash TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    provider_scope TEXT,
+    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+    next_run_at INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    UNIQUE(run_id, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pipeline_jobs_ready
+    ON pipeline_jobs(run_id, status, next_run_at, id);
+CREATE INDEX IF NOT EXISTS idx_pipeline_jobs_provider
+    ON pipeline_jobs(provider_scope, status);
+
+CREATE TABLE IF NOT EXISTS pipeline_attempts (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES pipeline_jobs(id) ON DELETE CASCADE,
+    attempt_no INTEGER NOT NULL CHECK (attempt_no >= 1),
+    status TEXT NOT NULL CHECK (status IN ('leased', 'running', 'succeeded', 'retry_wait', 'failed', 'cancelled', 'fenced')),
+    lease_owner TEXT NOT NULL,
+    lease_token TEXT NOT NULL UNIQUE,
+    lease_expires_at INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    error_code TEXT,
+    retry_after INTEGER,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    UNIQUE(job_id, attempt_no)
+);
+CREATE INDEX IF NOT EXISTS idx_pipeline_attempts_active
+    ON pipeline_attempts(status, lease_expires_at);
+
+CREATE TABLE IF NOT EXISTS pipeline_results (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+    job_id TEXT NOT NULL REFERENCES pipeline_jobs(id) ON DELETE CASCADE,
+    attempt_id TEXT NOT NULL REFERENCES pipeline_attempts(id) ON DELETE RESTRICT,
+    publication_key TEXT NOT NULL UNIQUE,
+    input_hash TEXT NOT NULL,
+    blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pipeline_events (
+    run_id TEXT NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+    sequence INTEGER NOT NULL CHECK (sequence >= 1),
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(run_id, sequence)
+);
+
+CREATE TABLE IF NOT EXISTS pipeline_global_limits (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    max_concurrency INTEGER NOT NULL CHECK (max_concurrency >= 1),
+    updated_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO pipeline_global_limits(id, max_concurrency, updated_at)
+VALUES (1, 4, strftime('%s','now'));
+
+CREATE TABLE IF NOT EXISTS pipeline_provider_limits (
+    provider_scope TEXT PRIMARY KEY,
+    max_concurrency INTEGER NOT NULL CHECK (max_concurrency >= 1),
+    requests_per_minute INTEGER,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pipeline_events_run ON pipeline_events(run_id, sequence);
+"#;
+
+const MIGRATION_7: &str = r#"
+ALTER TABLE pipeline_runs ADD COLUMN snapshot_id TEXT REFERENCES project_snapshots(id) ON DELETE RESTRICT;
+ALTER TABLE pipeline_runs ADD COLUMN snapshot_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE pipeline_jobs ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_pipeline_jobs_order
+    ON pipeline_jobs(run_id, position, id);
+"#;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -245,6 +355,19 @@ pub enum StorageError {
     InvalidBackupPath(String),
     #[error("database schema version {found} is newer than supported version {supported}")]
     UnsupportedSchemaVersion { found: i64, supported: i64 },
+    #[error("project {project_id} is locked by active run {run_id}")]
+    ProjectRunLocked {
+        project_id: EntityId,
+        run_id: EntityId,
+    },
+    #[error("run {run_id} is not accepting this operation in state {status}")]
+    InvalidRunState { run_id: EntityId, status: String },
+    #[error("attempt lease is invalid or fenced")]
+    LeaseFenced,
+    #[error("attempt lease has expired")]
+    LeaseExpired,
+    #[error("pipeline configuration is invalid: {0}")]
+    InvalidPipelineConfig(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -536,7 +659,8 @@ impl Storage {
         };
         let result = (|| -> Result<SourceRevision, StorageError> {
             let connection = self.lock()?;
-            let transaction = connection.unchecked_transaction()?;
+            let transaction =
+                rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
             let source = transaction
                 .query_row(
                     "SELECT project_id, current_revision FROM sources WHERE id = ?1",
@@ -550,6 +674,7 @@ impl Storage {
                     id: source_id.to_string(),
                 });
             };
+            ensure_project_unlocked_tx(&transaction, parse_id(&project_id)?)?;
             if current_revision != expected_revision {
                 return Err(StorageError::CasConflict {
                     entity: "source",
@@ -676,18 +801,20 @@ impl Storage {
         let node_blob = self.publish_and_register_blob(nodes_json)?;
         let result = (|| -> Result<SplitRevision, StorageError> {
             let connection = self.lock()?;
-            let transaction = connection.unchecked_transaction()?;
-            let current: i64 = transaction
+            let transaction =
+                rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+            let (project_id, current): (String, i64) = transaction
                 .query_row(
-                    "SELECT current_revision FROM sources WHERE id = ?1",
+                    "SELECT project_id, current_revision FROM sources WHERE id = ?1",
                     [source_id.to_string()],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
                 .ok_or_else(|| StorageError::NotFound {
                     entity: "source",
                     id: source_id.to_string(),
                 })?;
+            ensure_project_unlocked_tx(&transaction, parse_id(&project_id)?)?;
             if current != source_revision {
                 return Err(StorageError::CasConflict {
                     entity: "source",
@@ -1786,6 +1913,1046 @@ impl Storage {
         })
     }
 
+    /// Start one durable write run and acquire the project's database lock in
+    /// the same transaction. Repeating the idempotency key returns the first
+    /// run, while a different key is rejected until the active run reaches a
+    /// terminal or paused state.
+    pub fn start_pipeline_run(
+        &self,
+        project_id: EntityId,
+        snapshot_json: &str,
+        idempotency_key: &str,
+        jobs: &[PipelineJobSpec],
+    ) -> Result<PipelineRun, StorageError> {
+        self.start_pipeline_run_internal(project_id, None, snapshot_json, idempotency_key, jobs)
+    }
+
+    /// Start a run bound to an immutable project snapshot. The snapshot row
+    /// is checked before the run is inserted and is protected by a foreign
+    /// key, so a run cannot silently execute against a later configuration.
+    pub fn start_pipeline_run_for_snapshot(
+        &self,
+        snapshot: &ProjectSnapshot,
+        idempotency_key: &str,
+        jobs: &[PipelineJobSpec],
+    ) -> Result<PipelineRun, StorageError> {
+        let stored = self.get_project_snapshot(snapshot.project_id)?;
+        if stored.id != snapshot.id || stored.config_json != snapshot.config_json {
+            return Err(StorageError::InvalidPipelineConfig(
+                "project snapshot does not match the persisted immutable snapshot".to_owned(),
+            ));
+        }
+        self.start_pipeline_run_internal(
+            snapshot.project_id,
+            Some(snapshot.id),
+            &snapshot.config_json,
+            idempotency_key,
+            jobs,
+        )
+    }
+
+    fn start_pipeline_run_internal(
+        &self,
+        project_id: EntityId,
+        snapshot_id: Option<EntityId>,
+        snapshot_json: &str,
+        idempotency_key: &str,
+        jobs: &[PipelineJobSpec],
+    ) -> Result<PipelineRun, StorageError> {
+        if idempotency_key.trim().is_empty() {
+            return Err(StorageError::InvalidPipelineConfig(
+                "idempotency key is required".to_owned(),
+            ));
+        }
+        if jobs.is_empty() {
+            return Err(StorageError::InvalidPipelineConfig(
+                "at least one pipeline job is required".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        ensure_exists(&transaction, "projects", project_id)?;
+        if let Some(existing) = transaction
+            .query_row(
+                "SELECT id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision FROM pipeline_runs WHERE idempotency_key = ?1",
+                [idempotency_key],
+                pipeline_run_from_row,
+            )
+            .optional()?
+        {
+            transaction.commit()?;
+            return Ok(existing);
+        }
+        if let Some(run_id) = transaction
+            .query_row(
+                "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Err(StorageError::ProjectRunLocked {
+                project_id,
+                run_id: parse_id(&run_id)?,
+            });
+        }
+        let generation: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(generation), 0) + 1 FROM pipeline_runs WHERE project_id = ?1",
+            [project_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let run_id = Uuid::new_v4();
+        let timestamp = now();
+        let snapshot_hash = digest(snapshot_json.as_bytes());
+        if let Err(error) = transaction.execute(
+            "INSERT INTO pipeline_runs(id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision) VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, 0, ?8, ?8, 1)",
+            params![run_id.to_string(), project_id.to_string(), generation, snapshot_id.map(|value| value.to_string()), snapshot_hash, snapshot_json, idempotency_key, timestamp],
+        ) {
+            transaction.rollback()?;
+            drop(connection);
+            if let Some(existing) = self
+                .lock()?
+                .query_row(
+                    "SELECT id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision FROM pipeline_runs WHERE idempotency_key = ?1",
+                    [idempotency_key],
+                    pipeline_run_from_row,
+                )
+                .optional()?
+            {
+                return Ok(existing);
+            }
+            return Err(error.into());
+        }
+        if let Err(error) = transaction.execute(
+            "INSERT INTO pipeline_project_locks(project_id, run_id, generation, acquired_at) VALUES (?1, ?2, ?3, ?4)",
+            params![project_id.to_string(), run_id.to_string(), generation, timestamp],
+        ) {
+            transaction.rollback()?;
+            drop(connection);
+            if let Some(existing) = self
+                .lock()?
+                .query_row(
+                    "SELECT id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision FROM pipeline_runs WHERE idempotency_key = ?1",
+                    [idempotency_key],
+                    pipeline_run_from_row,
+                )
+                .optional()?
+            {
+                return Ok(existing);
+            }
+            if let Some(run_id) = self
+                .lock()?
+                .query_row(
+                    "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
+                    [project_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                return Err(StorageError::ProjectRunLocked {
+                    project_id,
+                    run_id: parse_id(&run_id)?,
+                });
+            }
+            return Err(error.into());
+        }
+        for (index, job) in jobs.iter().enumerate() {
+            if job.stage.trim().is_empty()
+                || job.idempotency_key.trim().is_empty()
+                || job.input_hash.trim().is_empty()
+            {
+                return Err(StorageError::InvalidPipelineConfig(
+                    "job stage, input hash, and idempotency key are required".to_owned(),
+                ));
+            }
+            let position = if job.position == 0 && index > 0 {
+                index as i64
+            } else {
+                job.position
+            };
+            transaction.execute(
+                "INSERT INTO pipeline_jobs(id, run_id, stage, status, input_hash, idempotency_key, provider_scope, position, attempt, next_run_at, payload_json, revision) VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, 0, ?8, ?9, 1)",
+                params![Uuid::new_v4().to_string(), run_id.to_string(), job.stage, job.input_hash, job.idempotency_key, job.provider_scope, position, timestamp, job.payload_json],
+            )?;
+        }
+        append_pipeline_event_tx(
+            &transaction,
+            run_id,
+            "run_started",
+            &serde_json::json!({ "generation": generation, "jobCount": jobs.len() }).to_string(),
+            timestamp,
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        self.get_pipeline_run(run_id)
+    }
+
+    /// Alias used by host adapters that deal in runs rather than pipeline
+    /// terminology.
+    pub fn start_run_with_jobs(
+        &self,
+        project_id: EntityId,
+        snapshot_json: &str,
+        idempotency_key: &str,
+        jobs: &[PipelineJobSpec],
+    ) -> Result<PipelineRun, StorageError> {
+        self.start_pipeline_run(project_id, snapshot_json, idempotency_key, jobs)
+    }
+
+    pub fn get_pipeline_run(&self, run_id: EntityId) -> Result<PipelineRun, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision FROM pipeline_runs WHERE id = ?1",
+                [run_id.to_string()],
+                pipeline_run_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "pipeline run",
+                id: run_id.to_string(),
+        })
+    }
+
+    pub fn list_pipeline_runs(&self) -> Result<Vec<PipelineRun>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision FROM pipeline_runs ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([], pipeline_run_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn active_pipeline_run(
+        &self,
+        project_id: EntityId,
+    ) -> Result<Option<PipelineRun>, StorageError> {
+        let connection = self.lock()?;
+        let run_id = connection
+            .query_row(
+                "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        drop(connection);
+        run_id
+            .map(|value| self.get_pipeline_run(parse_id(&value)?))
+            .transpose()
+    }
+
+    pub fn list_pipeline_jobs(&self, run_id: EntityId) -> Result<Vec<PipelineJob>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, run_id, stage, status, input_hash, idempotency_key, provider_scope, position, attempt, next_run_at, payload_json, revision FROM pipeline_jobs WHERE run_id = ?1 ORDER BY position, id",
+        )?;
+        let rows = statement.query_map([run_id.to_string()], pipeline_job_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn get_pipeline_job(&self, job_id: EntityId) -> Result<PipelineJob, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, run_id, stage, status, input_hash, idempotency_key, provider_scope, position, attempt, next_run_at, payload_json, revision FROM pipeline_jobs WHERE id = ?1",
+                [job_id.to_string()],
+                pipeline_job_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "pipeline job",
+                id: job_id.to_string(),
+            })
+    }
+
+    /// Ask a run to stop. Workers observe this flag before every lease and
+    /// commit, so a late provider response cannot publish after cancellation.
+    pub fn request_pipeline_stop(&self, run_id: EntityId) -> Result<PipelineRun, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let status: Option<String> = transaction
+            .query_row(
+                "SELECT status FROM pipeline_runs WHERE id = ?1",
+                [run_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(status) = status else {
+            return Err(StorageError::NotFound {
+                entity: "pipeline run",
+                id: run_id.to_string(),
+            });
+        };
+        if matches!(
+            status.as_str(),
+            "completed" | "completed_with_issues" | "cancelled"
+        ) {
+            transaction.commit()?;
+            drop(connection);
+            return self.get_pipeline_run(run_id);
+        }
+        let timestamp = now();
+        transaction.execute(
+            "UPDATE pipeline_runs SET status = 'stopping', stop_requested = 1, updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+            params![timestamp, run_id.to_string()],
+        )?;
+        append_pipeline_event_tx(&transaction, run_id, "run_stopping", "{}", timestamp)?;
+        transaction.commit()?;
+        drop(connection);
+        self.reconcile_pipeline_run(run_id)
+    }
+
+    /// Cancel a run and fence every in-flight attempt immediately. Existing
+    /// published results remain immutable and queryable; no late provider
+    /// response can create another result after this transaction commits.
+    pub fn cancel_pipeline_run(&self, run_id: EntityId) -> Result<PipelineRun, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let status: Option<String> = transaction
+            .query_row(
+                "SELECT status FROM pipeline_runs WHERE id = ?1",
+                [run_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(status) = status else {
+            return Err(StorageError::NotFound {
+                entity: "pipeline run",
+                id: run_id.to_string(),
+            });
+        };
+        if !matches!(
+            status.as_str(),
+            "completed" | "completed_with_issues" | "cancelled"
+        ) {
+            let timestamp = now();
+            transaction.execute(
+                "UPDATE pipeline_attempts SET status = 'cancelled', finished_at = ?1, error_code = 'run_cancelled', revision = revision + 1 WHERE job_id IN (SELECT id FROM pipeline_jobs WHERE run_id = ?2) AND status IN ('leased', 'running')",
+                params![timestamp, run_id.to_string()],
+            )?;
+            transaction.execute(
+                "UPDATE pipeline_jobs SET status = 'cancelled', revision = revision + 1 WHERE run_id = ?1 AND status IN ('queued', 'leased', 'running', 'retry_wait')",
+                [run_id.to_string()],
+            )?;
+            transaction.execute(
+                "UPDATE pipeline_runs SET status = 'cancelled', stop_requested = 1, updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+                params![timestamp, run_id.to_string()],
+            )?;
+            transaction.execute(
+                "DELETE FROM pipeline_project_locks WHERE run_id = ?1",
+                [run_id.to_string()],
+            )?;
+            append_pipeline_event_tx(&transaction, run_id, "run_cancelled", "{}", timestamp)?;
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.get_pipeline_run(run_id)
+    }
+
+    /// Release the lock after stop/cancel once all in-flight attempts have
+    /// either committed or been fenced. Queued work remains durable for resume.
+    pub fn reconcile_pipeline_run(&self, run_id: EntityId) -> Result<PipelineRun, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let run = transaction
+            .query_row(
+                "SELECT id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision FROM pipeline_runs WHERE id = ?1",
+                [run_id.to_string()],
+                pipeline_run_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "pipeline run",
+                id: run_id.to_string(),
+            })?;
+        let active_attempts: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM pipeline_attempts a JOIN pipeline_jobs j ON j.id = a.job_id WHERE j.run_id = ?1 AND a.status IN ('leased', 'running')",
+            [run_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let pending_jobs: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM pipeline_jobs WHERE run_id = ?1 AND status IN ('queued', 'leased', 'running', 'retry_wait')",
+            [run_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let failed_jobs: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM pipeline_jobs WHERE run_id = ?1 AND status = 'failed'",
+            [run_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let timestamp = now();
+        let mut next_status = run.status.clone();
+        if run.status == "stopping" && active_attempts == 0 {
+            next_status = "paused".to_owned();
+            transaction.execute(
+                "DELETE FROM pipeline_project_locks WHERE run_id = ?1",
+                [run_id.to_string()],
+            )?;
+        } else if matches!(run.status.as_str(), "running" | "queued")
+            && pending_jobs == 0
+            && active_attempts == 0
+        {
+            next_status = if failed_jobs == 0 {
+                "completed"
+            } else {
+                "completed_with_issues"
+            }
+            .to_owned();
+            transaction.execute(
+                "DELETE FROM pipeline_project_locks WHERE run_id = ?1",
+                [run_id.to_string()],
+            )?;
+        }
+        if next_status != run.status {
+            transaction.execute(
+                "UPDATE pipeline_runs SET status = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                params![next_status, timestamp, run_id.to_string()],
+            )?;
+            append_pipeline_event_tx(
+                &transaction,
+                run_id,
+                "run_state_changed",
+                &serde_json::json!({ "status": next_status }).to_string(),
+                timestamp,
+            )?;
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.get_pipeline_run(run_id)
+    }
+
+    pub fn continue_pipeline_run(&self, run_id: EntityId) -> Result<PipelineRun, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let run = transaction
+            .query_row(
+                "SELECT id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision FROM pipeline_runs WHERE id = ?1",
+                [run_id.to_string()],
+                pipeline_run_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "pipeline run",
+                id: run_id.to_string(),
+            })?;
+        if !matches!(run.status.as_str(), "paused" | "interrupted") {
+            return Err(StorageError::InvalidRunState {
+                run_id,
+                status: run.status,
+            });
+        }
+        if let Some(existing) = transaction
+            .query_row(
+                "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
+                [run.project_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Err(StorageError::ProjectRunLocked {
+                project_id: run.project_id,
+                run_id: parse_id(&existing)?,
+            });
+        }
+        let timestamp = now();
+        transaction.execute(
+            "UPDATE pipeline_runs SET status = 'running', stop_requested = 0, updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+            params![timestamp, run_id.to_string()],
+        )?;
+        transaction.execute(
+            "INSERT INTO pipeline_project_locks(project_id, run_id, generation, acquired_at) VALUES (?1, ?2, ?3, ?4)",
+            params![run.project_id.to_string(), run_id.to_string(), run.generation, timestamp],
+        )?;
+        append_pipeline_event_tx(&transaction, run_id, "run_continued", "{}", timestamp)?;
+        transaction.commit()?;
+        drop(connection);
+        self.get_pipeline_run(run_id)
+    }
+
+    /// Mark all in-flight work interrupted after a process restart. This is a
+    /// database operation, so a killed worker cannot leave a permanent lock.
+    pub fn recover_interrupted_runs(&self) -> Result<usize, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let mut statement = transaction
+            .prepare("SELECT id FROM pipeline_runs WHERE status IN ('running', 'stopping')")?;
+        let run_ids = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        let timestamp = now();
+        for run_id in &run_ids {
+            transaction.execute(
+                "UPDATE pipeline_attempts SET status = 'fenced', finished_at = ?1, revision = revision + 1 WHERE job_id IN (SELECT id FROM pipeline_jobs WHERE run_id = ?2) AND status IN ('leased', 'running')",
+                params![timestamp, run_id],
+            )?;
+            transaction.execute(
+                "UPDATE pipeline_jobs SET status = CASE WHEN status IN ('leased', 'running') THEN 'retry_wait' ELSE status END, next_run_at = ?1, revision = revision + 1 WHERE run_id = ?2",
+                params![timestamp, run_id],
+            )?;
+            transaction.execute(
+                "UPDATE pipeline_runs SET status = 'interrupted', stop_requested = 0, updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+                params![timestamp, run_id],
+            )?;
+            transaction.execute(
+                "DELETE FROM pipeline_project_locks WHERE run_id = ?1",
+                [run_id],
+            )?;
+            append_pipeline_event_tx(
+                &transaction,
+                parse_id(run_id)?,
+                "run_interrupted",
+                "{\"reason\":\"process_restart\"}",
+                timestamp,
+            )?;
+        }
+        transaction.commit()?;
+        Ok(run_ids.len())
+    }
+
+    /// Fence attempts whose lease deadline passed. A future worker may claim
+    /// the job again, but the old token can no longer publish a result.
+    pub fn fence_expired_pipeline_leases(&self, at: i64) -> Result<usize, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let mut statement = transaction.prepare(
+            "SELECT a.id, a.job_id, j.run_id FROM pipeline_attempts a JOIN pipeline_jobs j ON j.id = a.job_id WHERE a.status IN ('leased', 'running') AND a.lease_expires_at <= ?1",
+        )?;
+        let expired = statement
+            .query_map([at], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        for (attempt_id, job_id, run_id) in &expired {
+            transaction.execute(
+                "UPDATE pipeline_attempts SET status = 'fenced', finished_at = ?1, error_code = 'lease_expired', revision = revision + 1 WHERE id = ?2 AND status IN ('leased', 'running')",
+                params![at, attempt_id],
+            )?;
+            transaction.execute(
+                "UPDATE pipeline_jobs SET status = 'retry_wait', next_run_at = ?1, revision = revision + 1 WHERE id = ?2 AND status IN ('leased', 'running')",
+                params![at, job_id],
+            )?;
+            append_pipeline_event_tx(
+                &transaction,
+                parse_id(run_id)?,
+                "lease_expired",
+                &serde_json::json!({ "attemptId": attempt_id, "jobId": job_id }).to_string(),
+                at,
+            )?;
+        }
+        transaction.commit()?;
+        Ok(expired.len())
+    }
+
+    pub fn set_pipeline_global_limit(&self, max_concurrency: i64) -> Result<(), StorageError> {
+        if max_concurrency < 1 {
+            return Err(StorageError::InvalidPipelineConfig(
+                "global concurrency must be at least one".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO pipeline_global_limits(id, max_concurrency, updated_at) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET max_concurrency = excluded.max_concurrency, updated_at = excluded.updated_at",
+            params![max_concurrency, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_pipeline_provider_limit(
+        &self,
+        provider_scope: &str,
+        max_concurrency: i64,
+        requests_per_minute: Option<i64>,
+    ) -> Result<(), StorageError> {
+        if provider_scope.trim().is_empty()
+            || max_concurrency < 1
+            || requests_per_minute.is_some_and(|value| value < 1)
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "provider scope and concurrency are required".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO pipeline_provider_limits(provider_scope, max_concurrency, requests_per_minute, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(provider_scope) DO UPDATE SET max_concurrency = excluded.max_concurrency, requests_per_minute = excluded.requests_per_minute, updated_at = excluded.updated_at",
+            params![provider_scope, max_concurrency, requests_per_minute, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Claim one ready job while enforcing both global and provider limits.
+    /// The returned lease token is the fencing authority for every later
+    /// heartbeat, failure, and publication call.
+    pub fn claim_pipeline_job(
+        &self,
+        run_id: EntityId,
+        lease_owner: &str,
+        lease_seconds: i64,
+    ) -> Result<Option<PipelineLease>, StorageError> {
+        if lease_owner.trim().is_empty() || lease_seconds < 1 {
+            return Err(StorageError::InvalidPipelineConfig(
+                "lease owner and positive lease duration are required".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let run = transaction
+            .query_row(
+                "SELECT id, project_id, generation, status, snapshot_id, snapshot_hash, snapshot_json, idempotency_key, stop_requested, created_at, updated_at, revision FROM pipeline_runs WHERE id = ?1",
+                [run_id.to_string()],
+                pipeline_run_from_row,
+            )
+            .optional()?;
+        let Some(run) = run else {
+            return Err(StorageError::NotFound {
+                entity: "pipeline run",
+                id: run_id.to_string(),
+            });
+        };
+        if run.status != "running" || run.stop_requested {
+            transaction.commit()?;
+            return Ok(None);
+        }
+        let now_value = now();
+        let global_limit: i64 = transaction.query_row(
+            "SELECT max_concurrency FROM pipeline_global_limits WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let active_global: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM pipeline_attempts a JOIN pipeline_jobs j ON j.id = a.job_id JOIN pipeline_runs r ON r.id = j.run_id WHERE r.status = 'running' AND a.status IN ('leased', 'running')",
+            [],
+            |row| row.get(0),
+        )?;
+        if active_global >= global_limit {
+            transaction.commit()?;
+            return Ok(None);
+        }
+        let job_row = transaction
+            .query_row(
+                "SELECT id, run_id, stage, status, input_hash, idempotency_key, provider_scope, position, attempt, next_run_at, payload_json, revision FROM pipeline_jobs WHERE run_id = ?1 AND status IN ('queued', 'retry_wait') AND next_run_at <= ?2 ORDER BY position, id LIMIT 1",
+                params![run_id.to_string(), now_value],
+                pipeline_job_from_row,
+            )
+            .optional()?;
+        let Some(job) = job_row else {
+            transaction.commit()?;
+            return Ok(None);
+        };
+        if let Some(provider) = job.provider_scope.as_deref() {
+            if let Some((provider_limit, rpm_limit)) = transaction
+                .query_row(
+                    "SELECT max_concurrency, requests_per_minute FROM pipeline_provider_limits WHERE provider_scope = ?1",
+                    [provider],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+                )
+                .optional()?
+            {
+                let active_provider: i64 = transaction.query_row(
+                    "SELECT COUNT(*) FROM pipeline_attempts a JOIN pipeline_jobs j ON j.id = a.job_id JOIN pipeline_runs r ON r.id = j.run_id WHERE r.status = 'running' AND j.provider_scope = ?1 AND a.status IN ('leased', 'running')",
+                    [provider],
+                    |row| row.get(0),
+                )?;
+                if active_provider >= provider_limit {
+                    transaction.commit()?;
+                    return Ok(None);
+                }
+                if let Some(rpm_limit) = rpm_limit {
+                    let recent_requests: i64 = transaction.query_row(
+                        "SELECT COUNT(*) FROM pipeline_attempts a JOIN pipeline_jobs j ON j.id = a.job_id WHERE j.provider_scope = ?1 AND a.started_at >= ?2",
+                        params![provider, now_value - 60],
+                        |row| row.get(0),
+                    )?;
+                    if recent_requests >= rpm_limit {
+                        transaction.commit()?;
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        let attempt_no = job.attempt + 1;
+        let attempt_id = Uuid::new_v4();
+        let lease_token = Uuid::new_v4().to_string();
+        let expires = now_value + lease_seconds;
+        transaction.execute(
+            "INSERT INTO pipeline_attempts(id, job_id, attempt_no, status, lease_owner, lease_token, lease_expires_at, started_at, finished_at, error_code, retry_after, revision) VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, NULL, NULL, NULL, 1)",
+            params![attempt_id.to_string(), job.id.to_string(), attempt_no, lease_owner, lease_token, expires, now_value],
+        )?;
+        transaction.execute(
+            "UPDATE pipeline_jobs SET status = 'running', attempt = ?1, revision = revision + 1 WHERE id = ?2 AND status IN ('queued', 'retry_wait')",
+            params![attempt_no, job.id.to_string()],
+        )?;
+        append_pipeline_event_tx(
+            &transaction,
+            run_id,
+            "job_leased",
+            &serde_json::json!({ "jobId": job.id, "attempt": attempt_no }).to_string(),
+            now_value,
+        )?;
+        transaction.commit()?;
+        Ok(Some(PipelineLease {
+            attempt_id,
+            job_id: job.id,
+            run_id,
+            attempt_no,
+            lease_owner: lease_owner.to_owned(),
+            lease_token,
+            lease_expires_at: expires,
+            generation: run.generation,
+            stage: job.stage,
+            provider_scope: job.provider_scope,
+            payload_json: job.payload_json,
+        }))
+    }
+
+    pub fn heartbeat_pipeline_lease(
+        &self,
+        attempt_id: EntityId,
+        lease_token: &str,
+        lease_seconds: i64,
+    ) -> Result<i64, StorageError> {
+        let connection = self.lock()?;
+        let now_value = now();
+        let current: Option<(i64, String)> = connection
+            .query_row(
+                "SELECT lease_expires_at, status FROM pipeline_attempts WHERE id = ?1 AND lease_token = ?2",
+                params![attempt_id.to_string(), lease_token],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((expires, status)) = current else {
+            return Err(StorageError::LeaseFenced);
+        };
+        if !matches!(status.as_str(), "leased" | "running") {
+            return Err(StorageError::LeaseFenced);
+        }
+        if expires <= now_value {
+            return Err(StorageError::LeaseExpired);
+        }
+        let next = now_value + lease_seconds.max(1);
+        connection.execute(
+            "UPDATE pipeline_attempts SET lease_expires_at = ?1, revision = revision + 1 WHERE id = ?2 AND lease_token = ?3 AND status IN ('leased', 'running')",
+            params![next, attempt_id.to_string(), lease_token],
+        )?;
+        Ok(next)
+    }
+
+    /// Publish exactly one result for a job/attempt. Blob publication happens
+    /// before the short transaction; a stale lease is cleaned up and can never
+    /// update the job or create a second result row.
+    pub fn publish_pipeline_result(
+        &self,
+        lease: &PipelineLease,
+        publication_key: &str,
+        status: &str,
+        content: &[u8],
+    ) -> Result<PipelineResult, StorageError> {
+        if publication_key.trim().is_empty() {
+            return Err(StorageError::InvalidPipelineConfig(
+                "publication key is required".to_owned(),
+            ));
+        }
+        let blob = self.publish_and_register_blob(content)?;
+        let result = (|| -> Result<PipelineResult, StorageError> {
+            let connection = self.lock()?;
+            let transaction =
+                rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+            if let Some(existing) = transaction
+                .query_row(
+                    "SELECT id, run_id, job_id, attempt_id, publication_key, input_hash, blob_hash, status, created_at FROM pipeline_results WHERE publication_key = ?1",
+                    [publication_key],
+                    pipeline_result_from_row,
+                )
+                .optional()?
+            {
+                transaction.commit()?;
+                return Ok(existing);
+            }
+            let state: Option<(String, String, String, String, i64, String, i64)> = transaction
+                .query_row(
+                    "SELECT a.status, a.lease_token, j.status, r.status, a.lease_expires_at, j.input_hash, r.stop_requested FROM pipeline_attempts a JOIN pipeline_jobs j ON j.id = a.job_id JOIN pipeline_runs r ON r.id = j.run_id WHERE a.id = ?1 AND j.id = ?2 AND r.id = ?3",
+                    params![lease.attempt_id.to_string(), lease.job_id.to_string(), lease.run_id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+                )
+                .optional()?;
+            let Some((attempt_status, token, job_status, run_status, expires, input_hash, stop)) =
+                state
+            else {
+                return Err(StorageError::LeaseFenced);
+            };
+            if token != lease.lease_token {
+                return Err(StorageError::LeaseFenced);
+            }
+            if expires <= now() {
+                return Err(StorageError::LeaseExpired);
+            }
+            if stop != 0
+                || run_status != "running"
+                || !matches!(attempt_status.as_str(), "leased" | "running")
+            {
+                if stop != 0 && matches!(attempt_status.as_str(), "leased" | "running") {
+                    let timestamp = now();
+                    transaction.execute(
+                        "UPDATE pipeline_attempts SET status = 'cancelled', finished_at = ?1, error_code = 'run_stopping', revision = revision + 1 WHERE id = ?2 AND lease_token = ?3",
+                        params![timestamp, lease.attempt_id.to_string(), lease.lease_token],
+                    )?;
+                    transaction.execute(
+                        "UPDATE pipeline_jobs SET status = 'cancelled', revision = revision + 1 WHERE id = ?1 AND status IN ('leased', 'running')",
+                        [lease.job_id.to_string()],
+                    )?;
+                    transaction.commit()?;
+                }
+                return Err(StorageError::LeaseFenced);
+            }
+            if job_status == "succeeded" {
+                return Err(StorageError::LeaseFenced);
+            }
+            let id = Uuid::new_v4();
+            let timestamp = now();
+            transaction.execute(
+                "INSERT INTO pipeline_results(id, run_id, job_id, attempt_id, publication_key, input_hash, blob_hash, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![id.to_string(), lease.run_id.to_string(), lease.job_id.to_string(), lease.attempt_id.to_string(), publication_key, input_hash, blob.hash, status, timestamp],
+            )?;
+            transaction.execute(
+                "UPDATE pipeline_attempts SET status = 'succeeded', finished_at = ?1, revision = revision + 1 WHERE id = ?2 AND lease_token = ?3",
+                params![timestamp, lease.attempt_id.to_string(), lease.lease_token],
+            )?;
+            transaction.execute(
+                "UPDATE pipeline_jobs SET status = 'succeeded', revision = revision + 1 WHERE id = ?1 AND status IN ('leased', 'running')",
+                [lease.job_id.to_string()],
+            )?;
+            transaction.execute(
+                "UPDATE pipeline_runs SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+                params![timestamp, lease.run_id.to_string()],
+            )?;
+            append_pipeline_event_tx(
+                &transaction,
+                lease.run_id,
+                "job_succeeded",
+                &serde_json::json!({ "jobId": lease.job_id, "attempt": lease.attempt_no })
+                    .to_string(),
+                timestamp,
+            )?;
+            transaction.commit()?;
+            Ok(PipelineResult {
+                id,
+                run_id: lease.run_id,
+                job_id: lease.job_id,
+                attempt_id: lease.attempt_id,
+                publication_key: publication_key.to_owned(),
+                input_hash,
+                blob_hash: blob.hash.clone(),
+                status: status.to_owned(),
+                created_at: timestamp,
+            })
+        })();
+        if result
+            .as_ref()
+            .map(|published| published.blob_hash != blob.hash)
+            .unwrap_or(true)
+        {
+            self.cleanup_unreferenced_blob(&blob.hash);
+        }
+        let _ = self.reconcile_pipeline_run(lease.run_id);
+        result
+    }
+
+    pub fn list_pipeline_results(
+        &self,
+        run_id: EntityId,
+    ) -> Result<Vec<PipelineResult>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, run_id, job_id, attempt_id, publication_key, input_hash, blob_hash, status, created_at FROM pipeline_results WHERE run_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([run_id.to_string()], pipeline_result_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn fail_pipeline_attempt(
+        &self,
+        lease: &PipelineLease,
+        error_code: &str,
+        retryable: bool,
+        retry_after_seconds: i64,
+    ) -> Result<PipelineAttempt, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let state: Option<(String, String, String, i64)> = transaction
+            .query_row(
+                "SELECT a.status, a.lease_token, r.status, a.lease_expires_at FROM pipeline_attempts a JOIN pipeline_jobs j ON j.id = a.job_id JOIN pipeline_runs r ON r.id = j.run_id WHERE a.id = ?1 AND j.id = ?2",
+                params![lease.attempt_id.to_string(), lease.job_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((status, token, run_status, expires)) = state else {
+            return Err(StorageError::LeaseFenced);
+        };
+        if token != lease.lease_token || !matches!(status.as_str(), "leased" | "running") {
+            return Err(StorageError::LeaseFenced);
+        }
+        if expires <= now() {
+            return Err(StorageError::LeaseExpired);
+        }
+        let timestamp = now();
+        let will_retry = retryable && run_status == "running" && lease.attempt_no < 3;
+        let exponential_delay = 2_i64.saturating_pow((lease.attempt_no - 1).clamp(0, 8) as u32);
+        let next_run_at = timestamp + retry_after_seconds.max(exponential_delay);
+        let attempt_status = if will_retry {
+            "retry_wait"
+        } else if run_status == "stopping" {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        let job_status = if will_retry {
+            "retry_wait"
+        } else if run_status == "stopping" {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        transaction.execute(
+            "UPDATE pipeline_attempts SET status = ?1, finished_at = ?2, error_code = ?3, retry_after = ?4, revision = revision + 1 WHERE id = ?5 AND lease_token = ?6",
+            params![attempt_status, timestamp, error_code, if will_retry { Some(next_run_at) } else { None }, lease.attempt_id.to_string(), lease.lease_token],
+        )?;
+        transaction.execute(
+            "UPDATE pipeline_jobs SET status = ?1, next_run_at = ?2, revision = revision + 1 WHERE id = ?3",
+            params![job_status, next_run_at, lease.job_id.to_string()],
+        )?;
+        append_pipeline_event_tx(
+            &transaction,
+            lease.run_id,
+            "job_failed",
+            &serde_json::json!({ "jobId": lease.job_id, "errorCode": error_code, "retryable": will_retry }).to_string(),
+            timestamp,
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        let _ = self.reconcile_pipeline_run(lease.run_id);
+        self.get_pipeline_attempt(lease.attempt_id)
+    }
+
+    pub fn get_pipeline_attempt(
+        &self,
+        attempt_id: EntityId,
+    ) -> Result<PipelineAttempt, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, job_id, attempt_no, status, lease_owner, lease_token, lease_expires_at, started_at, finished_at, error_code, retry_after, revision FROM pipeline_attempts WHERE id = ?1",
+                [attempt_id.to_string()],
+                pipeline_attempt_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "pipeline attempt",
+                id: attempt_id.to_string(),
+            })
+    }
+
+    pub fn list_pipeline_attempts(
+        &self,
+        job_id: EntityId,
+    ) -> Result<Vec<PipelineAttempt>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, job_id, attempt_no, status, lease_owner, lease_token, lease_expires_at, started_at, finished_at, error_code, retry_after, revision FROM pipeline_attempts WHERE job_id = ?1 ORDER BY attempt_no",
+        )?;
+        let rows = statement.query_map([job_id.to_string()], pipeline_attempt_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn list_pipeline_events(
+        &self,
+        run_id: EntityId,
+        after_sequence: i64,
+        limit: i64,
+    ) -> Result<Vec<PipelineEvent>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT run_id, sequence, event_type, payload_json, created_at FROM pipeline_events WHERE run_id = ?1 AND sequence > ?2 ORDER BY sequence LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![
+                run_id.to_string(),
+                after_sequence.max(0),
+                limit.clamp(1, 1000)
+            ],
+            pipeline_event_from_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn update_project_name(
+        &self,
+        project_id: EntityId,
+        expected_revision: i64,
+        name: &str,
+    ) -> Result<Project, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        if let Some(run_id) = transaction
+            .query_row(
+                "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Err(StorageError::ProjectRunLocked {
+                project_id,
+                run_id: parse_id(&run_id)?,
+            });
+        }
+        let timestamp = now();
+        let changed = transaction.execute(
+            "UPDATE projects SET name = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3 AND revision = ?4",
+            params![name.trim(), timestamp, project_id.to_string(), expected_revision],
+        )?;
+        if changed != 1 {
+            let current: i64 = transaction
+                .query_row(
+                    "SELECT revision FROM projects WHERE id = ?1",
+                    [project_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "project",
+                    id: project_id.to_string(),
+                })?;
+            return Err(StorageError::CasConflict {
+                entity: "project",
+                expected: expected_revision,
+                current,
+            });
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.get_project(project_id)
+    }
+
     pub fn backup_to(&self, destination: impl AsRef<Path>) -> Result<(), StorageError> {
         let destination = destination.as_ref();
         let (database_destination, blob_destination) = backup_paths(destination)?;
@@ -1839,7 +3006,7 @@ impl Storage {
         };
         let references = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1)",
                 [hash],
                 |row| row.get::<_, i64>(0),
             )
@@ -1946,6 +3113,30 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![5_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 6 {
+                transaction.execute_batch(MIGRATION_6)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![6_i64, now()],
+                )?;
+            }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 7 {
+                transaction.execute_batch(MIGRATION_7)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![7_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -1988,6 +3179,26 @@ fn ensure_exists(connection: &Connection, table: &str, id: EntityId) -> Result<(
     Ok(())
 }
 
+fn ensure_project_unlocked_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    project_id: EntityId,
+) -> Result<(), StorageError> {
+    let run_id = transaction
+        .query_row(
+            "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
+            [project_id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(run_id) = run_id {
+        return Err(StorageError::ProjectRunLocked {
+            project_id,
+            run_id: parse_id(&run_id)?,
+        });
+    }
+    Ok(())
+}
+
 fn table_name(table: &str) -> &'static str {
     match table {
         "projects" => "projects",
@@ -2000,6 +3211,109 @@ fn table_name(table: &str) -> &'static str {
         "blobs" => "blobs",
         _ => "entity",
     }
+}
+
+fn pipeline_run_from_row(row: &Row<'_>) -> rusqlite::Result<PipelineRun> {
+    Ok(PipelineRun {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        generation: row.get(2)?,
+        status: row.get(3)?,
+        snapshot_id: row
+            .get::<_, Option<String>>(4)?
+            .map(|value| parse_id_value(value))
+            .transpose()?,
+        snapshot_hash: row.get(5)?,
+        snapshot_json: row.get(6)?,
+        idempotency_key: row.get(7)?,
+        stop_requested: row.get::<_, i64>(8)? != 0,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+        revision: row.get(11)?,
+    })
+}
+
+fn pipeline_job_from_row(row: &Row<'_>) -> rusqlite::Result<PipelineJob> {
+    Ok(PipelineJob {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        run_id: parse_id_value(row.get::<_, String>(1)?)?,
+        stage: row.get(2)?,
+        status: row.get(3)?,
+        input_hash: row.get(4)?,
+        idempotency_key: row.get(5)?,
+        provider_scope: row.get(6)?,
+        position: row.get(7)?,
+        attempt: row.get(8)?,
+        next_run_at: row.get(9)?,
+        payload_json: row.get(10)?,
+        revision: row.get(11)?,
+    })
+}
+
+fn pipeline_attempt_from_row(row: &Row<'_>) -> rusqlite::Result<PipelineAttempt> {
+    Ok(PipelineAttempt {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        job_id: parse_id_value(row.get::<_, String>(1)?)?,
+        attempt_no: row.get(2)?,
+        status: row.get(3)?,
+        lease_owner: row.get(4)?,
+        lease_token: row.get(5)?,
+        lease_expires_at: row.get(6)?,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
+        error_code: row.get(9)?,
+        retry_after: row.get(10)?,
+        revision: row.get(11)?,
+    })
+}
+
+fn pipeline_event_from_row(row: &Row<'_>) -> rusqlite::Result<PipelineEvent> {
+    Ok(PipelineEvent {
+        run_id: parse_id_value(row.get::<_, String>(0)?)?,
+        sequence: row.get(1)?,
+        event_type: row.get(2)?,
+        payload_json: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
+
+fn pipeline_result_from_row(row: &Row<'_>) -> rusqlite::Result<PipelineResult> {
+    Ok(PipelineResult {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        run_id: parse_id_value(row.get::<_, String>(1)?)?,
+        job_id: parse_id_value(row.get::<_, String>(2)?)?,
+        attempt_id: parse_id_value(row.get::<_, String>(3)?)?,
+        publication_key: row.get(4)?,
+        input_hash: row.get(5)?,
+        blob_hash: row.get(6)?,
+        status: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+fn append_pipeline_event_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    run_id: EntityId,
+    event_type: &str,
+    payload_json: &str,
+    created_at: i64,
+) -> Result<PipelineEvent, StorageError> {
+    let sequence: i64 = transaction.query_row(
+        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM pipeline_events WHERE run_id = ?1",
+        [run_id.to_string()],
+        |row| row.get(0),
+    )?;
+    transaction.execute(
+        "INSERT INTO pipeline_events(run_id, sequence, event_type, payload_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![run_id.to_string(), sequence, event_type, payload_json, created_at],
+    )?;
+    Ok(PipelineEvent {
+        run_id,
+        sequence,
+        event_type: event_type.to_owned(),
+        payload_json: payload_json.to_owned(),
+        created_at,
+    })
 }
 
 fn source_from_row(row: &Row<'_>) -> rusqlite::Result<Source> {
@@ -2214,10 +3528,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 5);
+            assert_eq!(storage.schema_version().expect("schema version"), 7);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 5);
+        assert_eq!(storage.schema_version().expect("schema version"), 7);
     }
 
     #[test]
@@ -2458,7 +3772,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 5);
+        assert_eq!(restored.schema_version().expect("schema"), 7);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)
@@ -2485,6 +3799,451 @@ mod tests {
             error,
             Err(StorageError::NotFound { entity: "jobs", .. })
         ));
+    }
+
+    fn pipeline_job(key: &str, provider: Option<&str>) -> PipelineJobSpec {
+        PipelineJobSpec {
+            stage: "mock".to_owned(),
+            input_hash: format!("input-{key}"),
+            provider_scope: provider.map(str::to_owned),
+            payload_json: serde_json::json!({"output": key}).to_string(),
+            idempotency_key: format!("job-{key}"),
+            position: 0,
+        }
+    }
+
+    #[test]
+    fn pipeline_start_is_idempotent_and_project_lock_is_database_enforced() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("pipeline").expect("project");
+        let jobs = vec![pipeline_job("one", Some("mock"))];
+        let first = storage
+            .start_pipeline_run(project.id, "{\"snapshot\":1}", "run-key", &jobs)
+            .expect("run");
+        let repeated = storage
+            .start_pipeline_run(project.id, "{\"snapshot\":changed}", "run-key", &jobs)
+            .expect("idempotent run");
+        assert_eq!(first.id, repeated.id);
+        let locked = storage.start_pipeline_run(project.id, "{}", "other-key", &jobs);
+        assert!(matches!(locked, Err(StorageError::ProjectRunLocked { .. })));
+        let rename = storage.update_project_name(project.id, 1, "changed");
+        assert!(matches!(rename, Err(StorageError::ProjectRunLocked { .. })));
+        let events = storage
+            .list_pipeline_events(first.id, 0, 20)
+            .expect("events");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].sequence, 1);
+    }
+
+    #[test]
+    fn pipeline_run_persists_immutable_project_snapshot_binding() {
+        let (_directory, storage) = storage();
+        let staging = storage.create_project("snapshot-staging").expect("project");
+        let source = storage.create_source(staging.id).expect("source");
+        storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("source");
+        storage
+            .append_split_revision(
+                source.id,
+                1,
+                "snapshot-split",
+                "{}",
+                br#"{"nodes":[1]}"#,
+                1,
+                1,
+            )
+            .expect("split");
+        let model = storage
+            .create_model("mock", "snapshot-writer", "Snapshot writer", "{}")
+            .expect("model");
+        let (template, revision) = storage
+            .create_template_with_revision("Snapshot template", None, br#"{"prompt":"neutral"}"#)
+            .expect("template");
+        let snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "snapshot-project".to_owned(),
+                source_id: source.id,
+                source_revision: 1,
+                split_revision: 1,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 2,
+                target_characters: 1_000,
+                config_json: r#"{"concurrency":2}"#.to_owned(),
+                idempotency_key: "snapshot-create".to_owned(),
+            })
+            .expect("snapshot");
+        let run = storage
+            .start_pipeline_run_for_snapshot(
+                &snapshot,
+                "snapshot-bound-run",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("run");
+        assert_eq!(
+            storage.get_pipeline_run(run.id).expect("run").snapshot_id,
+            Some(snapshot.id)
+        );
+        assert_eq!(
+            storage.get_pipeline_run(run.id).expect("run").snapshot_hash,
+            digest(snapshot.config_json.as_bytes())
+        );
+        let mut changed = snapshot.clone();
+        changed.config_json = "{\"concurrency\":8}".to_owned();
+        assert!(matches!(
+            storage.start_pipeline_run_for_snapshot(
+                &changed,
+                "snapshot-bound-other",
+                &[pipeline_job("two", Some("mock"))],
+            ),
+            Err(StorageError::InvalidPipelineConfig(_))
+        ));
+    }
+
+    #[test]
+    fn pipeline_lease_fences_late_publication_after_stop() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("pipeline").expect("project");
+        let run = storage
+            .start_pipeline_run(
+                project.id,
+                "{}",
+                "stop-key",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("run");
+        let lease = storage
+            .claim_pipeline_job(run.id, "worker-a", 60)
+            .expect("claim")
+            .expect("lease");
+        let stopping = storage.request_pipeline_stop(run.id).expect("stop");
+        assert_eq!(stopping.status, "stopping");
+        let late = storage.publish_pipeline_result(&lease, "publication-one", "ready", b"late");
+        assert!(matches!(late, Err(StorageError::LeaseFenced)));
+        let after = storage
+            .fence_expired_pipeline_leases(lease.lease_expires_at)
+            .expect("fence");
+        assert_eq!(after, 0);
+        let paused = storage.reconcile_pipeline_run(run.id).expect("pause");
+        assert_eq!(paused.status, "paused");
+        assert!(
+            storage
+                .continue_pipeline_run(run.id)
+                .expect("continue")
+                .status
+                == "running"
+        );
+    }
+
+    #[test]
+    fn pipeline_cancel_fences_attempt_and_keeps_result_history() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("pipeline").expect("project");
+        let run = storage
+            .start_pipeline_run(
+                project.id,
+                "{}",
+                "cancel-key",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("run");
+        let lease = storage
+            .claim_pipeline_job(run.id, "worker-a", 60)
+            .expect("claim")
+            .expect("lease");
+        assert_eq!(
+            storage.cancel_pipeline_run(run.id).expect("cancel").status,
+            "cancelled"
+        );
+        assert!(matches!(
+            storage.publish_pipeline_result(&lease, "publication-cancel", "ready", b"late"),
+            Err(StorageError::LeaseFenced)
+        ));
+        assert_eq!(
+            storage
+                .list_pipeline_attempts(lease.job_id)
+                .expect("attempts")[0]
+                .status,
+            "cancelled"
+        );
+    }
+
+    #[test]
+    fn expired_lease_is_fenced_before_a_late_publication() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("expired-lease").expect("project");
+        let run = storage
+            .start_pipeline_run(
+                project.id,
+                "{}",
+                "expired-lease-run",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("run");
+        let lease = storage
+            .claim_pipeline_job(run.id, "expiring-worker", 1)
+            .expect("claim")
+            .expect("lease");
+        std::thread::sleep(Duration::from_millis(1_100));
+        assert_eq!(
+            storage.fence_expired_pipeline_leases(now()).expect("fence"),
+            1
+        );
+        assert!(matches!(
+            storage.publish_pipeline_result(&lease, "expired-publication", "ready", b"late"),
+            Err(StorageError::LeaseFenced | StorageError::LeaseExpired)
+        ));
+        assert_eq!(
+            storage
+                .get_pipeline_attempt(lease.attempt_id)
+                .expect("attempt")
+                .status,
+            "fenced"
+        );
+    }
+
+    #[test]
+    fn pipeline_restart_marks_inflight_attempt_interrupted_and_resumable() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("pipeline").expect("project");
+        let run = storage
+            .start_pipeline_run(
+                project.id,
+                "{}",
+                "restart-key",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("run");
+        let lease = storage
+            .claim_pipeline_job(run.id, "worker-a", 60)
+            .expect("claim")
+            .expect("lease");
+        assert_eq!(storage.recover_interrupted_runs().expect("recover"), 1);
+        let interrupted = storage.get_pipeline_run(run.id).expect("run");
+        assert_eq!(interrupted.status, "interrupted");
+        assert_eq!(
+            storage
+                .get_pipeline_attempt(lease.attempt_id)
+                .expect("attempt")
+                .status,
+            "fenced"
+        );
+        let resumed = storage.continue_pipeline_run(run.id).expect("resume");
+        assert_eq!(resumed.status, "running");
+        let next = storage
+            .claim_pipeline_job(run.id, "worker-b", 60)
+            .expect("claim after restart")
+            .expect("resumed lease");
+        assert_eq!(next.attempt_no, 2);
+    }
+
+    #[test]
+    fn pipeline_publication_is_idempotent_and_events_replay_in_order() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("pipeline").expect("project");
+        let run = storage
+            .start_pipeline_run(
+                project.id,
+                "{}",
+                "publish-key",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("run");
+        let lease = storage
+            .claim_pipeline_job(run.id, "worker-a", 60)
+            .expect("claim")
+            .expect("lease");
+        let first = storage
+            .publish_pipeline_result(&lease, "publication-one", "ready", b"result")
+            .expect("publish");
+        let second = storage
+            .publish_pipeline_result(&lease, "publication-one", "ready", b"result")
+            .expect("repeat publish");
+        assert_eq!(first.id, second.id);
+        assert_eq!(
+            storage.get_pipeline_run(run.id).expect("run").status,
+            "completed"
+        );
+        let events = storage.list_pipeline_events(run.id, 0, 20).expect("events");
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.sequence)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
+        let reconnect = storage
+            .list_pipeline_events(run.id, 1, 20)
+            .expect("reconnect");
+        assert_eq!(reconnect.len(), 3);
+        assert_eq!(reconnect[0].sequence, 2);
+    }
+
+    #[test]
+    fn pipeline_limits_bound_global_and_provider_in_flight_work() {
+        let (_directory, storage) = storage();
+        storage.set_pipeline_global_limit(1).expect("global limit");
+        storage
+            .set_pipeline_provider_limit("mock", 1, Some(60))
+            .expect("provider limit");
+        let first_project = storage.create_project("first").expect("project");
+        let second_project = storage.create_project("second").expect("project");
+        let first = storage
+            .start_pipeline_run(
+                first_project.id,
+                "{}",
+                "limit-one",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("first run");
+        let second = storage
+            .start_pipeline_run(
+                second_project.id,
+                "{}",
+                "limit-two",
+                &[pipeline_job("two", Some("mock"))],
+            )
+            .expect("second run");
+        let first_lease = storage
+            .claim_pipeline_job(first.id, "worker-a", 60)
+            .expect("claim")
+            .expect("first lease");
+        assert!(
+            storage
+                .claim_pipeline_job(second.id, "worker-b", 60)
+                .expect("limited claim")
+                .is_none()
+        );
+        storage
+            .publish_pipeline_result(&first_lease, "publication-limit-one", "ready", b"one")
+            .expect("first result");
+        assert!(
+            storage
+                .claim_pipeline_job(second.id, "worker-b", 60)
+                .expect("second claim")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn pipeline_lock_rejects_source_and_split_mutations() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("locked-pipeline").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("source revision");
+        let run = storage
+            .start_pipeline_run(
+                project.id,
+                "{}",
+                "lock-mutation-run",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("run");
+        assert!(matches!(
+            storage.append_source_revision(source.id, 1, b"changed", "utf-8"),
+            Err(StorageError::ProjectRunLocked { .. })
+        ));
+        assert!(matches!(
+            storage.append_split_revision(
+                source.id,
+                1,
+                "locked-split",
+                "{}",
+                br#"{"nodes":[1]}"#,
+                1,
+                1,
+            ),
+            Err(StorageError::ProjectRunLocked { .. })
+        ));
+        storage.cancel_pipeline_run(run.id).expect("cancel");
+        storage
+            .append_source_revision(source.id, 1, b"changed", "utf-8")
+            .expect("source mutation after release");
+    }
+
+    #[test]
+    fn pipeline_retries_are_bounded_and_terminal() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("retry-bound").expect("project");
+        let run = storage
+            .start_pipeline_run(
+                project.id,
+                "{}",
+                "retry-bound-run",
+                &[pipeline_job("one", Some("mock"))],
+            )
+            .expect("run");
+        for expected_attempt in 1..=3 {
+            let lease = storage
+                .claim_pipeline_job(run.id, "retry-worker", 60)
+                .expect("claim")
+                .expect("lease");
+            assert_eq!(lease.attempt_no, expected_attempt);
+            storage
+                .fail_pipeline_attempt(&lease, "mock_retryable", true, 0)
+                .expect("failure");
+            if expected_attempt < 3 {
+                let wait_ms = 1_100_u64 * (1_u64 << (expected_attempt - 1));
+                std::thread::sleep(Duration::from_millis(wait_ms));
+            }
+        }
+        let job = storage
+            .list_pipeline_jobs(run.id)
+            .expect("jobs")
+            .into_iter()
+            .next()
+            .expect("job");
+        assert_eq!(job.status, "failed");
+        assert_eq!(
+            storage.get_pipeline_run(run.id).expect("run").status,
+            "completed_with_issues"
+        );
+    }
+
+    #[test]
+    fn reopening_database_recovers_inflight_run_for_resume() {
+        let directory = TempDir::new().expect("temporary directory");
+        let db = directory.path().join("renovel.db");
+        let blobs = directory.path().join("blobs");
+        let (project_id, run_id) = {
+            let storage = Storage::open(&db, &blobs).expect("storage");
+            let project = storage.create_project("restart-process").expect("project");
+            let run = storage
+                .start_pipeline_run(
+                    project.id,
+                    "{}",
+                    "restart-process-run",
+                    &[pipeline_job("one", Some("mock"))],
+                )
+                .expect("run");
+            storage
+                .claim_pipeline_job(run.id, "crashed-worker", 60)
+                .expect("claim")
+                .expect("lease");
+            (project.id, run.id)
+        };
+        let reopened = Storage::open(&db, &blobs).expect("reopened storage");
+        assert_eq!(reopened.recover_interrupted_runs().expect("recover"), 1);
+        assert_eq!(
+            reopened
+                .get_pipeline_run(run_id)
+                .expect("interrupted")
+                .status,
+            "interrupted"
+        );
+        let resumed = reopened.continue_pipeline_run(run_id).expect("resume");
+        assert_eq!(resumed.project_id, project_id);
+        assert!(
+            reopened
+                .claim_pipeline_job(run_id, "restarted-worker", 60)
+                .expect("reclaim")
+                .is_some()
+        );
     }
 
     #[test]

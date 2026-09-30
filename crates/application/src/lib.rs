@@ -7,10 +7,14 @@ use runtime_contracts::{
     CONTRACT_VERSION, HealthResponse, HostKind, RuntimePort, RuntimeResponse, SERVICE_NAME,
 };
 
+mod pipeline;
 mod source;
 mod split;
 mod wizard;
 
+pub use pipeline::{
+    MockTask, PipelineError, PipelineRunRequest, PipelineRunSummary, PipelineService,
+};
 pub use source::{
     IngestedSource, InputFile, InputFileError, InputFilePort, InputFileRequest, InputOrigin,
     NativeInputFilePort, OwnedBytesInputFilePort, SourceIngestionError, SourceIngestionService,
@@ -30,6 +34,7 @@ pub struct RuntimeService {
     source_ingestion: Option<SourceIngestionService>,
     splitter: Option<SplitService>,
     wizard: Option<ProjectWizardService>,
+    pipeline: Option<PipelineService>,
 }
 
 impl RuntimeService {
@@ -39,15 +44,19 @@ impl RuntimeService {
             source_ingestion: None,
             splitter: None,
             wizard: None,
+            pipeline: None,
         }
     }
 
     pub fn with_storage(host: HostKind, storage: Arc<Storage>) -> Self {
+        let pipeline = PipelineService::new(Arc::clone(&storage));
+        let _ = pipeline.recover_after_restart();
         Self {
             host,
             source_ingestion: Some(SourceIngestionService::new(Arc::clone(&storage))),
             splitter: Some(SplitService::new(Arc::clone(&storage))),
-            wizard: Some(ProjectWizardService::new(storage)),
+            wizard: Some(ProjectWizardService::new(Arc::clone(&storage))),
+            pipeline: Some(pipeline),
         }
     }
 
@@ -67,6 +76,10 @@ impl RuntimeService {
         self.wizard.as_ref()
     }
 
+    pub fn pipeline(&self) -> Option<&PipelineService> {
+        self.pipeline.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
@@ -79,6 +92,10 @@ impl RuntimeService {
         if self.wizard.is_some() {
             capabilities.push("project.wizard".to_owned());
             capabilities.push("project.snapshot".to_owned());
+        }
+        if self.pipeline.is_some() {
+            capabilities.push("pipeline.runs".to_owned());
+            capabilities.push("pipeline.events".to_owned());
         }
         capabilities
     }
@@ -107,6 +124,11 @@ impl RuntimePort for RuntimeService {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use renovel_storage::Storage;
+    use tempfile::TempDir;
+
     use super::*;
 
     #[test]
@@ -122,5 +144,27 @@ mod tests {
         assert_eq!(native.runtime().capabilities, web.runtime().capabilities);
         assert_eq!(native.host(), HostKind::Native);
         assert_eq!(web.host(), HostKind::Web);
+    }
+
+    #[test]
+    fn native_and_web_storage_hosts_expose_identical_pipeline_capabilities() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let native = RuntimeService::with_storage(HostKind::Native, Arc::clone(&storage));
+        let web = RuntimeService::with_storage(HostKind::Web, storage);
+        assert_eq!(native.runtime().capabilities, web.runtime().capabilities);
+        assert!(
+            native
+                .runtime()
+                .capabilities
+                .iter()
+                .any(|capability| capability == "pipeline.runs")
+        );
     }
 }

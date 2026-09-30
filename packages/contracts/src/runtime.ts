@@ -17,4 +17,27 @@ export interface RuntimeResponse {
   capabilities: string[];
 }
 
+export interface PipelineRunResponse {
+  id: string;
+  projectId: string;
+  generation: number;
+  status: string;
+  snapshotId?: string | null;
+  snapshotHash: string;
+  snapshotJson: string;
+  idempotencyKey: string;
+  stopRequested: boolean;
+  createdAt: number;
+  updatedAt: number;
+  revision: number;
+}
+
+export interface PipelineEventResponse {
+  runId: string;
+  sequence: number;
+  eventType: string;
+  payloadJson: string;
+  createdAt: number;
+}
+
 export const runtimeContractVersion = "runtime.v1" as const;

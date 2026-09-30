@@ -44,6 +44,33 @@ pub struct RuntimeResponse {
     pub capabilities: Vec<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineRunResponse {
+    pub id: String,
+    pub project_id: String,
+    pub generation: i64,
+    pub status: String,
+    pub snapshot_id: Option<String>,
+    pub snapshot_hash: String,
+    pub snapshot_json: String,
+    pub idempotency_key: String,
+    pub stop_requested: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineEventResponse {
+    pub run_id: String,
+    pub sequence: i64,
+    pub event_type: String,
+    pub payload_json: String,
+    pub created_at: i64,
+}
+
 pub trait RuntimePort {
     fn health(&self) -> HealthResponse;
     fn runtime(&self) -> RuntimeResponse;

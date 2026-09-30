@@ -13,6 +13,7 @@ use renovel_storage::Storage;
 use renovel_text::split::{SplitOptions, SplitPreview};
 use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind};
 use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
+use runtime_core::PipelineRunRequest;
 use runtime_core::{
     InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RuntimeService,
 };
@@ -41,10 +42,17 @@ pub fn router(service: RuntimeService) -> Router {
         .route("/api/runtime", get(runtime))
         .route("/api/projects", get(list_projects))
         .route("/api/projects/{project_id}", get(get_project))
+        .route("/api/projects/{project_id}/runs", post(start_pipeline_run))
         .route(
             "/api/projects/{project_id}/workspace",
             get(project_workspace),
         )
+        .route("/api/runs/{run_id}", get(get_pipeline_run))
+        .route("/api/runs/{run_id}/stop", post(stop_pipeline_run))
+        .route("/api/runs/{run_id}/cancel", post(cancel_pipeline_run))
+        .route("/api/runs/{run_id}/continue", post(continue_pipeline_run))
+        .route("/api/runs/{run_id}/mock-worker", post(run_mock_worker))
+        .route("/api/runs/{run_id}/events", get(list_pipeline_events))
         .route("/api/models", get(list_models).post(create_model))
         .route("/api/templates", get(list_templates).post(create_template))
         .route(
@@ -111,6 +119,29 @@ struct ModelCreation {
     display_name: String,
     #[serde(default = "default_model_config")]
     config_json: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PipelineWorkerRequest {
+    #[serde(default = "default_worker_id")]
+    worker_id: String,
+}
+
+fn default_worker_id() -> String {
+    "http-worker".to_owned()
+}
+
+#[derive(Debug, Deserialize)]
+struct PipelineEventQuery {
+    #[serde(default)]
+    after_seq: i64,
+    #[serde(default = "default_event_limit")]
+    limit: i64,
+}
+
+fn default_event_limit() -> i64 {
+    200
 }
 
 fn default_model_config() -> String {
@@ -183,6 +214,124 @@ async fn get_project(
             )
         }
         Err(error) => storage_error_response(error),
+    }
+}
+
+async fn start_pipeline_run(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(request): Json<PipelineRunRequest>,
+) -> impl IntoResponse {
+    let Some(pipeline) = state.service.pipeline() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "pipeline storage is not configured"})),
+        );
+    };
+    match pipeline.start_mock_run_and_spawn_worker(project_id, request) {
+        Ok(run) => (StatusCode::CREATED, Json(json!({"run": run}))),
+        Err(error) => pipeline_error_response(error),
+    }
+}
+
+async fn get_pipeline_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(pipeline) = state.service.pipeline() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "pipeline storage is not configured"})),
+        );
+    };
+    match pipeline.storage().get_pipeline_run(run_id) {
+        Ok(run) => (StatusCode::OK, Json(json!({"run": run}))),
+        Err(error) => pipeline_error_response(error.into()),
+    }
+}
+
+async fn stop_pipeline_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(pipeline) = state.service.pipeline() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "pipeline storage is not configured"})),
+        );
+    };
+    match pipeline.stop(run_id) {
+        Ok(run) => (StatusCode::OK, Json(json!({"run": run}))),
+        Err(error) => pipeline_error_response(error),
+    }
+}
+
+async fn cancel_pipeline_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(pipeline) = state.service.pipeline() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "pipeline storage is not configured"})),
+        );
+    };
+    match pipeline.cancel(run_id) {
+        Ok(run) => (StatusCode::OK, Json(json!({"run": run}))),
+        Err(error) => pipeline_error_response(error),
+    }
+}
+
+async fn continue_pipeline_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(pipeline) = state.service.pipeline() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "pipeline storage is not configured"})),
+        );
+    };
+    match pipeline.continue_run(run_id) {
+        Ok(run) => (StatusCode::OK, Json(json!({"run": run}))),
+        Err(error) => pipeline_error_response(error),
+    }
+}
+
+async fn run_mock_worker(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+    Json(request): Json<PipelineWorkerRequest>,
+) -> impl IntoResponse {
+    let Some(pipeline) = state.service.pipeline() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "pipeline storage is not configured"})),
+        );
+    };
+    match pipeline.run_mock_worker(run_id, &request.worker_id) {
+        Ok(summary) => (StatusCode::OK, Json(json!({"summary": summary}))),
+        Err(error) => pipeline_error_response(error),
+    }
+}
+
+async fn list_pipeline_events(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+    Query(query): Query<PipelineEventQuery>,
+) -> impl IntoResponse {
+    let Some(pipeline) = state.service.pipeline() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "pipeline storage is not configured"})),
+        );
+    };
+    match pipeline
+        .storage()
+        .list_pipeline_events(run_id, query.after_seq, query.limit)
+    {
+        Ok(events) => (StatusCode::OK, Json(json!({"events": events}))),
+        Err(error) => pipeline_error_response(error.into()),
     }
 }
 
@@ -451,6 +600,29 @@ fn storage_error_response(
     let status = match error {
         renovel_storage::StorageError::NotFound { .. } => StatusCode::NOT_FOUND,
         renovel_storage::StorageError::CasConflict { .. } => StatusCode::CONFLICT,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
+fn pipeline_error_response(
+    error: runtime_core::PipelineError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &error {
+        runtime_core::PipelineError::Storage(
+            renovel_storage::StorageError::ProjectRunLocked { .. }
+            | renovel_storage::StorageError::InvalidRunState { .. }
+            | renovel_storage::StorageError::LeaseFenced
+            | renovel_storage::StorageError::LeaseExpired,
+        ) => StatusCode::CONFLICT,
+        runtime_core::PipelineError::Storage(renovel_storage::StorageError::NotFound {
+            ..
+        }) => StatusCode::NOT_FOUND,
+        runtime_core::PipelineError::InvalidTask(_)
+        | runtime_core::PipelineError::InvalidPayload(_)
+        | runtime_core::PipelineError::Storage(
+            renovel_storage::StorageError::InvalidPipelineConfig(_),
+        ) => StatusCode::BAD_REQUEST,
         _ => StatusCode::UNPROCESSABLE_ENTITY,
     };
     (status, Json(json!({"error": error.to_string()})))
@@ -899,5 +1071,145 @@ mod tests {
             serde_json::from_slice(&repeated_body).expect("repeat JSON");
         assert_eq!(first["snapshot"]["id"], second["snapshot"]["id"]);
         assert_eq!(storage.list_projects().expect("projects").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn pipeline_http_start_is_idempotent_and_stop_blocks_late_worker() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage.create_project("pipeline").expect("project");
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), storage);
+        let request = serde_json::json!({
+            "snapshotJson": "{}",
+            "idempotencyKey": "http-run",
+            "tasks": [{"key": "one", "output": "ok"}]
+        });
+        let first = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/projects/{}/runs", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&request).expect("request")))
+                    .expect("start request"),
+            )
+            .await
+            .expect("start response");
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let first_body = to_bytes(first.into_body(), usize::MAX)
+            .await
+            .expect("first body");
+        let first_json: serde_json::Value = serde_json::from_slice(&first_body).expect("json");
+        let run_id = first_json["run"]["id"].as_str().expect("run id");
+        let repeated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/projects/{}/runs", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&request).expect("request")))
+                    .expect("repeat request"),
+            )
+            .await
+            .expect("repeat response");
+        assert_eq!(repeated.status(), StatusCode::CREATED);
+        let repeated_body = to_bytes(repeated.into_body(), usize::MAX)
+            .await
+            .expect("repeat body");
+        let repeated_json: serde_json::Value =
+            serde_json::from_slice(&repeated_body).expect("repeat json");
+        assert_eq!(repeated_json["run"]["id"], run_id);
+        let worker = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/runs/{run_id}/mock-worker"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"workerId":"http-worker"}"#))
+                    .expect("worker request"),
+            )
+            .await
+            .expect("worker response");
+        assert_eq!(worker.status(), StatusCode::OK);
+        let events = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/runs/{run_id}/events?after_seq=0"))
+                    .body(Body::empty())
+                    .expect("events request"),
+            )
+            .await
+            .expect("events response");
+        assert_eq!(events.status(), StatusCode::OK);
+        let body = to_bytes(events.into_body(), usize::MAX)
+            .await
+            .expect("events body");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("events json");
+        assert!(value["events"].as_array().expect("events").len() >= 3);
+    }
+
+    #[tokio::test]
+    async fn parallel_http_starts_share_one_idempotent_run_and_lock_other_keys() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage.create_project("parallel-http").expect("project");
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+        let same_request = serde_json::json!({
+            "snapshotJson": "{}",
+            "idempotencyKey": "parallel-run",
+            "tasks": [{"key": "one", "output": "ok"}]
+        });
+        let make_request = |payload: serde_json::Value| {
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/projects/{}/runs", project.id))
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&payload).expect("request")))
+                .expect("parallel request")
+        };
+        let (left, right) = tokio::join!(
+            app.clone().oneshot(make_request(same_request.clone())),
+            app.clone().oneshot(make_request(same_request)),
+        );
+        let left = left.expect("left response");
+        let right = right.expect("right response");
+        assert_eq!(left.status(), StatusCode::CREATED);
+        assert_eq!(right.status(), StatusCode::CREATED);
+        let left_body = to_bytes(left.into_body(), usize::MAX)
+            .await
+            .expect("left body");
+        let right_body = to_bytes(right.into_body(), usize::MAX)
+            .await
+            .expect("right body");
+        let left_json: serde_json::Value = serde_json::from_slice(&left_body).expect("left json");
+        let right_json: serde_json::Value =
+            serde_json::from_slice(&right_body).expect("right json");
+        assert_eq!(left_json["run"]["id"], right_json["run"]["id"]);
+
+        let other = serde_json::json!({
+            "snapshotJson": "{}",
+            "idempotencyKey": "parallel-other",
+            "tasks": [{"key": "two", "output": "ok"}]
+        });
+        let rejected = app
+            .oneshot(make_request(other))
+            .await
+            .expect("locked response");
+        assert_eq!(rejected.status(), StatusCode::CONFLICT);
     }
 }

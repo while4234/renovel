@@ -205,3 +205,188 @@ pub struct ProjectCreationRequest {
     pub config_json: String,
     pub idempotency_key: String,
 }
+
+/// Durable state for a write-oriented pipeline run.  The storage layer keeps
+/// these values as strings so old callers can continue to use [`Run`]; this
+/// record exposes the additional fencing and recovery metadata introduced by
+/// the persistent scheduler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineRun {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub generation: i64,
+    pub status: String,
+    pub snapshot_id: Option<EntityId>,
+    pub snapshot_hash: String,
+    pub snapshot_json: String,
+    pub idempotency_key: String,
+    pub stop_requested: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineRunStatus {
+    Queued,
+    Running,
+    Stopping,
+    Paused,
+    Interrupted,
+    Completed,
+    CompletedWithIssues,
+    Cancelled,
+}
+
+impl PipelineRunStatus {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Stopping => "stopping",
+            Self::Paused => "paused",
+            Self::Interrupted => "interrupted",
+            Self::Completed => "completed",
+            Self::CompletedWithIssues => "completed_with_issues",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "queued" => Self::Queued,
+            "running" => Self::Running,
+            "stopping" => Self::Stopping,
+            "paused" => Self::Paused,
+            "interrupted" => Self::Interrupted,
+            "completed" => Self::Completed,
+            "completed_with_issues" => Self::CompletedWithIssues,
+            "cancelled" => Self::Cancelled,
+            _ => return None,
+        })
+    }
+
+    pub const fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::CompletedWithIssues | Self::Cancelled
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineJob {
+    pub id: EntityId,
+    pub run_id: EntityId,
+    pub stage: String,
+    pub status: String,
+    pub input_hash: String,
+    pub idempotency_key: String,
+    pub provider_scope: Option<String>,
+    pub position: i64,
+    pub attempt: i64,
+    pub next_run_at: i64,
+    pub payload_json: String,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineJobStatus {
+    Queued,
+    Leased,
+    Running,
+    RetryWait,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Skipped,
+}
+
+impl PipelineJobStatus {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Leased => "leased",
+            Self::Running => "running",
+            Self::RetryWait => "retry_wait",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineAttempt {
+    pub id: EntityId,
+    pub job_id: EntityId,
+    pub attempt_no: i64,
+    pub status: String,
+    pub lease_owner: String,
+    pub lease_token: String,
+    pub lease_expires_at: i64,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub error_code: Option<String>,
+    pub retry_after: Option<i64>,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineEvent {
+    pub run_id: EntityId,
+    pub sequence: i64,
+    pub event_type: String,
+    pub payload_json: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineJobSpec {
+    pub stage: String,
+    pub input_hash: String,
+    #[serde(default)]
+    pub provider_scope: Option<String>,
+    pub payload_json: String,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineLease {
+    pub attempt_id: EntityId,
+    pub job_id: EntityId,
+    pub run_id: EntityId,
+    pub attempt_no: i64,
+    pub lease_owner: String,
+    pub lease_token: String,
+    pub lease_expires_at: i64,
+    pub generation: i64,
+    pub stage: String,
+    pub provider_scope: Option<String>,
+    pub payload_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineResult {
+    pub id: EntityId,
+    pub run_id: EntityId,
+    pub job_id: EntityId,
+    pub attempt_id: EntityId,
+    pub publication_key: String,
+    pub input_hash: String,
+    pub blob_hash: String,
+    pub status: String,
+    pub created_at: i64,
+}

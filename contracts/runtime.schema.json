@@ -26,6 +26,35 @@
         "mode": { "type": "string" },
         "capabilities": { "type": "array", "items": { "type": "string" } }
       }
+    },
+    "PipelineRunResponse": {
+      "type": "object",
+      "required": ["id", "projectId", "generation", "status", "snapshotHash", "snapshotJson", "idempotencyKey", "stopRequested", "createdAt", "updatedAt", "revision"],
+      "properties": {
+        "id": { "type": "string" },
+        "projectId": { "type": "string" },
+        "generation": { "type": "integer" },
+        "status": { "type": "string" },
+        "snapshotId": { "type": ["string", "null"] },
+        "snapshotHash": { "type": "string" },
+        "snapshotJson": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "stopRequested": { "type": "boolean" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "revision": { "type": "integer" }
+      }
+    },
+    "PipelineEventResponse": {
+      "type": "object",
+      "required": ["runId", "sequence", "eventType", "payloadJson", "createdAt"],
+      "properties": {
+        "runId": { "type": "string" },
+        "sequence": { "type": "integer" },
+        "eventType": { "type": "string" },
+        "payloadJson": { "type": "string" },
+        "createdAt": { "type": "integer" }
+      }
     }
   },
   "$defs": {
