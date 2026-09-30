@@ -15,14 +15,15 @@ use renovel_domain::{
     EntityId, Job, Model, PipelineAttempt, PipelineEvent, PipelineJob, PipelineJobSpec,
     PipelineLease, PipelineResult, PipelineRun, Project, ProjectCreationRequest, ProjectSnapshot,
     ProjectWizardDraft, ResultRecord, Run, Source, SourceDependent, SourceRevision, SplitRevision,
-    Template, TemplateRevision, TemplateSnapshot,
+    SummaryAttempt, SummaryChapterTask, SummaryRevision, SummaryRun, Template, TemplateRevision,
+    TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -329,6 +330,81 @@ CREATE INDEX IF NOT EXISTS idx_pipeline_jobs_order
     ON pipeline_jobs(run_id, position, id);
 "#;
 
+const MIGRATION_8: &str = r#"
+-- PR-11 keeps chapter analysis append-only and source-bound.  Summary and
+-- identification are separate statuses so a failed identification can be
+-- retried without paying for a successful summary again.
+CREATE TABLE IF NOT EXISTS summary_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    source_revision INTEGER NOT NULL,
+    split_revision INTEGER NOT NULL,
+    source_hash TEXT NOT NULL,
+    snapshot_hash TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'stopping', 'paused', 'completed', 'completed_with_issues', 'cancelled')),
+    idempotency_key TEXT NOT NULL UNIQUE,
+    stop_requested INTEGER NOT NULL DEFAULT 0 CHECK (stop_requested IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1)
+);
+
+CREATE TABLE IF NOT EXISTS summary_chapters (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES summary_runs(id) ON DELETE CASCADE,
+    chapter_id TEXT NOT NULL,
+    chapter_order INTEGER NOT NULL CHECK (chapter_order >= 0),
+    source_hash TEXT NOT NULL,
+    snapshot_hash TEXT NOT NULL,
+    summary_status TEXT NOT NULL,
+    identification_status TEXT NOT NULL,
+    status TEXT NOT NULL,
+    current_revision_id TEXT,
+    error_kind TEXT,
+    error_message TEXT,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(run_id, chapter_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_summary_chapters_order
+    ON summary_chapters(run_id, chapter_order, id);
+
+CREATE TABLE IF NOT EXISTS summary_revisions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES summary_chapters(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL REFERENCES summary_runs(id) ON DELETE CASCADE,
+    chapter_id TEXT NOT NULL,
+    source_hash TEXT NOT NULL,
+    snapshot_hash TEXT NOT NULL,
+    summary_status TEXT NOT NULL,
+    identification_status TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary_json TEXT,
+    identification_json TEXT,
+    error_kind TEXT,
+    error_message TEXT,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_summary_revisions_history
+    ON summary_revisions(task_id, created_at, id);
+
+CREATE TABLE IF NOT EXISTS summary_attempts (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES summary_chapters(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL CHECK (stage IN ('summary', 'identification', 'repair_summary', 'repair_identification')),
+    attempt_no INTEGER NOT NULL CHECK (attempt_no >= 1),
+    status TEXT NOT NULL,
+    error_kind TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_summary_attempts_task ON summary_attempts(task_id, stage, attempt_no);
+"#;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -374,6 +450,16 @@ pub enum StorageError {
 pub struct BlobRef {
     pub hash: String,
     pub byte_len: i64,
+}
+
+/// A source-bound chapter prepared by the application summary planner.
+/// Coordinates are kept outside the model response and are persisted with the
+/// task so a later retry can prove it used the same chapter bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryChapterSpec {
+    pub chapter_id: String,
+    pub chapter_order: i64,
+    pub source_hash: String,
 }
 
 #[derive(Debug, Clone)]
@@ -776,6 +862,366 @@ impl Storage {
                 format!("source working blob is not UTF-8: {error}"),
             ))
         })
+    }
+
+    /// Create an append-only summary run and one independent chapter task for
+    /// every planned chapter.  Reusing an idempotency key returns the existing
+    /// run without duplicating tasks or charging a second generation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_summary_run(
+        &self,
+        project_id: EntityId,
+        source_id: EntityId,
+        source_revision: i64,
+        split_revision: i64,
+        source_hash: &str,
+        snapshot_hash: &str,
+        snapshot_json: &str,
+        idempotency_key: &str,
+        chapters: &[SummaryChapterSpec],
+    ) -> Result<SummaryRun, StorageError> {
+        if idempotency_key.trim().is_empty()
+            || source_hash.trim().is_empty()
+            || snapshot_hash.trim().is_empty()
+            || chapters.is_empty()
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "summary run requires a source, snapshot and at least one chapter".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        if let Some(existing) = transaction
+            .query_row(
+                "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE idempotency_key = ?1",
+                [idempotency_key],
+                summary_run_from_row,
+            )
+            .optional()?
+        {
+            transaction.commit()?;
+            return Ok(existing);
+        }
+        let project: Option<String> = transaction
+            .query_row(
+                "SELECT project_id FROM sources WHERE id = ?1",
+                [source_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(owner) = project else {
+            return Err(StorageError::NotFound {
+                entity: "source",
+                id: source_id.to_string(),
+            });
+        };
+        if parse_id(&owner)? != project_id {
+            return Err(StorageError::InvalidPipelineConfig(
+                "summary source does not belong to project".to_owned(),
+            ));
+        }
+        transaction
+            .query_row(
+                "SELECT 1 FROM source_revisions WHERE source_id = ?1 AND revision = ?2",
+                params![source_id.to_string(), source_revision],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source revision",
+                id: format!("{source_id}:{source_revision}"),
+            })?;
+        transaction
+            .query_row(
+                "SELECT 1 FROM split_revisions WHERE source_id = ?1 AND revision = ?2 AND source_revision = ?3",
+                params![source_id.to_string(), split_revision, source_revision],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "split revision",
+                id: format!("{source_id}:{split_revision}"),
+            })?;
+        let id = Uuid::new_v4();
+        let timestamp = now();
+        transaction.execute(
+            "INSERT INTO summary_runs(id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, status, idempotency_key, stop_requested, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, 0, ?10, ?10, 1)",
+            params![id.to_string(), project_id.to_string(), source_id.to_string(), source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, idempotency_key, timestamp],
+        )?;
+        for chapter in chapters {
+            if chapter.chapter_id.trim().is_empty() || chapter.source_hash.trim().is_empty() {
+                return Err(StorageError::InvalidPipelineConfig(
+                    "summary chapter id and source hash are required".to_owned(),
+                ));
+            }
+            transaction.execute(
+                "INSERT INTO summary_chapters(id, run_id, chapter_id, chapter_order, source_hash, snapshot_hash, summary_status, identification_status, status, current_revision_id, error_kind, error_message, revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', 'queued', 'queued', NULL, NULL, NULL, 1, ?7, ?7)",
+                params![Uuid::new_v4().to_string(), id.to_string(), chapter.chapter_id, chapter.chapter_order, chapter.source_hash, snapshot_hash, timestamp],
+            )?;
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.get_summary_run(id)
+    }
+
+    pub fn get_summary_run(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE id = ?1",
+                [run_id.to_string()],
+                summary_run_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary run",
+                id: run_id.to_string(),
+            })
+    }
+
+    pub fn list_summary_runs(&self, project_id: EntityId) -> Result<Vec<SummaryRun>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE project_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([project_id.to_string()], summary_run_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn list_summary_chapters(
+        &self,
+        run_id: EntityId,
+    ) -> Result<Vec<SummaryChapterTask>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, run_id, chapter_id, chapter_order, source_hash, snapshot_hash, summary_status, identification_status, status, current_revision_id, error_kind, error_message, revision, created_at, updated_at FROM summary_chapters WHERE run_id = ?1 ORDER BY chapter_order, id",
+        )?;
+        let rows = statement.query_map([run_id.to_string()], summary_chapter_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn get_summary_chapter(
+        &self,
+        task_id: EntityId,
+    ) -> Result<SummaryChapterTask, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, run_id, chapter_id, chapter_order, source_hash, snapshot_hash, summary_status, identification_status, status, current_revision_id, error_kind, error_message, revision, created_at, updated_at FROM summary_chapters WHERE id = ?1",
+                [task_id.to_string()],
+                summary_chapter_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary chapter",
+                id: task_id.to_string(),
+            })
+    }
+
+    pub fn get_summary_chapter_by_id(
+        &self,
+        run_id: EntityId,
+        chapter_id: &str,
+    ) -> Result<SummaryChapterTask, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, run_id, chapter_id, chapter_order, source_hash, snapshot_hash, summary_status, identification_status, status, current_revision_id, error_kind, error_message, revision, created_at, updated_at FROM summary_chapters WHERE run_id = ?1 AND chapter_id = ?2",
+                params![run_id.to_string(), chapter_id],
+                summary_chapter_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary chapter",
+                id: format!("{run_id}:{chapter_id}"),
+            })
+    }
+
+    pub fn record_summary_attempt(
+        &self,
+        task_id: EntityId,
+        stage: &str,
+        status: &str,
+        error_kind: Option<&str>,
+    ) -> Result<SummaryAttempt, StorageError> {
+        let connection = self.lock()?;
+        let attempt_no: i64 = connection.query_row(
+            "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM summary_attempts WHERE task_id = ?1 AND stage = ?2",
+            params![task_id.to_string(), stage],
+            |row| row.get(0),
+        )?;
+        let attempt = SummaryAttempt {
+            id: Uuid::new_v4(),
+            task_id,
+            stage: stage.to_owned(),
+            attempt_no,
+            status: status.to_owned(),
+            error_kind: error_kind.map(str::to_owned),
+            created_at: now(),
+        };
+        connection.execute(
+            "INSERT INTO summary_attempts(id, task_id, stage, attempt_no, status, error_kind, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![attempt.id.to_string(), task_id.to_string(), stage, attempt_no, status, error_kind, attempt.created_at],
+        )?;
+        Ok(attempt)
+    }
+
+    pub fn list_summary_attempts(
+        &self,
+        task_id: EntityId,
+    ) -> Result<Vec<SummaryAttempt>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, task_id, stage, attempt_no, status, error_kind, created_at FROM summary_attempts WHERE task_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([task_id.to_string()], summary_attempt_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_summary_revision(
+        &self,
+        task_id: EntityId,
+        summary_status: &str,
+        identification_status: &str,
+        status: &str,
+        summary_json: Option<&str>,
+        identification_json: Option<&str>,
+        error_kind: Option<&str>,
+        error_message: Option<&str>,
+        activate: bool,
+    ) -> Result<SummaryRevision, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let task = transaction
+            .query_row(
+                "SELECT run_id, chapter_id, source_hash, snapshot_hash FROM summary_chapters WHERE id = ?1",
+                [task_id.to_string()],
+                |row| {
+                    Ok((
+                        parse_id_value(row.get::<_, String>(0)?)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary chapter",
+                id: task_id.to_string(),
+            })?;
+        let revision = SummaryRevision {
+            id: Uuid::new_v4(),
+            task_id,
+            run_id: task.0,
+            chapter_id: task.1,
+            source_hash: task.2,
+            snapshot_hash: task.3,
+            summary_status: summary_status.to_owned(),
+            identification_status: identification_status.to_owned(),
+            status: status.to_owned(),
+            summary_json: summary_json.map(str::to_owned),
+            identification_json: identification_json.map(str::to_owned),
+            error_kind: error_kind.map(str::to_owned),
+            error_message: error_message.map(str::to_owned),
+            created_at: now(),
+        };
+        transaction.execute(
+            "INSERT INTO summary_revisions(id, task_id, run_id, chapter_id, source_hash, snapshot_hash, summary_status, identification_status, status, summary_json, identification_json, error_kind, error_message, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![revision.id.to_string(), task_id.to_string(), revision.run_id.to_string(), revision.chapter_id, revision.source_hash, revision.snapshot_hash, summary_status, identification_status, status, summary_json, identification_json, error_kind, error_message, revision.created_at],
+        )?;
+        transaction.execute(
+            "UPDATE summary_chapters SET summary_status = ?1, identification_status = ?2, status = ?3, error_kind = ?4, error_message = ?5, current_revision_id = CASE WHEN ?6 THEN ?7 ELSE current_revision_id END, revision = revision + 1, updated_at = ?8 WHERE id = ?9",
+            params![summary_status, identification_status, status, error_kind, error_message, activate as i64, revision.id.to_string(), revision.created_at, task_id.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok(revision)
+    }
+
+    pub fn list_summary_revisions(
+        &self,
+        task_id: EntityId,
+    ) -> Result<Vec<SummaryRevision>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, task_id, run_id, chapter_id, source_hash, snapshot_hash, summary_status, identification_status, status, summary_json, identification_json, error_kind, error_message, created_at FROM summary_revisions WHERE task_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([task_id.to_string()], summary_revision_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn current_summary_revision(
+        &self,
+        task_id: EntityId,
+    ) -> Result<Option<SummaryRevision>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT r.id, r.task_id, r.run_id, r.chapter_id, r.source_hash, r.snapshot_hash, r.summary_status, r.identification_status, r.status, r.summary_json, r.identification_json, r.error_kind, r.error_message, r.created_at FROM summary_chapters c JOIN summary_revisions r ON r.id = c.current_revision_id WHERE c.id = ?1",
+                [task_id.to_string()],
+                summary_revision_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn request_summary_stop(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
+        let connection = self.lock()?;
+        connection.execute(
+            "UPDATE summary_runs SET status = CASE WHEN status IN ('queued', 'running') THEN 'stopping' ELSE status END, stop_requested = CASE WHEN status IN ('queued', 'running', 'stopping') THEN 1 ELSE stop_requested END, revision = revision + 1, updated_at = ?1 WHERE id = ?2",
+            params![now(), run_id.to_string()],
+        )?;
+        drop(connection);
+        self.get_summary_run(run_id)
+    }
+
+    pub fn continue_summary_run(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
+        let connection = self.lock()?;
+        connection.execute(
+            "UPDATE summary_runs SET status = CASE WHEN status IN ('paused', 'stopping') THEN 'running' ELSE status END, stop_requested = 0, revision = revision + 1, updated_at = ?1 WHERE id = ?2",
+            params![now(), run_id.to_string()],
+        )?;
+        drop(connection);
+        self.get_summary_run(run_id)
+    }
+
+    pub fn reconcile_summary_run(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
+        let connection = self.lock()?;
+        let (stop_requested, total, terminal, failures): (i64, i64, i64, i64) = connection
+            .query_row(
+                "SELECT r.stop_requested, COUNT(c.id), COALESCE(SUM(CASE WHEN c.status IN ('succeeded', 'succeeded_with_review', 'failed', 'skipped') THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN c.status IN ('failed', 'succeeded_with_review') OR c.summary_status IN ('failed', 'refused', 'truncated', 'empty', 'json_error', 'schema_error', 'context_budget_exceeded', 'provider_error') OR c.identification_status IN ('failed', 'refused', 'truncated', 'empty', 'json_error', 'schema_error', 'context_budget_exceeded', 'provider_error') THEN 1 ELSE 0 END), 0) FROM summary_runs r LEFT JOIN summary_chapters c ON c.run_id = r.id WHERE r.id = ?1 GROUP BY r.id, r.stop_requested",
+                [run_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary run",
+                id: run_id.to_string(),
+            })?;
+        let status = if stop_requested != 0 {
+            "paused"
+        } else if total > 0 && terminal == total {
+            if failures > 0 {
+                "completed_with_issues"
+            } else {
+                "completed"
+            }
+        } else {
+            "running"
+        };
+        connection.execute(
+            "UPDATE summary_runs SET status = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+            params![status, now(), run_id.to_string()],
+        )?;
+        drop(connection);
+        self.get_summary_run(run_id)
     }
 
     /// Publish a confirmed split snapshot for the current source revision.
@@ -3137,6 +3583,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![7_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 8 {
+                transaction.execute_batch(MIGRATION_8)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![8_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -3221,7 +3679,7 @@ fn pipeline_run_from_row(row: &Row<'_>) -> rusqlite::Result<PipelineRun> {
         status: row.get(3)?,
         snapshot_id: row
             .get::<_, Option<String>>(4)?
-            .map(|value| parse_id_value(value))
+            .map(parse_id_value)
             .transpose()?,
         snapshot_hash: row.get(5)?,
         snapshot_json: row.get(6)?,
@@ -3288,6 +3746,79 @@ fn pipeline_result_from_row(row: &Row<'_>) -> rusqlite::Result<PipelineResult> {
         blob_hash: row.get(6)?,
         status: row.get(7)?,
         created_at: row.get(8)?,
+    })
+}
+
+fn summary_run_from_row(row: &Row<'_>) -> rusqlite::Result<SummaryRun> {
+    Ok(SummaryRun {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        source_id: parse_id_value(row.get::<_, String>(2)?)?,
+        source_revision: row.get(3)?,
+        split_revision: row.get(4)?,
+        source_hash: row.get(5)?,
+        snapshot_hash: row.get(6)?,
+        snapshot_json: row.get(7)?,
+        status: row.get(8)?,
+        idempotency_key: row.get(9)?,
+        stop_requested: row.get::<_, i64>(10)? != 0,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+        revision: row.get(13)?,
+    })
+}
+
+fn summary_chapter_from_row(row: &Row<'_>) -> rusqlite::Result<SummaryChapterTask> {
+    Ok(SummaryChapterTask {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        run_id: parse_id_value(row.get::<_, String>(1)?)?,
+        chapter_id: row.get(2)?,
+        chapter_order: row.get(3)?,
+        source_hash: row.get(4)?,
+        snapshot_hash: row.get(5)?,
+        summary_status: row.get(6)?,
+        identification_status: row.get(7)?,
+        status: row.get(8)?,
+        current_revision_id: row
+            .get::<_, Option<String>>(9)?
+            .map(parse_id_value)
+            .transpose()?,
+        error_kind: row.get(10)?,
+        error_message: row.get(11)?,
+        revision: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+    })
+}
+
+fn summary_revision_from_row(row: &Row<'_>) -> rusqlite::Result<SummaryRevision> {
+    Ok(SummaryRevision {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        task_id: parse_id_value(row.get::<_, String>(1)?)?,
+        run_id: parse_id_value(row.get::<_, String>(2)?)?,
+        chapter_id: row.get(3)?,
+        source_hash: row.get(4)?,
+        snapshot_hash: row.get(5)?,
+        summary_status: row.get(6)?,
+        identification_status: row.get(7)?,
+        status: row.get(8)?,
+        summary_json: row.get(9)?,
+        identification_json: row.get(10)?,
+        error_kind: row.get(11)?,
+        error_message: row.get(12)?,
+        created_at: row.get(13)?,
+    })
+}
+
+fn summary_attempt_from_row(row: &Row<'_>) -> rusqlite::Result<SummaryAttempt> {
+    Ok(SummaryAttempt {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        task_id: parse_id_value(row.get::<_, String>(1)?)?,
+        stage: row.get(2)?,
+        attempt_no: row.get(3)?,
+        status: row.get(4)?,
+        error_kind: row.get(5)?,
+        created_at: row.get(6)?,
     })
 }
 
@@ -3528,10 +4059,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 7);
+            assert_eq!(storage.schema_version().expect("schema version"), 8);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 7);
+        assert_eq!(storage.schema_version().expect("schema version"), 8);
     }
 
     #[test]
@@ -3772,7 +4303,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 7);
+        assert_eq!(restored.schema_version().expect("schema"), 8);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

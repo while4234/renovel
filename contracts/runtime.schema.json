@@ -55,6 +55,44 @@
         "payloadJson": { "type": "string" },
         "createdAt": { "type": "integer" }
       }
+    },
+    "SummaryRunResponse": {
+      "type": "object",
+      "required": ["id", "projectId", "sourceId", "sourceRevision", "splitRevision", "sourceHash", "snapshotHash", "snapshotJson", "status", "idempotencyKey", "stopRequested", "createdAt", "updatedAt", "revision"],
+      "properties": {
+        "id": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "sourceRevision": { "type": "integer" },
+        "splitRevision": { "type": "integer" },
+        "sourceHash": { "type": "string" },
+        "snapshotHash": { "type": "string" },
+        "snapshotJson": { "type": "string" },
+        "status": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "stopRequested": { "type": "boolean" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "revision": { "type": "integer" }
+      }
+    },
+    "SummaryChapterResponse": {
+      "type": "object",
+      "required": ["id", "runId", "chapterId", "chapterOrder", "sourceHash", "snapshotHash", "summaryStatus", "identificationStatus", "status"],
+      "properties": {
+        "id": { "type": "string" },
+        "runId": { "type": "string" },
+        "chapterId": { "type": "string" },
+        "chapterOrder": { "type": "integer" },
+        "sourceHash": { "type": "string" },
+        "snapshotHash": { "type": "string" },
+        "summaryStatus": { "type": "string" },
+        "identificationStatus": { "type": "string" },
+        "status": { "type": "string" },
+        "currentRevisionId": { "type": ["string", "null"] },
+        "errorKind": { "type": ["string", "null"] },
+        "errorMessage": { "type": ["string", "null"] }
+      }
     }
   },
   "$defs": {

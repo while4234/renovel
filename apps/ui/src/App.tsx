@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { RuntimeResponse } from "@renovel/contracts";
+import type { RuntimeResponse, SummaryChapterResponse, SummaryRunResponse } from "@renovel/contracts";
 import { Button, Card, EmptyState, ErrorState, LoadingState, Modal, SegmentedControl, StatusBadge, TextField, Tooltip } from "./components/ui";
 
 type ConnectionState = "connecting" | "connected" | "unavailable";
@@ -13,6 +13,8 @@ type WizardDraft = {
   mode: "automatic"; concurrency: number; targetCharacters: number; idempotencyKey: string;
   createdAt: number; updatedAt: number; revision: number;
 };
+type ProjectSnapshotData = { id: string; sourceId: string; sourceRevision: number; splitRevision: number; configJson?: string };
+type SummaryResult = { run: SummaryRunResponse; chapters: SummaryChapterResponse[]; warnings: { chapterId: string; warning: string; estimatedChars: number; budgetChars: number }[] };
 
 const navigation = [
   { id: "overview", label: "概览", icon: "⌂" }, { id: "projects", label: "项目", icon: "▣" },
@@ -83,10 +85,53 @@ function ProjectWizard({ onClose, onWorkspace }: { onClose: () => void; onWorksp
 }
 function PlaceholderPage({ title, description, action }: { title: string; description: string; action?: ReactNode }) { return <div className="placeholder-page"><p className="eyebrow">工作空间</p><h1>{title}</h1><p className="page-description">{description}</p><Card><EmptyState title="这里还没有内容" description="后续步骤会把相关内容带到这里。" action={action} /></Card></div>; }
 
+function SummaryWorkspace({ projectId }: { projectId: string }) {
+  const [snapshot, setSnapshot] = useState<ProjectSnapshotData | null>(null);
+  const [result, setResult] = useState<SummaryResult | null>(null);
+  const [selected, setSelected] = useState<{ chapterId: string; summary: string; identification: string; historyCount: number } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    try {
+      setError("");
+      const project = await requestJson<{ snapshot: ProjectSnapshotData }>(`/api/projects/${projectId}`);
+      setSnapshot(project.snapshot);
+      const runs = await requestJson<{ runs: SummaryRunResponse[] }>(`/api/projects/${projectId}/summary-runs`);
+      const latest = runs.runs.at(-1);
+      if (latest) setResult(await requestJson<SummaryResult>(`/api/summary-runs/${latest.id}`));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法读取总结状态"); }
+  };
+  useEffect(() => { void load(); }, [projectId]);
+  const start = async () => {
+    if (!snapshot) return;
+    try {
+      setBusy(true); setError("");
+      const payload = await requestJson<{ run: SummaryRunResponse }>(`/api/projects/${projectId}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: snapshot.sourceId, sourceRevision: snapshot.sourceRevision, splitRevision: snapshot.splitRevision, snapshotJson: snapshot.configJson ?? JSON.stringify(snapshot), idempotencyKey: newId(), options: {} }) });
+      setResult(await requestJson<SummaryResult>(`/api/summary-runs/${payload.run.id}/process`, { method: "POST" }));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法开始总结"); } finally { setBusy(false); }
+  };
+  const control = async (action: "stop" | "continue" | "") => {
+    if (!result) return;
+    try { setBusy(true); setError(""); const path = action ? `/api/summary-runs/${result.run.id}/${action}` : `/api/summary-runs/${result.run.id}`; if (action) await requestJson<{ run: SummaryRunResponse }>(path, { method: "POST" }); setResult(await requestJson<SummaryResult>(`/api/summary-runs/${result.run.id}`)); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法更新总结状态"); } finally { setBusy(false); }
+  };
+  const inspect = async (taskId: string, chapterId: string) => {
+    try {
+      const [current, history] = await Promise.all([
+        requestJson<{ revision: { summaryJson?: string | null; identificationJson?: string | null } }>(`/api/summary-chapters/${taskId}`),
+        requestJson<{ revisions: unknown[] }>(`/api/summary-chapters/${taskId}/history`),
+      ]);
+      setSelected({ chapterId, summary: current.revision.summaryJson ?? "{}", identification: current.revision.identificationJson ?? "{}", historyCount: history.revisions.length });
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法读取摘要版本"); }
+  };
+  const canStop = result?.run.status === "queued" || result?.run.status === "running";
+  const canContinue = result?.run.status === "paused" || result?.run.status === "stopping";
+  return <div className="workspace-page"><div className="page-heading"><div><p className="eyebrow">工作空间 / 内容总结</p><h1>章节总结与场景证据</h1><p className="page-description">总结和原文识别分别记录。每章绑定源文 hash、快照和历史版本。</p></div><div className="wizard-actions"><Button onClick={() => void start()} loading={busy} disabled={!snapshot}>开始总结</Button>{result && (canStop || canContinue) ? <Button variant="secondary" onClick={() => void control(canContinue ? "continue" : "stop")} disabled={busy}>{canContinue ? "继续" : "停止"}</Button> : null}<Button variant="quiet" onClick={() => void control("")} disabled={!result || busy}>检查状态</Button></div></div>{error ? <p className="field-error" role="alert">{error}</p> : null}{result?.warnings.length ? <Card><strong>上下文预算提示</strong>{result.warnings.map((warning) => <p className="field-hint" key={`${warning.chapterId}-${warning.warning}`}>{warning.chapterId}：{warning.warning}（{warning.estimatedChars}/{warning.budgetChars}）</p>)}</Card> : null}<Card><div className="card-heading"><div><p className="eyebrow">运行状态</p><h2>{result?.run.status ?? "尚未开始"}</h2></div>{result ? <StatusBadge tone={result.run.status === "completed" ? "success" : result.run.status === "completed_with_issues" ? "warning" : "neutral"}>{result.run.status}</StatusBadge> : null}</div>{result?.chapters.length ? <ol className="summary-chapter-list">{result.chapters.map((chapter) => <li key={chapter.id}><div><strong>{chapter.chapterId}</strong><span>源文 {chapter.sourceHash.slice(0, 12)} · 快照 {chapter.snapshotHash.slice(0, 12)}</span><span className="field-hint">总结：{chapter.summaryStatus}；识别：{chapter.identificationStatus}</span></div><StatusBadge tone={chapter.status === "succeeded" ? "success" : chapter.status === "failed" ? "danger" : "neutral"}>{chapter.status}</StatusBadge><Button variant="quiet" size="sm" onClick={() => void inspect(chapter.id, chapter.chapterId)} disabled={!chapter.currentRevisionId}>查看摘要与证据</Button></li>)}</ol> : <EmptyState title="等待章节任务" description="开始后按章节顺序查看总结和原文证据状态。" />}</Card>{selected ? <Card><div className="card-heading"><h2>{selected.chapterId} 当前版本（历史 {selected.historyCount}）</h2><Button variant="quiet" size="sm" onClick={() => setSelected(null)}>关闭</Button></div><p className="field-hint">人物、关键事件、剧情</p><pre className="summary-output">{selected.summary}</pre><p className="field-hint">原文场景证据与定位</p><pre className="summary-output">{selected.identification}</pre></Card> : null}</div>;
+}
+
 export default function App() {
   const { state, runtime, retry } = useRuntime(); const [theme, setTheme] = useState<Theme>(readTheme); const [active, setActive] = useState<Page>("overview"); const [wizardOpen, setWizardOpen] = useState(false); const [workspaceProject, setWorkspaceProject] = useState<string | null>(null);
   useEffect(() => { document.documentElement.dataset.theme = theme; window.localStorage.setItem("renovel-theme", theme); }, [theme]);
   const openWizard = () => { setWizardOpen(true); setActive("projects"); };
   if (wizardOpen) return <div className="wizard-app-shell"><div className="app-main"><main className="content" tabIndex={-1}><ProjectWizard onClose={() => setWizardOpen(false)} onWorkspace={(projectId) => { setWizardOpen(false); setWorkspaceProject(projectId); setActive("projects"); }} /></main></div></div>;
-  return <div className="app-shell"><AppSidebar active={active} onNavigate={setActive} theme={theme} onThemeChange={setTheme} /><div className="app-main"><header className="mobile-header"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><strong>RENovel</strong></div><button className="icon-button" type="button" aria-label="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button></header><main className="content" tabIndex={-1}>{active === "overview" ? <Overview state={state} runtime={runtime} onRetry={retry} onCreateProject={openWizard} /> : null}{active === "projects" ? (workspaceProject ? <div className="placeholder-page"><p className="eyebrow">工作空间 / 项目</p><h1>拆分工作台</h1><p className="page-description">项目 {workspaceProject} 的已冻结快照已准备好，可以继续后续处理。</p><Card><StatusBadge tone="success">可复现配置</StatusBadge><p className="field-hint">原文和拆分版本保持不变，后续任务从此快照读取。</p></Card></div> : <PlaceholderPage title="项目" description="集中查看和管理你的小说项目。" action={<Button onClick={openWizard}>新建项目</Button>} />) : null}{active === "templates" ? <PlaceholderPage title="模板" description="管理摘要、识别和改写所使用的提示词模板。" /> : null}{active === "settings" ? <><div className="page-heading"><div><p className="eyebrow">工作空间 / 设置</p><h1>设置</h1><p className="page-description">调整界面外观，保持专注。</p></div></div><Card className="settings-card"><ThemePicker theme={theme} onChange={setTheme} /></Card></> : null}</main><MobileNavigation active={active} onNavigate={setActive} /></div></div>;
+  return <div className="app-shell"><AppSidebar active={active} onNavigate={setActive} theme={theme} onThemeChange={setTheme} /><div className="app-main"><header className="mobile-header"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><strong>RENovel</strong></div><button className="icon-button" type="button" aria-label="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button></header><main className="content" tabIndex={-1}>{active === "overview" ? <Overview state={state} runtime={runtime} onRetry={retry} onCreateProject={openWizard} /> : null}{active === "projects" ? (workspaceProject ? <SummaryWorkspace projectId={workspaceProject} /> : <PlaceholderPage title="项目" description="集中查看和管理你的小说项目。" action={<Button onClick={openWizard}>新建项目</Button>} />) : null}{active === "templates" ? <PlaceholderPage title="模板" description="管理摘要、识别和改写所使用的提示词模板。" /> : null}{active === "settings" ? <><div className="page-heading"><div><p className="eyebrow">工作空间 / 设置</p><h1>设置</h1><p className="page-description">调整界面外观，保持专注。</p></div></div><Card className="settings-card"><ThemePicker theme={theme} onChange={setTheme} /></Card></> : null}</main><MobileNavigation active={active} onNavigate={setActive} /></div></div>;
 }

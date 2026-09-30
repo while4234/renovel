@@ -390,3 +390,151 @@ pub struct PipelineResult {
     pub status: String,
     pub created_at: i64,
 }
+
+/// The stable, model-facing chapter summary contract.  The model only owns
+/// these three fields; source coordinates and revision metadata are attached
+/// by the application after validation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChapterSummary {
+    pub characters: Vec<String>,
+    pub key_events: Vec<String>,
+    pub plot: String,
+}
+
+/// A scene candidate returned by the model.  Byte coordinates are deliberately
+/// absent from this transport shape; the application computes them against the
+/// immutable source chapter after checking paragraph IDs and quotes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SceneEvidence {
+    pub category_id: String,
+    pub start_paragraph_id: String,
+    pub end_paragraph_id: String,
+    pub start_quote: String,
+    pub end_quote: String,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SceneAssessment {
+    pub scenes: Vec<SceneEvidence>,
+}
+
+/// A validated scene with coordinates calculated by Rust.  A scene with an
+/// unknown or ambiguous quote is retained for review instead of being made
+/// executable by guessing a global string replacement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocatedScene {
+    pub source: SceneEvidence,
+    pub start_byte: Option<usize>,
+    pub end_byte: Option<usize>,
+    pub review_required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocatedSceneAssessment {
+    pub scenes: Vec<LocatedScene>,
+    pub source_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryFailureKind {
+    Empty,
+    JsonError,
+    SchemaError,
+    Truncated,
+    Refused,
+    ContextBudgetExceeded,
+    ProviderError,
+    EvidenceReviewRequired,
+}
+
+impl SummaryFailureKind {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::JsonError => "json_error",
+            Self::SchemaError => "schema_error",
+            Self::Truncated => "truncated",
+            Self::Refused => "refused",
+            Self::ContextBudgetExceeded => "context_budget_exceeded",
+            Self::ProviderError => "provider_error",
+            Self::EvidenceReviewRequired => "evidence_review_required",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryRun {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source_hash: String,
+    pub snapshot_hash: String,
+    pub snapshot_json: String,
+    pub status: String,
+    pub idempotency_key: String,
+    pub stop_requested: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryChapterTask {
+    pub id: EntityId,
+    pub run_id: EntityId,
+    pub chapter_id: String,
+    pub chapter_order: i64,
+    pub source_hash: String,
+    pub snapshot_hash: String,
+    pub summary_status: String,
+    pub identification_status: String,
+    pub status: String,
+    pub current_revision_id: Option<EntityId>,
+    pub error_kind: Option<String>,
+    pub error_message: Option<String>,
+    pub revision: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryRevision {
+    pub id: EntityId,
+    pub task_id: EntityId,
+    pub run_id: EntityId,
+    pub chapter_id: String,
+    pub source_hash: String,
+    pub snapshot_hash: String,
+    pub summary_status: String,
+    pub identification_status: String,
+    pub status: String,
+    pub summary_json: Option<String>,
+    pub identification_json: Option<String>,
+    pub error_kind: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryAttempt {
+    pub id: EntityId,
+    pub task_id: EntityId,
+    pub stage: String,
+    pub attempt_no: i64,
+    pub status: String,
+    pub error_kind: Option<String>,
+    pub created_at: i64,
+}

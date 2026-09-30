@@ -16,6 +16,7 @@ use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
 use runtime_core::{
     InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RuntimeService,
+    SummaryRunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -53,6 +54,36 @@ pub fn router(service: RuntimeService) -> Router {
         .route("/api/runs/{run_id}/continue", post(continue_pipeline_run))
         .route("/api/runs/{run_id}/mock-worker", post(run_mock_worker))
         .route("/api/runs/{run_id}/events", get(list_pipeline_events))
+        .route(
+            "/api/projects/{project_id}/summary-runs",
+            get(list_summary_runs).post(start_summary_run),
+        )
+        .route("/api/summary-runs/{run_id}", get(get_summary_run))
+        .route(
+            "/api/summary-runs/{run_id}/process",
+            post(process_summary_run),
+        )
+        .route("/api/summary-runs/{run_id}/stop", post(stop_summary_run))
+        .route(
+            "/api/summary-runs/{run_id}/continue",
+            post(continue_summary_run),
+        )
+        .route(
+            "/api/summary-runs/{run_id}/chapters",
+            get(list_summary_chapters),
+        )
+        .route(
+            "/api/summary-runs/{run_id}/chapters/{chapter_id}/regenerate",
+            post(regenerate_summary_chapter),
+        )
+        .route(
+            "/api/summary-chapters/{task_id}/history",
+            get(summary_chapter_history),
+        )
+        .route(
+            "/api/summary-chapters/{task_id}",
+            get(current_summary_chapter),
+        )
         .route("/api/models", get(list_models).post(create_model))
         .route("/api/templates", get(list_templates).post(create_template))
         .route(
@@ -332,6 +363,171 @@ async fn list_pipeline_events(
     {
         Ok(events) => (StatusCode::OK, Json(json!({"events": events}))),
         Err(error) => pipeline_error_response(error.into()),
+    }
+}
+
+async fn start_summary_run(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(request): Json<SummaryRunRequest>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.start(project_id, request) {
+        Ok(run) => (StatusCode::CREATED, Json(json!({"run": run}))),
+        Err(error) => summary_error_response(error),
+    }
+}
+
+async fn list_summary_runs(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.storage().list_summary_runs(project_id) {
+        Ok(runs) => (StatusCode::OK, Json(json!({"runs": runs}))),
+        Err(error) => summary_error_response(error.into()),
+    }
+}
+
+async fn get_summary_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.check(run_id) {
+        Ok(result) => (StatusCode::OK, Json(json!(result))),
+        Err(error) => summary_error_response(error),
+    }
+}
+
+async fn process_summary_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.run(run_id) {
+        Ok(result) => (StatusCode::OK, Json(json!(result))),
+        Err(error) => summary_error_response(error),
+    }
+}
+
+async fn stop_summary_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.stop(run_id) {
+        Ok(run) => (StatusCode::OK, Json(json!({"run": run}))),
+        Err(error) => summary_error_response(error),
+    }
+}
+
+async fn continue_summary_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.continue_run(run_id) {
+        Ok(run) => (StatusCode::OK, Json(json!({"run": run}))),
+        Err(error) => summary_error_response(error),
+    }
+}
+
+async fn list_summary_chapters(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.storage().list_summary_chapters(run_id) {
+        Ok(chapters) => (StatusCode::OK, Json(json!({"chapters": chapters}))),
+        Err(error) => summary_error_response(error.into()),
+    }
+}
+
+async fn regenerate_summary_chapter(
+    State(state): State<AppState>,
+    Path((run_id, chapter_id)): Path<(EntityId, String)>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.regenerate_chapter(run_id, &chapter_id) {
+        Ok(chapter) => (StatusCode::OK, Json(json!({"chapter": chapter}))),
+        Err(error) => summary_error_response(error),
+    }
+}
+
+async fn summary_chapter_history(
+    State(state): State<AppState>,
+    Path(task_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.history(task_id) {
+        Ok(revisions) => (StatusCode::OK, Json(json!({"revisions": revisions}))),
+        Err(error) => summary_error_response(error),
+    }
+}
+
+async fn current_summary_chapter(
+    State(state): State<AppState>,
+    Path(task_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary.storage().current_summary_revision(task_id) {
+        Ok(Some(revision)) => (StatusCode::OK, Json(json!({"revision": revision}))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "summary revision not found"})),
+        ),
+        Err(error) => summary_error_response(error.into()),
     }
 }
 
@@ -624,6 +820,23 @@ fn pipeline_error_response(
             renovel_storage::StorageError::InvalidPipelineConfig(_),
         ) => StatusCode::BAD_REQUEST,
         _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
+fn summary_error_response(
+    error: runtime_core::SummaryError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &error {
+        runtime_core::SummaryError::Storage(renovel_storage::StorageError::NotFound { .. })
+        | runtime_core::SummaryError::ChapterNotFound(_)
+        | runtime_core::SummaryError::SourceChanged => StatusCode::NOT_FOUND,
+        runtime_core::SummaryError::Stopped => StatusCode::CONFLICT,
+        runtime_core::SummaryError::InvalidOptions(_)
+        | runtime_core::SummaryError::NoChapters(_)
+        | runtime_core::SummaryError::Output { .. } => StatusCode::BAD_REQUEST,
+        runtime_core::SummaryError::Model(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        runtime_core::SummaryError::Storage(_) => StatusCode::UNPROCESSABLE_ENTITY,
     };
     (status, Json(json!({"error": error.to_string()})))
 }
@@ -1211,5 +1424,128 @@ mod tests {
             .await
             .expect("locked response");
         assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn summary_http_flow_exposes_ordered_chapters_and_revision_history() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage.create_project("summary-http").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let text = "Chapter 1\n林舟整理地图。\nChapter 2\n周宁等待雨停。";
+        storage
+            .append_source_revision(source.id, 0, text.as_bytes(), "UTF-8")
+            .expect("source");
+        let split = renovel_text::split::preview(text, &SplitOptions::default())
+            .expect("preview")
+            .confirm()
+            .expect("confirm");
+        storage
+            .append_split_revision(
+                source.id,
+                1,
+                "summary-http",
+                "{}",
+                &serde_json::to_vec(&split).expect("split JSON"),
+                split.nodes.len() as i64,
+                split.chapter_count as i64,
+            )
+            .expect("split");
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+        let request = serde_json::json!({
+            "sourceId": source.id,
+            "sourceRevision": 1,
+            "splitRevision": 1,
+            "snapshotJson": "{\"model\":\"mock\"}",
+            "idempotencyKey": "summary-http-run",
+            "options": {"maxChunkChars": 10000, "overlapChars": 10, "maxContextChars": 12000, "maxOutputChars": 10000}
+        });
+        let started = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/projects/{}/summary-runs", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&request).expect("request")))
+                    .expect("start request"),
+            )
+            .await
+            .expect("start response");
+        assert_eq!(started.status(), StatusCode::CREATED);
+        let body = to_bytes(started.into_body(), usize::MAX)
+            .await
+            .expect("start body");
+        let started_json: serde_json::Value = serde_json::from_slice(&body).expect("start JSON");
+        let run_id = started_json["run"]["id"].as_str().expect("run id");
+        let processed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/summary-runs/{run_id}/process"))
+                    .body(Body::empty())
+                    .expect("process request"),
+            )
+            .await
+            .expect("process response");
+        assert_eq!(processed.status(), StatusCode::OK);
+        let body = to_bytes(processed.into_body(), usize::MAX)
+            .await
+            .expect("process body");
+        let result: serde_json::Value = serde_json::from_slice(&body).expect("process JSON");
+        let chapters = result["chapters"].as_array().expect("chapters");
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0]["chapterId"], "chapter-0");
+        assert_eq!(chapters[1]["chapterId"], "chapter-1");
+        assert_eq!(result["run"]["status"], "completed");
+
+        let task_id = chapters[0]["id"].as_str().expect("task id");
+        let history = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/summary-chapters/{task_id}/history"))
+                    .body(Body::empty())
+                    .expect("history request"),
+            )
+            .await
+            .expect("history response");
+        assert_eq!(history.status(), StatusCode::OK);
+        let body = to_bytes(history.into_body(), usize::MAX)
+            .await
+            .expect("history body");
+        let history_json: serde_json::Value = serde_json::from_slice(&body).expect("history JSON");
+        assert_eq!(
+            history_json["revisions"]
+                .as_array()
+                .expect("revisions")
+                .len(),
+            1
+        );
+
+        let current = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/summary-chapters/{task_id}"))
+                    .body(Body::empty())
+                    .expect("current revision request"),
+            )
+            .await
+            .expect("current revision response");
+        assert_eq!(current.status(), StatusCode::OK);
+        let body = to_bytes(current.into_body(), usize::MAX)
+            .await
+            .expect("current revision body");
+        let current_json: serde_json::Value =
+            serde_json::from_slice(&body).expect("current revision JSON");
+        assert_eq!(current_json["revision"]["status"], "succeeded");
+        assert!(current_json["revision"]["summaryJson"].is_string());
     }
 }

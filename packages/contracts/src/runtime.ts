@@ -40,4 +40,36 @@ export interface PipelineEventResponse {
   createdAt: number;
 }
 
+export interface SummaryRunResponse {
+  id: string;
+  projectId: string;
+  sourceId: string;
+  sourceRevision: number;
+  splitRevision: number;
+  sourceHash: string;
+  snapshotHash: string;
+  snapshotJson: string;
+  status: string;
+  idempotencyKey: string;
+  stopRequested: boolean;
+  createdAt: number;
+  updatedAt: number;
+  revision: number;
+}
+
+export interface SummaryChapterResponse {
+  id: string;
+  runId: string;
+  chapterId: string;
+  chapterOrder: number;
+  sourceHash: string;
+  snapshotHash: string;
+  summaryStatus: string;
+  identificationStatus: string;
+  status: string;
+  currentRevisionId?: string | null;
+  errorKind?: string | null;
+  errorMessage?: string | null;
+}
+
 export const runtimeContractVersion = "runtime.v1" as const;

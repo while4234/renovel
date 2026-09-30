@@ -71,6 +71,42 @@ pub struct PipelineEventResponse {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryRunResponse {
+    pub id: String,
+    pub project_id: String,
+    pub source_id: String,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source_hash: String,
+    pub snapshot_hash: String,
+    pub snapshot_json: String,
+    pub status: String,
+    pub idempotency_key: String,
+    pub stop_requested: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryChapterResponse {
+    pub id: String,
+    pub run_id: String,
+    pub chapter_id: String,
+    pub chapter_order: i64,
+    pub source_hash: String,
+    pub snapshot_hash: String,
+    pub summary_status: String,
+    pub identification_status: String,
+    pub status: String,
+    pub current_revision_id: Option<String>,
+    pub error_kind: Option<String>,
+    pub error_message: Option<String>,
+}
+
 pub trait RuntimePort {
     fn health(&self) -> HealthResponse;
     fn runtime(&self) -> RuntimeResponse;

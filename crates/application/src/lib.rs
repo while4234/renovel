@@ -10,6 +10,7 @@ use runtime_contracts::{
 mod pipeline;
 mod source;
 mod split;
+mod summary;
 mod wizard;
 
 pub use pipeline::{
@@ -20,6 +21,11 @@ pub use source::{
     NativeInputFilePort, OwnedBytesInputFilePort, SourceIngestionError, SourceIngestionService,
 };
 pub use split::{SavedSplit, SplitService, SplitServiceError};
+pub use summary::{
+    DeterministicSummaryModel, SummaryError, SummaryModel, SummaryModelError, SummaryModelInput,
+    SummaryModelOutput, SummaryOptions, SummaryPlan, SummaryRunRequest, SummaryRunResult,
+    SummaryService, SummaryTaskKind, SummaryWarning,
+};
 pub use wizard::{
     CreatedProject, FIRST_STEP, LAST_STEP, MAX_CONCURRENCY, MAX_TARGET_CHARACTERS, MIN_CONCURRENCY,
     MIN_TARGET_CHARACTERS, ProjectWizardError, ProjectWizardService, WizardValidation,
@@ -35,6 +41,7 @@ pub struct RuntimeService {
     splitter: Option<SplitService>,
     wizard: Option<ProjectWizardService>,
     pipeline: Option<PipelineService>,
+    summary: Option<SummaryService>,
 }
 
 impl RuntimeService {
@@ -45,18 +52,21 @@ impl RuntimeService {
             splitter: None,
             wizard: None,
             pipeline: None,
+            summary: None,
         }
     }
 
     pub fn with_storage(host: HostKind, storage: Arc<Storage>) -> Self {
         let pipeline = PipelineService::new(Arc::clone(&storage));
         let _ = pipeline.recover_after_restart();
+        let summary = SummaryService::new(Arc::clone(&storage));
         Self {
             host,
             source_ingestion: Some(SourceIngestionService::new(Arc::clone(&storage))),
             splitter: Some(SplitService::new(Arc::clone(&storage))),
             wizard: Some(ProjectWizardService::new(Arc::clone(&storage))),
             pipeline: Some(pipeline),
+            summary: Some(summary),
         }
     }
 
@@ -80,6 +90,10 @@ impl RuntimeService {
         self.pipeline.as_ref()
     }
 
+    pub fn summary(&self) -> Option<&SummaryService> {
+        self.summary.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
@@ -96,6 +110,11 @@ impl RuntimeService {
         if self.pipeline.is_some() {
             capabilities.push("pipeline.runs".to_owned());
             capabilities.push("pipeline.events".to_owned());
+        }
+        if self.summary.is_some() {
+            capabilities.push("summary.runs".to_owned());
+            capabilities.push("summary.history".to_owned());
+            capabilities.push("summary.source-evidence".to_owned());
         }
         capabilities
     }
