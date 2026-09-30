@@ -10,8 +10,8 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest committed baseline before PR-14: PR-13 local commit (see the prior change-log entry).
-- Working tree: PR-14 changes are in one scoped local commit; parent pipeline owns review and push.
+- Latest commit: `0c73253` `feat: add rewrite quality and retry paths`.
+- Working tree: PR-15 changes are in one scoped local commit; parent pipeline owns review and push.
 - Validation: Rust fmt/clippy/workspace tests, npm lint/typecheck/contracts/build/unit, and configured E2E pass. Default E2E still needs the installed Cargo override because the script points at an unavailable `C:\Users\Hi` path.
 
 ## Change Log
@@ -19,6 +19,7 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 - PR-12 local commit (current `HEAD`): adds additive migration 9 for source-bound ApprovedSceneSet revisions and chapter-summary revision joins; deterministic paragraph/quote scene candidates and highlights; explicit approve/reject/category/range review with partial-review accumulation, overlap merging, source/split/regeneration invalidation, planning fences, HTTP routes, bulk review UI, and Rust/JSON/TypeScript contract parity. No push or deployment performed.
 - PR-13 local commit (current HEAD): adds deterministic source-bound RewritePlan/window construction, overlap and exact-union handling, weighted integer budget allocation, rule/conflict and stale-snapshot validation, protected/read-only context and fixed facts, token feasibility checks, no-scene skip semantics, rewrite planning HTTP capability, and Rust/JSON/TypeScript contract parity. Also repairs inherited Rust 1.98 Clippy findings required by the workspace gate. No push or deployment performed.
 - PR-14 local commit: adds strict bounded model replacements, source-bound PatchSet construction, reverse/streaming UTF-8 patch application, range/original hash/protected-range/structural checks, immutable split snapshot validation, additive migration 10 for append-only rewrite revisions/current pointers/window cache, atomic candidate publication with rollback and restore, duplicate/cancel/late/response-ID fences, Web publish/cancel routes, and Rust/JSON/TypeScript contract parity. No push or deployment performed.
+- PR-15 local commit: adds the versioned grapheme/non-whitespace quality metric, net-delta/tolerance evaluation, disjoint technical and quality retry selectors, deficit allocation, bounded two-round quality repair, explicit regeneration/technical retry routes, source-bound candidate rebuilds, quality publication contracts, and focused neutral golden tests. No push or deployment performed.
 - PR-11 local commit: adds additive summary migration 8, independent summary and source-scene identification tasks, characters/keyEvents/plot schema validation, long-chapter chunk coverage and ordered merge, one format repair, failed-subtask-only retry, response classification, source paragraph/quote byte evidence, append-only history, regeneration rollback, HTTP controls, summary workspace UI and contract parity. No push or deployment performed.
 - PR-10 local commit: adds durable automatic Run/Job/Attempt processing, leases/fences, limits/backoff, project lock, snapshot binding, cancellable workers, restart recovery, event replay, idempotent publication, Web routes and contract parity. No push or deployment performed.
 - PR-09 local commit: adds persisted six-step project creation drafts, atomic immutable project snapshots, idempotent creation, staging cleanup, Web routes, and responsive wizard UI.

@@ -3,52 +3,51 @@
 Last updated: 2026-10-01 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: committed_locally_ready_for_review
+Status: done
 
 ## Current Goal
 
-Deliver PR-14 bounded rewrite patch generation, strict validation, and atomic chapter publication on the verified PR-13 base. The parent pipeline owns mechanical verification and the authorized push.
+Deliver PR-15 quality measurement and the separate technical-failure, quality-repair, and user-regeneration paths on the verified PR-14 base. The parent pipeline owns review and the authorized push.
 
 ## Current Position
 
-The rewrite service, source-bound patch engine, storage migration 10, HTTP capability, synchronized contracts, focused tests, and full Rust/UI validation suite are complete. The scoped local PR-14 commit has been created; the parent pipeline owns final review and any authorized push.
+PR-15 implementation, focused tests, contracts, report, and full Rust/UI validation are complete. The scoped local commit is ready for parent verification; no push or merge was performed.
 
 ## Recent Actions
 
-- Added strict model response parsing with unknown-field, duplicate, refusal, truncation, size, control-character, and whitespace checks.
-- Added `PatchSet` construction from immutable plan windows, reverse/streaming application, UTF-8 range/hash checks, protected-range checks, identity behavior, and structural/result-hash validation.
-- Added source/split snapshot validation before any cache or candidate write, generation/cancel/response-ID fences, duplicate publication keys, and old-candidate restore.
-- Added migration 10 tables for append-only rewrite revisions/current pointers and source-bound window replacement cache; failed result/cache blobs are cleaned when publication fails or deduplicates.
-- Added `/api/rewrite/publish` and `/api/rewrite/plans/{plan_id}/cancel`, runtime capability, Rust/JSON/TypeScript contracts, and `docs/pr/PR-14-report.md`.
-- Created the single scoped local PR-14 commit; no push or merge was performed.
+- Added `GraphemeNonWhitespaceV1`, target/tolerance bounds, signed net delta, quality statuses, export eligibility, and deterministic deficit/excess allocation.
+- Added disjoint retry selectors and error classification that excludes no-scene, policy, stale, cancelled, and duplicate attempts from automatic technical retry.
+- Added technical retry, bounded two-round quality repair, and explicit user regeneration service methods/routes; retries rebuild from immutable source chapters.
+- Extended publication quality results and Rust/JSON/TypeScript contracts, with a UI preview counting helper.
+- Added neutral golden/retry tests and `docs/pr/PR-15-report.md`.
 
 ## Changed / Relevant Files
 
-- `crates/application/src/rewrite.rs`: response contract, patch engine, service, fences, source snapshot checks, focused tests.
-- `crates/domain/src/lib.rs`: `RewritePatch`, `PatchSet`, `RewriteRevision`, `RewriteWindowCacheEntry`.
-- `crates/storage/src/lib.rs`: migration 10, atomic candidate/current pointer APIs, restore/cache/blob cleanup, storage tests.
-- `apps/server/src/lib.rs`: publish/cancel routes using the shared service.
-- `crates/application/src/lib.rs`, `crates/contracts/src/lib.rs`, `contracts/runtime.schema.json`, `packages/contracts/src/runtime.ts`, `scripts/generate-contracts.mjs`: shared capability and contract parity.
-- `docs/pr/PR-14-report.md`, `GIT_NOTES.md`: delivery evidence, migration/rollback and validation notes.
+- `crates/application/src/rewrite_quality.rs`: metric, quality evaluation, retry selection, adjustment allocation, and repair-round budget.
+- `crates/application/src/rewrite.rs`: quality status assignment, publication quality results, retry paths, fences, and focused tests.
+- `apps/server/src/lib.rs`: technical retry, quality retry, and regeneration routes.
+- `crates/application/src/lib.rs`: runtime capabilities and public quality exports.
+- `crates/contracts/src/lib.rs`, `contracts/runtime.schema.json`, `scripts/generate-contracts.mjs`, `packages/contracts/src/runtime.ts`, `packages/contracts/src/quality.ts`: synchronized quality/retry contracts.
+- `docs/pr/PR-15-report.md`, `GIT_NOTES.md`: delivery evidence and maintenance notes.
 
 ## Validation
 
-- Rust fmt `--check`, clippy with `-D warnings`, full workspace tests -> pass, exit 0.
-- `npm.cmd run lint`, `typecheck`, `test:contracts`, `build`, `test:unit` -> pass, exit 0.
-- Configured E2E with installed Cargo override -> pass, exit 0.
-- Default E2E -> expected environment failure, exit 1, because the repository script targets unavailable `C:\Users\Hi\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\cargo.exe`; configured override is the verified path.
-- Focused rewrite tests: 7 pass; focused storage publication test and full storage suite pass.
+- Rust fmt `--check`, clippy with `-D warnings`, full workspace tests: pass, exit 0.
+- `npm.cmd run lint`, `typecheck`, `test:contracts`, `build`, `test:unit`: pass, exit 0.
+- Default `npm.cmd run test:e2e`: expected exit 1 because the script targets unavailable `C:\Users\Hi\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\bin\\cargo.exe`.
+- Configured E2E with `CARGO=C:\Users\RondleLiu\\.cargo\\bin\\cargo.exe` and `RENOVEL_RUST_TOOLCHAIN=stable-x86_64-pc-windows-msvc`: pass, exit 0.
 
 ## Blockers / Risks
 
-- No implementation blocker. The default E2E script remains environment-path dependent and is documented in the PR report. Durable scheduler lease integration remains in the existing PR-10 pipeline boundary; rewrite response and source/split fences are enforced here.
+- No implementation blocker. The stale default E2E path is an environment limitation and is documented in the PR report.
+- Later workbench/export code must reuse `count_graphemes_non_whitespace` and `QualityEvaluation` rather than reimplementing character counts.
 
 ## Next Steps
 
-1. Parent pipeline performs final review and reports the commit hash, real command exits, skipped default E2E reason, residual risks, and final worktree status.
-2. Push only through the parent pipeline's authorized step; do not push from this child.
+1. Parent pipeline reviews the scoped diff and commit.
+2. Parent performs the authorized non-force push after mechanical verification.
 
 ## Notes For Next Session
 
-- Keep candidate construction relative to the immutable split chapter and preserve old `RewriteRevision` pointers for rollback.
-- Use `CARGO=C:\Users\RondleLiu\.cargo\bin\cargo.exe` with `RENOVEL_RUST_TOOLCHAIN=stable-x86_64-pc-windows-msvc` for Rust/E2E on this machine.
+- Do not push from this child. Preserve the source-bound historical revision/current-pointer model.
+- Use the installed Cargo override for Rust/E2E commands on this machine.

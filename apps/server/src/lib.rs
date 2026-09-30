@@ -86,6 +86,12 @@ pub fn router(service: RuntimeService) -> Router {
         )
         .route("/api/rewrite/plan", post(build_rewrite_plan))
         .route("/api/rewrite/publish", post(publish_rewrite))
+        .route(
+            "/api/rewrite/technical-retry",
+            post(retry_rewrite_technical),
+        )
+        .route("/api/rewrite/quality-retry", post(retry_rewrite_quality))
+        .route("/api/rewrite/regenerate", post(regenerate_rewrite))
         .route("/api/rewrite/plans/{plan_id}/cancel", post(cancel_rewrite))
         .route(
             "/api/summary-runs/{run_id}/chapters/{chapter_id}/regenerate",
@@ -258,6 +264,85 @@ async fn publish_rewrite(
         );
     };
     match rewrite.publish(request) {
+        Ok(result) => (StatusCode::CREATED, Json(json!({ "result": result }))),
+        Err(error) => {
+            let status = match error {
+                runtime_core::RewriteError::Cancelled
+                | runtime_core::RewriteError::LateResponse
+                | runtime_core::RewriteError::DuplicateResponse
+                | runtime_core::RewriteError::DuplicatePublication(_) => StatusCode::CONFLICT,
+                runtime_core::RewriteError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, Json(json!({ "error": error.to_string() })))
+        }
+    }
+}
+
+async fn retry_rewrite_quality(
+    State(state): State<AppState>,
+    Json(request): Json<runtime_core::RewritePublicationRequest>,
+) -> impl IntoResponse {
+    let Some(rewrite) = state.service.rewrite() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "rewrite publication is not configured" })),
+        );
+    };
+    match rewrite.publish_quality_retry(request) {
+        Ok(result) => (StatusCode::CREATED, Json(json!({ "result": result }))),
+        Err(error) => {
+            let status = match error {
+                runtime_core::RewriteError::Cancelled
+                | runtime_core::RewriteError::LateResponse
+                | runtime_core::RewriteError::DuplicateResponse
+                | runtime_core::RewriteError::DuplicatePublication(_)
+                | runtime_core::RewriteError::QualityRepairLimit => StatusCode::CONFLICT,
+                runtime_core::RewriteError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, Json(json!({ "error": error.to_string() })))
+        }
+    }
+}
+
+async fn retry_rewrite_technical(
+    State(state): State<AppState>,
+    Json(request): Json<runtime_core::RewritePublicationRequest>,
+) -> impl IntoResponse {
+    let Some(rewrite) = state.service.rewrite() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "rewrite publication is not configured" })),
+        );
+    };
+    match rewrite.publish_technical_retry(request) {
+        Ok(result) => (StatusCode::CREATED, Json(json!({ "result": result }))),
+        Err(error) => {
+            let status = match error {
+                runtime_core::RewriteError::Cancelled
+                | runtime_core::RewriteError::LateResponse
+                | runtime_core::RewriteError::DuplicateResponse
+                | runtime_core::RewriteError::DuplicatePublication(_) => StatusCode::CONFLICT,
+                runtime_core::RewriteError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, Json(json!({ "error": error.to_string() })))
+        }
+    }
+}
+
+async fn regenerate_rewrite(
+    State(state): State<AppState>,
+    Json(request): Json<runtime_core::RewritePublicationRequest>,
+) -> impl IntoResponse {
+    let Some(rewrite) = state.service.rewrite() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "rewrite publication is not configured" })),
+        );
+    };
+    match rewrite.publish_regeneration(request) {
         Ok(result) => (StatusCode::CREATED, Json(json!({ "result": result }))),
         Err(error) => {
             let status = match error {

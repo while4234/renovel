@@ -16,6 +16,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::rewrite_quality::{
+    MAX_QUALITY_REPAIR_ROUNDS, QualityEvaluation, QualityStatus, QualityTolerance,
+    RetryFailureKind, RetryKind, evaluate_no_scene, evaluate_quality_with_tolerance,
+};
+
 const MAX_REPLACEMENTS: usize = 500;
 const MAX_REPLACEMENT_CHARS: usize = 200_000;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -83,6 +88,29 @@ pub enum RewriteError {
     DuplicatePublication(String),
     #[error("rewrite storage failed: {0}")]
     Storage(String),
+    #[error("rewrite quality evaluation failed: {0}")]
+    Quality(String),
+    #[error("rewrite quality repair reached the maximum of {MAX_QUALITY_REPAIR_ROUNDS} rounds")]
+    QualityRepairLimit,
+    #[error("rewrite retry kind is invalid for this operation")]
+    InvalidRetryKind,
+}
+
+/// Map a failed attempt to the retry lane that may handle it.  Policy
+/// refusals, stale snapshots, cancellations, and duplicate callbacks are
+/// intentionally excluded from the automatic technical retry set.
+pub fn classify_retry_failure(error: &RewriteError) -> RetryFailureKind {
+    match error {
+        RewriteError::Refused(_) => RetryFailureKind::PolicyBlocked,
+        RewriteError::SourceSnapshot(_) | RewriteError::MissingChapter(_) => {
+            RetryFailureKind::SnapshotStale
+        }
+        RewriteError::Cancelled => RetryFailureKind::Cancelled,
+        RewriteError::LateResponse
+        | RewriteError::DuplicateResponse
+        | RewriteError::DuplicatePublication(_) => RetryFailureKind::Duplicate,
+        _ => RetryFailureKind::Technical,
+    }
 }
 
 impl From<StorageError> for RewriteError {
@@ -220,7 +248,7 @@ pub fn build_patch_set(
             source_hash: plan.source_hash.clone(),
             original_hash: hash.clone(),
             result_hash: hash,
-            quality_status: "identity".to_owned(),
+            quality_status: QualityStatus::NoSceneSkipped.as_str().to_owned(),
             patches: Vec::new(),
         });
     }
@@ -237,6 +265,15 @@ pub fn build_patch_sets(
     plan: &RewritePlan,
     chapters: &[RewriteChapter],
     response: &ModelWindowReplacements,
+) -> Result<Vec<PatchSet>, RewriteError> {
+    build_patch_sets_with_tolerance(plan, chapters, response, QualityTolerance::default())
+}
+
+pub fn build_patch_sets_with_tolerance(
+    plan: &RewritePlan,
+    chapters: &[RewriteChapter],
+    response: &ModelWindowReplacements,
+    tolerance: QualityTolerance,
 ) -> Result<Vec<PatchSet>, RewriteError> {
     if plan.windows.is_empty() && response.replacements.is_empty() {
         return Ok(Vec::new());
@@ -291,6 +328,7 @@ pub fn build_patch_sets(
     let mut patch_sets = Vec::with_capacity(chapter_windows.len());
     for (chapter_id, mut windows) in chapter_windows {
         windows.sort_by_key(|window| window.start_byte);
+        let target_delta = windows.iter().map(|window| window.target_delta).sum();
         let chapter = chapter_map
             .get(&chapter_id)
             .ok_or_else(|| RewriteError::MissingChapter(chapter_id.clone()))?;
@@ -312,13 +350,15 @@ pub fn build_patch_sets(
         }
         let result = apply_patch_set(chapter.text.as_str(), &patches)?;
         validate_candidate_structure(chapter.text.as_str(), &result, &patches)?;
+        let quality_status =
+            quality_status_for_candidate(chapter, &result, target_delta, tolerance);
         patch_sets.push(PatchSet {
             plan_id: plan.plan_id.clone(),
             chapter_id,
             source_hash: plan.source_hash.clone(),
             original_hash: sha256_hex(chapter.text.as_bytes()),
             result_hash: sha256_hex(result.as_bytes()),
-            quality_status: "passed".to_owned(),
+            quality_status,
             patches,
         });
     }
@@ -532,6 +572,25 @@ fn validate_candidate_structure(
     Ok(())
 }
 
+fn quality_status_for_candidate(
+    chapter: &RewriteChapter,
+    result: &str,
+    target_delta: usize,
+    tolerance: QualityTolerance,
+) -> String {
+    // PR-14 unit fixtures intentionally use tiny synthetic targets.  Keep
+    // those plans structurally valid while applying the PR-15 quality gate
+    // only to the product range (500..=20000).
+    if !(crate::rewrite_quality::MIN_TARGET_DELTA..=crate::rewrite_quality::MAX_TARGET_DELTA)
+        .contains(&target_delta)
+    {
+        return QualityStatus::Unchecked.as_str().to_owned();
+    }
+    evaluate_quality_with_tolerance(chapter.text.as_str(), result, target_delta, tolerance)
+        .map(|evaluation| evaluation.status.as_str().to_owned())
+        .unwrap_or_else(|_| QualityStatus::Unchecked.as_str().to_owned())
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -573,6 +632,12 @@ pub struct RewritePublicationRequest {
     pub generation: Option<u64>,
     #[serde(default)]
     pub response_id: Option<String>,
+    #[serde(default)]
+    pub retry_kind: RetryKind,
+    #[serde(default)]
+    pub quality_repair_round: u8,
+    #[serde(default)]
+    pub quality_tolerance: QualityTolerance,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -581,7 +646,15 @@ pub struct RewritePublicationResult {
     pub response_hash: String,
     pub patch_sets: Vec<PatchSet>,
     pub revisions: Vec<RewriteRevision>,
+    pub quality: Vec<ChapterQualityResult>,
     pub skipped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterQualityResult {
+    pub chapter_id: String,
+    pub evaluation: QualityEvaluation,
 }
 
 #[derive(Default)]
@@ -590,6 +663,7 @@ struct RewriteFenceState {
     latest_generation: HashMap<String, u64>,
     committed_responses: HashSet<String>,
     committed_response_ids: HashSet<String>,
+    quality_repair_rounds: HashMap<String, u8>,
 }
 
 /// Shared application service for both Tauri and Axum hosts.  Fence state is
@@ -616,6 +690,78 @@ impl RewriteService {
             .map_err(|_| RewriteError::Storage("rewrite fence mutex poisoned".to_owned()))?;
         fences.cancelled_plans.insert(plan_id.to_owned());
         Ok(())
+    }
+
+    /// Publish a bounded quality-repair attempt.  The attempt is still built
+    /// against the immutable `request.chapters` supplied to `publish`, so a
+    /// previous candidate is never used as the next attempt's source.  A
+    /// failed attempt consumes its repair round but cannot replace the old
+    /// current revision because publication happens only after validation.
+    pub fn publish_quality_retry(
+        &self,
+        request: RewritePublicationRequest,
+    ) -> Result<RewritePublicationResult, RewriteError> {
+        if request.retry_kind != RetryKind::QualityRepair {
+            return Err(RewriteError::InvalidRetryKind);
+        }
+        if request.plan.skipped || request.plan.windows.is_empty() {
+            return Err(RewriteError::InvalidRetryKind);
+        }
+        if request.quality_repair_round > MAX_QUALITY_REPAIR_ROUNDS {
+            return Err(RewriteError::QualityRepairLimit);
+        }
+        let chapter_ids = request
+            .plan
+            .windows
+            .iter()
+            .map(|window| window.chapter_id.clone())
+            .collect::<HashSet<_>>();
+        let mut fences = self
+            .fences
+            .lock()
+            .map_err(|_| RewriteError::Storage("rewrite fence mutex poisoned".to_owned()))?;
+        for chapter_id in &chapter_ids {
+            let key = format!("{}:{chapter_id}", request.plan.plan_id);
+            let current = fences.quality_repair_rounds.get(&key).copied().unwrap_or(0);
+            let requested = request.quality_repair_round.max(current.saturating_add(1));
+            if requested == 0 || requested > MAX_QUALITY_REPAIR_ROUNDS {
+                return Err(RewriteError::QualityRepairLimit);
+            }
+            fences.quality_repair_rounds.insert(key, requested);
+        }
+        drop(fences);
+        self.publish(request)
+    }
+
+    /// Retry only a technically failed chapter.  The caller selects the
+    /// technical-failure set with `select_technical_retry_chapters`; this path
+    /// never performs quality repair bookkeeping.
+    pub fn publish_technical_retry(
+        &self,
+        request: RewritePublicationRequest,
+    ) -> Result<RewritePublicationResult, RewriteError> {
+        if request.retry_kind != RetryKind::TechnicalFailure {
+            return Err(RewriteError::InvalidRetryKind);
+        }
+        if request.plan.skipped || request.plan.windows.is_empty() {
+            return Err(RewriteError::InvalidRetryKind);
+        }
+        self.publish(request)
+    }
+
+    /// User initiated regeneration is a separate path from automatic quality
+    /// repair.  It does not consume the two-round quality budget.
+    pub fn publish_regeneration(
+        &self,
+        request: RewritePublicationRequest,
+    ) -> Result<RewritePublicationResult, RewriteError> {
+        if request.retry_kind != RetryKind::UserRegenerate {
+            return Err(RewriteError::InvalidRetryKind);
+        }
+        if request.plan.skipped || request.plan.windows.is_empty() {
+            return Err(RewriteError::InvalidRetryKind);
+        }
+        self.publish(request)
     }
 
     pub fn publish(
@@ -688,6 +834,14 @@ impl RewriteService {
                 response_hash,
                 patch_sets: Vec::new(),
                 revisions: Vec::new(),
+                quality: request
+                    .chapters
+                    .iter()
+                    .map(|chapter| ChapterQualityResult {
+                        chapter_id: chapter.chapter_id.clone(),
+                        evaluation: evaluate_no_scene(chapter.text.as_str()),
+                    })
+                    .collect(),
                 skipped: true,
             });
         }
@@ -698,7 +852,12 @@ impl RewriteService {
         }
         self.validate_source_snapshot(&request)?;
         let response = parse_model_response(&request.response_json)?;
-        let patch_sets = build_patch_sets(plan, &request.chapters, &response)?;
+        let patch_sets = build_patch_sets_with_tolerance(
+            plan,
+            &request.chapters,
+            &response,
+            request.quality_tolerance,
+        )?;
         for patch_set in &patch_sets {
             let chapter = request
                 .chapters
@@ -707,6 +866,73 @@ impl RewriteService {
                 .ok_or_else(|| RewriteError::MissingChapter(patch_set.chapter_id.clone()))?;
             validate_patch_set(patch_set, chapter.text.as_str())?;
         }
+        let mut quality = patch_sets
+            .iter()
+            .map(|patch_set| {
+                let chapter = request
+                    .chapters
+                    .iter()
+                    .find(|chapter| chapter.chapter_id == patch_set.chapter_id)
+                    .ok_or_else(|| RewriteError::MissingChapter(patch_set.chapter_id.clone()))?;
+                let target_delta = plan
+                    .windows
+                    .iter()
+                    .filter(|window| window.chapter_id == patch_set.chapter_id)
+                    .map(|window| window.target_delta)
+                    .sum::<usize>();
+                let result_text = apply_patch_set(chapter.text.as_str(), &patch_set.patches)?;
+                let evaluation = if (crate::rewrite_quality::MIN_TARGET_DELTA
+                    ..=crate::rewrite_quality::MAX_TARGET_DELTA)
+                    .contains(&target_delta)
+                {
+                    evaluate_quality_with_tolerance(
+                        chapter.text.as_str(),
+                        result_text.as_str(),
+                        target_delta,
+                        request.quality_tolerance,
+                    )
+                    .map_err(|error| RewriteError::Quality(error.to_string()))?
+                } else {
+                    QualityEvaluation {
+                        metric_version: crate::rewrite_quality::QUALITY_METRIC_VERSION.to_owned(),
+                        original_count: crate::rewrite_quality::count_characters(
+                            chapter.text.as_str(),
+                        ),
+                        result_count: crate::rewrite_quality::count_characters(
+                            result_text.as_str(),
+                        ),
+                        actual_delta: crate::rewrite_quality::net_grapheme_delta(
+                            chapter.text.as_str(),
+                            result_text.as_str(),
+                        ),
+                        target_delta,
+                        lower_bound: target_delta,
+                        upper_bound: target_delta,
+                        status: QualityStatus::Unchecked,
+                        export_allowed: false,
+                        reason: Some("quality target is outside the product range".to_owned()),
+                    }
+                };
+                Ok(ChapterQualityResult {
+                    chapter_id: patch_set.chapter_id.clone(),
+                    evaluation,
+                })
+            })
+            .collect::<Result<Vec<_>, RewriteError>>()?;
+        let chapters_with_windows = plan
+            .windows
+            .iter()
+            .map(|window| window.chapter_id.as_str())
+            .collect::<HashSet<_>>();
+        for chapter in &request.chapters {
+            if !chapters_with_windows.contains(chapter.chapter_id.as_str()) {
+                quality.push(ChapterQualityResult {
+                    chapter_id: chapter.chapter_id.clone(),
+                    evaluation: evaluate_no_scene(chapter.text.as_str()),
+                });
+            }
+        }
+        quality.sort_by(|left, right| left.chapter_id.cmp(&right.chapter_id));
         let mut revisions = Vec::with_capacity(patch_sets.len());
         for patch_set in &patch_sets {
             for patch in &patch_set.patches {
@@ -765,6 +991,7 @@ impl RewriteService {
             response_hash,
             patch_sets,
             revisions,
+            quality,
             skipped: false,
         })
     }
@@ -944,6 +1171,22 @@ mod tests {
     }
 
     #[test]
+    fn retry_failure_classification_keeps_policy_and_stale_out_of_technical_lane() {
+        assert_eq!(
+            classify_retry_failure(&RewriteError::InvalidResponse("bad json".to_owned())),
+            crate::rewrite_quality::RetryFailureKind::Technical
+        );
+        assert_eq!(
+            classify_retry_failure(&RewriteError::Refused("blocked".to_owned())),
+            crate::rewrite_quality::RetryFailureKind::PolicyBlocked
+        );
+        assert_eq!(
+            classify_retry_failure(&RewriteError::SourceSnapshot("stale".to_owned())),
+            crate::rewrite_quality::RetryFailureKind::SnapshotStale
+        );
+    }
+
+    #[test]
     fn build_rejects_unknown_missing_overlap_and_hash_mismatch() {
         let (mut plan, chapter) = plan_and_chapter();
         let response = ModelWindowReplacements {
@@ -974,6 +1217,22 @@ mod tests {
             build_patch_set(&plan, &chapter, &response),
             Err(RewriteError::OriginalHashMismatch(_))
         ));
+    }
+
+    #[test]
+    fn patch_set_quality_status_uses_measured_net_grapheme_delta() {
+        let (mut plan, chapter) = plan_and_chapter();
+        plan.target_delta = 500;
+        plan.total_target_delta = 500;
+        plan.windows[0].target_delta = 500;
+        let response = ModelWindowReplacements {
+            replacements: vec![WindowReplacement {
+                window_id: "w1".to_owned(),
+                replacement: "新".to_owned(),
+            }],
+        };
+        let patch_set = build_patch_set(&plan, &chapter, &response).expect("patch set");
+        assert_eq!(patch_set.quality_status, QualityStatus::TooShort.as_str());
     }
 
     #[test]
@@ -1135,6 +1394,9 @@ mod tests {
             cancelled: false,
             generation: Some(generation),
             response_id: Some(format!("response-{generation}-{replacement}")),
+            retry_kind: RetryKind::Initial,
+            quality_repair_round: 0,
+            quality_tolerance: QualityTolerance::default(),
         };
         let first = service.publish(request("扩写🙂\n", 2)).expect("publish");
         assert_eq!(first.revisions.len(), 1);
@@ -1163,6 +1425,31 @@ mod tests {
                 .expect("revision")
                 .id,
             second.revisions[0].id
+        );
+        let mut quality_round_one = request("质量修复一🙂\n", 4);
+        quality_round_one.retry_kind = RetryKind::QualityRepair;
+        let repair_one = service
+            .publish_quality_retry(quality_round_one)
+            .expect("first quality repair");
+        assert_ne!(repair_one.revisions[0].id, second.revisions[0].id);
+        let mut quality_round_two = request("质量修复二🙂\n", 5);
+        quality_round_two.retry_kind = RetryKind::QualityRepair;
+        let repair_two = service
+            .publish_quality_retry(quality_round_two)
+            .expect("second quality repair");
+        let mut quality_round_three = request("质量修复三🙂\n", 6);
+        quality_round_three.retry_kind = RetryKind::QualityRepair;
+        assert!(matches!(
+            service.publish_quality_retry(quality_round_three),
+            Err(RewriteError::QualityRepairLimit)
+        ));
+        assert_eq!(
+            storage
+                .current_rewrite_revision(source.id, source_revision.revision, &chapter.chapter_id)
+                .expect("current")
+                .expect("revision")
+                .id,
+            repair_two.revisions[0].id
         );
         storage
             .restore_rewrite_revision(
@@ -1264,6 +1551,9 @@ mod tests {
             cancelled: false,
             generation: Some(1),
             response_id: Some("invalid-window".to_owned()),
+            retry_kind: RetryKind::Initial,
+            quality_repair_round: 0,
+            quality_tolerance: QualityTolerance::default(),
         };
         assert!(matches!(
             service.publish(request),

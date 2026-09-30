@@ -10,6 +10,7 @@ use runtime_contracts::{
 mod pipeline;
 mod rewrite;
 mod rewrite_plan;
+mod rewrite_quality;
 mod scene_review;
 mod source;
 mod split;
@@ -24,12 +25,23 @@ pub use renovel_domain::{
     RewritePlanRequest, RewriteRevision, RewriteWindow, RewriteWindowCacheEntry,
 };
 pub use rewrite::{
-    ModelWindowReplacements, PatchInput, RewriteError, RewritePublicationRequest,
-    RewritePublicationResult, RewriteService, WindowReplacement, apply_patch_set,
-    apply_patch_set_streaming, build_patch_set, build_patch_sets, parse_model_response, sha256_hex,
+    ChapterQualityResult, ModelWindowReplacements, PatchInput, RewriteError,
+    RewritePublicationRequest, RewritePublicationResult, RewriteService, WindowReplacement,
+    apply_patch_set, apply_patch_set_streaming, build_patch_set, build_patch_sets,
+    build_patch_sets_with_tolerance, classify_retry_failure, parse_model_response, sha256_hex,
     validate_patch_set, validate_replacement,
 };
 pub use rewrite_plan::{RewritePlanError, RewritePlanService, build_rewrite_plan};
+pub use rewrite_quality::{
+    ChapterExecutionStatus, ChapterRetryState, DEFAULT_TOLERANCE_PERCENT,
+    MAX_QUALITY_REPAIR_ROUNDS, MAX_TARGET_DELTA, MIN_TARGET_DELTA, QUALITY_METRIC_VERSION,
+    QualityAdjustment, QualityBounds, QualityError, QualityEvaluation, QualityRepairBudget,
+    QualityStatus, QualityTolerance, RetryFailureKind, RetryKind, RetrySets, allocate_adjustment,
+    count_characters, count_graphemes_non_whitespace, evaluate_no_scene, evaluate_quality,
+    evaluate_quality_with_tolerance, net_grapheme_delta, quality_adjustment, quality_bounds,
+    quality_bounds_with_tolerance, select_quality_retry_chapters, select_retry_sets,
+    select_technical_retry_chapters, validate_target_delta,
+};
 pub use scene_review::{
     SceneCategoryRule, SceneDecision, SceneReviewError, SceneReviewQuery, SceneReviewRequest,
     SceneReviewService,
@@ -165,6 +177,9 @@ impl RuntimeService {
         }
         if self.rewrite.is_some() {
             capabilities.push("rewrite.publish".to_owned());
+            capabilities.push("rewrite.technical-retry".to_owned());
+            capabilities.push("rewrite.quality-retry".to_owned());
+            capabilities.push("rewrite.regenerate".to_owned());
         }
         capabilities
     }

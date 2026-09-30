@@ -205,6 +205,59 @@ pub struct RewriteWindowReplacementResponse {
     pub replacement: String,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RewriteRetryKind {
+    #[default]
+    Initial,
+    TechnicalFailure,
+    QualityRepair,
+    UserRegenerate,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewritePublicationRequest {
+    pub project_id: String,
+    pub source_id: String,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub plan: RewritePlanResponse,
+    pub chapters: Vec<serde_json::Value>,
+    pub response_json: String,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub generation: Option<u64>,
+    #[serde(default)]
+    pub response_id: Option<String>,
+    #[serde(default)]
+    pub retry_kind: RewriteRetryKind,
+    #[serde(default)]
+    pub quality_repair_round: u8,
+    #[serde(default)]
+    pub quality_tolerance: QualityToleranceResponse,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct QualityToleranceResponse {
+    #[serde(default = "default_tolerance_percent")]
+    pub upper_percent: u8,
+}
+
+impl Default for QualityToleranceResponse {
+    fn default() -> Self {
+        Self {
+            upper_percent: default_tolerance_percent(),
+        }
+    }
+}
+
+const fn default_tolerance_percent() -> u8 {
+    20
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RewritePatchResponse {
@@ -231,10 +284,33 @@ pub struct RewritePatchSetResponse {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct RewriteQualityResponse {
+    pub metric_version: String,
+    pub original_count: usize,
+    pub result_count: usize,
+    pub actual_delta: i64,
+    pub target_delta: usize,
+    pub lower_bound: usize,
+    pub upper_bound: usize,
+    pub status: String,
+    pub export_allowed: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteChapterQualityResponse {
+    pub chapter_id: String,
+    pub evaluation: RewriteQualityResponse,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RewritePublicationResponse {
     pub response_hash: String,
     pub patch_sets: Vec<RewritePatchSetResponse>,
     pub revisions: Vec<serde_json::Value>,
+    pub quality: Vec<RewriteChapterQualityResponse>,
     pub skipped: bool,
 }
 

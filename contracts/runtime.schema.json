@@ -223,6 +223,28 @@
         "replacement": { "type": "string", "minLength": 1, "maxLength": 200000 }
       }
     },
+    "RewritePublicationRequest": {
+      "type": "object",
+      "required": ["projectId", "sourceId", "sourceRevision", "splitRevision", "plan", "chapters", "responseJson"],
+      "properties": {
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "sourceRevision": { "type": "integer", "minimum": 1 },
+        "splitRevision": { "type": "integer", "minimum": 1 },
+        "plan": { "$ref": "#/definitions/RewritePlan" },
+        "chapters": { "type": "array", "items": { "$ref": "#/definitions/RewriteChapter" } },
+        "responseJson": { "type": "string" },
+        "cancelled": { "type": "boolean", "default": false },
+        "generation": { "type": ["integer", "null"], "minimum": 0 },
+        "responseId": { "type": ["string", "null"] },
+        "retryKind": { "type": "string", "enum": ["initial", "technical_failure", "quality_repair", "user_regenerate"], "default": "initial" },
+        "qualityRepairRound": { "type": "integer", "minimum": 0, "default": 0 },
+        "qualityTolerance": {
+          "type": "object",
+          "properties": { "upperPercent": { "type": "integer", "minimum": 0, "maximum": 100, "default": 20 } }
+        }
+      }
+    },
     "RewritePatchResponse": {
       "type": "object",
       "required": ["windowId", "chapterId", "startByte", "endByte", "expectedOriginalHash", "originalText", "replacement"],
@@ -249,13 +271,38 @@
         "patches": { "type": "array", "items": { "$ref": "#/definitions/RewritePatchResponse" } }
       }
     },
+    "RewriteQualityResponse": {
+      "type": "object",
+      "required": ["metricVersion", "originalCount", "resultCount", "actualDelta", "targetDelta", "lowerBound", "upperBound", "status", "exportAllowed"],
+      "properties": {
+        "metricVersion": { "type": "string" },
+        "originalCount": { "type": "integer", "minimum": 0 },
+        "resultCount": { "type": "integer", "minimum": 0 },
+        "actualDelta": { "type": "integer" },
+        "targetDelta": { "type": "integer", "minimum": 0 },
+        "lowerBound": { "type": "integer", "minimum": 0 },
+        "upperBound": { "type": "integer", "minimum": 0 },
+        "status": { "type": "string" },
+        "exportAllowed": { "type": "boolean" },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "RewriteChapterQualityResponse": {
+      "type": "object",
+      "required": ["chapterId", "evaluation"],
+      "properties": {
+        "chapterId": { "type": "string" },
+        "evaluation": { "$ref": "#/definitions/RewriteQualityResponse" }
+      }
+    },
     "RewritePublicationResponse": {
       "type": "object",
-      "required": ["responseHash", "patchSets", "revisions", "skipped"],
+      "required": ["responseHash", "patchSets", "revisions", "quality", "skipped"],
       "properties": {
         "responseHash": { "type": "string" },
         "patchSets": { "type": "array", "items": { "$ref": "#/definitions/RewritePatchSetResponse" } },
         "revisions": { "type": "array", "items": { "type": "object" } },
+        "quality": { "type": "array", "items": { "$ref": "#/definitions/RewriteChapterQualityResponse" } },
         "skipped": { "type": "boolean" }
       }
     }

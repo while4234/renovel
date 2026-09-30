@@ -172,6 +172,24 @@ export interface RewriteWindowReplacementResponse {
   replacement: string;
 }
 
+export type RewriteRetryKind = "initial" | "technical_failure" | "quality_repair" | "user_regenerate";
+
+export interface RewritePublicationRequest {
+  projectId: string;
+  sourceId: string;
+  sourceRevision: number;
+  splitRevision: number;
+  plan: RewritePlan;
+  chapters: RewriteChapter[];
+  responseJson: string;
+  cancelled?: boolean;
+  generation?: number | null;
+  responseId?: string | null;
+  retryKind?: RewriteRetryKind;
+  qualityRepairRound?: number;
+  qualityTolerance?: { upperPercent?: number };
+}
+
 export interface RewritePatchResponse {
   windowId: string;
   chapterId: string;
@@ -192,10 +210,29 @@ export interface RewritePatchSetResponse {
   patches: RewritePatchResponse[];
 }
 
+export interface RewriteQualityResponse {
+  metricVersion: string;
+  originalCount: number;
+  resultCount: number;
+  actualDelta: number;
+  targetDelta: number;
+  lowerBound: number;
+  upperBound: number;
+  status: string;
+  exportAllowed: boolean;
+  reason?: string | null;
+}
+
+export interface RewriteChapterQualityResponse {
+  chapterId: string;
+  evaluation: RewriteQualityResponse;
+}
+
 export interface RewritePublicationResponse {
   responseHash: string;
   patchSets: RewritePatchSetResponse[];
   revisions: Record<string, unknown>[];
+  quality: RewriteChapterQualityResponse[];
   skipped: boolean;
 }
 
