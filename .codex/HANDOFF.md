@@ -1,49 +1,47 @@
-﻿# Project Handoff
+# Project Handoff
 
-Last updated: 2026-09-30 15:12 Asia/Shanghai
+Last updated: 2026-09-30 16:30 Asia/Shanghai
 Project root: D:\renovel
 Branch: main
 Status: done
 
 ## Current Goal
-Rebuild the novel tool from the supplied Tauri/Rust development contract using the serial PR pipeline.
+Rebuild the novel tool from the supplied Tauri/Rust contract through the serial PR pipeline.
 
 ## Current Position
-PR-00 audit and PR-01 implementation/validation are complete. The 50-file contract mirror is tracked under docs/rebuild-plan/; original UI.zip and legacy JSON remain external.
+PR-00 audit, PR-01 shared Rust runtime hosts, and PR-02 responsive UI foundation are implemented and locally committed. PR-02 is ready for parent-agent verification; no push was performed by this child agent.
 
 ## Recent Actions
-- Confirmed the repository baseline and private GitHub remote (`while4234/renovel`, `main`).
-- Materialized and audited all 50 embedded contract files under docs/rebuild-plan/.
-- Verified external attachment hashes and legacy JSON structure without committing either attachment.
-- Recorded available skills, missing dedicated framework skills, toolchain versions, and platform blockers.
-- Added PR-00 audit docs, ADRs, requirement trace, and report.
-- Added PR-01 Rust workspace, shared DTO/use-case, Axum loopback host, Tauri thin host, Vite SPA, contract generation, scripts, locks, and CI.
-- Added a minimal valid Tauri `icons/icon.ico` after tauri-build required a Windows resource icon.
-- Re-ran Rust tests/clippy/build, Web e2e, and UI checks inside the x64 MSVC Developer Command Prompt; all required PR-01 checks pass.
-- Created the scoped local commit for PR-01; no push was performed by this child agent.
+- Added reusable UI components for buttons, cards, fields, segmented controls, dialogs, tooltips, and loading/empty/error states.
+- Added centralized light/dark/system design tokens, responsive desktop/tablet/mobile navigation, reduced-motion, and forced-colors rules.
+- Preserved the shared `RuntimeResponse` fetch path and explicit runtime connection states.
+- Added static UI baseline tests for tokens, responsive hooks, and accessible semantics.
+- Recorded actual validation and browser limitations in `docs/pr/PR-02-report.md`.
 
 ## Changed / Relevant Files
-- .gitignore: secret-safe repository rules and ignored pipeline runtime.
-- GIT_HISTORY.md: rollback and commit record.
-- docs/rebuild-plan/: tracked contract mirror and neutral fixtures.
-- docs/audit/: source, skill, toolchain, material, and requirement audit.
-- docs/adr/: PR-00 architecture and boundary decisions.
-- docs/pr/PR-00-report.md: scoped validation and review record.
+- `apps/ui/src/App.tsx`: responsive workbench shell and runtime/project demo states.
+- `apps/ui/src/components/ui.tsx`: reusable accessible UI primitives.
+- `apps/ui/src/styles.css`: design tokens, themes, responsive rules, focus and status styles.
+- `apps/ui/test/ui-baseline.test.mjs`: static baseline checks.
+- `docs/pr/PR-02-report.md`: validation, unverified browser checks, migration, rollback, and review record.
 
 ## Validation
-- `git status --short --branch` / log / remote -> main at `ed087214`; GitHub remote is private and aligned.
-- Attachment hash and structure checks -> contract/UI/legacy values match source audit; 25 PNG entries and 13 legacy categories verified.
-- Toolchain inspection -> Rust 1.97.1 available by absolute path, Node/npm/pnpm available, Tauri/Android/iOS/Python runners unavailable.
-- `git diff --check` and staged diff checks -> pass after PR-00 docs were added.
-- PR-01 checks -> `cargo fmt`, metadata, workspace test/doc tests, clippy, server/native build, Web e2e, contract checks, UI typecheck/unit/build pass.
+- `npm.cmd run lint` -> PASS with the installed MSVC Rust toolchain bin on `PATH`.
+- `npm.cmd run test:unit` -> PASS: 6 Rust tests and 4 UI tests.
+- `npm.cmd run build` -> PASS: server and Vite production builds.
+- `npm.cmd run test:e2e` -> PASS: loopback health smoke test.
+- `node scripts/run-cargo.mjs clippy --workspace --all-targets -- -D warnings` -> PASS.
+- Browser screenshots and automated contrast measurement -> NOT RUN/UNVERIFIED because no browser executable or local Playwright package is available.
 
 ## Blockers / Risks
-- Tauri CLI, Android SDK/ADB, Xcode/iOS toolchain, and a working Python interpreter are not currently available.
-- `cargo tauri` CLI subcommand is not installed; direct Tauri Cargo build passed. Android SDK/ADB and Xcode/iOS remain platform blockers for later PRs.
+- No browser runner is available for screenshot and interactive focus verification; static checks pass.
+- Tauri CLI, Android SDK/ADB, and Xcode/iOS remain later platform concerns.
 
 ## Next Steps
-1. Have the parent pipeline verify the scoped PR-01 commit on the base branch.
-2. Start PR-02 only after that verification; do not claim mobile support without platform evidence.
+1. Parent agent verifies the scoped PR-02 commit and worktree.
+2. Continue with PR-03 persistence/domain implementation only after that verification.
 
 ## Notes For Next Session
-- Use neutral fixtures for tests; do not commit raw UI.zip or the legacy NSFW template.
+- Use the centralized CSS custom properties for later screens; avoid reintroducing one-off colors.
+- The modal follows normal focus order but does not yet implement a dedicated focus trap.
+- Workspace Cargo checks require `C:\Users\Hi\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin` in `PATH` for this PowerShell session.
