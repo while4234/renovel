@@ -12,15 +12,15 @@ use std::{
 };
 
 use renovel_domain::{
-    EntityId, Job, Model, Project, ResultRecord, Run, Source, SourceRevision, Template,
-    TemplateRevision, TemplateSnapshot,
+    EntityId, Job, Model, Project, ResultRecord, Run, Source, SourceDependent, SourceRevision,
+    Template, TemplateRevision, TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -138,6 +138,25 @@ CREATE TABLE IF NOT EXISTS template_snapshots (
 );
 CREATE INDEX IF NOT EXISTS idx_template_snapshots_project
     ON template_snapshots(project_id);
+"#;
+
+const MIGRATION_3: &str = r#"
+ALTER TABLE source_revisions ADD COLUMN working_blob_hash TEXT;
+ALTER TABLE source_revisions ADD COLUMN working_byte_len INTEGER;
+UPDATE source_revisions SET working_blob_hash = blob_hash, working_byte_len = byte_len
+    WHERE working_blob_hash IS NULL;
+CREATE TABLE IF NOT EXISTS source_dependents (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
+    input_hash TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('current', 'stale', 'rejected')),
+    created_at INTEGER NOT NULL,
+    UNIQUE(source_id, source_revision, kind, input_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_source_dependents_source
+    ON source_dependents(source_id, source_revision, status);
 "#;
 
 #[derive(Debug, Error)]
@@ -395,58 +414,104 @@ impl Storage {
         bytes: &[u8],
         encoding: &str,
     ) -> Result<SourceRevision, StorageError> {
-        let blob = self.publish_and_register_blob(bytes)?;
-        let connection = self.lock()?;
-        let transaction = connection.unchecked_transaction()?;
-        let source = transaction
-            .query_row(
-                "SELECT project_id, current_revision FROM sources WHERE id = ?1",
-                [source_id.to_string()],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .optional()?;
-        let Some((project_id, current_revision)) = source else {
-            return Err(StorageError::NotFound {
-                entity: "source",
-                id: source_id.to_string(),
-            });
-        };
-        if current_revision != expected_revision {
-            return Err(StorageError::CasConflict {
-                entity: "source",
-                expected: expected_revision,
-                current: current_revision,
-            });
-        }
-        let revision = current_revision + 1;
-        let id = Uuid::new_v4();
-        let timestamp = now();
-        transaction.execute(
-            "INSERT INTO source_revisions(id, source_id, project_id, revision, blob_hash, byte_len, encoding, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id.to_string(), source_id.to_string(), project_id, revision, blob.hash, blob.byte_len, encoding, timestamp],
-        )?;
-        let changed = transaction.execute(
-            "UPDATE sources SET current_revision = ?1, current_revision_id = ?2 WHERE id = ?3 AND current_revision = ?4",
-            params![revision, id.to_string(), source_id.to_string(), expected_revision],
-        )?;
-        if changed != 1 {
-            return Err(StorageError::CasConflict {
-                entity: "source",
-                expected: expected_revision,
-                current: current_revision,
-            });
-        }
-        transaction.commit()?;
-        Ok(SourceRevision {
-            id,
+        // Keep this compatibility method for callers from PR-03. New imports
+        // should pass the decoded working text explicitly so raw bytes and
+        // UTF-8 coordinates remain separate immutable blobs.
+        let working_text = String::from_utf8(bytes.to_vec()).map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("source working text is not UTF-8: {error}"),
+            ))
+        })?;
+        self.append_source_revision_with_working_text(
             source_id,
-            project_id: parse_id(&project_id)?,
-            revision,
-            blob_hash: blob.hash,
-            byte_len: blob.byte_len,
-            encoding: encoding.to_owned(),
-            created_at: timestamp,
-        })
+            expected_revision,
+            bytes,
+            &working_text,
+            encoding,
+        )
+    }
+
+    pub fn append_source_revision_with_working_text(
+        &self,
+        source_id: EntityId,
+        expected_revision: i64,
+        raw_bytes: &[u8],
+        working_text: &str,
+        encoding: &str,
+    ) -> Result<SourceRevision, StorageError> {
+        let raw_blob = self.publish_and_register_blob(raw_bytes)?;
+        let working_blob = match self.publish_and_register_blob(working_text.as_bytes()) {
+            Ok(blob) => blob,
+            Err(error) => {
+                self.cleanup_unreferenced_blob(&raw_blob.hash);
+                return Err(error);
+            }
+        };
+        let result = (|| -> Result<SourceRevision, StorageError> {
+            let connection = self.lock()?;
+            let transaction = connection.unchecked_transaction()?;
+            let source = transaction
+                .query_row(
+                    "SELECT project_id, current_revision FROM sources WHERE id = ?1",
+                    [source_id.to_string()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?;
+            let Some((project_id, current_revision)) = source else {
+                return Err(StorageError::NotFound {
+                    entity: "source",
+                    id: source_id.to_string(),
+                });
+            };
+            if current_revision != expected_revision {
+                return Err(StorageError::CasConflict {
+                    entity: "source",
+                    expected: expected_revision,
+                    current: current_revision,
+                });
+            }
+            let revision = current_revision + 1;
+            let id = Uuid::new_v4();
+            let timestamp = now();
+            transaction.execute(
+                "INSERT INTO source_revisions(id, source_id, project_id, revision, blob_hash, byte_len, working_blob_hash, working_byte_len, encoding, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![id.to_string(), source_id.to_string(), project_id, revision, raw_blob.hash, raw_blob.byte_len, working_blob.hash, working_blob.byte_len, encoding, timestamp],
+            )?;
+            let changed = transaction.execute(
+                "UPDATE sources SET current_revision = ?1, current_revision_id = ?2 WHERE id = ?3 AND current_revision = ?4",
+                params![revision, id.to_string(), source_id.to_string(), expected_revision],
+            )?;
+            if changed != 1 {
+                return Err(StorageError::CasConflict {
+                    entity: "source",
+                    expected: expected_revision,
+                    current: current_revision,
+                });
+            }
+            transaction.execute(
+                "UPDATE source_dependents SET status = 'stale' WHERE source_id = ?1 AND source_revision < ?2 AND status = 'current'",
+                params![source_id.to_string(), revision],
+            )?;
+            transaction.commit()?;
+            Ok(SourceRevision {
+                id,
+                source_id,
+                project_id: parse_id(&project_id)?,
+                revision,
+                blob_hash: raw_blob.hash.clone(),
+                byte_len: raw_blob.byte_len,
+                working_blob_hash: working_blob.hash.clone(),
+                working_byte_len: working_blob.byte_len,
+                encoding: encoding.to_owned(),
+                created_at: timestamp,
+            })
+        })();
+        if result.is_err() {
+            self.cleanup_unreferenced_blob(&raw_blob.hash);
+            self.cleanup_unreferenced_blob(&working_blob.hash);
+        }
+        result
     }
 
     pub fn get_source(&self, source_id: EntityId) -> Result<Source, StorageError> {
@@ -462,6 +527,95 @@ impl Storage {
                 entity: "source",
                 id: source_id.to_string(),
             })
+    }
+
+    pub fn get_source_revision(
+        &self,
+        source_id: EntityId,
+        revision: i64,
+    ) -> Result<SourceRevision, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, source_id, project_id, revision, blob_hash, byte_len, working_blob_hash, working_byte_len, encoding, created_at FROM source_revisions WHERE source_id = ?1 AND revision = ?2",
+                params![source_id.to_string(), revision],
+                source_revision_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source revision",
+                id: format!("{source_id}:{revision}"),
+            })
+    }
+
+    pub fn read_source_revision_text(
+        &self,
+        source_id: EntityId,
+        revision: i64,
+    ) -> Result<String, StorageError> {
+        let source_revision = self.get_source_revision(source_id, revision)?;
+        let bytes = self.read_blob(&source_revision.working_blob_hash)?;
+        String::from_utf8(bytes).map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("source working blob is not UTF-8: {error}"),
+            ))
+        })
+    }
+
+    pub fn register_source_dependent(
+        &self,
+        source_id: EntityId,
+        source_revision: i64,
+        kind: &str,
+        input_hash: &str,
+    ) -> Result<SourceDependent, StorageError> {
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current: i64 = transaction
+            .query_row(
+                "SELECT current_revision FROM sources WHERE id = ?1",
+                [source_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source",
+                id: source_id.to_string(),
+            })?;
+        if current != source_revision {
+            return Err(StorageError::CasConflict {
+                entity: "source",
+                expected: source_revision,
+                current,
+            });
+        }
+        let id = Uuid::new_v4();
+        let created_at = now();
+        transaction.execute(
+            "INSERT INTO source_dependents(id, source_id, source_revision, kind, input_hash, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'current', ?6) ON CONFLICT(source_id, source_revision, kind, input_hash) DO UPDATE SET status = 'current'",
+            params![id.to_string(), source_id.to_string(), source_revision, kind, input_hash, created_at],
+        )?;
+        let dependent = transaction
+            .query_row(
+                "SELECT id, source_id, source_revision, kind, input_hash, status, created_at FROM source_dependents WHERE source_id = ?1 AND source_revision = ?2 AND kind = ?3 AND input_hash = ?4",
+                params![source_id.to_string(), source_revision, kind, input_hash],
+                source_dependent_from_row,
+            )?;
+        transaction.commit()?;
+        Ok(dependent)
+    }
+
+    pub fn list_source_dependents(
+        &self,
+        source_id: EntityId,
+    ) -> Result<Vec<SourceDependent>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, source_id, source_revision, kind, input_hash, status, created_at FROM source_dependents WHERE source_id = ?1 ORDER BY source_revision, created_at, id",
+        )?;
+        let rows = statement.query_map([source_id.to_string()], source_dependent_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn create_template(&self, name: &str) -> Result<Template, StorageError> {
@@ -1044,6 +1198,23 @@ impl Storage {
         Ok(blob)
     }
 
+    fn cleanup_unreferenced_blob(&self, hash: &str) {
+        let Ok(connection) = self.lock() else {
+            return;
+        };
+        let references = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1)",
+                [hash],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(1);
+        if references == 0 {
+            let _ = connection.execute("DELETE FROM blobs WHERE hash = ?1", [hash]);
+            let _ = fs::remove_file(self.blobs.path_for(hash));
+        }
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, StorageError> {
         self.connection
             .lock()
@@ -1102,6 +1273,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                 transaction.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
                     params![2_i64, now()],
+                )?;
+            }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 3 {
+                transaction.execute_batch(MIGRATION_3)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![3_i64, now()],
                 )?;
             }
             transaction.commit()?;
@@ -1165,6 +1348,33 @@ fn source_from_row(row: &Row<'_>) -> rusqlite::Result<Source> {
         id: parse_id_value(row.get::<_, String>(0)?)?,
         project_id: parse_id_value(row.get::<_, String>(1)?)?,
         current_revision: row.get(2)?,
+    })
+}
+
+fn source_revision_from_row(row: &Row<'_>) -> rusqlite::Result<SourceRevision> {
+    Ok(SourceRevision {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        source_id: parse_id_value(row.get::<_, String>(1)?)?,
+        project_id: parse_id_value(row.get::<_, String>(2)?)?,
+        revision: row.get(3)?,
+        blob_hash: row.get(4)?,
+        byte_len: row.get(5)?,
+        working_blob_hash: row.get(6)?,
+        working_byte_len: row.get(7)?,
+        encoding: row.get(8)?,
+        created_at: row.get(9)?,
+    })
+}
+
+fn source_dependent_from_row(row: &Row<'_>) -> rusqlite::Result<SourceDependent> {
+    Ok(SourceDependent {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        source_id: parse_id_value(row.get::<_, String>(1)?)?,
+        source_revision: row.get(2)?,
+        kind: row.get(3)?,
+        input_hash: row.get(4)?,
+        status: row.get(5)?,
+        created_at: row.get(6)?,
     })
 }
 
@@ -1286,10 +1496,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 2);
+            assert_eq!(storage.schema_version().expect("schema version"), 3);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 2);
+        assert_eq!(storage.schema_version().expect("schema version"), 3);
     }
 
     #[test]
@@ -1362,6 +1572,45 @@ mod tests {
     }
 
     #[test]
+    fn source_revision_keeps_raw_and_working_blobs_and_invalidates_dependents() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("book").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let first = storage
+            .append_source_revision_with_working_text(
+                source.id,
+                0,
+                &[0x81, 0x40],
+                "decoded text\r\n🙂",
+                "GB18030",
+            )
+            .expect("first revision");
+        assert_ne!(first.blob_hash, first.working_blob_hash);
+        assert_eq!(
+            storage
+                .read_source_revision_text(source.id, 1)
+                .expect("text"),
+            "decoded text\r\n🙂"
+        );
+        let dependent = storage
+            .register_source_dependent(source.id, 1, "split-boundary", "input-hash")
+            .expect("dependent");
+        assert_eq!(dependent.status, "current");
+        let second = storage
+            .append_source_revision_with_working_text(source.id, 1, b"new", "new", "UTF-8")
+            .expect("second revision");
+        assert_eq!(second.revision, 2);
+        let dependents = storage
+            .list_source_dependents(source.id)
+            .expect("dependents");
+        assert_eq!(dependents[0].status, "stale");
+        assert!(matches!(
+            storage.register_source_dependent(source.id, 1, "result", "old"),
+            Err(StorageError::CasConflict { .. })
+        ));
+    }
+
+    #[test]
     fn concurrent_source_append_has_one_winner() {
         let directory = TempDir::new().expect("temporary directory");
         let db = directory.path().join("renovel.db");
@@ -1416,7 +1665,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 2);
+        assert_eq!(restored.schema_version().expect("schema"), 3);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

@@ -28,7 +28,20 @@ pub struct SourceRevision {
     pub revision: i64,
     pub blob_hash: String,
     pub byte_len: i64,
+    pub working_blob_hash: String,
+    pub working_byte_len: i64,
     pub encoding: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceDependent {
+    pub id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub kind: String,
+    pub input_hash: String,
+    pub status: String,
     pub created_at: i64,
 }
 

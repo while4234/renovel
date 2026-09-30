@@ -7,22 +7,51 @@ use runtime_contracts::{
     CONTRACT_VERSION, HealthResponse, HostKind, RuntimePort, RuntimeResponse, SERVICE_NAME,
 };
 
+mod source;
+
+pub use source::{
+    IngestedSource, InputFile, InputFileError, InputFilePort, InputFileRequest, InputOrigin,
+    NativeInputFilePort, OwnedBytesInputFilePort, SourceIngestionError, SourceIngestionService,
+};
+
+use renovel_storage::Storage;
+use std::sync::Arc;
+
 #[derive(Debug, Clone)]
 pub struct RuntimeService {
     host: HostKind,
+    source_ingestion: Option<SourceIngestionService>,
 }
 
 impl RuntimeService {
     pub const fn new(host: HostKind) -> Self {
-        Self { host }
+        Self {
+            host,
+            source_ingestion: None,
+        }
+    }
+
+    pub fn with_storage(host: HostKind, storage: Arc<Storage>) -> Self {
+        Self {
+            host,
+            source_ingestion: Some(SourceIngestionService::new(storage)),
+        }
     }
 
     pub const fn host(&self) -> HostKind {
         self.host
     }
 
+    pub fn source_ingestion(&self) -> Option<&SourceIngestionService> {
+        self.source_ingestion.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
-        vec!["runtime.health".to_owned(), "runtime.info".to_owned()]
+        let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
+        if self.source_ingestion.is_some() {
+            capabilities.push("source.ingest".to_owned());
+        }
+        capabilities
     }
 }
 

@@ -301,7 +301,10 @@ fn strip_code_fence(input: &str) -> &str {
     let trimmed = input.trim();
     if let Some(rest) = trimmed.strip_prefix("```") {
         let rest = rest.strip_prefix("json").unwrap_or(rest);
-        if let Some(rest) = rest.strip_prefix('\n') {
+        if let Some(rest) = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+        {
             let mut body = rest.trim();
             if let Some(without_marker) = body.strip_suffix("---") {
                 body = without_marker.trim();

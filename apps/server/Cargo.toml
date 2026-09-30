@@ -9,6 +9,15 @@ license.workspace = true
 axum.workspace = true
 runtime-contracts = { path = "../../crates/contracts" }
 runtime-core = { path = "../../crates/application" }
+renovel-domain = { path = "../../crates/domain" }
+renovel-storage = { path = "../../crates/storage" }
+renovel-text = { path = "../../crates/text" }
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tower.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3.23.0"

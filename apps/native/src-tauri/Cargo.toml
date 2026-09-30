@@ -12,4 +12,7 @@ tauri-build = { version = "2.3.0", features = [] }
 [dependencies]
 runtime-contracts = { path = "../../../crates/contracts" }
 runtime-core = { path = "../../../crates/application" }
+renovel-domain = { path = "../../../crates/domain" }
+renovel-text = { path = "../../../crates/text" }
 tauri.workspace = true
+tokio-util.workspace = true

@@ -1,0 +1,10 @@
+{
+  "purpose": "Neutral TXT ingestion contract fixtures; legacy encodings are generated from these strings in renovel-text tests.",
+  "text": "  é  ",
+  "lineEnding": "CRLF",
+  "emoji": "🙂",
+  "encodings": ["UTF-8", "UTF-8 BOM", "GB18030", "Big5", "UTF-16 LE", "UTF-16 BE"],
+  "malformedBytesHex": "EF BB BF FF",
+  "empty": true,
+  "maximumBytes": 52428800
+}
