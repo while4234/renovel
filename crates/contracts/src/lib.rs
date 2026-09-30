@@ -1,0 +1,85 @@
+//! Stable DTOs shared by every runtime host.
+//!
+//! This crate intentionally contains only transport-safe data and the small
+//! read-only port used by host adapters. Domain and persistence behavior belong
+//! to later PRs.
+
+use serde::{Deserialize, Serialize};
+
+pub const CONTRACT_VERSION: &str = "runtime.v1";
+pub const SERVICE_NAME: &str = "renovel-runtime";
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HostKind {
+    Native,
+    Web,
+}
+
+impl HostKind {
+    pub const fn mode(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Web => "web",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    pub status: String,
+    pub service: String,
+    pub contract_version: String,
+    pub host: HostKind,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeResponse {
+    pub contract_version: String,
+    pub service: String,
+    pub host: HostKind,
+    pub mode: String,
+    pub capabilities: Vec<String>,
+}
+
+pub trait RuntimePort {
+    fn health(&self) -> HealthResponse;
+    fn runtime(&self) -> RuntimeResponse;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_serialization_is_stable() {
+        let response = HealthResponse {
+            status: "ok".to_owned(),
+            service: SERVICE_NAME.to_owned(),
+            contract_version: CONTRACT_VERSION.to_owned(),
+            host: HostKind::Web,
+        };
+
+        let value = serde_json::to_value(response).expect("health DTO serializes");
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["contractVersion"], CONTRACT_VERSION);
+        assert_eq!(value["host"], "web");
+    }
+
+    #[test]
+    fn runtime_serialization_keeps_capabilities_explicit() {
+        let response = RuntimeResponse {
+            contract_version: CONTRACT_VERSION.to_owned(),
+            service: SERVICE_NAME.to_owned(),
+            host: HostKind::Native,
+            mode: "native".to_owned(),
+            capabilities: vec!["runtime.health".to_owned(), "runtime.info".to_owned()],
+        };
+
+        let value = serde_json::to_value(response).expect("runtime DTO serializes");
+        assert_eq!(value["capabilities"][0], "runtime.health");
+        assert!(value.get("businessData").is_none());
+    }
+}

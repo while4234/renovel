@@ -1,0 +1,15 @@
+[package]
+name = "renovel-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.3.0", features = [] }
+
+[dependencies]
+runtime-contracts = { path = "../../../crates/contracts" }
+runtime-core = { path = "../../../crates/application" }
+tauri.workspace = true

@@ -1,0 +1,68 @@
+//! Shared application use cases for native and web hosts.
+//!
+//! The runtime surface is deliberately small in PR-01. Both hosts call the
+//! same service methods; host adapters only translate transport details.
+
+use runtime_contracts::{
+    CONTRACT_VERSION, HealthResponse, HostKind, RuntimePort, RuntimeResponse, SERVICE_NAME,
+};
+
+#[derive(Debug, Clone)]
+pub struct RuntimeService {
+    host: HostKind,
+}
+
+impl RuntimeService {
+    pub const fn new(host: HostKind) -> Self {
+        Self { host }
+    }
+
+    pub const fn host(&self) -> HostKind {
+        self.host
+    }
+
+    fn capabilities(&self) -> Vec<String> {
+        vec!["runtime.health".to_owned(), "runtime.info".to_owned()]
+    }
+}
+
+impl RuntimePort for RuntimeService {
+    fn health(&self) -> HealthResponse {
+        HealthResponse {
+            status: "ok".to_owned(),
+            service: SERVICE_NAME.to_owned(),
+            contract_version: CONTRACT_VERSION.to_owned(),
+            host: self.host,
+        }
+    }
+
+    fn runtime(&self) -> RuntimeResponse {
+        RuntimeResponse {
+            contract_version: CONTRACT_VERSION.to_owned(),
+            service: SERVICE_NAME.to_owned(),
+            host: self.host,
+            mode: self.host.mode().to_owned(),
+            capabilities: self.capabilities(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_and_web_hosts_share_the_same_use_case_contract() {
+        let native = RuntimeService::new(HostKind::Native);
+        let web = RuntimeService::new(HostKind::Web);
+
+        assert_eq!(native.health().status, web.health().status);
+        assert_eq!(
+            native.runtime().contract_version,
+            web.runtime().contract_version
+        );
+        assert_eq!(native.runtime().capabilities, web.runtime().capabilities);
+        assert_eq!(native.host(), HostKind::Native);
+        assert_eq!(web.host(), HostKind::Web);
+    }
+}

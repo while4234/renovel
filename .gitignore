@@ -28,6 +28,7 @@ __pycache__/
 target/
 dist/
 .vite/
+apps/native/src-tauri/gen/
 .codex/pr-pipeline/
 .codex/tmp/
 artifacts/private/

@@ -1,0 +1,27 @@
+{
+  "name": "renovel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared Rust runtime and cross-platform novel workspace",
+  "workspaces": [
+    "apps/ui",
+    "packages/contracts"
+  ],
+  "engines": {
+    "node": ">=24.19.0",
+    "npm": ">=11.7.0"
+  },
+  "packageManager": "npm@11.7.0",
+  "scripts": {
+    "generate:contracts": "node scripts/generate-contracts.mjs",
+    "lint:rust": "node scripts/run-cargo.mjs fmt --all -- --check",
+    "lint:ui": "npm --prefix apps/ui run lint",
+    "lint": "npm run lint:rust && npm run lint:ui && npm run test:contracts",
+    "typecheck": "npm --prefix apps/ui run typecheck",
+    "test:unit": "node scripts/run-cargo.mjs test --workspace && npm --prefix apps/ui run test:unit",
+    "test:contracts": "node scripts/generate-contracts.mjs --check && node scripts/contract-test.mjs",
+    "test:e2e": "node scripts/e2e.mjs",
+    "build:rust": "node scripts/run-cargo.mjs build -p renovel-server",
+    "build": "npm run build:rust && npm --prefix apps/ui run build"
+  }
+}
