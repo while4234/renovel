@@ -85,6 +85,8 @@ pub fn router(service: RuntimeService) -> Router {
             get(approved_scene_set_history),
         )
         .route("/api/rewrite/plan", post(build_rewrite_plan))
+        .route("/api/rewrite/publish", post(publish_rewrite))
+        .route("/api/rewrite/plans/{plan_id}/cancel", post(cancel_rewrite))
         .route(
             "/api/summary-runs/{run_id}/chapters/{chapter_id}/regenerate",
             post(regenerate_summary_chapter),
@@ -240,6 +242,51 @@ async fn build_rewrite_plan(
         Ok(plan) => (StatusCode::OK, Json(json!({ "plan": plan }))),
         Err(error) => (
             StatusCode::BAD_REQUEST,
+            Json(json!({ "error": error.to_string() })),
+        ),
+    }
+}
+
+async fn publish_rewrite(
+    State(state): State<AppState>,
+    Json(request): Json<runtime_core::RewritePublicationRequest>,
+) -> impl IntoResponse {
+    let Some(rewrite) = state.service.rewrite() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "rewrite publication is not configured" })),
+        );
+    };
+    match rewrite.publish(request) {
+        Ok(result) => (StatusCode::CREATED, Json(json!({ "result": result }))),
+        Err(error) => {
+            let status = match error {
+                runtime_core::RewriteError::Cancelled
+                | runtime_core::RewriteError::LateResponse
+                | runtime_core::RewriteError::DuplicateResponse
+                | runtime_core::RewriteError::DuplicatePublication(_) => StatusCode::CONFLICT,
+                runtime_core::RewriteError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, Json(json!({ "error": error.to_string() })))
+        }
+    }
+}
+
+async fn cancel_rewrite(
+    State(state): State<AppState>,
+    Path(plan_id): Path<String>,
+) -> impl IntoResponse {
+    let Some(rewrite) = state.service.rewrite() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "rewrite publication is not configured" })),
+        );
+    };
+    match rewrite.cancel_plan(&plan_id) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "cancelled": true }))),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": error.to_string() })),
         ),
     }

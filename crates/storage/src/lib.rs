@@ -12,18 +12,19 @@ use std::{
 };
 
 use renovel_domain::{
-    ApprovedSceneSet, EntityId, Job, Model, PipelineAttempt, PipelineEvent, PipelineJob,
+    ApprovedSceneSet, EntityId, Job, Model, PatchSet, PipelineAttempt, PipelineEvent, PipelineJob,
     PipelineJobSpec, PipelineLease, PipelineResult, PipelineRun, Project, ProjectCreationRequest,
-    ProjectSnapshot, ProjectWizardDraft, ResultRecord, Run, SceneCategoryRuleSnapshot, Source,
-    SourceDependent, SourceRevision, SplitRevision, SummaryAttempt, SummaryChapterTask,
-    SummaryRevision, SummaryRun, Template, TemplateRevision, TemplateSnapshot,
+    ProjectSnapshot, ProjectWizardDraft, ResultRecord, RewriteRevision, RewriteWindowCacheEntry,
+    Run, SceneCategoryRuleSnapshot, Source, SourceDependent, SourceRevision, SplitRevision,
+    SummaryAttempt, SummaryChapterTask, SummaryRevision, SummaryRun, Template, TemplateRevision,
+    TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -440,6 +441,60 @@ CREATE INDEX IF NOT EXISTS idx_approved_scene_set_chapters_revision
     ON approved_scene_set_chapters(summary_revision_id);
 "#;
 
+const MIGRATION_10: &str = r#"
+-- PR-14 stores complete chapter candidates append-only.  The current pointer
+-- is updated in the same transaction as the revision insert, so an interrupted
+-- publication leaves the previous valid candidate selected.
+CREATE TABLE IF NOT EXISTS rewrite_revisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    split_revision INTEGER NOT NULL CHECK (split_revision >= 1),
+    chapter_id TEXT NOT NULL CHECK (length(trim(chapter_id)) > 0),
+    source_hash TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    input_hash TEXT NOT NULL,
+    publication_key TEXT NOT NULL UNIQUE,
+    patch_set_json TEXT NOT NULL,
+    result_blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    result_hash TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('current', 'historical', 'rejected')),
+    quality_status TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rewrite_revisions_chapter
+    ON rewrite_revisions(source_id, source_revision, chapter_id, created_at, id);
+
+CREATE TABLE IF NOT EXISTS rewrite_current (
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    chapter_id TEXT NOT NULL CHECK (length(trim(chapter_id)) > 0),
+    revision_id TEXT NOT NULL REFERENCES rewrite_revisions(id) ON DELETE RESTRICT,
+    PRIMARY KEY(source_id, source_revision, chapter_id)
+);
+
+CREATE TABLE IF NOT EXISTS rewrite_window_cache (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    split_revision INTEGER NOT NULL CHECK (split_revision >= 1),
+    chapter_id TEXT NOT NULL CHECK (length(trim(chapter_id)) > 0),
+    plan_id TEXT NOT NULL,
+    window_id TEXT NOT NULL,
+    expected_original_hash TEXT NOT NULL,
+    input_hash TEXT NOT NULL,
+    replacement_blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    response_hash TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('valid', 'stale', 'rejected')),
+    created_at INTEGER NOT NULL,
+    UNIQUE(source_id, source_revision, chapter_id, plan_id, window_id, response_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_rewrite_window_cache_plan
+    ON rewrite_window_cache(source_id, source_revision, chapter_id, plan_id, window_id, created_at);
+"#;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -479,6 +534,20 @@ pub enum StorageError {
     LeaseExpired,
     #[error("pipeline configuration is invalid: {0}")]
     InvalidPipelineConfig(String),
+    #[error("rewrite publication is already present: {0}")]
+    DuplicatePublication(String),
+    #[error(
+        "rewrite source revision is stale for source {source_id}: expected current {expected}, found {current}"
+    )]
+    RewriteSourceStale {
+        source_id: EntityId,
+        expected: i64,
+        current: i64,
+    },
+    #[error(
+        "rewrite source hash does not match source revision: expected {expected}, found {actual}"
+    )]
+    RewriteSourceHashMismatch { expected: String, actual: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -907,6 +976,436 @@ impl Storage {
             StorageError::Io(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("source working blob is not UTF-8: {error}"),
+            ))
+        })
+    }
+
+    /// Atomically append a complete chapter candidate and move the chapter's
+    /// current pointer.  The source revision is checked inside the transaction
+    /// so a late response from an older run cannot publish over a newer source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_rewrite_revision(
+        &self,
+        project_id: EntityId,
+        source_id: EntityId,
+        source_revision: i64,
+        split_revision: i64,
+        chapter_id: &str,
+        source_hash: &str,
+        plan_id: &str,
+        input_hash: &str,
+        publication_key: &str,
+        patch_set: &PatchSet,
+        result_text: &str,
+        quality_status: &str,
+    ) -> Result<RewriteRevision, StorageError> {
+        if chapter_id.trim().is_empty()
+            || source_hash.trim().is_empty()
+            || plan_id.trim().is_empty()
+            || input_hash.trim().is_empty()
+            || publication_key.trim().is_empty()
+            || quality_status.trim().is_empty()
+            || patch_set.chapter_id != chapter_id
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "rewrite publication requires source, plan, chapter and quality metadata"
+                    .to_owned(),
+            ));
+        }
+        let patch_set_json = serde_json::to_string(patch_set).map_err(|error| {
+            StorageError::InvalidPipelineConfig(format!("patch set serialization failed: {error}"))
+        })?;
+        let result_blob = self.publish_and_register_blob(result_text.as_bytes())?;
+        let result_hash = digest(result_text.as_bytes());
+        if patch_set.source_hash != source_hash
+            || patch_set.plan_id != plan_id
+            || patch_set.result_hash != result_hash
+            || patch_set.quality_status != quality_status
+        {
+            self.cleanup_unreferenced_blob(&result_blob.hash);
+            return Err(StorageError::InvalidPipelineConfig(
+                "rewrite patch set metadata does not match its publication".to_owned(),
+            ));
+        }
+        let created_at = now();
+        let result = (|| -> Result<RewriteRevision, StorageError> {
+            let connection = self.lock()?;
+            let transaction =
+                rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+            if transaction
+                .query_row(
+                    "SELECT 1 FROM rewrite_revisions WHERE publication_key = ?1",
+                    [publication_key],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .is_some()
+            {
+                return Err(StorageError::DuplicatePublication(
+                    publication_key.to_owned(),
+                ));
+            }
+            let owner = transaction
+                .query_row(
+                    "SELECT project_id, current_revision, current_split_revision FROM sources WHERE id = ?1",
+                    [source_id.to_string()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+                )
+                .optional()?;
+            let Some((owner, current_revision, current_split_revision)) = owner else {
+                return Err(StorageError::NotFound {
+                    entity: "source",
+                    id: source_id.to_string(),
+                });
+            };
+            if parse_id(&owner)? != project_id {
+                return Err(StorageError::InvalidPipelineConfig(
+                    "rewrite source does not belong to project".to_owned(),
+                ));
+            }
+            if current_revision != source_revision {
+                return Err(StorageError::RewriteSourceStale {
+                    source_id,
+                    expected: source_revision,
+                    current: current_revision,
+                });
+            }
+            if current_split_revision != split_revision {
+                return Err(StorageError::CasConflict {
+                    entity: "rewrite split",
+                    expected: split_revision,
+                    current: current_split_revision,
+                });
+            }
+            let working_blob_hash: String = transaction
+                .query_row(
+                    "SELECT working_blob_hash FROM source_revisions WHERE source_id = ?1 AND revision = ?2",
+                    params![source_id.to_string(), source_revision],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "source revision",
+                    id: format!("{source_id}:{source_revision}"),
+                })?;
+            if working_blob_hash != source_hash {
+                return Err(StorageError::RewriteSourceHashMismatch {
+                    expected: source_hash.to_owned(),
+                    actual: working_blob_hash,
+                });
+            }
+            transaction
+                .query_row(
+                    "SELECT 1 FROM split_revisions WHERE source_id = ?1 AND revision = ?2 AND source_revision = ?3",
+                    params![source_id.to_string(), split_revision, source_revision],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "split revision",
+                    id: format!("{source_id}:{split_revision}"),
+                })?;
+
+            let revision = RewriteRevision {
+                id: Uuid::new_v4(),
+                project_id,
+                source_id,
+                source_revision,
+                split_revision,
+                chapter_id: chapter_id.to_owned(),
+                source_hash: source_hash.to_owned(),
+                plan_id: plan_id.to_owned(),
+                input_hash: input_hash.to_owned(),
+                publication_key: publication_key.to_owned(),
+                patch_set_json,
+                result_blob_hash: result_blob.hash.clone(),
+                result_hash: result_hash.clone(),
+                status: "current".to_owned(),
+                quality_status: quality_status.to_owned(),
+                created_at,
+            };
+            transaction.execute(
+                "UPDATE rewrite_revisions SET status = 'historical' WHERE id = (SELECT revision_id FROM rewrite_current WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3)",
+                params![source_id.to_string(), source_revision, chapter_id],
+            )?;
+            transaction.execute(
+                "INSERT INTO rewrite_revisions(id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                params![revision.id.to_string(), revision.project_id.to_string(), revision.source_id.to_string(), revision.source_revision, revision.split_revision, revision.chapter_id, revision.source_hash, revision.plan_id, revision.input_hash, revision.publication_key, revision.patch_set_json, revision.result_blob_hash, revision.result_hash, revision.status, revision.quality_status, revision.created_at],
+            )?;
+            transaction.execute(
+                "INSERT INTO rewrite_current(source_id, source_revision, chapter_id, revision_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source_id, source_revision, chapter_id) DO UPDATE SET revision_id = excluded.revision_id",
+                params![source_id.to_string(), source_revision, chapter_id, revision.id.to_string()],
+            )?;
+            transaction.commit()?;
+            Ok(revision)
+        })();
+        if result.is_err() {
+            self.cleanup_unreferenced_blob(&result_blob.hash);
+        }
+        result
+    }
+
+    pub fn list_rewrite_revisions(
+        &self,
+        source_id: EntityId,
+        source_revision: i64,
+        chapter_id: &str,
+    ) -> Result<Vec<RewriteRevision>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, created_at FROM rewrite_revisions WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3 ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map(
+            params![source_id.to_string(), source_revision, chapter_id],
+            rewrite_revision_from_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn current_rewrite_revision(
+        &self,
+        source_id: EntityId,
+        source_revision: i64,
+        chapter_id: &str,
+    ) -> Result<Option<RewriteRevision>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3",
+                params![source_id.to_string(), source_revision, chapter_id],
+                rewrite_revision_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn read_rewrite_revision_text(
+        &self,
+        revision_id: EntityId,
+    ) -> Result<String, StorageError> {
+        let connection = self.lock()?;
+        let hash = connection
+            .query_row(
+                "SELECT result_blob_hash FROM rewrite_revisions WHERE id = ?1",
+                [revision_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "rewrite revision",
+                id: revision_id.to_string(),
+            })?;
+        drop(connection);
+        let bytes = self.read_blob(&hash)?;
+        String::from_utf8(bytes).map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("rewrite result blob is not UTF-8: {error}"),
+            ))
+        })
+    }
+
+    /// Explicitly restore an older valid candidate without touching the source
+    /// revision.  This is the rollback path for a failed or rejected rerun.
+    pub fn restore_rewrite_revision(
+        &self,
+        source_id: EntityId,
+        source_revision: i64,
+        chapter_id: &str,
+        revision_id: EntityId,
+    ) -> Result<RewriteRevision, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let revision = transaction
+            .query_row(
+                "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, created_at FROM rewrite_revisions WHERE id = ?1 AND source_id = ?2 AND source_revision = ?3 AND chapter_id = ?4",
+                params![revision_id.to_string(), source_id.to_string(), source_revision, chapter_id],
+                rewrite_revision_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "rewrite revision",
+                id: revision_id.to_string(),
+            })?;
+        transaction.execute(
+            "UPDATE rewrite_revisions SET status = CASE WHEN id = ?1 THEN 'current' ELSE 'historical' END WHERE source_id = ?2 AND source_revision = ?3 AND chapter_id = ?4",
+            params![revision_id.to_string(), source_id.to_string(), source_revision, chapter_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO rewrite_current(source_id, source_revision, chapter_id, revision_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source_id, source_revision, chapter_id) DO UPDATE SET revision_id = excluded.revision_id",
+            params![source_id.to_string(), source_revision, chapter_id, revision_id.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok(RewriteRevision {
+            status: "current".to_owned(),
+            ..revision
+        })
+    }
+
+    /// Cache one validated replacement independently of chapter publication.
+    /// A repeated response is idempotent at the cache layer and returns the
+    /// original cache row instead of creating another candidate.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cache_rewrite_window(
+        &self,
+        project_id: EntityId,
+        source_id: EntityId,
+        source_revision: i64,
+        split_revision: i64,
+        chapter_id: &str,
+        plan_id: &str,
+        window_id: &str,
+        expected_original_hash: &str,
+        input_hash: &str,
+        response_hash: &str,
+        replacement: &str,
+    ) -> Result<RewriteWindowCacheEntry, StorageError> {
+        if chapter_id.trim().is_empty()
+            || plan_id.trim().is_empty()
+            || window_id.trim().is_empty()
+            || expected_original_hash.trim().is_empty()
+            || input_hash.trim().is_empty()
+            || response_hash.trim().is_empty()
+            || replacement.trim().is_empty()
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "rewrite window cache requires source-bound metadata".to_owned(),
+            ));
+        }
+        let replacement_blob = self.publish_and_register_blob(replacement.as_bytes())?;
+        let result = (|| -> Result<(RewriteWindowCacheEntry, bool), StorageError> {
+            let connection = self.lock()?;
+            let transaction =
+                rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+            let owner = transaction
+                .query_row(
+                    "SELECT project_id, current_revision, current_split_revision FROM sources WHERE id = ?1",
+                    [source_id.to_string()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+                )
+                .optional()?;
+            let Some((owner, current_revision, current_split_revision)) = owner else {
+                return Err(StorageError::NotFound {
+                    entity: "source",
+                    id: source_id.to_string(),
+                });
+            };
+            if parse_id(&owner)? != project_id {
+                return Err(StorageError::InvalidPipelineConfig(
+                    "rewrite window cache source does not belong to project".to_owned(),
+                ));
+            }
+            if current_revision != source_revision {
+                return Err(StorageError::RewriteSourceStale {
+                    source_id,
+                    expected: source_revision,
+                    current: current_revision,
+                });
+            }
+            if current_split_revision != split_revision {
+                return Err(StorageError::CasConflict {
+                    entity: "rewrite split",
+                    expected: split_revision,
+                    current: current_split_revision,
+                });
+            }
+            transaction
+                .query_row(
+                    "SELECT 1 FROM split_revisions WHERE source_id = ?1 AND source_revision = ?2 AND revision = ?3",
+                    params![source_id.to_string(), source_revision, split_revision],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "split revision",
+                    id: format!("{source_id}:{split_revision}"),
+                })?;
+            if let Some(existing) = transaction
+                .query_row(
+                    "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, plan_id, window_id, expected_original_hash, input_hash, replacement_blob_hash, response_hash, status, created_at FROM rewrite_window_cache WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3 AND plan_id = ?4 AND window_id = ?5 AND response_hash = ?6",
+                    params![source_id.to_string(), source_revision, chapter_id, plan_id, window_id, response_hash],
+                    rewrite_window_cache_from_row,
+                )
+                .optional()? {
+                transaction.commit()?;
+                return Ok((existing, false));
+            }
+            let entry = RewriteWindowCacheEntry {
+                id: Uuid::new_v4(),
+                project_id,
+                source_id,
+                source_revision,
+                split_revision,
+                chapter_id: chapter_id.to_owned(),
+                plan_id: plan_id.to_owned(),
+                window_id: window_id.to_owned(),
+                expected_original_hash: expected_original_hash.to_owned(),
+                input_hash: input_hash.to_owned(),
+                replacement_blob_hash: replacement_blob.hash.clone(),
+                response_hash: response_hash.to_owned(),
+                status: "valid".to_owned(),
+                created_at: now(),
+            };
+            transaction.execute(
+                "INSERT INTO rewrite_window_cache(id, project_id, source_id, source_revision, split_revision, chapter_id, plan_id, window_id, expected_original_hash, input_hash, replacement_blob_hash, response_hash, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![entry.id.to_string(), entry.project_id.to_string(), entry.source_id.to_string(), entry.source_revision, entry.split_revision, entry.chapter_id, entry.plan_id, entry.window_id, entry.expected_original_hash, entry.input_hash, entry.replacement_blob_hash, entry.response_hash, entry.status, entry.created_at],
+            )?;
+            transaction.commit()?;
+            Ok((entry, true))
+        })();
+        if result
+            .as_ref()
+            .map(|(_, inserted)| !inserted)
+            .unwrap_or(true)
+        {
+            self.cleanup_unreferenced_blob(&replacement_blob.hash);
+        }
+        result.map(|(entry, _)| entry)
+    }
+
+    pub fn list_rewrite_window_cache(
+        &self,
+        source_id: EntityId,
+        source_revision: i64,
+        chapter_id: &str,
+        plan_id: &str,
+    ) -> Result<Vec<RewriteWindowCacheEntry>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, plan_id, window_id, expected_original_hash, input_hash, replacement_blob_hash, response_hash, status, created_at FROM rewrite_window_cache WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3 AND plan_id = ?4 ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map(
+            params![source_id.to_string(), source_revision, chapter_id, plan_id],
+            rewrite_window_cache_from_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn read_rewrite_window_replacement(
+        &self,
+        entry_id: EntityId,
+    ) -> Result<String, StorageError> {
+        let connection = self.lock()?;
+        let hash = connection
+            .query_row(
+                "SELECT replacement_blob_hash FROM rewrite_window_cache WHERE id = ?1",
+                [entry_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "rewrite window cache",
+                id: entry_id.to_string(),
+            })?;
+        drop(connection);
+        let bytes = self.read_blob(&hash)?;
+        String::from_utf8(bytes).map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("rewrite replacement blob is not UTF-8: {error}"),
             ))
         })
     }
@@ -3759,7 +4258,7 @@ impl Storage {
         };
         let references = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_revisions WHERE result_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_window_cache WHERE replacement_blob_hash = ?1)",
                 [hash],
                 |row| row.get::<_, i64>(0),
             )
@@ -3912,6 +4411,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                 transaction.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
                     params![9_i64, now()],
+                )?;
+            }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 10 {
+                transaction.execute_batch(MIGRATION_10)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![10_i64, now()],
                 )?;
             }
             transaction.commit()?;
@@ -4173,6 +4684,46 @@ fn approved_scene_set_from_row(row: &Row<'_>) -> rusqlite::Result<ApprovedSceneS
     })
 }
 
+fn rewrite_revision_from_row(row: &Row<'_>) -> rusqlite::Result<RewriteRevision> {
+    Ok(RewriteRevision {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        source_id: parse_id_value(row.get::<_, String>(2)?)?,
+        source_revision: row.get(3)?,
+        split_revision: row.get(4)?,
+        chapter_id: row.get(5)?,
+        source_hash: row.get(6)?,
+        plan_id: row.get(7)?,
+        input_hash: row.get(8)?,
+        publication_key: row.get(9)?,
+        patch_set_json: row.get(10)?,
+        result_blob_hash: row.get(11)?,
+        result_hash: row.get(12)?,
+        status: row.get(13)?,
+        quality_status: row.get(14)?,
+        created_at: row.get(15)?,
+    })
+}
+
+fn rewrite_window_cache_from_row(row: &Row<'_>) -> rusqlite::Result<RewriteWindowCacheEntry> {
+    Ok(RewriteWindowCacheEntry {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        source_id: parse_id_value(row.get::<_, String>(2)?)?,
+        source_revision: row.get(3)?,
+        split_revision: row.get(4)?,
+        chapter_id: row.get(5)?,
+        plan_id: row.get(6)?,
+        window_id: row.get(7)?,
+        expected_original_hash: row.get(8)?,
+        input_hash: row.get(9)?,
+        replacement_blob_hash: row.get(10)?,
+        response_hash: row.get(11)?,
+        status: row.get(12)?,
+        created_at: row.get(13)?,
+    })
+}
+
 fn append_pipeline_event_tx(
     transaction: &rusqlite::Transaction<'_>,
     run_id: EntityId,
@@ -4410,10 +4961,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 9);
+            assert_eq!(storage.schema_version().expect("schema version"), 10);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 9);
+        assert_eq!(storage.schema_version().expect("schema version"), 10);
     }
 
     #[test]
@@ -4654,7 +5205,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 9);
+        assert_eq!(restored.schema_version().expect("schema"), 10);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)
@@ -5132,5 +5683,186 @@ mod tests {
     fn storage_is_send_sync_for_host_state() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Arc<Storage>>();
+    }
+
+    #[test]
+    fn rewrite_publication_is_atomic_idempotence_fenced_and_restorable() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("rewrite book").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let original = "标题\n原文🙂\n结尾\n";
+        let source_revision = storage
+            .append_source_revision(source.id, 0, original.as_bytes(), "utf-8")
+            .expect("source revision");
+        let source_hash = digest(original.as_bytes());
+        storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "split-input",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let start = original.find("原文").expect("start");
+        let end = original.find("结尾").expect("end");
+        let original_window = &original[start..end];
+        let patch = renovel_domain::RewritePatch {
+            window_id: "w1".to_owned(),
+            chapter_id: "chapter-1".to_owned(),
+            start_byte: start,
+            end_byte: end,
+            expected_original_hash: digest(original_window.as_bytes()),
+            original_text: original_window.to_owned(),
+            replacement: "扩写🙂\n".to_owned(),
+        };
+        let result = "标题\n扩写🙂\n结尾\n";
+        let patch_set = PatchSet {
+            plan_id: "plan-1".to_owned(),
+            chapter_id: "chapter-1".to_owned(),
+            source_hash: source_hash.clone(),
+            original_hash: source_hash.clone(),
+            result_hash: digest(result.as_bytes()),
+            quality_status: "passed".to_owned(),
+            patches: vec![patch],
+        };
+        let first = storage
+            .append_rewrite_revision(
+                project.id,
+                source.id,
+                source_revision.revision,
+                1,
+                "chapter-1",
+                &source_hash,
+                "plan-1",
+                "input-1",
+                "publication-1",
+                &patch_set,
+                result,
+                "passed",
+            )
+            .expect("first publication");
+        assert_eq!(
+            storage
+                .current_rewrite_revision(source.id, 1, "chapter-1")
+                .expect("current")
+                .expect("revision")
+                .id,
+            first.id
+        );
+        assert!(matches!(
+            storage.append_rewrite_revision(
+                project.id,
+                source.id,
+                source_revision.revision,
+                1,
+                "chapter-1",
+                &source_hash,
+                "plan-1",
+                "input-1",
+                "publication-1",
+                &patch_set,
+                result,
+                "passed",
+            ),
+            Err(StorageError::DuplicatePublication(_))
+        ));
+        let mut invalid_patch_set = patch_set.clone();
+        invalid_patch_set.result_hash = "stale-result-hash".to_owned();
+        assert!(matches!(
+            storage.append_rewrite_revision(
+                project.id,
+                source.id,
+                source_revision.revision,
+                1,
+                "chapter-1",
+                &source_hash,
+                "plan-1",
+                "input-1",
+                "publication-2",
+                &invalid_patch_set,
+                "partial candidate",
+                "passed",
+            ),
+            Err(StorageError::InvalidPipelineConfig(_))
+        ));
+        assert_eq!(
+            storage
+                .current_rewrite_revision(source.id, 1, "chapter-1")
+                .expect("current after failed publication")
+                .expect("old revision remains")
+                .id,
+            first.id
+        );
+        assert_eq!(
+            storage
+                .read_rewrite_revision_text(first.id)
+                .expect("candidate text"),
+            result
+        );
+        let restored = storage
+            .restore_rewrite_revision(source.id, 1, "chapter-1", first.id)
+            .expect("restore");
+        assert_eq!(restored.status, "current");
+    }
+
+    #[test]
+    fn rewrite_window_cache_is_source_bound_and_deduplicated() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("cache book").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let revision = storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("source revision");
+        storage
+            .append_split_revision(
+                source.id,
+                revision.revision,
+                "input",
+                "{}",
+                br#"{"nodes":[]}"#,
+                1,
+                0,
+            )
+            .expect("split revision");
+        let first = storage
+            .cache_rewrite_window(
+                project.id,
+                source.id,
+                1,
+                1,
+                "chapter-1",
+                "plan-1",
+                "window-1",
+                "original-hash",
+                "input-hash",
+                "response-hash",
+                "replacement",
+            )
+            .expect("cache");
+        let second = storage
+            .cache_rewrite_window(
+                project.id,
+                source.id,
+                1,
+                1,
+                "chapter-1",
+                "plan-1",
+                "window-1",
+                "original-hash",
+                "input-hash",
+                "response-hash",
+                "replacement",
+            )
+            .expect("deduplicated cache");
+        assert_eq!(first.id, second.id);
+        assert_eq!(
+            storage
+                .read_rewrite_window_replacement(first.id)
+                .expect("replacement"),
+            "replacement"
+        );
     }
 }

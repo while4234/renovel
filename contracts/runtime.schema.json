@@ -213,6 +213,51 @@
       "type": "object",
       "required": ["plan"],
       "properties": { "plan": { "$ref": "#/definitions/RewritePlan" } }
+    },
+    "RewriteWindowReplacementResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["windowId", "replacement"],
+      "properties": {
+        "windowId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "replacement": { "type": "string", "minLength": 1, "maxLength": 200000 }
+      }
+    },
+    "RewritePatchResponse": {
+      "type": "object",
+      "required": ["windowId", "chapterId", "startByte", "endByte", "expectedOriginalHash", "originalText", "replacement"],
+      "properties": {
+        "windowId": { "type": "string" },
+        "chapterId": { "type": "string" },
+        "startByte": { "type": "integer", "minimum": 0 },
+        "endByte": { "type": "integer", "minimum": 0 },
+        "expectedOriginalHash": { "type": "string" },
+        "originalText": { "type": "string" },
+        "replacement": { "type": "string", "minLength": 1 }
+      }
+    },
+    "RewritePatchSetResponse": {
+      "type": "object",
+      "required": ["planId", "chapterId", "sourceHash", "originalHash", "resultHash", "qualityStatus", "patches"],
+      "properties": {
+        "planId": { "type": "string" },
+        "chapterId": { "type": "string" },
+        "sourceHash": { "type": "string" },
+        "originalHash": { "type": "string" },
+        "resultHash": { "type": "string" },
+        "qualityStatus": { "type": "string" },
+        "patches": { "type": "array", "items": { "$ref": "#/definitions/RewritePatchResponse" } }
+      }
+    },
+    "RewritePublicationResponse": {
+      "type": "object",
+      "required": ["responseHash", "patchSets", "revisions", "skipped"],
+      "properties": {
+        "responseHash": { "type": "string" },
+        "patchSets": { "type": "array", "items": { "$ref": "#/definitions/RewritePatchSetResponse" } },
+        "revisions": { "type": "array", "items": { "type": "object" } },
+        "skipped": { "type": "boolean" }
+      }
     }
   },
   "$defs": {

@@ -671,6 +671,82 @@ pub struct RewritePlan {
     pub windows: Vec<RewriteWindow>,
 }
 
+/// A validated replacement for one planned window.  The model never supplies
+/// coordinates; those are copied from the source-bound plan by the
+/// application after the response has passed the strict response contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewritePatch {
+    pub window_id: String,
+    pub chapter_id: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub expected_original_hash: String,
+    pub original_text: String,
+    pub replacement: String,
+}
+
+/// A complete, source-bound candidate for one chapter.  A patch set is
+/// immutable and can be retained as a historical candidate even when it is
+/// not the current revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchSet {
+    pub plan_id: String,
+    pub chapter_id: String,
+    pub source_hash: String,
+    pub original_hash: String,
+    pub result_hash: String,
+    pub quality_status: String,
+    pub patches: Vec<RewritePatch>,
+}
+
+/// An append-only published chapter candidate.  `result_blob_hash` points at
+/// the complete chapter text; the source revision remains immutable and is
+/// never replaced in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteRevision {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub chapter_id: String,
+    pub source_hash: String,
+    pub plan_id: String,
+    pub input_hash: String,
+    pub publication_key: String,
+    pub patch_set_json: String,
+    pub result_blob_hash: String,
+    pub result_hash: String,
+    pub status: String,
+    pub quality_status: String,
+    pub created_at: i64,
+}
+
+/// A valid window response retained independently of chapter publication so a
+/// later retry can reuse it while still rebuilding the candidate from the
+/// immutable original chapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteWindowCacheEntry {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub chapter_id: String,
+    pub plan_id: String,
+    pub window_id: String,
+    pub expected_original_hash: String,
+    pub input_hash: String,
+    pub replacement_blob_hash: String,
+    pub response_hash: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SummaryFailureKind {

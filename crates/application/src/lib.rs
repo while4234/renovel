@@ -8,6 +8,7 @@ use runtime_contracts::{
 };
 
 mod pipeline;
+mod rewrite;
 mod rewrite_plan;
 mod scene_review;
 mod source;
@@ -19,8 +20,14 @@ pub use pipeline::{
     MockTask, PipelineError, PipelineRunRequest, PipelineRunSummary, PipelineService,
 };
 pub use renovel_domain::{
-    RewriteByteRange, RewriteCategoryRule, RewriteChapter, RewritePlan, RewritePlanRequest,
-    RewriteWindow,
+    PatchSet, RewriteByteRange, RewriteCategoryRule, RewriteChapter, RewritePatch, RewritePlan,
+    RewritePlanRequest, RewriteRevision, RewriteWindow, RewriteWindowCacheEntry,
+};
+pub use rewrite::{
+    ModelWindowReplacements, PatchInput, RewriteError, RewritePublicationRequest,
+    RewritePublicationResult, RewriteService, WindowReplacement, apply_patch_set,
+    apply_patch_set_streaming, build_patch_set, build_patch_sets, parse_model_response, sha256_hex,
+    validate_patch_set, validate_replacement,
 };
 pub use rewrite_plan::{RewritePlanError, RewritePlanService, build_rewrite_plan};
 pub use scene_review::{
@@ -55,6 +62,7 @@ pub struct RuntimeService {
     summary: Option<SummaryService>,
     scene_review: Option<SceneReviewService>,
     rewrite_plan: Option<RewritePlanService>,
+    rewrite: Option<RewriteService>,
 }
 
 impl RuntimeService {
@@ -68,6 +76,7 @@ impl RuntimeService {
             summary: None,
             scene_review: None,
             rewrite_plan: Some(RewritePlanService::new()),
+            rewrite: None,
         }
     }
 
@@ -76,6 +85,7 @@ impl RuntimeService {
         let _ = pipeline.recover_after_restart();
         let summary = SummaryService::new(Arc::clone(&storage));
         let scene_review = SceneReviewService::new(Arc::clone(&storage));
+        let rewrite = RewriteService::new(Arc::clone(&storage));
         Self {
             host,
             source_ingestion: Some(SourceIngestionService::new(Arc::clone(&storage))),
@@ -85,6 +95,7 @@ impl RuntimeService {
             summary: Some(summary),
             scene_review: Some(scene_review),
             rewrite_plan: Some(RewritePlanService::new()),
+            rewrite: Some(rewrite),
         }
     }
 
@@ -120,6 +131,10 @@ impl RuntimeService {
         self.rewrite_plan.as_ref()
     }
 
+    pub fn rewrite(&self) -> Option<&RewriteService> {
+        self.rewrite.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
@@ -147,6 +162,9 @@ impl RuntimeService {
         }
         if self.rewrite_plan.is_some() {
             capabilities.push("rewrite.plan".to_owned());
+        }
+        if self.rewrite.is_some() {
+            capabilities.push("rewrite.publish".to_owned());
         }
         capabilities
     }

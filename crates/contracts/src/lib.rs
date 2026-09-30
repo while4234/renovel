@@ -198,6 +198,46 @@ pub struct RewritePlanResponse {
     pub windows: Vec<RewriteWindowResponse>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteWindowReplacementResponse {
+    pub window_id: String,
+    pub replacement: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewritePatchResponse {
+    pub window_id: String,
+    pub chapter_id: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub expected_original_hash: String,
+    pub original_text: String,
+    pub replacement: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewritePatchSetResponse {
+    pub plan_id: String,
+    pub chapter_id: String,
+    pub source_hash: String,
+    pub original_hash: String,
+    pub result_hash: String,
+    pub quality_status: String,
+    pub patches: Vec<RewritePatchResponse>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewritePublicationResponse {
+    pub response_hash: String,
+    pub patch_sets: Vec<RewritePatchSetResponse>,
+    pub revisions: Vec<serde_json::Value>,
+    pub skipped: bool,
+}
+
 pub trait RuntimePort {
     fn health(&self) -> HealthResponse;
     fn runtime(&self) -> RuntimeResponse;

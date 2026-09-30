@@ -67,6 +67,38 @@ export interface RewritePlanResponse {
   plan: RewritePlan;
 }
 
+export interface RewriteWindowReplacementResponse {
+  windowId: string;
+  replacement: string;
+}
+
+export interface RewritePatchResponse {
+  windowId: string;
+  chapterId: string;
+  startByte: number;
+  endByte: number;
+  expectedOriginalHash: string;
+  originalText: string;
+  replacement: string;
+}
+
+export interface RewritePatchSetResponse {
+  planId: string;
+  chapterId: string;
+  sourceHash: string;
+  originalHash: string;
+  resultHash: string;
+  qualityStatus: string;
+  patches: RewritePatchResponse[];
+}
+
+export interface RewritePublicationResponse {
+  responseHash: string;
+  patchSets: RewritePatchSetResponse[];
+  revisions: Record<string, unknown>[];
+  skipped: boolean;
+}
+
 `;
 const generatedContract = generated.replace(
   `export const runtimeContractVersion = "runtime.v1" as const;\n`,
