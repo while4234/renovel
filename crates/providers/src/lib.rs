@@ -1,0 +1,1503 @@
+//! Provider protocol adapters and fail-closed credential handling.
+//!
+//! This crate is deliberately transport-focused. It owns provider-specific
+//! wire formats while exposing one request/response model to application
+//! services. Credentials are addressed by opaque references and are never
+//! serialised by these types.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+const MAX_MODEL_PAGES: usize = 128;
+
+/// The three wire protocols supported by V1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Protocol {
+    #[serde(rename = "openai_chat_completions")]
+    OpenAiChatCompletions,
+    #[serde(rename = "openai_responses")]
+    OpenAiResponses,
+    #[serde(rename = "anthropic_messages")]
+    AnthropicMessages,
+}
+
+impl Protocol {
+    pub const fn default_model_route(self) -> &'static str {
+        "models"
+    }
+
+    pub const fn default_completion_route(self) -> &'static str {
+        match self {
+            Self::OpenAiChatCompletions => "chat/completions",
+            Self::OpenAiResponses => "responses",
+            Self::AnthropicMessages => "messages",
+        }
+    }
+}
+
+/// Provider configuration stores a credential reference, never a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub id: Uuid,
+    pub display_name: String,
+    pub protocol: Protocol,
+    pub base_url: String,
+    pub credential_ref: String,
+    #[serde(default)]
+    pub completion_route: Option<String>,
+    #[serde(default)]
+    pub models_route: Option<String>,
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+    #[serde(default = "default_timeout_seconds")]
+    pub timeout_seconds: u64,
+    pub revision: i64,
+}
+
+fn default_timeout_seconds() -> u64 {
+    DEFAULT_TIMEOUT.as_secs()
+}
+
+impl ProviderConfig {
+    pub fn validate(&self) -> Result<(), ProviderError> {
+        if self.display_name.trim().is_empty() {
+            return Err(ProviderError::InvalidRequest(
+                "provider display name cannot be empty".to_owned(),
+            ));
+        }
+        if self.credential_ref.trim().is_empty() {
+            return Err(ProviderError::InvalidRequest(
+                "credential reference cannot be empty".to_owned(),
+            ));
+        }
+        if self.timeout_seconds == 0 {
+            return Err(ProviderError::InvalidRequest(
+                "timeout must be greater than zero".to_owned(),
+            ));
+        }
+        normalize_base_url(&self.base_url, self.allow_insecure_http)?;
+        validate_route_override(self.completion_route.as_deref())?;
+        validate_route_override(self.models_route.as_deref())?;
+        Ok(())
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(self.timeout_seconds)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+    User,
+    Assistant,
+    System,
+}
+
+impl MessageRole {
+    fn wire_name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::System => "system",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: MessageRole,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    None,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl ReasoningEffort {
+    fn wire_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderRequest {
+    pub model: String,
+    #[serde(default)]
+    pub system: Option<String>,
+    pub messages: Vec<Message>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub response_format: Option<Value>,
+}
+
+impl ProviderRequest {
+    fn validate(&self) -> Result<(), ProviderError> {
+        if self.model.trim().is_empty() {
+            return Err(ProviderError::InvalidRequest(
+                "model id cannot be empty".to_owned(),
+            ));
+        }
+        if self.messages.is_empty() {
+            return Err(ProviderError::InvalidRequest(
+                "at least one message is required".to_owned(),
+            ));
+        }
+        if self
+            .messages
+            .iter()
+            .any(|message| message.content.is_empty())
+        {
+            return Err(ProviderError::InvalidRequest(
+                "message content cannot be empty".to_owned(),
+            ));
+        }
+        if self
+            .temperature
+            .is_some_and(|value| !(0.0..=2.0).contains(&value))
+        {
+            return Err(ProviderError::InvalidRequest(
+                "temperature must be between 0 and 2".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnifiedResponse {
+    pub id: Option<String>,
+    pub model: Option<String>,
+    pub text: String,
+    pub finish_reason: Option<String>,
+    pub usage: Usage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub owned_by: Option<String>,
+    pub capabilities: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryStatus {
+    Listed,
+    ManualOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelDiscovery {
+    pub status: DiscoveryStatus,
+    pub models: Vec<ModelInfo>,
+    /// A redacted, stable error summary when the endpoint was unavailable.
+    pub list_error: Option<String>,
+}
+
+#[derive(Debug, Error)]
+pub enum ProviderError {
+    #[error("provider request is invalid: {0}")]
+    InvalidRequest(String),
+    #[error("provider URL is invalid: {0}")]
+    InvalidUrl(String),
+    #[error("credential store error")]
+    SecretStore,
+    #[error("provider credential is not configured")]
+    MissingCredential,
+    #[error("provider returned HTTP 401")]
+    Unauthorized,
+    #[error("provider returned HTTP 403")]
+    Forbidden,
+    #[error("provider rate limited (retry after {retry_after_seconds:?} seconds)")]
+    RateLimited { retry_after_seconds: Option<u64> },
+    #[error("provider returned HTTP {status}")]
+    Server { status: u16 },
+    #[error("provider request timed out")]
+    Timeout,
+    #[error("provider request cancelled")]
+    Cancelled,
+    #[error("provider transport failed")]
+    Transport,
+    #[error("provider response was not valid JSON")]
+    Decode,
+    #[error("provider model pagination cursor repeated")]
+    PaginationLoop,
+    #[error("provider model pagination indicated more data without a cursor")]
+    PaginationIncomplete,
+}
+
+impl ProviderError {
+    pub fn safe_summary(&self) -> String {
+        self.to_string()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum SecretStoreError {
+    #[error("secret reference is invalid")]
+    InvalidReference,
+    #[error("secret store unavailable")]
+    Unavailable,
+}
+
+/// A secret wrapper that is not serializable or printable and is zeroed on drop.
+pub struct SecretValue(Zeroizing<String>);
+
+impl SecretValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(Zeroizing::new(value.into()))
+    }
+
+    fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl Clone for SecretValue {
+    fn clone(&self) -> Self {
+        Self::new(self.expose())
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretValue(<redacted>)")
+    }
+}
+
+#[async_trait]
+pub trait SecretStore: Send + Sync {
+    async fn put(&self, reference: &str, value: SecretValue) -> Result<(), SecretStoreError>;
+    async fn get(&self, reference: &str) -> Result<Option<SecretValue>, SecretStoreError>;
+    async fn delete(&self, reference: &str) -> Result<(), SecretStoreError>;
+}
+
+/// Process-scoped platform implementation used until native keychain plugins
+/// are wired by the desktop/mobile PRs. It intentionally has no disk fallback.
+#[derive(Clone, Default)]
+pub struct PlatformSecretStore {
+    values: Arc<RwLock<HashMap<String, Zeroizing<String>>>>,
+}
+
+#[async_trait]
+impl SecretStore for PlatformSecretStore {
+    async fn put(&self, reference: &str, value: SecretValue) -> Result<(), SecretStoreError> {
+        validate_secret_reference(reference)?;
+        let mut values = self
+            .values
+            .write()
+            .map_err(|_| SecretStoreError::Unavailable)?;
+        values.insert(reference.to_owned(), value.0);
+        Ok(())
+    }
+
+    async fn get(&self, reference: &str) -> Result<Option<SecretValue>, SecretStoreError> {
+        validate_secret_reference(reference)?;
+        let values = self
+            .values
+            .read()
+            .map_err(|_| SecretStoreError::Unavailable)?;
+        Ok(values
+            .get(reference)
+            .map(|value| SecretValue::new(value.as_str())))
+    }
+
+    async fn delete(&self, reference: &str) -> Result<(), SecretStoreError> {
+        validate_secret_reference(reference)?;
+        let mut values = self
+            .values
+            .write()
+            .map_err(|_| SecretStoreError::Unavailable)?;
+        values.remove(reference);
+        Ok(())
+    }
+}
+
+fn validate_secret_reference(reference: &str) -> Result<(), SecretStoreError> {
+    if reference.trim().is_empty()
+        || reference.len() > 256
+        || reference.chars().any(char::is_whitespace)
+    {
+        return Err(SecretStoreError::InvalidReference);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderStoreError {
+    InvalidProvider(String),
+    NotFound(Uuid),
+    RevisionConflict { expected: i64, current: i64 },
+    Unavailable,
+}
+
+impl fmt::Display for ProviderStoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidProvider(message) => write!(formatter, "invalid provider: {message}"),
+            Self::NotFound(id) => write!(formatter, "provider not found: {id}"),
+            Self::RevisionConflict { expected, current } => {
+                write!(
+                    formatter,
+                    "provider revision conflict: expected {expected}, current {current}"
+                )
+            }
+            Self::Unavailable => formatter.write_str("provider store unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for ProviderStoreError {}
+
+#[derive(Debug, Clone)]
+pub struct ProviderInput {
+    pub display_name: String,
+    pub protocol: Protocol,
+    pub base_url: String,
+    pub credential_ref: String,
+    pub completion_route: Option<String>,
+    pub models_route: Option<String>,
+    pub allow_insecure_http: bool,
+    pub timeout_seconds: u64,
+}
+
+#[async_trait]
+pub trait ProviderRepository: Send + Sync {
+    async fn create(&self, input: ProviderInput) -> Result<ProviderConfig, ProviderStoreError>;
+    async fn get(&self, id: Uuid) -> Result<ProviderConfig, ProviderStoreError>;
+    async fn update(
+        &self,
+        id: Uuid,
+        expected_revision: i64,
+        input: ProviderInput,
+    ) -> Result<ProviderConfig, ProviderStoreError>;
+    async fn delete(&self, id: Uuid, expected_revision: i64) -> Result<(), ProviderStoreError>;
+    async fn list(&self) -> Result<Vec<ProviderConfig>, ProviderStoreError>;
+}
+
+/// In-memory repository used by the application boundary in this PR. A later
+/// storage migration can implement the same trait without changing adapters.
+#[derive(Clone, Default)]
+pub struct InMemoryProviderRepository {
+    providers: Arc<RwLock<HashMap<Uuid, ProviderConfig>>>,
+}
+
+#[async_trait]
+impl ProviderRepository for InMemoryProviderRepository {
+    async fn create(&self, input: ProviderInput) -> Result<ProviderConfig, ProviderStoreError> {
+        validate_provider_input(&input)?;
+        let provider = ProviderConfig {
+            id: Uuid::new_v4(),
+            display_name: input.display_name,
+            protocol: input.protocol,
+            base_url: input.base_url,
+            credential_ref: input.credential_ref,
+            completion_route: input.completion_route,
+            models_route: input.models_route,
+            allow_insecure_http: input.allow_insecure_http,
+            timeout_seconds: input.timeout_seconds,
+            revision: 1,
+        };
+        let mut providers = self
+            .providers
+            .write()
+            .map_err(|_| ProviderStoreError::Unavailable)?;
+        providers.insert(provider.id, provider.clone());
+        Ok(provider)
+    }
+
+    async fn get(&self, id: Uuid) -> Result<ProviderConfig, ProviderStoreError> {
+        let providers = self
+            .providers
+            .read()
+            .map_err(|_| ProviderStoreError::Unavailable)?;
+        providers
+            .get(&id)
+            .cloned()
+            .ok_or(ProviderStoreError::NotFound(id))
+    }
+
+    async fn update(
+        &self,
+        id: Uuid,
+        expected_revision: i64,
+        input: ProviderInput,
+    ) -> Result<ProviderConfig, ProviderStoreError> {
+        validate_provider_input(&input)?;
+        let mut providers = self
+            .providers
+            .write()
+            .map_err(|_| ProviderStoreError::Unavailable)?;
+        let current = providers.get(&id).ok_or(ProviderStoreError::NotFound(id))?;
+        if current.revision != expected_revision {
+            return Err(ProviderStoreError::RevisionConflict {
+                expected: expected_revision,
+                current: current.revision,
+            });
+        }
+        let provider = ProviderConfig {
+            id,
+            display_name: input.display_name,
+            protocol: input.protocol,
+            base_url: input.base_url,
+            credential_ref: input.credential_ref,
+            completion_route: input.completion_route,
+            models_route: input.models_route,
+            allow_insecure_http: input.allow_insecure_http,
+            timeout_seconds: input.timeout_seconds,
+            revision: expected_revision + 1,
+        };
+        providers.insert(id, provider.clone());
+        Ok(provider)
+    }
+
+    async fn delete(&self, id: Uuid, expected_revision: i64) -> Result<(), ProviderStoreError> {
+        let mut providers = self
+            .providers
+            .write()
+            .map_err(|_| ProviderStoreError::Unavailable)?;
+        let current = providers.get(&id).ok_or(ProviderStoreError::NotFound(id))?;
+        if current.revision != expected_revision {
+            return Err(ProviderStoreError::RevisionConflict {
+                expected: expected_revision,
+                current: current.revision,
+            });
+        }
+        providers.remove(&id);
+        Ok(())
+    }
+
+    async fn list(&self) -> Result<Vec<ProviderConfig>, ProviderStoreError> {
+        let providers = self
+            .providers
+            .read()
+            .map_err(|_| ProviderStoreError::Unavailable)?;
+        let mut result: Vec<_> = providers.values().cloned().collect();
+        result.sort_by_key(|provider| provider.id);
+        Ok(result)
+    }
+}
+
+fn validate_provider_input(input: &ProviderInput) -> Result<(), ProviderStoreError> {
+    let config = ProviderConfig {
+        id: Uuid::nil(),
+        display_name: input.display_name.clone(),
+        protocol: input.protocol,
+        base_url: input.base_url.clone(),
+        credential_ref: input.credential_ref.clone(),
+        completion_route: input.completion_route.clone(),
+        models_route: input.models_route.clone(),
+        allow_insecure_http: input.allow_insecure_http,
+        timeout_seconds: input.timeout_seconds,
+        revision: 1,
+    };
+    config
+        .validate()
+        .map_err(|error| ProviderStoreError::InvalidProvider(error.to_string()))
+}
+
+pub struct ProviderClient<S> {
+    config: ProviderConfig,
+    secrets: Arc<S>,
+    http: Client,
+}
+
+impl<S: SecretStore + 'static> ProviderClient<S> {
+    pub fn new(config: ProviderConfig, secrets: Arc<S>) -> Result<Self, ProviderError> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            secrets,
+            http: Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .build()
+                .map_err(|_| ProviderError::Transport)?,
+        })
+    }
+
+    pub fn with_http_client(
+        config: ProviderConfig,
+        secrets: Arc<S>,
+        http: Client,
+    ) -> Result<Self, ProviderError> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            secrets,
+            http,
+        })
+    }
+
+    pub fn config(&self) -> &ProviderConfig {
+        &self.config
+    }
+
+    pub fn preview(&self) -> Result<RoutePreview, ProviderError> {
+        RoutePreview::for_config(&self.config)
+    }
+
+    pub async fn complete(
+        &self,
+        request: ProviderRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<UnifiedResponse, ProviderError> {
+        request.validate()?;
+        let secret = self
+            .secrets
+            .get(&self.config.credential_ref)
+            .await
+            .map_err(|_| ProviderError::SecretStore)?
+            .ok_or(ProviderError::MissingCredential)?;
+        let url = self.completion_url()?;
+        let request_builder = self.build_completion_request(url, &request, secret.expose())?;
+        let response =
+            execute_with_deadline(request_builder, self.config.timeout(), cancellation).await?;
+        parse_completion_response(self.config.protocol, response).await
+    }
+
+    pub async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        self.list_models_with_cancellation(&CancellationToken::new())
+            .await
+    }
+
+    pub async fn list_models_with_cancellation(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<ModelInfo>, ProviderError> {
+        let secret = self
+            .secrets
+            .get(&self.config.credential_ref)
+            .await
+            .map_err(|_| ProviderError::SecretStore)?
+            .ok_or(ProviderError::MissingCredential)?;
+        let mut models = Vec::new();
+        let mut cursor = None;
+        let mut seen_cursors = HashSet::new();
+        for _page in 0..MAX_MODEL_PAGES {
+            let url = self.models_url(cursor.as_deref())?;
+            let builder = self.build_auth_request(Method::GET, url, secret.expose())?;
+            let response =
+                execute_with_deadline(builder, self.config.timeout(), cancellation).await?;
+            let (page_models, next_cursor, has_more) =
+                parse_model_page(self.config.protocol, response).await?;
+            for model in page_models {
+                if !models.iter().any(|known: &ModelInfo| known.id == model.id) {
+                    models.push(model);
+                }
+            }
+            let Some(next_cursor) = next_cursor else {
+                if has_more {
+                    return Err(ProviderError::PaginationIncomplete);
+                }
+                break;
+            };
+            if !has_more && cursor.is_none() {
+                break;
+            }
+            if !seen_cursors.insert(next_cursor.clone()) {
+                return Err(ProviderError::PaginationLoop);
+            }
+            cursor = Some(next_cursor);
+        }
+        if cursor.is_some() && seen_cursors.len() >= MAX_MODEL_PAGES {
+            return Err(ProviderError::PaginationLoop);
+        }
+        Ok(models)
+    }
+
+    pub async fn discover_models(
+        &self,
+        manual_ids: &[String],
+    ) -> Result<ModelDiscovery, ProviderError> {
+        match self.list_models().await {
+            Ok(mut models) => {
+                append_manual_models(&mut models, manual_ids);
+                Ok(ModelDiscovery {
+                    status: DiscoveryStatus::Listed,
+                    models,
+                    list_error: None,
+                })
+            }
+            Err(error) if !manual_ids.is_empty() => {
+                let mut models = Vec::new();
+                append_manual_models(&mut models, manual_ids);
+                Ok(ModelDiscovery {
+                    status: DiscoveryStatus::ManualOnly,
+                    models,
+                    list_error: Some(error.safe_summary()),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn completion_url(&self) -> Result<Url, ProviderError> {
+        resolve_url(
+            &self.config.base_url,
+            self.config.protocol,
+            self.config.completion_route.as_deref(),
+            self.config.allow_insecure_http,
+        )
+    }
+
+    fn models_url(&self, cursor: Option<&str>) -> Result<Url, ProviderError> {
+        let mut url = resolve_url_with_default(
+            &self.config.base_url,
+            self.config.models_route.as_deref(),
+            Protocol::default_model_route(self.config.protocol),
+            self.config.allow_insecure_http,
+        )?;
+        if let Some(cursor) = cursor {
+            let key = match self.config.protocol {
+                Protocol::AnthropicMessages => "after_id",
+                Protocol::OpenAiChatCompletions | Protocol::OpenAiResponses => "after",
+            };
+            url.query_pairs_mut().append_pair(key, cursor);
+        }
+        Ok(url)
+    }
+
+    fn build_completion_request(
+        &self,
+        url: Url,
+        request: &ProviderRequest,
+        secret: &str,
+    ) -> Result<RequestBuilder, ProviderError> {
+        let mut builder = self.build_auth_request(Method::POST, url, secret)?;
+        let body = match self.config.protocol {
+            Protocol::OpenAiChatCompletions => chat_body(request),
+            Protocol::OpenAiResponses => responses_body(request),
+            Protocol::AnthropicMessages => anthropic_body(request),
+        };
+        builder = builder.json(&body);
+        Ok(builder)
+    }
+
+    fn build_auth_request(
+        &self,
+        method: Method,
+        url: Url,
+        secret: &str,
+    ) -> Result<RequestBuilder, ProviderError> {
+        let mut builder = self
+            .http
+            .request(method, url)
+            .header(header::ACCEPT, "application/json")
+            .header(header::CONTENT_TYPE, "application/json");
+        match self.config.protocol {
+            Protocol::AnthropicMessages => {
+                builder = builder
+                    .header("x-api-key", secret)
+                    .header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
+            }
+            Protocol::OpenAiChatCompletions | Protocol::OpenAiResponses => {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {secret}"));
+            }
+        }
+        Ok(builder)
+    }
+}
+
+fn chat_body(request: &ProviderRequest) -> Value {
+    let mut messages =
+        Vec::with_capacity(request.messages.len() + usize::from(request.system.is_some()));
+    if let Some(system) = &request.system {
+        messages.push(json!({ "role": "system", "content": system }));
+    }
+    messages.extend(
+        request
+            .messages
+            .iter()
+            .map(|message| json!({ "role": message.role.wire_name(), "content": message.content })),
+    );
+    let mut body = json!({ "model": request.model, "messages": messages });
+    insert_optional(&mut body, "max_tokens", request.max_tokens.map(Value::from));
+    insert_optional(
+        &mut body,
+        "temperature",
+        request.temperature.map(Value::from),
+    );
+    if let Some(effort) = request
+        .reasoning_effort
+        .filter(|effort| *effort != ReasoningEffort::None)
+    {
+        body["reasoning_effort"] = Value::String(effort.wire_name().to_owned());
+    }
+    insert_optional(
+        &mut body,
+        "response_format",
+        request.response_format.clone(),
+    );
+    body
+}
+
+fn responses_body(request: &ProviderRequest) -> Value {
+    let input: Vec<_> = request
+        .messages
+        .iter()
+        .map(|message| json!({ "role": message.role.wire_name(), "content": message.content }))
+        .collect();
+    let mut body = json!({ "model": request.model, "input": input });
+    insert_optional(
+        &mut body,
+        "instructions",
+        request.system.clone().map(Value::String),
+    );
+    insert_optional(
+        &mut body,
+        "max_output_tokens",
+        request.max_tokens.map(Value::from),
+    );
+    insert_optional(
+        &mut body,
+        "temperature",
+        request.temperature.map(Value::from),
+    );
+    if let Some(effort) = request
+        .reasoning_effort
+        .filter(|effort| *effort != ReasoningEffort::None)
+    {
+        body["reasoning"] = json!({ "effort": effort.wire_name() });
+    }
+    if let Some(format) = &request.response_format {
+        body["text"] = json!({ "format": format });
+    }
+    body
+}
+
+fn anthropic_body(request: &ProviderRequest) -> Value {
+    let messages: Vec<_> = request
+        .messages
+        .iter()
+        .filter(|message| message.role != MessageRole::System)
+        .map(|message| json!({ "role": message.role.wire_name(), "content": message.content }))
+        .collect();
+    let mut body = json!({
+        "model": request.model,
+        "messages": messages,
+        "max_tokens": request.max_tokens.unwrap_or(1024),
+    });
+    insert_optional(
+        &mut body,
+        "system",
+        request.system.clone().map(Value::String),
+    );
+    insert_optional(
+        &mut body,
+        "temperature",
+        request.temperature.map(Value::from),
+    );
+    if let Some(effort) = request
+        .reasoning_effort
+        .filter(|effort| *effort != ReasoningEffort::None)
+    {
+        body["thinking"] =
+            json!({ "type": "enabled", "budget_tokens": request.max_tokens.unwrap_or(1024) });
+        body["output_config"] = json!({ "effort": effort.wire_name() });
+    }
+    body
+}
+
+fn insert_optional(body: &mut Value, key: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        body[key] = value;
+    }
+}
+
+async fn execute_with_deadline(
+    builder: RequestBuilder,
+    timeout: Duration,
+    cancellation: &CancellationToken,
+) -> Result<reqwest::Response, ProviderError> {
+    let future = builder.send();
+    tokio::pin!(future);
+    tokio::select! {
+        _ = cancellation.cancelled() => Err(ProviderError::Cancelled),
+        result = tokio::time::timeout(timeout, &mut future) => match result {
+            Ok(Ok(response)) => ensure_status(response).await,
+            Ok(Err(error)) if error.is_timeout() => Err(ProviderError::Timeout),
+            Ok(Err(_)) => Err(ProviderError::Transport),
+            Err(_) => Err(ProviderError::Timeout),
+        },
+    }
+}
+
+async fn ensure_status(response: reqwest::Response) -> Result<reqwest::Response, ProviderError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(ProviderError::Unauthorized);
+    }
+    if status == StatusCode::FORBIDDEN {
+        return Err(ProviderError::Forbidden);
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after_seconds = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        return Err(ProviderError::RateLimited {
+            retry_after_seconds,
+        });
+    }
+    Err(ProviderError::Server {
+        status: status.as_u16(),
+    })
+}
+
+async fn parse_completion_response(
+    protocol: Protocol,
+    response: reqwest::Response,
+) -> Result<UnifiedResponse, ProviderError> {
+    let payload: Value = response.json().await.map_err(|_| ProviderError::Decode)?;
+    match protocol {
+        Protocol::OpenAiChatCompletions => parse_chat_response(payload),
+        Protocol::OpenAiResponses => parse_responses_response(payload),
+        Protocol::AnthropicMessages => parse_anthropic_response(payload),
+    }
+}
+
+fn parse_chat_response(payload: Value) -> Result<UnifiedResponse, ProviderError> {
+    let choice = payload["choices"]
+        .as_array()
+        .and_then(|choices| choices.first())
+        .ok_or(ProviderError::Decode)?;
+    let text = content_text(&choice["message"]["content"]);
+    Ok(UnifiedResponse {
+        id: payload["id"].as_str().map(str::to_owned),
+        model: payload["model"].as_str().map(str::to_owned),
+        text,
+        finish_reason: choice["finish_reason"].as_str().map(str::to_owned),
+        usage: usage_from_openai(&payload["usage"]),
+    })
+}
+
+fn parse_responses_response(payload: Value) -> Result<UnifiedResponse, ProviderError> {
+    let output = payload["output"].as_array().ok_or(ProviderError::Decode)?;
+    let text = output
+        .iter()
+        .map(|item| content_text(&item["content"]))
+        .collect::<Vec<_>>()
+        .join("");
+    let finish_reason = payload["status"].as_str().map(str::to_owned).or_else(|| {
+        payload["incomplete_details"]["reason"]
+            .as_str()
+            .map(str::to_owned)
+    });
+    Ok(UnifiedResponse {
+        id: payload["id"].as_str().map(str::to_owned),
+        model: payload["model"].as_str().map(str::to_owned),
+        text,
+        finish_reason,
+        usage: usage_from_openai(&payload["usage"]),
+    })
+}
+
+fn parse_anthropic_response(payload: Value) -> Result<UnifiedResponse, ProviderError> {
+    let content = payload["content"].as_array().ok_or(ProviderError::Decode)?;
+    let text = content
+        .iter()
+        .map(|item| content_text(&item["text"]))
+        .collect::<Vec<_>>()
+        .join("");
+    let usage = Usage {
+        input_tokens: payload["usage"]["input_tokens"].as_u64(),
+        output_tokens: payload["usage"]["output_tokens"].as_u64(),
+        total_tokens: None,
+    };
+    Ok(UnifiedResponse {
+        id: payload["id"].as_str().map(str::to_owned),
+        model: payload["model"].as_str().map(str::to_owned),
+        text,
+        finish_reason: payload["stop_reason"].as_str().map(str::to_owned),
+        usage,
+    })
+}
+
+fn content_text(value: &Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.to_owned();
+    }
+    value
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|part| content_text(&part["text"]))
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default()
+}
+
+fn usage_from_openai(value: &Value) -> Usage {
+    Usage {
+        input_tokens: value["prompt_tokens"]
+            .as_u64()
+            .or_else(|| value["input_tokens"].as_u64()),
+        output_tokens: value["completion_tokens"]
+            .as_u64()
+            .or_else(|| value["output_tokens"].as_u64()),
+        total_tokens: value["total_tokens"].as_u64(),
+    }
+}
+
+async fn parse_model_page(
+    protocol: Protocol,
+    response: reqwest::Response,
+) -> Result<(Vec<ModelInfo>, Option<String>, bool), ProviderError> {
+    let payload: Value = response.json().await.map_err(|_| ProviderError::Decode)?;
+    let data = payload["data"].as_array().ok_or(ProviderError::Decode)?;
+    let models = data
+        .iter()
+        .filter_map(|item| {
+            item["id"].as_str().map(|id| ModelInfo {
+                id: id.to_owned(),
+                display_name: item["display_name"].as_str().map(str::to_owned),
+                owned_by: item["owned_by"].as_str().map(str::to_owned),
+                capabilities: item.get("capabilities").cloned(),
+            })
+        })
+        .collect();
+    let has_more_field = payload["has_more"].as_bool();
+    let next_cursor = payload["next_cursor"]
+        .as_str()
+        .or_else(|| payload["last_id"].as_str())
+        .or_else(|| payload["next_page"].as_str())
+        .map(str::to_owned);
+    let has_more =
+        has_more_field.unwrap_or(protocol == Protocol::AnthropicMessages && next_cursor.is_some());
+    Ok((models, next_cursor, has_more))
+}
+
+fn append_manual_models(models: &mut Vec<ModelInfo>, manual_ids: &[String]) {
+    for id in manual_ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.trim().is_empty())
+    {
+        if !models.iter().any(|model| model.id == id) {
+            models.push(ModelInfo {
+                id: id.to_owned(),
+                display_name: None,
+                owned_by: None,
+                capabilities: None,
+            });
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutePreview {
+    pub base_url: String,
+    pub completion_url: String,
+    pub models_url: String,
+}
+
+impl RoutePreview {
+    pub fn for_config(config: &ProviderConfig) -> Result<Self, ProviderError> {
+        Ok(Self {
+            base_url: normalize_base_url(&config.base_url, config.allow_insecure_http)?.to_string(),
+            completion_url: resolve_url(
+                &config.base_url,
+                config.protocol,
+                config.completion_route.as_deref(),
+                config.allow_insecure_http,
+            )?
+            .to_string(),
+            models_url: resolve_url_with_default(
+                &config.base_url,
+                config.models_route.as_deref(),
+                Protocol::default_model_route(config.protocol),
+                config.allow_insecure_http,
+            )?
+            .to_string(),
+        })
+    }
+}
+
+pub fn normalize_base_url(raw: &str, allow_insecure_http: bool) -> Result<Url, ProviderError> {
+    let raw = raw.trim();
+    let mut url = Url::parse(raw)
+        .map_err(|_| ProviderError::InvalidUrl("base URL must be absolute".to_owned()))?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return Err(ProviderError::InvalidUrl(
+            "only http and https are supported".to_owned(),
+        ));
+    }
+    if url.username() != ""
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ProviderError::InvalidUrl(
+            "credentials, query, and fragment are not allowed".to_owned(),
+        ));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| ProviderError::InvalidUrl("base URL host is missing".to_owned()))?;
+    if url.scheme() == "http" && !allow_insecure_http && !is_loopback_host(host) {
+        return Err(ProviderError::InvalidUrl(
+            "plain HTTP is only allowed for loopback or explicit local configuration".to_owned(),
+        ));
+    }
+    let path = url.path().trim_end_matches('/').to_owned();
+    url.set_path(&path);
+    Ok(url)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+fn validate_route_override(route: Option<&str>) -> Result<(), ProviderError> {
+    let Some(route) = route else { return Ok(()) };
+    if route.trim().is_empty()
+        || route.contains("://")
+        || route.contains('?')
+        || route.contains('#')
+        || route.contains('\\')
+        || route.chars().any(char::is_whitespace)
+        || route
+            .split('/')
+            .any(|segment| matches!(segment, "." | ".."))
+        || route.chars().any(char::is_control)
+    {
+        return Err(ProviderError::InvalidUrl(
+            "route override must be a relative path".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_url(
+    base: &str,
+    protocol: Protocol,
+    override_route: Option<&str>,
+    allow_insecure_http: bool,
+) -> Result<Url, ProviderError> {
+    resolve_url_with_default(
+        base,
+        override_route,
+        protocol.default_completion_route(),
+        allow_insecure_http,
+    )
+}
+
+fn resolve_url_with_default(
+    base: &str,
+    override_route: Option<&str>,
+    default_route: &str,
+    allow_insecure_http: bool,
+) -> Result<Url, ProviderError> {
+    let mut url = normalize_base_url(base, allow_insecure_http)?;
+    let route = override_route.unwrap_or(default_route);
+    let path = if override_route.is_some() {
+        join_path(url.path(), route)
+    } else {
+        let base_path = url.path().trim_end_matches('/');
+        let api_prefix = if base_path == "/v1" || base_path.ends_with("/v1") {
+            base_path.to_owned()
+        } else {
+            join_path(base_path, "v1")
+        };
+        join_path(&api_prefix, route)
+    };
+    url.set_path(&path);
+    Ok(url)
+}
+
+fn join_path(base: &str, route: &str) -> String {
+    let base = base.trim_matches('/');
+    let route = route.trim_matches('/');
+    match (base.is_empty(), route.is_empty()) {
+        (true, true) => "/".to_owned(),
+        (true, false) => format!("/{route}"),
+        (false, true) => format!("/{base}"),
+        (false, false) => format!("/{base}/{route}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        body::Body,
+        extract::Query,
+        http::{HeaderMap, StatusCode},
+        response::Response,
+        routing::{get, post},
+    };
+    use std::collections::BTreeMap;
+
+    fn config(protocol: Protocol, base_url: &str) -> ProviderConfig {
+        ProviderConfig {
+            id: Uuid::new_v4(),
+            display_name: "test".to_owned(),
+            protocol,
+            base_url: base_url.to_owned(),
+            credential_ref: "provider/test".to_owned(),
+            completion_route: None,
+            models_route: None,
+            allow_insecure_http: true,
+            timeout_seconds: 2,
+            revision: 1,
+        }
+    }
+
+    fn request() -> ProviderRequest {
+        ProviderRequest {
+            model: "demo".to_owned(),
+            system: Some("system".to_owned()),
+            messages: vec![Message {
+                role: MessageRole::User,
+                content: "hello".to_owned(),
+            }],
+            max_tokens: Some(64),
+            temperature: Some(0.2),
+            reasoning_effort: Some(ReasoningEffort::High),
+            response_format: Some(json!({"type":"json_object"})),
+        }
+    }
+
+    async fn test_server(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        let handle =
+            tokio::spawn(async move { axum::serve(listener, router).await.expect("server") });
+        (format!("http://{address}"), handle)
+    }
+
+    #[tokio::test]
+    async fn chat_adapter_uses_headers_routes_and_fields() {
+        let app = Router::new().route("/v1/chat/completions", post(|headers: HeaderMap, body: axum::body::Bytes| async move {
+            assert_eq!(headers.get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer secret-value"));
+            let body: Value = serde_json::from_slice(&body).expect("json");
+            assert_eq!(body["messages"][0]["role"], "system");
+            assert_eq!(body["max_tokens"], 64);
+            assert_eq!(body["reasoning_effort"], "high");
+            axum::Json(json!({"id":"chat-1","model":"demo","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}))
+        }));
+        let (base, handle) = test_server(app).await;
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/test", SecretValue::new("secret-value"))
+            .await
+            .expect("secret");
+        let client = ProviderClient::new(config(Protocol::OpenAiChatCompletions, &base), secrets)
+            .expect("client");
+        let result = client
+            .complete(request(), &CancellationToken::new())
+            .await
+            .expect("response");
+        assert_eq!(result.text, "ok");
+        assert_eq!(result.usage.total_tokens, Some(5));
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn responses_and_anthropic_adapters_parse_distinct_wire_shapes() {
+        let app = Router::new()
+            .route("/v1/responses", post(|body: axum::body::Bytes| async move {
+                let value: Value = serde_json::from_slice(&body).expect("json");
+                assert!(value.get("instructions").is_some());
+                assert_eq!(value["max_output_tokens"], 64);
+                axum::Json(json!({"id":"resp-1","model":"demo","status":"completed","output":[{"content":[{"text":"response"}]}],"usage":{"input_tokens":4,"output_tokens":5,"total_tokens":9}}))
+            }))
+            .route("/v1/messages", post(|headers: HeaderMap, body: axum::body::Bytes| async move {
+                assert_eq!(headers.get("x-api-key").and_then(|v| v.to_str().ok()), Some("secret-value"));
+                assert_eq!(headers.get("anthropic-version").and_then(|v| v.to_str().ok()), Some(DEFAULT_ANTHROPIC_VERSION));
+                let value: Value = serde_json::from_slice(&body).expect("json");
+                assert_eq!(value["system"], "system");
+                assert!(value.get("thinking").is_some());
+                axum::Json(json!({"id":"msg-1","model":"demo","content":[{"type":"text","text":"anthropic"}],"stop_reason":"end_turn","usage":{"input_tokens":6,"output_tokens":7}}))
+            }));
+        let (base, handle) = test_server(app).await;
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/test", SecretValue::new("secret-value"))
+            .await
+            .expect("secret");
+        let response_client =
+            ProviderClient::new(config(Protocol::OpenAiResponses, &base), secrets.clone())
+                .expect("client");
+        assert_eq!(
+            response_client
+                .complete(request(), &CancellationToken::new())
+                .await
+                .expect("response")
+                .text,
+            "response"
+        );
+        let anthropic_client =
+            ProviderClient::new(config(Protocol::AnthropicMessages, &base), secrets)
+                .expect("client");
+        assert_eq!(
+            anthropic_client
+                .complete(request(), &CancellationToken::new())
+                .await
+                .expect("response")
+                .text,
+            "anthropic"
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn model_pagination_deduplicates_and_detects_cursor_loops() {
+        let app = Router::new().route(
+            "/v1/models",
+            get(|query: Query<BTreeMap<String, String>>| async move {
+                match query.get("after").map(String::as_str) {
+                    None => axum::Json(
+                        json!({"data":[{"id":"a"},{"id":"a"}],"has_more":true,"next_cursor":"one"}),
+                    ),
+                    Some("one") => axum::Json(json!({"data":[{"id":"b"}],"has_more":false})),
+                    _ => {
+                        axum::Json(json!({"data":[{"id":"a"}],"has_more":true,"next_cursor":"one"}))
+                    }
+                }
+            }),
+        );
+        let (base, handle) = test_server(app).await;
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/test", SecretValue::new("x"))
+            .await
+            .expect("secret");
+        let client =
+            ProviderClient::new(config(Protocol::OpenAiResponses, &base), secrets).expect("client");
+        let models = client.list_models().await.expect("models");
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        handle.abort();
+
+        let loop_app = Router::new().route(
+            "/v1/models",
+            get(|| async {
+                axum::Json(json!({"data":[{"id":"a"}],"has_more":true,"next_cursor":"same"}))
+            }),
+        );
+        let (loop_base, loop_handle) = test_server(loop_app).await;
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/test", SecretValue::new("x"))
+            .await
+            .expect("secret");
+        let client = ProviderClient::new(config(Protocol::OpenAiResponses, &loop_base), secrets)
+            .expect("client");
+        assert!(matches!(
+            client.list_models().await,
+            Err(ProviderError::PaginationLoop)
+        ));
+        loop_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn errors_timeout_cancellation_and_manual_fallback_are_safe() {
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { (StatusCode::UNAUTHORIZED, Body::from("secret-value")) }),
+            )
+            .route(
+                "/v1/models/forbidden",
+                get(|| async { (StatusCode::FORBIDDEN, Body::from("secret-value")) }),
+            )
+            .route(
+                "/v1/models/rate",
+                get(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "3")],
+                        Body::from("secret-value"),
+                    )
+                }),
+            )
+            .route(
+                "/v1/models/server",
+                get(|| async { (StatusCode::SERVICE_UNAVAILABLE, Body::from("secret-value")) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    Response::new(Body::empty())
+                }),
+            );
+        let (base, handle) = test_server(app).await;
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/test", SecretValue::new("secret-value"))
+            .await
+            .expect("secret");
+        let mut cfg = config(Protocol::OpenAiChatCompletions, &base);
+        cfg.timeout_seconds = 1;
+        let client = ProviderClient::new(cfg, secrets).expect("client");
+        assert!(matches!(
+            client.list_models().await,
+            Err(ProviderError::Unauthorized)
+        ));
+        let mut forbidden = config(Protocol::OpenAiChatCompletions, &base);
+        forbidden.models_route = Some("v1/models/forbidden".to_owned());
+        let forbidden_client =
+            ProviderClient::new(forbidden, client.secrets.clone()).expect("client");
+        assert!(matches!(
+            forbidden_client.list_models().await,
+            Err(ProviderError::Forbidden)
+        ));
+        let mut rate = config(Protocol::OpenAiChatCompletions, &base);
+        rate.models_route = Some("v1/models/rate".to_owned());
+        let rate_client = ProviderClient::new(rate, client.secrets.clone()).expect("client");
+        assert!(matches!(
+            rate_client.list_models().await,
+            Err(ProviderError::RateLimited {
+                retry_after_seconds: Some(3)
+            })
+        ));
+        let mut server = config(Protocol::OpenAiChatCompletions, &base);
+        server.models_route = Some("v1/models/server".to_owned());
+        let server_client = ProviderClient::new(server, client.secrets.clone()).expect("client");
+        assert!(matches!(
+            server_client.list_models().await,
+            Err(ProviderError::Server { status: 503 })
+        ));
+        assert!(matches!(
+            client.complete(request(), &CancellationToken::new()).await,
+            Err(ProviderError::Timeout)
+        ));
+        let cancellation = CancellationToken::new();
+        let cancellation_trigger = cancellation.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancellation_trigger.cancel();
+        });
+        assert!(matches!(
+            client.complete(request(), &cancellation).await,
+            Err(ProviderError::Cancelled)
+        ));
+        let discovery = client
+            .discover_models(&["manual-model".to_owned()])
+            .await
+            .expect("manual");
+        assert_eq!(discovery.status, DiscoveryStatus::ManualOnly);
+        assert_eq!(discovery.models[0].id, "manual-model");
+        let debug = format!("{:?}", SecretValue::new("secret-value"));
+        assert!(!debug.contains("secret-value"));
+        handle.abort();
+    }
+
+    #[test]
+    fn url_resolution_normalizes_v1_and_rejects_unsafe_targets() {
+        let provider = config(Protocol::OpenAiResponses, "https://api.example.test/");
+        let preview = RoutePreview::for_config(&provider).expect("preview");
+        assert_eq!(
+            preview.completion_url,
+            "https://api.example.test/v1/responses"
+        );
+        assert_eq!(preview.models_url, "https://api.example.test/v1/models");
+        let provider = config(
+            Protocol::OpenAiResponses,
+            "https://gateway.example.test/proxy/v1/",
+        );
+        let preview = RoutePreview::for_config(&provider).expect("preview");
+        assert_eq!(
+            preview.completion_url,
+            "https://gateway.example.test/proxy/v1/responses"
+        );
+        assert!(normalize_base_url("https://user:pass@example.test", false).is_err());
+        assert!(normalize_base_url("http://example.test", false).is_err());
+        assert!(normalize_base_url("http://localhost:8080", false).is_ok());
+        assert!(validate_route_override(Some("../private")).is_err());
+        assert_eq!(
+            serde_json::to_string(&Protocol::OpenAiChatCompletions).expect("protocol JSON"),
+            "\"openai_chat_completions\""
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_crud_uses_revisions_and_cas() {
+        let repository = InMemoryProviderRepository::default();
+        let input = ProviderInput {
+            display_name: "Demo".to_owned(),
+            protocol: Protocol::OpenAiResponses,
+            base_url: "https://example.test".to_owned(),
+            credential_ref: "provider/demo".to_owned(),
+            completion_route: None,
+            models_route: None,
+            allow_insecure_http: false,
+            timeout_seconds: 300,
+        };
+        let provider = repository.create(input.clone()).await.expect("create");
+        assert_eq!(provider.revision, 1);
+        assert!(matches!(
+            repository.update(provider.id, 0, input.clone()).await,
+            Err(ProviderStoreError::RevisionConflict { .. })
+        ));
+        let updated = repository
+            .update(provider.id, 1, input)
+            .await
+            .expect("update");
+        assert_eq!(updated.revision, 2);
+        repository.delete(provider.id, 2).await.expect("delete");
+        assert!(matches!(
+            repository.get(provider.id).await,
+            Err(ProviderStoreError::NotFound(_))
+        ));
+    }
+}
