@@ -1,5 +1,6 @@
 use renovel_domain::EntityId;
 use renovel_text::EncodingKind;
+use renovel_text::split::{SplitOptions, SplitPreview};
 use runtime_contracts::{HealthResponse, HostKind, RuntimePort, RuntimeResponse};
 use runtime_core::{
     InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RuntimeService,
@@ -52,6 +53,50 @@ fn ingest_source(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn preview_split(
+    state: State<'_, AppState>,
+    source_id: EntityId,
+    source_revision: i64,
+    options: SplitOptions,
+) -> Result<SplitPreview, String> {
+    let service = state
+        .service
+        .splitter()
+        .ok_or_else(|| "split storage is not configured".to_owned())?;
+    service
+        .preview(
+            source_id,
+            source_revision,
+            options,
+            &CancellationToken::new(),
+        )
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn confirm_split(
+    state: State<'_, AppState>,
+    source_id: EntityId,
+    source_revision: i64,
+    options: SplitOptions,
+    preview: SplitPreview,
+) -> Result<runtime_core::SavedSplit, String> {
+    let service = state
+        .service
+        .splitter()
+        .ok_or_else(|| "split storage is not configured".to_owned())?;
+    service
+        .save_confirmed(
+            source_id,
+            source_revision,
+            &options,
+            preview,
+            &CancellationToken::new(),
+        )
+        .map_err(|error| error.to_string())
+}
+
 fn main() {
     let state = AppState {
         service: RuntimeService::new(HostKind::Native),
@@ -59,7 +104,13 @@ fn main() {
 
     tauri::Builder::default()
         .manage(state)
-        .invoke_handler(tauri::generate_handler![health, runtime, ingest_source])
+        .invoke_handler(tauri::generate_handler![
+            health,
+            runtime,
+            ingest_source,
+            preview_split,
+            confirm_split
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Renovel");
 }

@@ -45,6 +45,23 @@ pub struct SourceDependent {
     pub created_at: i64,
 }
 
+/// Immutable, source-bound chapter boundary snapshot.  A new split never
+/// overwrites an earlier one; the source row only points at the latest
+/// confirmed revision for convenient lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitRevision {
+    pub id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub revision: i64,
+    pub input_hash: String,
+    pub node_blob_hash: String,
+    pub node_count: i64,
+    pub chapter_count: i64,
+    pub config_json: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Template {
     pub id: EntityId,

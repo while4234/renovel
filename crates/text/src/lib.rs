@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub mod split;
+pub use split::{
+    DocumentNode, DocumentNodeKind, PresetScore, SplitDocument, SplitError, SplitOptions,
+    SplitPreset, SplitPreview, preview as preview_split, preview_with_cancellation, split,
+};
+
 pub const DEFAULT_MAX_INPUT_BYTES: usize = 50 * 1024 * 1024;
 const PREVIEW_CHAR_LIMIT: usize = 256;
 

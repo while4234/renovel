@@ -1,54 +1,50 @@
 # Project Handoff
 
-Last updated: 2026-09-30 21:00 Asia/Shanghai
+Last updated: 2026-09-30 22:05 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 
-Complete PR-07 TXT ingestion and source revisions for the shared Rust Web/Tauri hosts.
+Deliver PR-08 rich chapter splitting and same-engine preview/save on the verified PR-07 base, with lossless nodes, warnings, limits, and append-only split revisions.
 
 ## Current Position
 
-Implementation and validation are complete locally. The final scoped local commit is still pending parent mechanical verification; do not push from this child.
+Implementation and required local validation are complete in the scoped PR-08 commit; the parent orchestrator performs mechanical verification and authorized push.
 
 ## Recent Actions
 
-- Added `crates/text` strict lossless decoding and previews for UTF-8/BOM, GB18030, Big5, and UTF-16.
-- Added `SourceIngestionService`, `InputFilePort`, shared Web upload route, and native command boundary.
-- Added storage migration 3 with separate working blobs, source-dependent stale invalidation, and cleanup on publication/CAS failures.
-- Added neutral fixtures/tests and `docs/pr/PR-07-report.md` with command exit codes and risks.
-- Repaired CRLF fenced-template fixture parsing so required workspace tests pass on Windows.
+- Added `crates/text/src/split.rs` with built-in preset scoring, Chinese/English/Roman/full-width numbering, volume hierarchy, matter handling, Rust regex validation, cancellation, limits, and lossless reconstruction.
+- Added `SplitService` and shared Web/native boundaries; Web handlers use `spawn_blocking` for large input.
+- Added storage migration 4 and append-only `SplitRevision` persistence with source CAS and stale-pointer reset.
+- Added 41 neutral golden cases plus 50 MiB and 10k-chapter evidence, route parity, cancellation, stale preview, and storage tests.
+- Added `docs/pr/PR-08-report.md` with real commands, exit codes, migration, rollback, and limitations.
 
 ## Changed / Relevant Files
 
-- `crates/text/src/lib.rs`: encoding detection, strict decoding, raw hash, preview, size/malformed handling.
-- `crates/application/src/source.rs`: host-neutral input port and ingestion use case.
-- `crates/storage/src/lib.rs`: schema 3, raw/working source revisions, dependent invalidation and cleanup.
-- `apps/server/src/lib.rs`, `apps/native/src-tauri/src/main.rs`: shared use-case boundaries.
-- `docs/pr/PR-07-report.md`: validation, migration, rollback, risks, review, next PR.
+- `crates/text/src/split.rs`, `crates/text/src/lib.rs`: splitter engine and public contracts.
+- `crates/application/src/split.rs`, `crates/application/src/lib.rs`: shared preview/save use case.
+- `crates/storage/src/lib.rs`, `crates/domain/src/lib.rs`: schema 4 and `SplitRevision`.
+- `apps/server/src/lib.rs`, `apps/native/src-tauri/src/main.rs`: host routes/commands.
+- `docs/pr/PR-08-report.md`: validation and handoff report.
 
 ## Validation
 
-- Rust fmt/check/workspace tests -> PASS with `RENOVEL_RUST_TOOLCHAIN=stable-x86_64-pc-windows-msvc`.
-- `npm.cmd run lint`, `typecheck`, `test:contracts`, `build`, `test:unit` -> PASS after installing missing workspace dependencies and regenerating the LF contract file.
-- E2E -> PASS with explicit installed cargo path; default hardcoded `C:\Users\Hi` path is unavailable.
-- Clippy -> BLOCKED: cargo-clippy component unavailable.
+- Rust fmt/check, workspace tests, npm lint/typecheck/contracts/build/unit/e2e -> pass (exit 0).
+- Clippy -> not run to completion (exit 1): matching `cargo-clippy.exe` component is unavailable.
 
 ## Blockers / Risks
 
-- Matching cargo-clippy is not installed.
-- Automatic GB18030/Big5 ambiguity is surfaced for user confirmation; explicit selection is lossless.
-- Mobile picker, power-loss, and live provider checks are not run.
+- Install `cargo-clippy` for the configured stable MSVC toolchain before final CI parity.
+- Directory-like prefixes require confirmation by design; no universal regex grammar is promised.
 
 ## Next Steps
 
-1. Stage only PR-07 files and create one scoped local commit on `main`.
-2. Parent orchestrator performs mechanical verification and authorized push.
-3. PR-08 may consume `working_blob_hash` for chapter splitting, always bound to source revision.
+1. Parent pipeline verifies the scoped PR-08 commit and pushes it.
+2. PR-09 consumes `SplitRevision`.
 
 ## Notes For Next Session
 
-- Use `node scripts/run-cargo.mjs` with `RENOVEL_RUST_TOOLCHAIN=stable-x86_64-pc-windows-msvc` on this machine.
-- The E2E script defaults to a stale `C:\Users\Hi` cargo path; set `CARGO` explicitly for the smoke test.
+- Use `node scripts/run-cargo.mjs` with `RENOVEL_RUST_TOOLCHAIN=stable-x86_64-pc-windows-msvc`.
+- E2E requires an explicit installed cargo path via `CARGO` on this machine.

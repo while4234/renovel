@@ -13,14 +13,14 @@ use std::{
 
 use renovel_domain::{
     EntityId, Job, Model, Project, ResultRecord, Run, Source, SourceDependent, SourceRevision,
-    Template, TemplateRevision, TemplateSnapshot,
+    SplitRevision, Template, TemplateRevision, TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -157,6 +157,27 @@ CREATE TABLE IF NOT EXISTS source_dependents (
 );
 CREATE INDEX IF NOT EXISTS idx_source_dependents_source
     ON source_dependents(source_id, source_revision, status);
+"#;
+
+const MIGRATION_4: &str = r#"
+ALTER TABLE sources ADD COLUMN current_split_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sources ADD COLUMN current_split_revision_id TEXT;
+CREATE TABLE IF NOT EXISTS split_revisions (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    input_hash TEXT NOT NULL,
+    node_blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    node_count INTEGER NOT NULL CHECK (node_count >= 1),
+    chapter_count INTEGER NOT NULL CHECK (chapter_count >= 0),
+    config_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(source_id, revision),
+    UNIQUE(source_id, source_revision, input_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_split_revisions_source
+    ON split_revisions(source_id, source_revision, revision);
 "#;
 
 #[derive(Debug, Error)]
@@ -493,6 +514,10 @@ impl Storage {
                 "UPDATE source_dependents SET status = 'stale' WHERE source_id = ?1 AND source_revision < ?2 AND status = 'current'",
                 params![source_id.to_string(), revision],
             )?;
+            transaction.execute(
+                "UPDATE sources SET current_split_revision = 0, current_split_revision_id = NULL WHERE id = ?1",
+                [source_id.to_string()],
+            )?;
             transaction.commit()?;
             Ok(SourceRevision {
                 id,
@@ -561,6 +586,164 @@ impl Storage {
                 format!("source working blob is not UTF-8: {error}"),
             ))
         })
+    }
+
+    /// Publish a confirmed split snapshot for the current source revision.
+    /// The snapshot blob is written before the transaction and is cleaned up
+    /// when the compare-and-swap or database write fails.  Earlier split
+    /// revisions remain available for rollback and audit.
+    pub fn append_split_revision(
+        &self,
+        source_id: EntityId,
+        source_revision: i64,
+        input_hash: &str,
+        config_json: &str,
+        nodes_json: &[u8],
+        node_count: i64,
+        chapter_count: i64,
+    ) -> Result<SplitRevision, StorageError> {
+        if node_count < 1 || chapter_count < 0 {
+            return Err(StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "split node and chapter counts are out of range",
+            )));
+        }
+        let node_blob = self.publish_and_register_blob(nodes_json)?;
+        let result = (|| -> Result<SplitRevision, StorageError> {
+            let connection = self.lock()?;
+            let transaction = connection.unchecked_transaction()?;
+            let current: i64 = transaction
+                .query_row(
+                    "SELECT current_revision FROM sources WHERE id = ?1",
+                    [source_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "source",
+                    id: source_id.to_string(),
+                })?;
+            if current != source_revision {
+                return Err(StorageError::CasConflict {
+                    entity: "source",
+                    expected: source_revision,
+                    current,
+                });
+            }
+            let existing = transaction
+                .query_row(
+                    "SELECT id, source_id, source_revision, revision, input_hash, node_blob_hash, node_count, chapter_count, config_json, created_at FROM split_revisions WHERE source_id = ?1 AND source_revision = ?2 AND input_hash = ?3",
+                    params![source_id.to_string(), source_revision, input_hash],
+                    split_revision_from_row,
+                )
+                .optional()?;
+            let split = if let Some(existing) = existing {
+                existing
+            } else {
+                let revision: i64 = transaction.query_row(
+                    "SELECT COALESCE(MAX(revision), 0) + 1 FROM split_revisions WHERE source_id = ?1",
+                    [source_id.to_string()],
+                    |row| row.get(0),
+                )?;
+                let id = Uuid::new_v4();
+                let timestamp = now();
+                transaction.execute(
+                    "INSERT INTO split_revisions(id, source_id, source_revision, revision, input_hash, node_blob_hash, node_count, chapter_count, config_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![id.to_string(), source_id.to_string(), source_revision, revision, input_hash, node_blob.hash, node_count, chapter_count, config_json, timestamp],
+                )?;
+                SplitRevision {
+                    id,
+                    source_id,
+                    source_revision,
+                    revision,
+                    input_hash: input_hash.to_owned(),
+                    node_blob_hash: node_blob.hash.clone(),
+                    node_count,
+                    chapter_count,
+                    config_json: config_json.to_owned(),
+                    created_at: timestamp,
+                }
+            };
+            transaction.execute(
+                "UPDATE sources SET current_split_revision = ?1, current_split_revision_id = ?2 WHERE id = ?3 AND current_revision = ?4",
+                params![split.revision, split.id.to_string(), source_id.to_string(), source_revision],
+            )?;
+            transaction.commit()?;
+            Ok(split)
+        })();
+        if result.is_err() {
+            self.cleanup_unreferenced_blob(&node_blob.hash);
+        }
+        result
+    }
+
+    pub fn get_split_revision(
+        &self,
+        source_id: EntityId,
+        revision: i64,
+    ) -> Result<SplitRevision, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, source_id, source_revision, revision, input_hash, node_blob_hash, node_count, chapter_count, config_json, created_at FROM split_revisions WHERE source_id = ?1 AND revision = ?2",
+                params![source_id.to_string(), revision],
+                split_revision_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "split revision",
+                id: format!("{source_id}:{revision}"),
+            })
+    }
+
+    pub fn current_split_revision(
+        &self,
+        source_id: EntityId,
+    ) -> Result<Option<SplitRevision>, StorageError> {
+        let connection = self.lock()?;
+        let id = connection
+            .query_row(
+                "SELECT current_split_revision_id FROM sources WHERE id = ?1",
+                [source_id.to_string()],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source",
+                id: source_id.to_string(),
+            })?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        connection
+            .query_row(
+                "SELECT id, source_id, source_revision, revision, input_hash, node_blob_hash, node_count, chapter_count, config_json, created_at FROM split_revisions WHERE id = ?1",
+                [id],
+                split_revision_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn read_split_revision(
+        &self,
+        source_id: EntityId,
+        revision: i64,
+    ) -> Result<Vec<u8>, StorageError> {
+        let split = self.get_split_revision(source_id, revision)?;
+        self.read_blob(&split.node_blob_hash)
+    }
+
+    pub fn list_split_revisions(
+        &self,
+        source_id: EntityId,
+    ) -> Result<Vec<SplitRevision>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, source_id, source_revision, revision, input_hash, node_blob_hash, node_count, chapter_count, config_json, created_at FROM split_revisions WHERE source_id = ?1 ORDER BY revision",
+        )?;
+        let rows = statement.query_map([source_id.to_string()], split_revision_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn register_source_dependent(
@@ -1204,7 +1387,7 @@ impl Storage {
         };
         let references = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1)",
                 [hash],
                 |row| row.get::<_, i64>(0),
             )
@@ -1287,6 +1470,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![3_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 4 {
+                transaction.execute_batch(MIGRATION_4)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![4_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -1362,6 +1557,21 @@ fn source_revision_from_row(row: &Row<'_>) -> rusqlite::Result<SourceRevision> {
         working_blob_hash: row.get(6)?,
         working_byte_len: row.get(7)?,
         encoding: row.get(8)?,
+        created_at: row.get(9)?,
+    })
+}
+
+fn split_revision_from_row(row: &Row<'_>) -> rusqlite::Result<SplitRevision> {
+    Ok(SplitRevision {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        source_id: parse_id_value(row.get::<_, String>(1)?)?,
+        source_revision: row.get(2)?,
+        revision: row.get(3)?,
+        input_hash: row.get(4)?,
+        node_blob_hash: row.get(5)?,
+        node_count: row.get(6)?,
+        chapter_count: row.get(7)?,
+        config_json: row.get(8)?,
         created_at: row.get(9)?,
     })
 }
@@ -1496,10 +1706,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 3);
+            assert_eq!(storage.schema_version().expect("schema version"), 4);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 3);
+        assert_eq!(storage.schema_version().expect("schema version"), 4);
     }
 
     #[test]
@@ -1611,6 +1821,81 @@ mod tests {
     }
 
     #[test]
+    fn split_revision_is_append_only_and_bound_to_current_source() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("book").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        storage
+            .append_source_revision(source.id, 0, b"Chapter 1\ntext", "UTF-8")
+            .expect("source");
+        let first = storage
+            .append_split_revision(
+                source.id,
+                1,
+                "input-hash-1",
+                "{\"preset\":\"auto\"}",
+                br#"{"nodes":[]}"#,
+                1,
+                1,
+            )
+            .expect("split");
+        assert_eq!(first.revision, 1);
+        assert_eq!(
+            storage.read_split_revision(source.id, 1).expect("blob"),
+            br#"{"nodes":[]}"#
+        );
+        let repeat = storage
+            .append_split_revision(
+                source.id,
+                1,
+                "input-hash-1",
+                "{\"preset\":\"auto\"}",
+                br#"{"nodes":[]}"#,
+                1,
+                1,
+            )
+            .expect("idempotent split");
+        assert_eq!(repeat.id, first.id);
+        let second = storage
+            .append_split_revision(
+                source.id,
+                1,
+                "input-hash-2",
+                "{\"preset\":\"chinese\"}",
+                br#"{"nodes":[1]}"#,
+                1,
+                1,
+            )
+            .expect("second split");
+        assert_eq!(second.revision, 2);
+        assert_eq!(
+            storage.list_split_revisions(source.id).expect("list").len(),
+            2
+        );
+        assert_eq!(
+            storage
+                .current_split_revision(source.id)
+                .expect("current split")
+                .expect("split")
+                .revision,
+            2
+        );
+        storage
+            .append_source_revision(source.id, 1, b"Chapter 2\ntext", "UTF-8")
+            .expect("new source");
+        assert!(
+            storage
+                .current_split_revision(source.id)
+                .expect("current split")
+                .is_none()
+        );
+        assert!(matches!(
+            storage.append_split_revision(source.id, 1, "stale", "{}", br#"{"nodes":[]}"#, 1, 1,),
+            Err(StorageError::CasConflict { .. })
+        ));
+    }
+
+    #[test]
     fn concurrent_source_append_has_one_winner() {
         let directory = TempDir::new().expect("temporary directory");
         let db = directory.path().join("renovel.db");
@@ -1665,7 +1950,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 3);
+        assert_eq!(restored.schema_version().expect("schema"), 4);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

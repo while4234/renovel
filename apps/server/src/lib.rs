@@ -10,6 +10,7 @@ use axum::{
 };
 use renovel_domain::EntityId;
 use renovel_storage::Storage;
+use renovel_text::split::{SplitOptions, SplitPreview};
 use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind};
 use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::{
@@ -38,6 +39,14 @@ pub fn router(service: RuntimeService) -> Router {
         .route("/api/health", get(health))
         .route("/api/runtime", get(runtime))
         .route("/api/sources/{source_id}/revisions", post(ingest_source))
+        .route(
+            "/api/sources/{source_id}/split/preview",
+            post(preview_split),
+        )
+        .route(
+            "/api/sources/{source_id}/split/confirm",
+            post(confirm_split),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(
             DEFAULT_MAX_INPUT_BYTES,
         ))
@@ -52,6 +61,17 @@ pub fn router_with_storage(service: RuntimeService, storage: Arc<Storage>) -> Ro
 struct SourceRevisionQuery {
     expected_revision: i64,
     encoding: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SplitRevisionQuery {
+    source_revision: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct SplitConfirmation {
+    options: SplitOptions,
+    preview: SplitPreview,
 }
 
 pub async fn serve(bind: SocketAddr, service: RuntimeService) -> Result<(), std::io::Error> {
@@ -135,6 +155,74 @@ async fn ingest_source(
         Err(error) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({"error": error.to_string()})),
+        ),
+    }
+}
+
+async fn preview_split(
+    State(state): State<AppState>,
+    Path(source_id): Path<EntityId>,
+    Query(query): Query<SplitRevisionQuery>,
+    Json(options): Json<SplitOptions>,
+) -> impl IntoResponse {
+    let Some(service) = state.service.splitter() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({"error": "split storage is not configured"})),
+        );
+    };
+    let service = service.clone();
+    let cancellation = CancellationToken::new();
+    let result = tokio::task::spawn_blocking(move || {
+        service.preview(source_id, query.source_revision, options, &cancellation)
+    })
+    .await;
+    match result {
+        Ok(Ok(preview)) => (StatusCode::OK, Json(serde_json::json!(preview))),
+        Ok(Err(error)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": error.to_string()})),
+        ),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("split worker failed: {error}")})),
+        ),
+    }
+}
+
+async fn confirm_split(
+    State(state): State<AppState>,
+    Path(source_id): Path<EntityId>,
+    Query(query): Query<SplitRevisionQuery>,
+    Json(request): Json<SplitConfirmation>,
+) -> impl IntoResponse {
+    let Some(service) = state.service.splitter() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({"error": "split storage is not configured"})),
+        );
+    };
+    let service = service.clone();
+    let cancellation = CancellationToken::new();
+    let result = tokio::task::spawn_blocking(move || {
+        service.save_confirmed(
+            source_id,
+            query.source_revision,
+            &request.options,
+            request.preview,
+            &cancellation,
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(saved)) => (StatusCode::CREATED, Json(serde_json::json!(saved))),
+        Ok(Err(error)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": error.to_string()})),
+        ),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("split worker failed: {error}")})),
         ),
     }
 }
@@ -282,6 +370,71 @@ mod tests {
                 .read_source_revision_text(source.id, 1)
                 .expect("text"),
             "  e\u{301}\r\n🙂  "
+        );
+    }
+
+    #[tokio::test]
+    async fn split_preview_and_confirm_routes_share_the_same_engine() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage.create_project("book").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        storage
+            .append_source_revision(source.id, 0, b"Chapter 1\na\nChapter 2\nb", "UTF-8")
+            .expect("source");
+        let options = SplitOptions::default();
+        let preview_response =
+            router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage))
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!(
+                            "/api/sources/{}/split/preview?source_revision=1",
+                            source.id
+                        ))
+                        .header("content-type", "application/json")
+                        .body(Body::from(serde_json::to_vec(&options).expect("options")))
+                        .expect("preview request"),
+                )
+                .await
+                .expect("preview route responds");
+        assert_eq!(preview_response.status(), StatusCode::OK);
+        let preview_body = to_bytes(preview_response.into_body(), usize::MAX)
+            .await
+            .expect("preview body");
+        let preview: SplitPreview = serde_json::from_slice(&preview_body).expect("preview JSON");
+        assert_eq!(preview.chapter_count, 2);
+        let confirmation = serde_json::json!({"options": options, "preview": preview});
+        let saved_response =
+            router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage))
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!(
+                            "/api/sources/{}/split/confirm?source_revision=1",
+                            source.id
+                        ))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&confirmation).expect("confirmation"),
+                        ))
+                        .expect("confirm request"),
+                )
+                .await
+                .expect("confirm route responds");
+        assert_eq!(saved_response.status(), StatusCode::CREATED);
+        assert_eq!(
+            storage
+                .list_split_revisions(source.id)
+                .expect("splits")
+                .len(),
+            1
         );
     }
 }

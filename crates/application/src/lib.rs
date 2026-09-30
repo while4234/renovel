@@ -8,11 +8,13 @@ use runtime_contracts::{
 };
 
 mod source;
+mod split;
 
 pub use source::{
     IngestedSource, InputFile, InputFileError, InputFilePort, InputFileRequest, InputOrigin,
     NativeInputFilePort, OwnedBytesInputFilePort, SourceIngestionError, SourceIngestionService,
 };
+pub use split::{SavedSplit, SplitService, SplitServiceError};
 
 use renovel_storage::Storage;
 use std::sync::Arc;
@@ -21,6 +23,7 @@ use std::sync::Arc;
 pub struct RuntimeService {
     host: HostKind,
     source_ingestion: Option<SourceIngestionService>,
+    splitter: Option<SplitService>,
 }
 
 impl RuntimeService {
@@ -28,13 +31,15 @@ impl RuntimeService {
         Self {
             host,
             source_ingestion: None,
+            splitter: None,
         }
     }
 
     pub fn with_storage(host: HostKind, storage: Arc<Storage>) -> Self {
         Self {
             host,
-            source_ingestion: Some(SourceIngestionService::new(storage)),
+            source_ingestion: Some(SourceIngestionService::new(Arc::clone(&storage))),
+            splitter: Some(SplitService::new(storage)),
         }
     }
 
@@ -46,10 +51,18 @@ impl RuntimeService {
         self.source_ingestion.as_ref()
     }
 
+    pub fn splitter(&self) -> Option<&SplitService> {
+        self.splitter.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
             capabilities.push("source.ingest".to_owned());
+        }
+        if self.splitter.is_some() {
+            capabilities.push("split.preview".to_owned());
+            capabilities.push("split.save".to_owned());
         }
         capabilities
     }
