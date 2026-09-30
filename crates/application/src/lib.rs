@@ -9,21 +9,27 @@ use runtime_contracts::{
 
 mod source;
 mod split;
+mod wizard;
 
 pub use source::{
     IngestedSource, InputFile, InputFileError, InputFilePort, InputFileRequest, InputOrigin,
     NativeInputFilePort, OwnedBytesInputFilePort, SourceIngestionError, SourceIngestionService,
 };
 pub use split::{SavedSplit, SplitService, SplitServiceError};
+pub use wizard::{
+    CreatedProject, FIRST_STEP, LAST_STEP, MAX_CONCURRENCY, MAX_TARGET_CHARACTERS, MIN_CONCURRENCY,
+    MIN_TARGET_CHARACTERS, ProjectWizardError, ProjectWizardService, WizardValidation,
+};
 
 use renovel_storage::Storage;
 use std::sync::Arc;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RuntimeService {
     host: HostKind,
     source_ingestion: Option<SourceIngestionService>,
     splitter: Option<SplitService>,
+    wizard: Option<ProjectWizardService>,
 }
 
 impl RuntimeService {
@@ -32,6 +38,7 @@ impl RuntimeService {
             host,
             source_ingestion: None,
             splitter: None,
+            wizard: None,
         }
     }
 
@@ -39,7 +46,8 @@ impl RuntimeService {
         Self {
             host,
             source_ingestion: Some(SourceIngestionService::new(Arc::clone(&storage))),
-            splitter: Some(SplitService::new(storage)),
+            splitter: Some(SplitService::new(Arc::clone(&storage))),
+            wizard: Some(ProjectWizardService::new(storage)),
         }
     }
 
@@ -55,6 +63,10 @@ impl RuntimeService {
         self.splitter.as_ref()
     }
 
+    pub fn wizard(&self) -> Option<&ProjectWizardService> {
+        self.wizard.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
@@ -63,6 +75,10 @@ impl RuntimeService {
         if self.splitter.is_some() {
             capabilities.push("split.preview".to_owned());
             capabilities.push("split.save".to_owned());
+        }
+        if self.wizard.is_some() {
+            capabilities.push("project.wizard".to_owned());
+            capabilities.push("project.snapshot".to_owned());
         }
         capabilities
     }

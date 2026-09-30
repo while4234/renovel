@@ -12,15 +12,16 @@ use std::{
 };
 
 use renovel_domain::{
-    EntityId, Job, Model, Project, ResultRecord, Run, Source, SourceDependent, SourceRevision,
-    SplitRevision, Template, TemplateRevision, TemplateSnapshot,
+    EntityId, Job, Model, Project, ProjectCreationRequest, ProjectSnapshot, ProjectWizardDraft,
+    ResultRecord, Run, Source, SourceDependent, SourceRevision, SplitRevision, Template,
+    TemplateRevision, TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -178,6 +179,44 @@ CREATE TABLE IF NOT EXISTS split_revisions (
 );
 CREATE INDEX IF NOT EXISTS idx_split_revisions_source
     ON split_revisions(source_id, source_revision, revision);
+"#;
+
+const MIGRATION_5: &str = r#"
+CREATE TABLE IF NOT EXISTS wizard_drafts (
+    id TEXT PRIMARY KEY,
+    step INTEGER NOT NULL CHECK (step BETWEEN 1 AND 6),
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1)
+);
+CREATE TABLE IF NOT EXISTS wizard_sources (
+    draft_id TEXT PRIMARY KEY REFERENCES wizard_drafts(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL UNIQUE REFERENCES sources(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_snapshots (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    split_revision INTEGER NOT NULL CHECK (split_revision >= 1),
+    model_id TEXT NOT NULL REFERENCES models(id) ON DELETE RESTRICT,
+    model_revision INTEGER NOT NULL CHECK (model_revision >= 1),
+    model_config_json TEXT NOT NULL,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+    template_revision INTEGER NOT NULL CHECK (template_revision >= 1),
+    template_snapshot_id TEXT NOT NULL REFERENCES template_snapshots(id) ON DELETE RESTRICT,
+    mode TEXT NOT NULL CHECK (mode = 'automatic'),
+    concurrency INTEGER NOT NULL CHECK (concurrency BETWEEN 1 AND 64),
+    target_characters INTEGER NOT NULL CHECK (target_characters BETWEEN 500 AND 20000),
+    config_json TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_snapshots_source
+    ON project_snapshots(source_id, source_revision, split_revision);
 "#;
 
 #[derive(Debug, Error)]
@@ -413,6 +452,31 @@ impl Storage {
         })
     }
 
+    pub fn get_project(&self, project_id: EntityId) -> Result<Project, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, name, created_at, updated_at, revision FROM projects WHERE id = ?1",
+                [project_id.to_string()],
+                project_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "project",
+                id: project_id.to_string(),
+            })
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<Project>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, name, created_at, updated_at, revision FROM projects WHERE id NOT IN (SELECT project_id FROM wizard_sources) ORDER BY updated_at DESC, id",
+        )?;
+        let rows = statement.query_map([], project_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
     pub fn create_source(&self, project_id: EntityId) -> Result<Source, StorageError> {
         let id = Uuid::new_v4();
         let connection = self.lock()?;
@@ -425,6 +489,7 @@ impl Storage {
             id,
             project_id,
             current_revision: 0,
+            current_split_revision: 0,
         })
     }
 
@@ -543,7 +608,7 @@ impl Storage {
         let connection = self.lock()?;
         connection
             .query_row(
-                "SELECT id, project_id, current_revision FROM sources WHERE id = ?1",
+                "SELECT id, project_id, current_revision, current_split_revision FROM sources WHERE id = ?1",
                 [source_id.to_string()],
                 source_from_row,
             )
@@ -1239,6 +1304,368 @@ impl Storage {
         self.read_blob(&blob_hash)
     }
 
+    pub fn get_template_snapshot(
+        &self,
+        project_id: EntityId,
+        template_id: EntityId,
+        template_revision: i64,
+    ) -> Result<TemplateSnapshot, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, template_id, template_revision, blob_hash, created_at FROM template_snapshots WHERE project_id = ?1 AND template_id = ?2 AND template_revision = ?3",
+                params![project_id.to_string(), template_id.to_string(), template_revision],
+                template_snapshot_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "template snapshot",
+                id: format!("{project_id}:{template_id}:{template_revision}"),
+            })
+    }
+
+    pub fn list_template_snapshots(
+        &self,
+        project_id: EntityId,
+    ) -> Result<Vec<TemplateSnapshot>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, template_id, template_revision, blob_hash, created_at FROM template_snapshots WHERE project_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([project_id.to_string()], template_snapshot_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn save_wizard_draft(
+        &self,
+        draft: &ProjectWizardDraft,
+    ) -> Result<ProjectWizardDraft, StorageError> {
+        let payload = serde_json::to_string(draft).map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                error.to_string(),
+            ))
+        })?;
+        let connection = self.lock()?;
+        let timestamp = now();
+        connection.execute(
+            "INSERT INTO wizard_drafts(id, step, payload_json, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?4, ?4, 1) ON CONFLICT(id) DO UPDATE SET step = excluded.step, payload_json = excluded.payload_json, updated_at = excluded.updated_at, revision = wizard_drafts.revision + 1",
+            params![draft.id.to_string(), draft.step, payload, timestamp],
+        )?;
+        let revision: i64 = connection.query_row(
+            "SELECT revision FROM wizard_drafts WHERE id = ?1",
+            [draft.id.to_string()],
+            |row| row.get(0),
+        )?;
+        let mut saved = draft.clone();
+        saved.created_at = connection.query_row(
+            "SELECT created_at FROM wizard_drafts WHERE id = ?1",
+            [draft.id.to_string()],
+            |row| row.get(0),
+        )?;
+        saved.updated_at = timestamp;
+        saved.revision = revision;
+        Ok(saved)
+    }
+
+    pub fn get_wizard_draft(
+        &self,
+        draft_id: EntityId,
+    ) -> Result<Option<ProjectWizardDraft>, StorageError> {
+        let connection = self.lock()?;
+        let payload = connection
+            .query_row(
+                "SELECT payload_json, created_at, updated_at, revision FROM wizard_drafts WHERE id = ?1",
+                [draft_id.to_string()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)),
+            )
+            .optional()?;
+        payload
+            .map(|(value, created_at, updated_at, revision)| {
+                let mut draft: ProjectWizardDraft =
+                    serde_json::from_str(&value).map_err(|error| {
+                        StorageError::Io(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            error.to_string(),
+                        ))
+                    })?;
+                draft.created_at = created_at;
+                draft.updated_at = updated_at;
+                draft.revision = revision;
+                Ok(draft)
+            })
+            .transpose()
+    }
+
+    /// A source belongs to a hidden draft project until creation promotes it.
+    /// This keeps the source revision contracts intact without exposing empty
+    /// projects or leaving detached source rows behind.
+    pub fn ensure_wizard_source(&self, draft_id: EntityId) -> Result<Source, StorageError> {
+        let source_id = {
+            let connection = self.lock()?;
+            let transaction = connection.unchecked_transaction()?;
+            let draft_exists: Option<i64> = transaction
+                .query_row(
+                    "SELECT 1 FROM wizard_drafts WHERE id = ?1",
+                    [draft_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if draft_exists.is_none() {
+                let timestamp = now();
+                let payload = serde_json::json!({
+                    "id": draft_id,
+                    "step": 1,
+                    "projectName": "",
+                    "sourceId": null,
+                    "sourceRevision": null,
+                    "splitRevision": null,
+                    "modelId": null,
+                    "templateId": null,
+                    "templateRevision": null,
+                    "mode": "automatic",
+                    "concurrency": 4,
+                    "targetCharacters": 5000,
+                    "idempotencyKey": "",
+                    "createdAt": timestamp,
+                    "updatedAt": timestamp,
+                    "revision": 1
+                })
+                .to_string();
+                transaction.execute(
+                    "INSERT INTO wizard_drafts(id, step, payload_json, created_at, updated_at, revision) VALUES (?1, 1, ?2, ?3, ?3, 1)",
+                    params![draft_id.to_string(), payload, timestamp],
+                )?;
+            }
+            if let Some(source_id) = transaction
+                .query_row(
+                    "SELECT source_id FROM wizard_sources WHERE draft_id = ?1",
+                    [draft_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                parse_id(&source_id)?
+            } else {
+                let project_id = Uuid::new_v4();
+                let source_id = Uuid::new_v4();
+                let timestamp = now();
+                transaction.execute(
+                    "INSERT INTO projects(id, name, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?3, 1)",
+                    params![project_id.to_string(), format!("__wizard_{draft_id}"), timestamp],
+                )?;
+                transaction.execute(
+                    "INSERT INTO sources(id, project_id, current_revision) VALUES (?1, ?2, 0)",
+                    params![source_id.to_string(), project_id.to_string()],
+                )?;
+                transaction.execute(
+                    "INSERT INTO wizard_sources(draft_id, project_id, source_id) VALUES (?1, ?2, ?3)",
+                    params![draft_id.to_string(), project_id.to_string(), source_id.to_string()],
+                )?;
+                transaction.commit()?;
+                source_id
+            }
+        };
+        self.get_source(source_id)
+    }
+
+    pub fn delete_wizard_draft(&self, draft_id: EntityId) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let project_id: Option<String> = transaction
+            .query_row(
+                "SELECT project_id FROM wizard_sources WHERE draft_id = ?1",
+                [draft_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        transaction.execute(
+            "DELETE FROM wizard_drafts WHERE id = ?1",
+            [draft_id.to_string()],
+        )?;
+        if let Some(project_id) = project_id {
+            transaction.execute("DELETE FROM projects WHERE id = ?1", [project_id])?;
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.collect_unreferenced_blobs()?;
+        Ok(())
+    }
+
+    fn collect_unreferenced_blobs(&self) -> Result<(), StorageError> {
+        let hashes = {
+            let connection = self.lock()?;
+            let mut statement = connection.prepare("SELECT hash FROM blobs")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for hash in hashes {
+            self.cleanup_unreferenced_blob(&hash);
+        }
+        Ok(())
+    }
+
+    /// Atomically creates a project configuration snapshot.  It validates all
+    /// referenced immutable revisions inside the same SQLite transaction and
+    /// uses a unique idempotency key so retries return the original snapshot.
+    pub fn create_project_snapshot(
+        &self,
+        request: &ProjectCreationRequest,
+    ) -> Result<ProjectSnapshot, StorageError> {
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        if let Some(existing) = transaction
+            .query_row(
+                "SELECT id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at FROM project_snapshots WHERE idempotency_key = ?1",
+                [&request.idempotency_key],
+                project_snapshot_from_row,
+            )
+            .optional()?
+        {
+            transaction.commit()?;
+            return Ok(existing);
+        }
+        if request.mode != "automatic"
+            || !(1..=64).contains(&request.concurrency)
+            || !(500..=20_000).contains(&request.target_characters)
+        {
+            return Err(StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "automatic mode requires concurrency 1..64 and target characters 500..20000",
+            )));
+        }
+        let source_state = transaction
+            .query_row(
+                "SELECT current_revision, current_split_revision FROM sources WHERE id = ?1",
+                [request.source_id.to_string()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source",
+                id: request.source_id.to_string(),
+            })?;
+        if source_state.0 != request.source_revision {
+            return Err(StorageError::CasConflict {
+                entity: "source",
+                expected: request.source_revision,
+                current: source_state.0,
+            });
+        }
+        if source_state.1 != request.split_revision {
+            return Err(StorageError::CasConflict {
+                entity: "split revision",
+                expected: request.split_revision,
+                current: source_state.1,
+            });
+        }
+        let split_source_revision: i64 = transaction.query_row(
+            "SELECT source_revision FROM split_revisions WHERE source_id = ?1 AND revision = ?2",
+            params![request.source_id.to_string(), request.split_revision],
+            |row| row.get(0),
+        ).optional()?.ok_or_else(|| StorageError::NotFound {
+            entity: "split revision",
+            id: format!("{}:{}", request.source_id, request.split_revision),
+        })?;
+        if split_source_revision != request.source_revision {
+            return Err(StorageError::CasConflict {
+                entity: "split revision",
+                expected: request.source_revision,
+                current: split_source_revision,
+            });
+        }
+        let (model_revision, model_config_json): (i64, String) = transaction
+            .query_row(
+                "SELECT revision, config_json FROM models WHERE id = ?1",
+                [request.model_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "model",
+                id: request.model_id.to_string(),
+            })?;
+        let template_blob_hash: String = transaction
+            .query_row(
+                "SELECT blob_hash FROM template_revisions WHERE template_id = ?1 AND revision = ?2",
+                params![request.template_id.to_string(), request.template_revision],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "template revision",
+                id: format!("{}:{}", request.template_id, request.template_revision),
+            })?;
+        let project_id = Uuid::new_v4();
+        let snapshot_id = Uuid::new_v4();
+        let template_snapshot_id = Uuid::new_v4();
+        let timestamp = now();
+        transaction.execute(
+            "INSERT INTO projects(id, name, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?3, 1)",
+            params![project_id.to_string(), request.project_name.trim(), timestamp],
+        )?;
+        let staging_source = transaction
+            .query_row(
+                "SELECT draft_id, project_id FROM wizard_sources WHERE source_id = ?1",
+                [request.source_id.to_string()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((draft_id, staging_project_id)) = staging_source {
+            transaction.execute(
+                "UPDATE sources SET project_id = ?1 WHERE id = ?2",
+                params![project_id.to_string(), request.source_id.to_string()],
+            )?;
+            transaction.execute("DELETE FROM wizard_sources WHERE draft_id = ?1", [draft_id])?;
+            transaction.execute("DELETE FROM projects WHERE id = ?1", [staging_project_id])?;
+        }
+        transaction.execute(
+            "INSERT INTO template_snapshots(id, project_id, template_id, template_revision, blob_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![template_snapshot_id.to_string(), project_id.to_string(), request.template_id.to_string(), request.template_revision, template_blob_hash, timestamp],
+        )?;
+        transaction.execute(
+            "INSERT INTO project_snapshots(id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![snapshot_id.to_string(), project_id.to_string(), request.source_id.to_string(), request.source_revision, request.split_revision, request.model_id.to_string(), model_revision, model_config_json, request.template_id.to_string(), request.template_revision, template_snapshot_id.to_string(), request.mode, request.concurrency, request.target_characters, request.config_json, request.idempotency_key, timestamp],
+        )?;
+        transaction.commit()?;
+        Ok(ProjectSnapshot {
+            id: snapshot_id,
+            project_id,
+            source_id: request.source_id,
+            source_revision: request.source_revision,
+            split_revision: request.split_revision,
+            model_id: request.model_id,
+            model_revision,
+            model_config_json,
+            template_id: request.template_id,
+            template_revision: request.template_revision,
+            template_snapshot_id,
+            mode: request.mode.clone(),
+            concurrency: request.concurrency,
+            target_characters: request.target_characters,
+            config_json: request.config_json.clone(),
+            idempotency_key: request.idempotency_key.clone(),
+            created_at: timestamp,
+        })
+    }
+
+    pub fn get_project_snapshot(
+        &self,
+        project_id: EntityId,
+    ) -> Result<ProjectSnapshot, StorageError> {
+        let connection = self.lock()?;
+        connection.query_row(
+            "SELECT id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at FROM project_snapshots WHERE project_id = ?1",
+            [project_id.to_string()],
+            project_snapshot_from_row,
+        ).optional()?.ok_or_else(|| StorageError::NotFound {
+            entity: "project snapshot",
+            id: project_id.to_string(),
+        })
+    }
+
     pub fn create_model(
         &self,
         provider: &str,
@@ -1260,6 +1687,31 @@ impl Storage {
             config_json: config_json.to_owned(),
             revision: 1,
         })
+    }
+
+    pub fn get_model(&self, model_id: EntityId) -> Result<Model, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, provider, model_id, display_name, config_json, revision FROM models WHERE id = ?1",
+                [model_id.to_string()],
+                model_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "model",
+                id: model_id.to_string(),
+            })
+    }
+
+    pub fn list_models(&self) -> Result<Vec<Model>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, provider, model_id, display_name, config_json, revision FROM models ORDER BY display_name, id",
+        )?;
+        let rows = statement.query_map([], model_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
     }
 
     pub fn create_run(
@@ -1482,6 +1934,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![4_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 5 {
+                transaction.execute_batch(MIGRATION_5)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![5_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -1543,6 +2007,50 @@ fn source_from_row(row: &Row<'_>) -> rusqlite::Result<Source> {
         id: parse_id_value(row.get::<_, String>(0)?)?,
         project_id: parse_id_value(row.get::<_, String>(1)?)?,
         current_revision: row.get(2)?,
+        current_split_revision: row.get(3)?,
+    })
+}
+
+fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
+    Ok(Project {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        name: row.get(1)?,
+        created_at: row.get(2)?,
+        updated_at: row.get(3)?,
+        revision: row.get(4)?,
+    })
+}
+
+fn model_from_row(row: &Row<'_>) -> rusqlite::Result<Model> {
+    Ok(Model {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        provider: row.get(1)?,
+        model_id: row.get(2)?,
+        display_name: row.get(3)?,
+        config_json: row.get(4)?,
+        revision: row.get(5)?,
+    })
+}
+
+fn project_snapshot_from_row(row: &Row<'_>) -> rusqlite::Result<ProjectSnapshot> {
+    Ok(ProjectSnapshot {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        source_id: parse_id_value(row.get::<_, String>(2)?)?,
+        source_revision: row.get(3)?,
+        split_revision: row.get(4)?,
+        model_id: parse_id_value(row.get::<_, String>(5)?)?,
+        model_revision: row.get(6)?,
+        model_config_json: row.get(7)?,
+        template_id: parse_id_value(row.get::<_, String>(8)?)?,
+        template_revision: row.get(9)?,
+        template_snapshot_id: parse_id_value(row.get::<_, String>(10)?)?,
+        mode: row.get(11)?,
+        concurrency: row.get(12)?,
+        target_characters: row.get(13)?,
+        config_json: row.get(14)?,
+        idempotency_key: row.get(15)?,
+        created_at: row.get(16)?,
     })
 }
 
@@ -1706,10 +2214,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 4);
+            assert_eq!(storage.schema_version().expect("schema version"), 5);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 4);
+        assert_eq!(storage.schema_version().expect("schema version"), 5);
     }
 
     #[test]
@@ -1950,7 +2458,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 4);
+        assert_eq!(restored.schema_version().expect("schema"), 5);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

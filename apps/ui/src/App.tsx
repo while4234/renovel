@@ -4,83 +4,89 @@ import { Button, Card, EmptyState, ErrorState, LoadingState, Modal, SegmentedCon
 
 type ConnectionState = "connecting" | "connected" | "unavailable";
 type Theme = "light" | "dark" | "system";
+type Page = "overview" | "projects" | "templates" | "settings";
+type Model = { id: string; displayName: string; provider: string; modelId: string; revision: number };
+type Template = { id: string; name: string; currentRevision: number };
+type WizardDraft = {
+  id: string; step: number; projectName: string; parsedTitle: string | null; parsedAuthor: string | null; detectedEncoding: string | null; sourceId: string | null; sourceRevision: number | null;
+  splitRevision: number | null; modelId: string | null; templateId: string | null; templateRevision: number | null;
+  mode: "automatic"; concurrency: number; targetCharacters: number; idempotencyKey: string;
+  createdAt: number; updatedAt: number; revision: number;
+};
 
 const navigation = [
-  { id: "overview", label: "概览", icon: "⌂" },
-  { id: "projects", label: "项目", icon: "▣" },
-  { id: "templates", label: "模板", icon: "◇" },
-  { id: "settings", label: "设置", icon: "⚙" },
+  { id: "overview", label: "概览", icon: "⌂" }, { id: "projects", label: "项目", icon: "▣" },
+  { id: "templates", label: "模板", icon: "◇" }, { id: "settings", label: "设置", icon: "⚙" },
 ] as const;
+const wizardSteps = ["导入原文", "拆分预览", "解析信息", "模型与目标", "模板", "最终确认"];
+const newId = () => globalThis.crypto?.randomUUID?.() ?? `draft-${Date.now()}`;
 
 function readTheme(): Theme {
   if (typeof window === "undefined") return "system";
   const stored = window.localStorage.getItem("renovel-theme");
   return stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
 }
+function defaultDraft(id = newId()): WizardDraft {
+  return { id, step: 1, projectName: "", parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 4, targetCharacters: 5000, idempotencyKey: "", createdAt: 0, updatedAt: 0, revision: 0 };
+}
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { headers: { "content-type": "application/json", ...(init?.headers ?? {}) }, ...init });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error ?? `请求失败 (${response.status})`);
+  return payload as T;
+}
 
 function useRuntime(): { state: ConnectionState; runtime: RuntimeResponse | null; retry: () => void } {
-  const [runtime, setRuntime] = useState<RuntimeResponse | null>(null);
-  const [state, setState] = useState<ConnectionState>("connecting");
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setState("connecting");
-    fetch("/api/runtime", { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`runtime request failed: ${response.status}`);
-        return (await response.json()) as RuntimeResponse;
-      })
-      .then((payload) => { setRuntime(payload); setState("connected"); })
-      .catch((error: unknown) => { if ((error as { name?: string }).name !== "AbortError") setState("unavailable"); });
-    return () => controller.abort();
-  }, [attempt]);
-
+  const [runtime, setRuntime] = useState<RuntimeResponse | null>(null); const [state, setState] = useState<ConnectionState>("connecting"); const [attempt, setAttempt] = useState(0);
+  useEffect(() => { const controller = new AbortController(); setState("connecting"); fetch("/api/runtime", { signal: controller.signal }).then(async (response) => { if (!response.ok) throw new Error(`${response.status}`); return (await response.json()) as RuntimeResponse; }).then((payload) => { setRuntime(payload); setState("connected"); }).catch((error: unknown) => { if ((error as { name?: string }).name !== "AbortError") setState("unavailable"); }); return () => controller.abort(); }, [attempt]);
   return { state, runtime, retry: () => setAttempt((value) => value + 1) };
 }
-
-function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (theme: Theme) => void }) {
-  return <SegmentedControl label="外观" options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" }, { value: "dark", label: "深色" }]} value={theme} onChange={onChange} />;
+function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (theme: Theme) => void }) { return <SegmentedControl label="外观" options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" }, { value: "dark", label: "深色" }]} value={theme} onChange={onChange} />; }
+function AppSidebar({ active, onNavigate, theme, onThemeChange }: { active: Page; onNavigate: (id: Page) => void; theme: Theme; onThemeChange: (theme: Theme) => void }) {
+  return <aside className="app-sidebar" aria-label="主导航"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><div><strong>RENovel</strong><span>小说工作台</span></div></div><nav className="sidebar-nav"><p className="nav-label">工作空间</p>{navigation.map((item) => <button className={`nav-item ${active === item.id ? "nav-item-active" : ""}`} key={item.id} type="button" aria-current={active === item.id ? "page" : undefined} onClick={() => onNavigate(item.id)}><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}</nav><div className="sidebar-footer"><div className="sidebar-tip"><span className="tip-dot" aria-hidden="true" /><span>本地数据，随时可控</span><Tooltip label="项目快照和原文版本保存在当前设备。">?</Tooltip></div><button className="theme-toggle" type="button" onClick={() => onThemeChange(theme === "dark" ? "light" : "dark")} aria-label={`切换到${theme === "dark" ? "浅色" : "深色"}模式`}><span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>{theme === "dark" ? "浅色模式" : "深色模式"}</button></div></aside>;
 }
-
-function AppSidebar({ active, onNavigate, theme, onThemeChange }: { active: string; onNavigate: (id: string) => void; theme: Theme; onThemeChange: (theme: Theme) => void }) {
-  return <aside className="app-sidebar" aria-label="主导航">
-    <div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><div><strong>RENovel</strong><span>小说工作台</span></div></div>
-    <nav className="sidebar-nav"><p className="nav-label">工作空间</p>{navigation.map((item) => <button className={`nav-item ${active === item.id ? "nav-item-active" : ""}`} key={item.id} type="button" aria-current={active === item.id ? "page" : undefined} onClick={() => onNavigate(item.id)}><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}</nav>
-    <div className="sidebar-footer"><div className="sidebar-tip"><span className="tip-dot" aria-hidden="true" /><span>本地数据，随时可控</span><Tooltip label="RENovel 会先把原文保存在本地，再执行后续处理。">?</Tooltip></div><button className="theme-toggle" type="button" onClick={() => onThemeChange(theme === "dark" ? "light" : "dark")} aria-label={`切换到${theme === "dark" ? "浅色" : "深色"}模式`}><span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>{theme === "dark" ? "浅色模式" : "深色模式"}</button></div>
-  </aside>;
-}
-
-function MobileNavigation({ active, onNavigate }: { active: string; onNavigate: (id: string) => void }) {
-  return <nav className="mobile-nav" aria-label="移动端主导航">{navigation.map((item) => <button className={`mobile-nav-item ${active === item.id ? "mobile-nav-item-active" : ""}`} key={item.id} type="button" aria-current={active === item.id ? "page" : undefined} onClick={() => onNavigate(item.id)}><span aria-hidden="true">{item.icon}</span><span>{item.label}</span></button>)}</nav>;
-}
-
+function MobileNavigation({ active, onNavigate }: { active: Page; onNavigate: (id: Page) => void }) { return <nav className="mobile-nav" aria-label="移动端主导航">{navigation.map((item) => <button className={`mobile-nav-item ${active === item.id ? "mobile-nav-item-active" : ""}`} key={item.id} type="button" aria-current={active === item.id ? "page" : undefined} onClick={() => onNavigate(item.id)}><span aria-hidden="true">{item.icon}</span><span>{item.label}</span></button>)}</nav>; }
 function ConnectionCard({ state, runtime, onRetry }: { state: ConnectionState; runtime: RuntimeResponse | null; onRetry: () => void }) {
   if (state === "connecting") return <Card className="connection-card"><LoadingState label="正在连接本地运行时" /></Card>;
   if (state === "unavailable") return <Card className="connection-card"><ErrorState title="运行时暂不可用" description="请确认本地 Web 服务已启动。连接恢复后可以继续使用工作台。" action={<Button variant="secondary" size="sm" onClick={onRetry}>重新连接</Button>} /></Card>;
   if (!runtime) return null;
   return <Card className="connection-card"><div className="card-heading"><div><p className="eyebrow">运行时状态</p><h2>本地服务已连接</h2></div><StatusBadge tone="success">在线</StatusBadge></div><dl className="runtime-details"><div><dt>宿主</dt><dd>{runtime.host === "web" ? "Web" : "桌面应用"}</dd></div><div><dt>契约版本</dt><dd>{runtime.contractVersion}</dd></div><div><dt>能力</dt><dd>{runtime.capabilities.length ? runtime.capabilities.join("、") : "基础运行时"}</dd></div></dl></Card>;
 }
+function Overview({ state, runtime, onRetry, onCreateProject }: { state: ConnectionState; runtime: RuntimeResponse | null; onRetry: () => void; onCreateProject: () => void }) { return <><div className="page-heading"><div><p className="eyebrow">工作空间 / 概览</p><h1>准备开始创作</h1><p className="page-description">从一本新小说开始，导入原文并逐步建立可追溯的处理流程。</p></div><Button onClick={onCreateProject}>新建项目</Button></div><ConnectionCard state={state} runtime={runtime} onRetry={onRetry} /><div className="section-heading"><div><h2>你的项目</h2><p>项目和每次处理都会保存在本地。</p></div><Tooltip label="项目数据默认只保存在当前设备。">?</Tooltip></div><Card className="projects-card"><EmptyState icon="＋" title="还没有项目" description="创建一个项目，开始导入你的第一份原文。" action={<Button variant="secondary" onClick={onCreateProject}>创建第一个项目</Button>} /></Card></>; }
 
-function Overview({ state, runtime, onRetry, onCreateProject }: { state: ConnectionState; runtime: RuntimeResponse | null; onRetry: () => void; onCreateProject: () => void }) {
-  return <><div className="page-heading"><div><p className="eyebrow">工作空间 / 概览</p><h1>准备开始创作</h1><p className="page-description">从一本新小说开始，导入原文并逐步建立可追溯的处理流程。</p></div><Button onClick={onCreateProject}>新建项目</Button></div><ConnectionCard state={state} runtime={runtime} onRetry={onRetry} /><div className="section-heading"><div><h2>你的项目</h2><p>项目和每次处理都会保存在本地。</p></div><Tooltip label="项目数据默认只保存在当前设备。">?</Tooltip></div><Card className="projects-card"><EmptyState icon="＋" title="还没有项目" description="创建一个项目，开始导入你的第一份原文。" action={<Button variant="secondary" onClick={onCreateProject}>创建第一个项目</Button>} /></Card></>;
+function InlineModelForm({ onCreated, onCancel }: { onCreated: (model: Model) => void; onCancel: () => void }) {
+  const [provider, setProvider] = useState("mock"); const [modelId, setModelId] = useState(""); const [displayName, setDisplayName] = useState(""); const [error, setError] = useState("");
+  const submit = async () => { try { setError(""); const payload = await requestJson<{ model: Model }>("/api/models", { method: "POST", body: JSON.stringify({ provider, modelId, displayName }) }); onCreated(payload.model); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法新增模型"); } };
+  return <div className="inline-model-form"><TextField label="供应商" value={provider} onChange={(event) => setProvider(event.target.value)} /><TextField label="模型 ID" value={modelId} onChange={(event) => setModelId(event.target.value)} placeholder="例如：mock-writer" /><TextField label="显示名称" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="例如：本地测试模型" error={error || undefined} /><div className="wizard-actions"><Button variant="quiet" onClick={onCancel}>取消</Button><Button onClick={() => void submit()} disabled={!provider.trim() || !modelId.trim() || !displayName.trim()}>添加并返回向导</Button></div></div>;
 }
 
-function PlaceholderPage({ title, description, action }: { title: string; description: string; action?: ReactNode }) {
-  return <div className="placeholder-page"><p className="eyebrow">工作空间</p><h1>{title}</h1><p className="page-description">{description}</p><Card><EmptyState title="这里还没有内容" description="后续步骤会把相关内容带到这里。" action={action} /></Card></div>;
+function ProjectWizard({ onClose, onWorkspace }: { onClose: () => void; onWorkspace: (projectId: string) => void }) {
+  const [draft, setDraft] = useState<WizardDraft>(() => { const value = window.localStorage.getItem("renovel-project-wizard"); try { return value ? { ...defaultDraft(), ...JSON.parse(value) as Partial<WizardDraft> } : defaultDraft(); } catch { return defaultDraft(); } });
+  const [models, setModels] = useState<Model[]>([]); const [templates, setTemplates] = useState<Template[]>([]); const [error, setError] = useState(""); const [validation, setValidation] = useState<{ errors: string[]; warnings: string[] } | null>(null); const [loading, setLoading] = useState(false); const [modelDialog, setModelDialog] = useState(false);
+  const update = (patch: Partial<WizardDraft>) => setDraft((current) => ({ ...current, ...patch }));
+  useEffect(() => { window.localStorage.setItem("renovel-project-wizard", JSON.stringify(draft)); }, [draft]);
+  useEffect(() => { void Promise.all([requestJson<{ models: Model[] }>("/api/models").then((payload) => setModels(payload.models)).catch(() => undefined), requestJson<{ templates: Template[] }>("/api/templates").then((payload) => setTemplates(payload.templates)).catch(() => undefined)]); }, []);
+  useEffect(() => { const timer = window.setTimeout(() => { void requestJson<{ draft: WizardDraft }>(`/api/project-wizard/drafts/${draft.id}`, { method: "PUT", body: JSON.stringify(draft) }).then((payload) => setDraft(payload.draft)).catch(() => undefined); }, 250); return () => window.clearTimeout(timer); }, [draft]);
+  const next = () => update({ step: Math.min(6, draft.step + 1) }); const back = () => update({ step: Math.max(1, draft.step - 1) });
+  const validate = async () => { try { setError(""); setValidation(null); const payload = await requestJson<{ valid: boolean; errors: string[]; warnings: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify(draft) }); setValidation(payload); if (payload.valid) next(); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法验证向导"); } };
+  const uploadSource = async (file: File) => { try { setError(""); const response = await fetch(`/api/project-wizard/drafts/${draft.id}/source`, { method: "POST", headers: { "x-file-name": file.name }, body: await file.arrayBuffer() }); const payload = await response.json() as { sourceRevision?: { sourceId: string; revision: number }; source_revision?: { source_id: string; revision: number }; error?: string }; const sourceRevision = payload.sourceRevision ?? (payload.source_revision ? { sourceId: payload.source_revision.source_id, revision: payload.source_revision.revision } : undefined); if (!response.ok || !sourceRevision) throw new Error(payload.error ?? "原文导入失败"); update({ sourceId: sourceRevision.sourceId, sourceRevision: sourceRevision.revision, splitRevision: null }); } catch (cause) { setError(cause instanceof Error ? cause.message : "原文导入失败"); } };
+  const create = async () => { try { setLoading(true); setError(""); const payload = await requestJson<{ project: { id: string } }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify(draft) }); window.localStorage.removeItem("renovel-project-wizard"); onWorkspace(payload.project.id); } catch (cause) { setError(cause instanceof Error ? cause.message : "创建失败，请检查输入"); } finally { setLoading(false); } };
+  const selectedModel = models.find((model) => model.id === draft.modelId); const selectedTemplate = templates.find((template) => template.id === draft.templateId);
+  return <section className="wizard-shell" aria-label="六步工程创建向导"><div className="wizard-header"><div><p className="eyebrow">工程创建</p><h1>建立可追溯的项目快照</h1><p className="page-description">每一步都会保存草稿。创建后模型、模板、原文和拆分版本可以独立复现。</p></div><Button variant="quiet" onClick={onClose}>退出向导</Button></div><ol className="wizard-progress" aria-label="创建步骤">{wizardSteps.map((label, index) => <li className={draft.step === index + 1 ? "wizard-step-active" : draft.step > index + 1 ? "wizard-step-complete" : ""} key={label}><span>{index + 1}</span><small>{label}</small></li>)}</ol><Card className="wizard-card">
+    {draft.step === 1 ? <div className="wizard-form"><h2>导入 TXT 原文</h2><p className="field-hint">原文件会复制到应用管理区域，保留原始字节和文件名。</p><div className="field"><label htmlFor="wizard-source-file">选择或替换文件</label><input id="wizard-source-file" className="text-input" type="file" accept=".txt,text/plain" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadSource(file); }} /><p className="field-hint">替换文件会清除下游拆分预览。</p></div><TextField label="原文 ID（已有版本可直接粘贴）" value={draft.sourceId ?? ""} onChange={(event) => update({ sourceId: event.target.value || null })} placeholder="粘贴原文 UUID" /><p className="field-hint">当前版本：{draft.sourceRevision ?? "未知"}</p></div> : null}
+    {draft.step === 2 ? <div className="wizard-form"><h2>拆分规则与预览</h2><p className="field-hint">确认拆分版本和预览边界。向导不会重复执行已经确认的拆分。</p><div className="wizard-grid"><TextField label="原文版本" type="number" min={1} value={draft.sourceRevision ?? ""} onChange={(event) => update({ sourceRevision: Number(event.target.value) || null, splitRevision: null })} /><TextField label="拆分版本" type="number" min={1} value={draft.splitRevision ?? ""} onChange={(event) => update({ splitRevision: Number(event.target.value) || null })} /></div><p className="field-hint">更换原文版本后，旧拆分预览会显示为失效，需要回到拆分工作台重新确认。</p></div> : null}
+    {draft.step === 3 ? <div className="wizard-form"><h2>解析信息与项目命名</h2><p className="field-hint">解析信息来自文件或用户输入；未知字段保持“未知”，不会从文件名猜作者。</p><TextField label="解析出的书名" value={draft.parsedTitle ?? ""} onChange={(event) => update({ parsedTitle: event.target.value || null })} placeholder="未知" /><TextField label="作者" value={draft.parsedAuthor ?? ""} onChange={(event) => update({ parsedAuthor: event.target.value || null })} placeholder="未知" /><TextField label="项目名称" value={draft.projectName} onChange={(event) => update({ projectName: event.target.value })} placeholder="例如：雾港来信" autoFocus /><TextField label="编码" value={draft.detectedEncoding ?? ""} onChange={(event) => update({ detectedEncoding: event.target.value || null })} placeholder="UTF-8 / GB18030 / 未知" /></div> : null}
+    {draft.step === 4 ? <div className="wizard-form"><div className="wizard-title-row"><div><h2>模型、自动模式与目标</h2><p className="field-hint">项目会复制模型参数，之后全局变更不会覆盖此快照。</p></div><Button variant="secondary" size="sm" onClick={() => setModelDialog(true)}>内联新增模型</Button></div><SegmentedControl label="运行模式" options={[{ value: "automatic", label: "自动模式", description: "按目标字数排队" }]} value="automatic" onChange={() => update({ mode: "automatic" })} />{models.length ? <div className="choice-list">{models.map((model) => <button type="button" className={`choice-card ${draft.modelId === model.id ? "choice-card-selected" : ""}`} key={model.id} onClick={() => update({ modelId: model.id })}><strong>{model.displayName}</strong><span>{model.provider} / {model.modelId}</span></button>)}</div> : <EmptyState title="还没有可用模型" description="添加一个模型后返回向导继续。" action={<Button onClick={() => setModelDialog(true)}>新增模型</Button>} />}<div className="wizard-grid"><TextField label="并发数" type="number" min={1} max={64} value={draft.concurrency} onChange={(event) => update({ concurrency: Number(event.target.value) })} hint="1–64 个并行任务" /><TextField label="净增目标（字符）" type="number" min={500} max={20000} value={draft.targetCharacters} onChange={(event) => update({ targetCharacters: Number(event.target.value) })} hint="500–20000，含标点不含空白" /></div></div> : null}
+    {draft.step === 5 ? <div className="wizard-form"><h2>选择模板并冻结项目副本</h2><p className="field-hint">模板会复制为项目副本，保留所选修订。</p>{templates.length ? <div className="choice-list">{templates.map((template) => <button type="button" className={`choice-card ${draft.templateId === template.id ? "choice-card-selected" : ""}`} key={template.id} onClick={() => update({ templateId: template.id, templateRevision: template.currentRevision })}><strong>{template.name}</strong><span>修订 {template.currentRevision}</span></button>)}</div> : <EmptyState title="还没有可用模板" description="先在模板库创建一个模板，再回到这里。" />}</div> : null}
+    {draft.step === 6 ? <div className="wizard-form"><h2>最终确认</h2><p className="field-hint">创建会在一个事务中完成。重复点击创建使用同一个幂等键，不会产生第二个项目。</p><dl className="wizard-summary"><div><dt>项目</dt><dd>{draft.projectName || "未命名"}</dd></div><div><dt>文件与编码</dt><dd>{draft.sourceId ? `${draft.sourceId} · ${draft.detectedEncoding ?? "未知编码"}` : "未选择"}</dd></div><div><dt>拆分</dt><dd>原文 {draft.sourceRevision ?? "?"} / 拆分 {draft.splitRevision ?? "?"}</dd></div><div><dt>模型</dt><dd>{selectedModel?.displayName ?? "未选择"}</dd></div><div><dt>模板</dt><dd>{selectedTemplate ? `${selectedTemplate.name} · 修订 ${draft.templateRevision}` : "未选择"}</dd></div><div><dt>自动参数</dt><dd>{draft.targetCharacters} 字符 · 并发 {draft.concurrency} · Web/本地存储</dd></div></dl></div> : null}
+    {error ? <p className="field-error" role="alert">{error}</p> : null}{validation?.errors.length ? <p className="field-error" role="alert">{validation.errors.join("；")}</p> : null}<div className="wizard-actions">{draft.step > 1 ? <Button variant="quiet" onClick={back}>上一步</Button> : <span />}{draft.step < 6 ? <Button onClick={next} disabled={(draft.step === 1 && !draft.sourceId) || (draft.step === 3 && !draft.projectName.trim()) || (draft.step === 4 && !draft.modelId) || (draft.step === 5 && !draft.templateId)}>下一步</Button> : null}{draft.step === 6 ? <><Button variant="secondary" onClick={back}>返回修改</Button><Button onClick={() => void create()} loading={loading}>创建工程并进入工作台</Button></> : null}</div></Card><Modal open={modelDialog} onClose={() => setModelDialog(false)} title="新增模型" description="新增后会自动回到当前模型步骤。"><InlineModelForm onCancel={() => setModelDialog(false)} onCreated={(model) => { setModels((current) => [...current, model]); update({ modelId: model.id }); setModelDialog(false); }} /></Modal></section>;
 }
+function PlaceholderPage({ title, description, action }: { title: string; description: string; action?: ReactNode }) { return <div className="placeholder-page"><p className="eyebrow">工作空间</p><h1>{title}</h1><p className="page-description">{description}</p><Card><EmptyState title="这里还没有内容" description="后续步骤会把相关内容带到这里。" action={action} /></Card></div>; }
 
 export default function App() {
-  const { state, runtime, retry } = useRuntime();
-  const [theme, setTheme] = useState<Theme>(readTheme);
-  const [active, setActive] = useState("overview");
-  const [createOpen, setCreateOpen] = useState(false);
-  const [projectName, setProjectName] = useState("");
-  const [projectType, setProjectType] = useState<"novel" | "adaptation">("novel");
-
+  const { state, runtime, retry } = useRuntime(); const [theme, setTheme] = useState<Theme>(readTheme); const [active, setActive] = useState<Page>("overview"); const [wizardOpen, setWizardOpen] = useState(false); const [workspaceProject, setWorkspaceProject] = useState<string | null>(null);
   useEffect(() => { document.documentElement.dataset.theme = theme; window.localStorage.setItem("renovel-theme", theme); }, [theme]);
-  const closeCreate = () => setCreateOpen(false);
-  const createProject = () => { if (projectName.trim()) closeCreate(); };
-
-  return <div className="app-shell"><AppSidebar active={active} onNavigate={setActive} theme={theme} onThemeChange={setTheme} /><div className="app-main"><header className="mobile-header"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><strong>RENovel</strong></div><button className="icon-button" type="button" aria-label="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button></header><main className="content" tabIndex={-1}>{active === "overview" ? <Overview state={state} runtime={runtime} onRetry={retry} onCreateProject={() => setCreateOpen(true)} /> : null}{active === "projects" ? <PlaceholderPage title="项目" description="集中查看和管理你的小说项目。" action={<Button onClick={() => setCreateOpen(true)}>新建项目</Button>} /> : null}{active === "templates" ? <PlaceholderPage title="模板" description="管理摘要、识别和改写所使用的提示词模板。" /> : null}{active === "settings" ? <><div className="page-heading"><div><p className="eyebrow">工作空间 / 设置</p><h1>设置</h1><p className="page-description">调整界面外观，保持专注。</p></div></div><Card className="settings-card"><ThemePicker theme={theme} onChange={setTheme} /></Card></> : null}</main><MobileNavigation active={active} onNavigate={setActive} /></div><Modal open={createOpen} onClose={closeCreate} title="新建项目" description="先保存项目基本信息，之后可以导入原文。" footer={<><Button variant="quiet" onClick={closeCreate}>取消</Button><Button onClick={createProject} disabled={!projectName.trim()}>创建项目</Button></>}><TextField label="项目名称" placeholder="例如：雾港来信" value={projectName} onChange={(event) => setProjectName(event.target.value)} autoFocus hint="名称只用于识别项目，之后可以修改。" /><div className="modal-field-gap"><SegmentedControl label="项目类型" options={[{ value: "novel", label: "长篇小说", description: "按章节处理" }, { value: "adaptation", label: "改编项目", description: "保留场景信息" }]} value={projectType} onChange={setProjectType} /></div></Modal></div>;
+  const openWizard = () => { setWizardOpen(true); setActive("projects"); };
+  if (wizardOpen) return <div className="wizard-app-shell"><div className="app-main"><main className="content" tabIndex={-1}><ProjectWizard onClose={() => setWizardOpen(false)} onWorkspace={(projectId) => { setWizardOpen(false); setWorkspaceProject(projectId); setActive("projects"); }} /></main></div></div>;
+  return <div className="app-shell"><AppSidebar active={active} onNavigate={setActive} theme={theme} onThemeChange={setTheme} /><div className="app-main"><header className="mobile-header"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><strong>RENovel</strong></div><button className="icon-button" type="button" aria-label="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button></header><main className="content" tabIndex={-1}>{active === "overview" ? <Overview state={state} runtime={runtime} onRetry={retry} onCreateProject={openWizard} /> : null}{active === "projects" ? (workspaceProject ? <div className="placeholder-page"><p className="eyebrow">工作空间 / 项目</p><h1>拆分工作台</h1><p className="page-description">项目 {workspaceProject} 的已冻结快照已准备好，可以继续后续处理。</p><Card><StatusBadge tone="success">可复现配置</StatusBadge><p className="field-hint">原文和拆分版本保持不变，后续任务从此快照读取。</p></Card></div> : <PlaceholderPage title="项目" description="集中查看和管理你的小说项目。" action={<Button onClick={openWizard}>新建项目</Button>} />) : null}{active === "templates" ? <PlaceholderPage title="模板" description="管理摘要、识别和改写所使用的提示词模板。" /> : null}{active === "settings" ? <><div className="page-heading"><div><p className="eyebrow">工作空间 / 设置</p><h1>设置</h1><p className="page-description">调整界面外观，保持专注。</p></div></div><Card className="settings-card"><ThemePicker theme={theme} onChange={setTheme} /></Card></> : null}</main><MobileNavigation active={active} onNavigate={setActive} /></div></div>;
 }

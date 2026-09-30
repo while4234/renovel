@@ -8,7 +8,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use renovel_domain::EntityId;
+use renovel_domain::{EntityId, ProjectWizardDraft};
 use renovel_storage::Storage;
 use renovel_text::split::{SplitOptions, SplitPreview};
 use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind};
@@ -16,7 +16,8 @@ use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::{
     InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RuntimeService,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
@@ -38,6 +39,34 @@ pub fn router(service: RuntimeService) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/runtime", get(runtime))
+        .route("/api/projects", get(list_projects))
+        .route("/api/projects/{project_id}", get(get_project))
+        .route(
+            "/api/projects/{project_id}/workspace",
+            get(project_workspace),
+        )
+        .route("/api/models", get(list_models).post(create_model))
+        .route("/api/templates", get(list_templates).post(create_template))
+        .route(
+            "/api/project-wizard/drafts/{draft_id}",
+            get(get_draft).put(save_draft).delete(delete_draft),
+        )
+        .route(
+            "/api/wizard/drafts/{draft_id}",
+            get(get_draft).put(save_draft).delete(delete_draft),
+        )
+        .route(
+            "/api/project-wizard/drafts/{draft_id}/source",
+            post(upload_wizard_source),
+        )
+        .route(
+            "/api/wizard/drafts/{draft_id}/source",
+            post(upload_wizard_source),
+        )
+        .route("/api/project-wizard/validate", post(validate_wizard))
+        .route("/api/project-wizard/create", post(create_wizard))
+        .route("/api/wizard/validate", post(validate_wizard))
+        .route("/api/wizard/create", post(create_wizard))
         .route("/api/sources/{source_id}/revisions", post(ingest_source))
         .route(
             "/api/sources/{source_id}/split/preview",
@@ -74,6 +103,27 @@ struct SplitConfirmation {
     preview: SplitPreview,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelCreation {
+    provider: String,
+    model_id: String,
+    display_name: String,
+    #[serde(default = "default_model_config")]
+    config_json: String,
+}
+
+fn default_model_config() -> String {
+    "{}".to_owned()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectPayload {
+    project: renovel_domain::Project,
+    snapshot: Option<renovel_domain::ProjectSnapshot>,
+}
+
 pub async fn serve(bind: SocketAddr, service: RuntimeService) -> Result<(), std::io::Error> {
     ensure_loopback(bind)?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -99,6 +149,322 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn runtime(State(state): State<AppState>) -> impl IntoResponse {
     Json::<RuntimeResponse>(state.service.runtime())
+}
+
+async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        );
+    };
+    match wizard.storage().list_projects() {
+        Ok(projects) => (StatusCode::OK, Json(json!({"projects": projects}))),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn get_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        );
+    };
+    match wizard.storage().get_project(project_id) {
+        Ok(project) => {
+            let snapshot = wizard.storage().get_project_snapshot(project_id).ok();
+            (
+                StatusCode::OK,
+                Json(json!(ProjectPayload { project, snapshot })),
+            )
+        }
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn project_workspace(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        );
+    };
+    match wizard.storage().get_project(project_id) {
+        Ok(project) => match wizard.storage().get_project_snapshot(project_id) {
+            Ok(snapshot) => (
+                StatusCode::OK,
+                Json(
+                    json!({"project": project, "snapshot": snapshot, "workspace": {"stage": "split", "reopenable": true}}),
+                ),
+            ),
+            Err(error) => storage_error_response(error),
+        },
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn list_models(State(state): State<AppState>) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "model storage is not configured"})),
+        );
+    };
+    match wizard.storage().list_models() {
+        Ok(models) => (StatusCode::OK, Json(json!({"models": models}))),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn create_model(
+    State(state): State<AppState>,
+    Json(input): Json<ModelCreation>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "model storage is not configured"})),
+        );
+    };
+    if input.provider.trim().is_empty()
+        || input.model_id.trim().is_empty()
+        || input.display_name.trim().is_empty()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "provider, modelId, and displayName are required"})),
+        );
+    }
+    match wizard.storage().create_model(
+        input.provider.trim(),
+        input.model_id.trim(),
+        input.display_name.trim(),
+        &input.config_json,
+    ) {
+        Ok(model) => (StatusCode::CREATED, Json(json!({"model": model}))),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn list_templates(State(state): State<AppState>) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "template storage is not configured"})),
+        );
+    };
+    match wizard.storage().list_templates(false) {
+        Ok(templates) => (StatusCode::OK, Json(json!({"templates": templates}))),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TemplateCreation {
+    name: String,
+    content: String,
+}
+
+async fn create_template(
+    State(state): State<AppState>,
+    Json(input): Json<TemplateCreation>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "template storage is not configured"})),
+        );
+    };
+    if input.name.trim().is_empty() || input.content.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "name and content are required"})),
+        );
+    }
+    match wizard.storage().create_template_with_revision(
+        input.name.trim(),
+        None,
+        input.content.as_bytes(),
+    ) {
+        Ok((template, revision)) => (
+            StatusCode::CREATED,
+            Json(json!({"template": template, "revision": revision})),
+        ),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn get_draft(
+    State(state): State<AppState>,
+    Path(draft_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "wizard storage is not configured"})),
+        );
+    };
+    match wizard.get_draft(draft_id) {
+        Ok(Some(draft)) => (StatusCode::OK, Json(json!({"draft": draft}))),
+        Ok(None) => (
+            StatusCode::OK,
+            Json(json!({"draft": runtime_core::ProjectWizardService::default_draft(draft_id)})),
+        ),
+        Err(error) => wizard_error_response(error),
+    }
+}
+
+async fn save_draft(
+    State(state): State<AppState>,
+    Path(draft_id): Path<EntityId>,
+    Json(mut draft): Json<ProjectWizardDraft>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "wizard storage is not configured"})),
+        );
+    };
+    draft.id = draft_id;
+    match wizard.save_draft(draft) {
+        Ok(saved) => (StatusCode::OK, Json(json!({"draft": saved}))),
+        Err(error) => wizard_error_response(error),
+    }
+}
+
+async fn delete_draft(
+    State(state): State<AppState>,
+    Path(draft_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "wizard storage is not configured"})),
+        );
+    };
+    match wizard.delete_draft(draft_id) {
+        Ok(()) => (StatusCode::NO_CONTENT, Json(json!({}))),
+        Err(error) => wizard_error_response(error),
+    }
+}
+
+async fn upload_wizard_source(
+    State(state): State<AppState>,
+    Path(draft_id): Path<EntityId>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "wizard storage is not configured"})),
+        );
+    };
+    let Ok(source) = wizard.storage().ensure_wizard_source(draft_id) else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": "draft source could not be prepared"})),
+        );
+    };
+    let Some(ingestion) = state.service.source_ingestion() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "source ingestion is not configured"})),
+        );
+    };
+    let display_name = headers
+        .get("x-file-name")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("uploaded.txt")
+        .to_owned();
+    let input = match OwnedBytesInputFilePort.acquire(InputFileRequest {
+        display_name,
+        bytes: body.to_vec(),
+        origin: InputOrigin::BrowserUpload,
+    }) {
+        Ok(input) => input,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": error.to_string()})),
+            );
+        }
+    };
+    match ingestion.ingest(
+        source.id,
+        source.current_revision,
+        input,
+        None,
+        &CancellationToken::new(),
+    ) {
+        Ok(result) => (StatusCode::CREATED, Json(json!(result))),
+        Err(error) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": error.to_string()})),
+        ),
+    }
+}
+
+async fn validate_wizard(
+    State(state): State<AppState>,
+    Json(draft): Json<ProjectWizardDraft>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "wizard storage is not configured"})),
+        );
+    };
+    match wizard.validate(&draft) {
+        Ok(validation) => (StatusCode::OK, Json(json!(validation))),
+        Err(error) => wizard_error_response(error),
+    }
+}
+
+async fn create_wizard(
+    State(state): State<AppState>,
+    Json(draft): Json<ProjectWizardDraft>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "wizard storage is not configured"})),
+        );
+    };
+    match wizard.create(&draft) {
+        Ok(created) => (StatusCode::CREATED, Json(json!(created))),
+        Err(error) => wizard_error_response(error),
+    }
+}
+
+fn storage_error_response(
+    error: renovel_storage::StorageError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match error {
+        renovel_storage::StorageError::NotFound { .. } => StatusCode::NOT_FOUND,
+        renovel_storage::StorageError::CasConflict { .. } => StatusCode::CONFLICT,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
+fn wizard_error_response(
+    error: runtime_core::ProjectWizardError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match error {
+        runtime_core::ProjectWizardError::Storage(error) => storage_error_response(error),
+        runtime_core::ProjectWizardError::Validation(message) => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error": message})))
+        }
+    }
 }
 
 async fn ingest_source(
@@ -436,5 +802,102 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn project_wizard_http_flow_is_recoverable_and_idempotent() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let fixture_project = storage.create_project("fixture").expect("project");
+        let source = storage.create_source(fixture_project.id).expect("source");
+        storage
+            .append_source_revision(source.id, 0, b"Chapter 1\ntext", "UTF-8")
+            .expect("source");
+        storage
+            .append_split_revision(
+                source.id,
+                1,
+                "fixture-split",
+                "{}",
+                br#"{"nodes":[]}"#,
+                1,
+                1,
+            )
+            .expect("split");
+        let model = storage
+            .create_model("mock", "writer", "Mock writer", "{}")
+            .expect("model");
+        let (template, template_revision) = storage
+            .create_template_with_revision("Summary", None, br#"{"prompt":"neutral"}"#)
+            .expect("template");
+        let draft_id = uuid::Uuid::new_v4();
+        let mut draft = runtime_core::ProjectWizardService::default_draft(draft_id);
+        draft.project_name = "Wizard book".to_owned();
+        draft.step = 6;
+        draft.source_id = Some(source.id);
+        draft.source_revision = Some(1);
+        draft.split_revision = Some(1);
+        draft.model_id = Some(model.id);
+        draft.template_id = Some(template.id);
+        draft.template_revision = Some(template_revision.revision);
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+
+        let saved = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/project-wizard/drafts/{draft_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&draft).expect("draft JSON")))
+                    .expect("save request"),
+            )
+            .await
+            .expect("save response");
+        assert_eq!(saved.status(), StatusCode::OK);
+
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/project-wizard/create")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&draft).expect("draft JSON")))
+                    .expect("create request"),
+            )
+            .await
+            .expect("create response");
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created_body = to_bytes(created.into_body(), usize::MAX)
+            .await
+            .expect("created body");
+        let first: serde_json::Value = serde_json::from_slice(&created_body).expect("created JSON");
+
+        let repeated = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/project-wizard/create")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&draft).expect("draft JSON")))
+                    .expect("repeat request"),
+            )
+            .await
+            .expect("repeat response");
+        assert_eq!(repeated.status(), StatusCode::CREATED);
+        let repeated_body = to_bytes(repeated.into_body(), usize::MAX)
+            .await
+            .expect("repeat body");
+        let second: serde_json::Value =
+            serde_json::from_slice(&repeated_body).expect("repeat JSON");
+        assert_eq!(first["snapshot"]["id"], second["snapshot"]["id"]);
+        assert_eq!(storage.list_projects().expect("projects").len(), 2);
     }
 }

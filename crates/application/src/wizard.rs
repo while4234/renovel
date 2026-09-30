@@ -1,0 +1,408 @@
+use std::sync::Arc;
+
+use renovel_domain::{
+    EntityId, Project, ProjectCreationRequest, ProjectSnapshot, ProjectWizardDraft,
+};
+use renovel_storage::{Storage, StorageError};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+pub const FIRST_STEP: i64 = 1;
+pub const LAST_STEP: i64 = 6;
+pub const MIN_TARGET_CHARACTERS: i64 = 500;
+pub const MAX_TARGET_CHARACTERS: i64 = 20_000;
+pub const MIN_CONCURRENCY: i64 = 1;
+pub const MAX_CONCURRENCY: i64 = 64;
+
+#[derive(Debug, Error)]
+pub enum ProjectWizardError {
+    #[error("storage error: {0}")]
+    Storage(#[from] StorageError),
+    #[error("wizard validation failed: {0}")]
+    Validation(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WizardValidation {
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub source_current_revision: Option<i64>,
+    pub split_current_revision: Option<i64>,
+    pub model_name: Option<String>,
+    pub template_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedProject {
+    pub project: Project,
+    pub snapshot: ProjectSnapshot,
+    pub workspace_path: String,
+}
+
+#[derive(Clone)]
+pub struct ProjectWizardService {
+    storage: Arc<Storage>,
+}
+
+impl ProjectWizardService {
+    pub fn new(storage: Arc<Storage>) -> Self {
+        Self { storage }
+    }
+
+    pub fn storage(&self) -> &Arc<Storage> {
+        &self.storage
+    }
+
+    pub fn default_draft(id: EntityId) -> ProjectWizardDraft {
+        ProjectWizardDraft {
+            id,
+            step: FIRST_STEP,
+            project_name: String::new(),
+            parsed_title: None,
+            parsed_author: None,
+            detected_encoding: None,
+            source_id: None,
+            source_revision: None,
+            split_revision: None,
+            model_id: None,
+            template_id: None,
+            template_revision: None,
+            mode: "automatic".to_owned(),
+            concurrency: 4,
+            target_characters: 5_000,
+            idempotency_key: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            revision: 0,
+        }
+    }
+
+    pub fn get_draft(
+        &self,
+        id: EntityId,
+    ) -> Result<Option<ProjectWizardDraft>, ProjectWizardError> {
+        Ok(self.storage.get_wizard_draft(id)?)
+    }
+
+    pub fn save_draft(
+        &self,
+        mut draft: ProjectWizardDraft,
+    ) -> Result<ProjectWizardDraft, ProjectWizardError> {
+        Self::normalize_draft(&mut draft)?;
+        Ok(self.storage.save_wizard_draft(&draft)?)
+    }
+
+    pub fn delete_draft(&self, id: EntityId) -> Result<(), ProjectWizardError> {
+        Ok(self.storage.delete_wizard_draft(id)?)
+    }
+
+    pub fn validate(
+        &self,
+        draft: &ProjectWizardDraft,
+    ) -> Result<WizardValidation, ProjectWizardError> {
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        if !(FIRST_STEP..=LAST_STEP).contains(&draft.step) {
+            errors.push(format!("step must be between {FIRST_STEP} and {LAST_STEP}"));
+        }
+        if draft.project_name.trim().is_empty() {
+            errors.push("project name is required".to_owned());
+        } else if draft.project_name.trim().len() > 120 {
+            errors.push("project name must be at most 120 characters".to_owned());
+        }
+        if draft.mode != "automatic" {
+            errors.push("only automatic mode is available in this release".to_owned());
+        }
+        if !(MIN_CONCURRENCY..=MAX_CONCURRENCY).contains(&draft.concurrency) {
+            errors.push(format!(
+                "concurrency must be between {MIN_CONCURRENCY} and {MAX_CONCURRENCY}"
+            ));
+        }
+        if !(MIN_TARGET_CHARACTERS..=MAX_TARGET_CHARACTERS).contains(&draft.target_characters) {
+            errors.push(format!(
+                "target characters must be between {MIN_TARGET_CHARACTERS} and {MAX_TARGET_CHARACTERS}"
+            ));
+        }
+
+        let mut source_current_revision = None;
+        let mut split_current_revision = None;
+        if let (Some(source_id), Some(source_revision), Some(split_revision)) =
+            (draft.source_id, draft.source_revision, draft.split_revision)
+        {
+            match self.storage.get_source(source_id) {
+                Ok(source) => {
+                    source_current_revision = Some(source.current_revision);
+                    split_current_revision = Some(source.current_split_revision);
+                    if source.current_revision != source_revision {
+                        errors.push("source revision changed; choose the file again".to_owned());
+                    }
+                    if source.current_split_revision != split_revision {
+                        errors.push(
+                            "split preview is stale; preview the current source again".to_owned(),
+                        );
+                    }
+                    if let Ok(split) = self.storage.get_split_revision(source_id, split_revision) {
+                        if split.source_revision != source_revision {
+                            errors.push(
+                                "split revision does not belong to the selected source".to_owned(),
+                            );
+                        }
+                    } else {
+                        errors.push("split revision is missing".to_owned());
+                    }
+                }
+                Err(StorageError::NotFound { .. }) => errors.push("source is missing".to_owned()),
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            errors.push("source and split revision are required".to_owned());
+        }
+
+        let model_name = match draft.model_id {
+            Some(model_id) => match self.storage.get_model(model_id) {
+                Ok(model) => Some(model.display_name),
+                Err(StorageError::NotFound { .. }) => {
+                    errors.push("model is missing; add or select a model".to_owned());
+                    None
+                }
+                Err(error) => return Err(error.into()),
+            },
+            None => {
+                errors.push("model is required".to_owned());
+                None
+            }
+        };
+
+        let template_name = match (draft.template_id, draft.template_revision) {
+            (Some(template_id), Some(template_revision)) if template_revision >= 1 => {
+                match self.storage.get_template(template_id) {
+                    Ok(template) => {
+                        if template.current_revision < template_revision {
+                            errors.push("template revision is missing".to_owned());
+                        }
+                        Some(template.name)
+                    }
+                    Err(StorageError::NotFound { .. }) => {
+                        errors.push("template is missing; select a template".to_owned());
+                        None
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            _ => {
+                errors.push("template is required".to_owned());
+                None
+            }
+        };
+
+        if draft.step < LAST_STEP && errors.is_empty() {
+            warnings.push("review the immutable snapshot before creating".to_owned());
+        }
+        Ok(WizardValidation {
+            valid: errors.is_empty(),
+            errors,
+            warnings,
+            source_current_revision,
+            split_current_revision,
+            model_name,
+            template_name,
+        })
+    }
+
+    pub fn create(&self, draft: &ProjectWizardDraft) -> Result<CreatedProject, ProjectWizardError> {
+        let validation = self.validate(draft)?;
+        if !validation.valid {
+            return Err(ProjectWizardError::Validation(validation.errors.join("; ")));
+        }
+        let source_id = draft.source_id.expect("validated source id");
+        let source_revision = draft.source_revision.expect("validated source revision");
+        let split_revision = draft.split_revision.expect("validated split revision");
+        let model_id = draft.model_id.expect("validated model id");
+        let template_id = draft.template_id.expect("validated template id");
+        let template_revision = draft
+            .template_revision
+            .expect("validated template revision");
+        let idempotency_key = if draft.idempotency_key.trim().is_empty() {
+            derive_idempotency_key(draft)
+        } else {
+            draft.idempotency_key.clone()
+        };
+        let config_json = serde_json::to_string(&json!({
+            "schemaVersion": 1,
+            "parsedTitle": draft.parsed_title,
+            "parsedAuthor": draft.parsed_author,
+            "detectedEncoding": draft.detected_encoding,
+            "mode": draft.mode,
+            "concurrency": draft.concurrency,
+            "targetCharacters": draft.target_characters,
+            "sourceRevision": source_revision,
+            "splitRevision": split_revision,
+            "modelId": model_id,
+            "templateId": template_id,
+            "templateRevision": template_revision,
+        }))
+        .map_err(|error| ProjectWizardError::Validation(error.to_string()))?;
+        let snapshot = self
+            .storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: draft.project_name.trim().to_owned(),
+                source_id,
+                source_revision,
+                split_revision,
+                model_id,
+                template_id,
+                template_revision,
+                mode: "automatic".to_owned(),
+                concurrency: draft.concurrency,
+                target_characters: draft.target_characters,
+                config_json,
+                idempotency_key,
+            })?;
+        let _ = self.storage.delete_wizard_draft(draft.id);
+        Ok(CreatedProject {
+            project: self.storage.get_project(snapshot.project_id)?,
+            workspace_path: format!("/projects/{}/workspace", snapshot.project_id),
+            snapshot,
+        })
+    }
+
+    fn normalize_draft(draft: &mut ProjectWizardDraft) -> Result<(), ProjectWizardError> {
+        if !(FIRST_STEP..=LAST_STEP).contains(&draft.step) {
+            return Err(ProjectWizardError::Validation(format!(
+                "step must be between {FIRST_STEP} and {LAST_STEP}"
+            )));
+        }
+        draft.project_name = draft.project_name.trim().to_owned();
+        draft.mode = "automatic".to_owned();
+        if draft.id == EntityId::nil() {
+            draft.id = Uuid::new_v4();
+        }
+        Ok(())
+    }
+}
+
+fn derive_idempotency_key(draft: &ProjectWizardDraft) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(draft.id.as_bytes());
+    hasher.update(draft.project_name.as_bytes());
+    hasher.update(
+        draft
+            .source_id
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    );
+    hasher.update(draft.source_revision.unwrap_or_default().to_le_bytes());
+    hasher.update(draft.split_revision.unwrap_or_default().to_le_bytes());
+    hasher.update(
+        draft
+            .model_id
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    );
+    hasher.update(
+        draft
+            .template_id
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    );
+    hasher.update(draft.template_revision.unwrap_or_default().to_le_bytes());
+    hasher.update(draft.concurrency.to_le_bytes());
+    hasher.update(draft.target_characters.to_le_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn fixture() -> (
+        TempDir,
+        Arc<Storage>,
+        ProjectWizardService,
+        ProjectWizardDraft,
+    ) {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let wizard = ProjectWizardService::new(Arc::clone(&storage));
+        let draft = ProjectWizardService::default_draft(Uuid::new_v4());
+        (directory, storage, wizard, draft)
+    }
+
+    #[test]
+    fn draft_round_trip_and_creation_are_idempotent() {
+        let (_directory, storage, wizard, mut draft) = fixture();
+        draft.project_name = "Snapshot book".to_owned();
+        wizard.save_draft(draft.clone()).expect("draft");
+        let source = storage
+            .ensure_wizard_source(draft.id)
+            .expect("staging source");
+        storage
+            .append_source_revision(source.id, 0, b"Chapter 1\ntext", "UTF-8")
+            .expect("source revision");
+        let split = storage
+            .append_split_revision(source.id, 1, "split-input", "{}", br#"{"nodes":[]}"#, 1, 1)
+            .expect("split revision");
+        let model = storage
+            .create_model("mock", "writer", "Mock writer", r#"{"temperature":0.2}"#)
+            .expect("model");
+        let (_template, template_revision) = storage
+            .create_template_with_revision("Summary", None, br#"{"prompt":"neutral"}"#)
+            .expect("template");
+        draft.source_id = Some(source.id);
+        draft.source_revision = Some(1);
+        draft.split_revision = Some(split.revision);
+        draft.model_id = Some(model.id);
+        draft.template_id = Some(template_revision.template_id);
+        draft.template_revision = Some(template_revision.revision);
+        draft.step = LAST_STEP;
+        let created = wizard.create(&draft).expect("created");
+        let repeated = wizard.create(&draft).expect("repeat is idempotent");
+        assert_eq!(created.snapshot.id, repeated.snapshot.id);
+        assert_eq!(storage.list_projects().expect("projects").len(), 1);
+        assert_eq!(
+            storage
+                .get_project_snapshot(created.project.id)
+                .expect("snapshot")
+                .model_revision,
+            1
+        );
+        storage
+            .append_template_revision(template_revision.template_id, 1, br#"{"prompt":"changed"}"#)
+            .expect("global template edit");
+        assert_eq!(
+            storage
+                .read_template_snapshot(created.snapshot.template_snapshot_id)
+                .expect("snapshot content"),
+            br#"{"prompt":"neutral"}"#
+        );
+    }
+
+    #[test]
+    fn invalid_values_and_stale_split_are_rejected_without_projects() {
+        let (_directory, storage, wizard, mut draft) = fixture();
+        draft.project_name = "Invalid".to_owned();
+        draft.target_characters = 499;
+        let validation = wizard.validate(&draft).expect("validation result");
+        assert!(!validation.valid);
+        assert!(validation.errors.iter().any(|error| error.contains("500")));
+        assert!(storage.list_projects().expect("projects").is_empty());
+    }
+}
