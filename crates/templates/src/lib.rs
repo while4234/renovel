@@ -489,11 +489,13 @@ impl<'a> TemplateManager<'a> {
 
     pub fn create(&self, mut document: TemplateDocument) -> Result<(Template, i64), TemplateError> {
         prepare_document(&mut document, 1)?;
-        let template = self
-            .storage
-            .create_template_with_external_id(&document.name, Some(&document.id))?;
-        let revision = self.append_document(&template, document, 0)?;
-        Ok((template, revision))
+        let name = document.name.clone();
+        let external_id = document.id.clone();
+        let bytes = export_v2(&document)?.bytes;
+        let (template, revision) =
+            self.storage
+                .create_template_with_revision(&name, Some(&external_id), &bytes)?;
+        Ok((template, revision.revision))
     }
 
     pub fn import(

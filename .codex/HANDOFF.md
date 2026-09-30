@@ -25,7 +25,7 @@ PR-00 through PR-06 are implemented and locally committed. PR-06 adds typed temp
 - Recorded PR-05 validation, migration/rollback, native test blocker, unverified live API items, and review in `docs/pr/PR-05-report.md`.
 - Added `renovel-templates` with typed V2 documents, double-parsed V1 legacy fields, summary preservation, safe import/export, conflict strategies, revision restore, project snapshots, and soft-delete recovery.
 - Extended storage migration v2 with template external IDs, deleted markers, and immutable project template snapshots.
-- Recorded PR-06 validation, migration/rollback, unverified platform items, and review in `docs/pr/PR-06-report.md`.
+- Recorded PR-06 validation, migration/rollback, unverified platform items, and review in `docs/pr/PR-06-report.md`; follow-up adds atomic first-revision creation.
 
 ## Changed / Relevant Files
 - `apps/ui/src/App.tsx`: responsive workbench shell and runtime/project demo states.

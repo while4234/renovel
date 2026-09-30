@@ -489,6 +489,47 @@ impl Storage {
         })
     }
 
+    /// Create the template row and its first immutable revision atomically.
+    /// Blob publication happens before the transaction; an unreferenced blob
+    /// can be collected later, while a failed database transaction cannot
+    /// leave a visible zero-revision template behind.
+    pub fn create_template_with_revision(
+        &self,
+        name: &str,
+        external_id: Option<&str>,
+        content: &[u8],
+    ) -> Result<(Template, TemplateRevision), StorageError> {
+        let blob = self.publish_and_register_blob(content)?;
+        let id = Uuid::new_v4();
+        let revision_id = Uuid::new_v4();
+        let timestamp = now();
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO templates(id, name, current_revision, current_revision_id, external_id, deleted_at) VALUES (?1, ?2, 1, ?3, ?4, NULL)",
+            params![id.to_string(), name, revision_id.to_string(), external_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO template_revisions(id, template_id, revision, blob_hash, created_at) VALUES (?1, ?2, 1, ?3, ?4)",
+            params![revision_id.to_string(), id.to_string(), blob.hash, timestamp],
+        )?;
+        transaction.commit()?;
+        Ok((
+            Template {
+                id,
+                name: name.to_owned(),
+                current_revision: 1,
+            },
+            TemplateRevision {
+                id: revision_id,
+                template_id: id,
+                revision: 1,
+                blob_hash: blob.hash,
+                created_at: timestamp,
+            },
+        ))
+    }
+
     pub fn get_template(&self, template_id: EntityId) -> Result<Template, StorageError> {
         let connection = self.lock()?;
         connection

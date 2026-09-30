@@ -2,8 +2,9 @@
 
 ## Status
 
-`completed` locally. The scoped commit is local only; the parent orchestrator
-must verify it and push it to `github/main`.
+`completed` locally. The initial scoped commit is `c649175`; this follow-up
+commit adds the atomic first-revision creation path. Both commits are local
+only; the parent orchestrator must verify and push them to `github/main`.
 
 ## Implemented
 
@@ -27,6 +28,9 @@ must verify it and push it to `github/main`.
   append-only template revisions, revision reads, and immutable project
   snapshots. Existing snapshots continue to point at the old blob after a
   global template edit.
+- Added an atomic storage operation for creating a template row and its first
+  revision together, so a failed single-item import cannot expose a visible
+  zero-revision template.
 
 ## Actual validation
 
@@ -40,6 +44,8 @@ toolchain.
 | `cargo clippy -p renovel-templates --all-targets -- -D warnings` | 0 | PASS |
 | `cargo test --workspace --exclude renovel-native --no-fail-fast` | 0 | PASS; all workspace crates including storage/templates |
 | `cargo test --workspace --no-fail-fast` | 0 | PASS; all workspace crates including native and templates |
+| `cargo test -p renovel-storage --no-fail-fast` | 0 | PASS; 10 storage tests and doctests after atomic-create follow-up |
+| `cargo clippy -p renovel-storage -p renovel-templates --all-targets -- -D warnings` | 0 | PASS |
 | `cargo fmt --all -- --check` | 0 | PASS |
 | `cargo clippy --workspace --exclude renovel-native --all-targets -- -D warnings` | 0 | PASS |
 | `npm.cmd run lint` | 0 | PASS; Rust formatting, UI typecheck, and contract checks |
