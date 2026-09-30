@@ -1,0 +1,41 @@
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:novel-studio:rewrite-response:v1",
+  "title": "ModelWindowReplacements",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "replacements"
+  ],
+  "properties": {
+    "replacements": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "replacement"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "replacement": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200000
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+---

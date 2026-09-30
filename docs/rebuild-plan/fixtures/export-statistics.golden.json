@@ -1,0 +1,34 @@
+```json
+{
+  "metricVersion": "GraphemeNonWhitespaceV1",
+  "scope": "这些整数是纯算术测试向量，不与附带小小说的实际长度对应。",
+  "cases": [
+    {
+      "mode": "selected",
+      "fullOriginalCount": 40000,
+      "sameScopeOriginalCount": 12000,
+      "outputCount": 15000,
+      "netAdded": 3000,
+      "growthRate": 0.25
+    },
+    {
+      "mode": "full_with_original_fallback",
+      "fullOriginalCount": 40000,
+      "sameScopeOriginalCount": 40000,
+      "outputCount": 43000,
+      "netAdded": 3000,
+      "growthRate": 0.075
+    },
+    {
+      "mode": "empty_baseline",
+      "fullOriginalCount": 0,
+      "sameScopeOriginalCount": 0,
+      "outputCount": 0,
+      "netAdded": 0,
+      "growthRate": null
+    }
+  ]
+}
+```
+
+---

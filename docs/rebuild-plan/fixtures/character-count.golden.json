@@ -1,0 +1,30 @@
+```json
+{
+  "metricVersion": "GraphemeNonWhitespaceV1",
+  "definition": "扩展字素簇计数；剔除纯Unicode White_Space；含标点。生产Unicode版本在PR-01固定。",
+  "cases": [
+    {
+      "text": "汉字，ABC 123\r\n",
+      "expected": 9
+    },
+    {
+      "text": "Á 👩‍🔬\r\n汉字，123",
+      "expected": 8
+    },
+    {
+      "text": "\t\r\n　",
+      "expected": 0
+    },
+    {
+      "text": "👨‍👩‍👧‍👦",
+      "expected": 1
+    },
+    {
+      "text": "第一章　雨夜",
+      "expected": 5
+    }
+  ]
+}
+```
+
+---

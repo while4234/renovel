@@ -1,0 +1,16 @@
+```json
+{
+  "scenes": [
+    {
+      "categoryId": "cat_rain",
+      "startParagraphId": "p2",
+      "endParagraphId": "p3",
+      "startQuote": "窗外忽然下起雨。",
+      "endQuote": "她收起地图。",
+      "evidence": "窗外忽然下起雨，人物随后收起地图。"
+    }
+  ]
+}
+```
+
+---

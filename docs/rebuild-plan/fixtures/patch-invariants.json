@@ -1,0 +1,29 @@
+```json
+{
+  "description": "中性单窗口替换的机械测试向量；不代表产品已实现。",
+  "original": "第一章 雨夜\r\n\r\n窗外忽然下起雨。🌧️\r\n她收起地图。\r\n\r\n远处的钟声没有停。\r\n",
+  "sourceSha256": "014af641c8528929c599520cb8386226ca60286d775554f7158f3e2326ba8969",
+  "windows": [
+    {
+      "windowId": "w1",
+      "startByte": 20,
+      "endByte": 71,
+      "expectedOriginalHash": "31d7ea2e4fe5570df7b0e9f117f4b68d9d90347a9699624d8850f52c86a058cc",
+      "replacement": "窗外忽然下起雨。🌧️ 雨声沿着檐角连成一片。\r\n她收起地图，仔细压好折角。"
+    }
+  ],
+  "expected": "第一章 雨夜\r\n\r\n窗外忽然下起雨。🌧️ 雨声沿着檐角连成一片。\r\n她收起地图，仔细压好折角。\r\n\r\n远处的钟声没有停。\r\n",
+  "originalCount": 29,
+  "rewrittenCount": 47,
+  "netAdded": 18,
+  "expectedChecks": [
+    "empty_patch_identity",
+    "outside_window_bytes_unchanged",
+    "utf8_boundaries_valid",
+    "apply_from_original_not_prior_result",
+    "duplicate_publication_rejected_by_application"
+  ]
+}
+```
+
+---

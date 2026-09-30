@@ -1,0 +1,122 @@
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:novel-studio:prompt-template:v2",
+  "title": "PromptTemplateV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "revision",
+    "systemPrompt",
+    "summaryPrompt",
+    "identification",
+    "rewriting",
+    "extensions"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "systemPrompt": {
+      "type": "string",
+      "maxLength": 100000
+    },
+    "summaryPrompt": {
+      "type": "string",
+      "maxLength": 100000
+    },
+    "identification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "categories"
+      ],
+      "properties": {
+        "categories": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "conditions",
+              "enabled",
+              "order"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "conditions": {
+                "type": "string",
+                "maxLength": 100000
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "order": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "rewriting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commonPrompt",
+        "categoryPrompts"
+      ],
+      "properties": {
+        "commonPrompt": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "categoryPrompts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 100000
+          },
+          "maxProperties": 500
+        }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+---

@@ -1,0 +1,26 @@
+```text
+前言
+这是一份用于章节拆分测试的中性文本。前言不能被丢弃。
+
+第一卷 雨路
+卷前记：地图从这里展开。
+
+第一章 雨夜
+林舟收好地图，和周宁一起等待雨停。
+
+第贰章 清晨
+天亮后，两人沿旧路前行。路牌上的日期是2026年9月30日，不是新章标题。
+
+Volume II: The Return
+
+Chapter I — Arrival
+The travelers reached the station and checked the old timetable.
+
+Chapter II — The Map
+They compared the map with the road sign and decided to wait.
+
+尾声
+钟声从远处传来，地图安稳地放在桌上。
+```
+
+---
