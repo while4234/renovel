@@ -1,0 +1,33 @@
+﻿# Local secrets and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+auth.json
+credentials.json
+secrets.json
+secrets.*
+
+# Local noise and build output
+.DS_Store
+Thumbs.db
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+target/
+dist/
+.vite/
+.codex/pr-pipeline/
+.codex/tmp/
+artifacts/private/
