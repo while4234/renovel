@@ -1,15 +1,15 @@
 # Project Handoff
 
-Last updated: 2026-09-30 20:25 Asia/Shanghai
+Last updated: 2026-09-30 17:24 Asia/Shanghai
 Project root: D:\renovel
 Branch: main
-Status: ready_for_review
+Status: paused_by_user
 
 ## Current Goal
 Rebuild the novel tool from the supplied Tauri/Rust contract through the serial PR pipeline.
 
 ## Current Position
-PR-00 through PR-06 are implemented and locally committed. PR-06 adds typed template documents, safe V1/V2 migration, revisioned CRUD, conflict strategies, project snapshots, and soft deletion. The parent orchestrator must verify and push the PR-06 commit before PR-07.
+PR-00 through PR-06 are implemented and pushed to `github/main`. The latest remote commit is `016a1cf1f5c142a748362a59edecc3c00b6e2cf8`, which adds PR-06's atomic first template revision follow-up. PR-07 has not started and has no implementation commit. The user paused development to continue on a new computer; resume at PR-07 there.
 
 ## Recent Actions
 - Added reusable UI components for buttons, cards, fields, segmented controls, dialogs, tooltips, and loading/empty/error states.
@@ -25,7 +25,7 @@ PR-00 through PR-06 are implemented and locally committed. PR-06 adds typed temp
 - Recorded PR-05 validation, migration/rollback, native test blocker, unverified live API items, and review in `docs/pr/PR-05-report.md`.
 - Added `renovel-templates` with typed V2 documents, double-parsed V1 legacy fields, summary preservation, safe import/export, conflict strategies, revision restore, project snapshots, and soft-delete recovery.
 - Extended storage migration v2 with template external IDs, deleted markers, and immutable project template snapshots.
-- Recorded PR-06 validation, migration/rollback, unverified platform items, and review in `docs/pr/PR-06-report.md`; follow-up adds atomic first-revision creation.
+- Recorded PR-06 validation, migration/rollback, unverified platform items, and review in `docs/pr/PR-06-report.md`; follow-up commit `016a1cf` adds atomic first-revision creation.
 
 ## Changed / Relevant Files
 - `apps/ui/src/App.tsx`: responsive workbench shell and runtime/project demo states.
@@ -76,8 +76,9 @@ PR-00 through PR-06 are implemented and locally committed. PR-06 adds typed temp
 - The capability registry uses the contract baseline sources dated 2026-09-30; live model endpoints, SDK versions, and third-party gateway mappings remain unverified.
 
 ## Next Steps
-1. Parent agent verifies the scoped PR-06 commit and worktree, then pushes it to `github/main`.
-2. Continue with PR-07 TXT ingestion and source revisions only after PR-06 is accepted.
+1. On the new computer, clone/pull `github.com/while4234/renovel`, verify `main` is at `016a1cf1f5c142a748362a59edecc3c00b6e2cf8`, and read the continuation prompt supplied by the user.
+2. Recreate the local pr-pipeline runtime manifest/state if `.codex/pr-pipeline/` is absent; do not treat the ignored runtime directory as project source.
+3. Start PR-07 TXT ingestion and source revisions. Keep one persistent child per PR, run real validations, record every result, commit and push each completed PR before advancing.
 
 ## Notes For Next Session
 - Use the centralized CSS custom properties for later screens; avoid reintroducing one-off colors.
