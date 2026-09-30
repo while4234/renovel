@@ -10,7 +10,7 @@ use axum::{
 };
 use renovel_domain::{EntityId, ProjectWizardDraft};
 use renovel_storage::Storage;
-use renovel_text::split::{SplitOptions, SplitPreview};
+use renovel_text::split::{DocumentNodeKind, SplitDocument, SplitOptions, SplitPreview};
 use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind};
 use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
@@ -775,18 +775,157 @@ async fn project_workspace(
             Json(json!({"error": "project storage is not configured"})),
         );
     };
-    match wizard.storage().get_project(project_id) {
-        Ok(project) => match wizard.storage().get_project_snapshot(project_id) {
-            Ok(snapshot) => (
-                StatusCode::OK,
-                Json(
-                    json!({"project": project, "snapshot": snapshot, "workspace": {"stage": "split", "reopenable": true}}),
-                ),
-            ),
+    let storage = wizard.storage();
+    match storage.get_project(project_id) {
+        Ok(project) => match storage.get_project_snapshot(project_id) {
+            Ok(snapshot) => {
+                let source = match storage.get_source(snapshot.source_id) {
+                    Ok(source) => source,
+                    Err(error) => return storage_error_response(error),
+                };
+                let source_revision = match storage
+                    .get_source_revision(snapshot.source_id, snapshot.source_revision)
+                {
+                    Ok(revision) => revision,
+                    Err(error) => return storage_error_response(error),
+                };
+                let split_revision =
+                    match storage.get_split_revision(snapshot.source_id, snapshot.split_revision) {
+                        Ok(revision) => revision,
+                        Err(error) => return storage_error_response(error),
+                    };
+                let split_bytes = match storage
+                    .read_split_revision(snapshot.source_id, snapshot.split_revision)
+                {
+                    Ok(bytes) => bytes,
+                    Err(error) => return storage_error_response(error),
+                };
+                let split: SplitDocument = match serde_json::from_slice(&split_bytes) {
+                    Ok(split) => split,
+                    Err(error) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": format!("split revision is invalid: {error}")})),
+                        );
+                    }
+                };
+                let summary_runs = storage.list_summary_runs(project_id).unwrap_or_default();
+                let summary_run = summary_runs.last().cloned();
+                let summary_chapters = summary_run
+                    .as_ref()
+                    .and_then(|run| storage.list_summary_chapters(run.id).ok())
+                    .unwrap_or_default();
+                let approved_scene_set = summary_run
+                    .as_ref()
+                    .and_then(|run| storage.current_approved_scene_set(run.id).ok().flatten());
+                let chapters = split
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, node)| node.kind == DocumentNodeKind::Chapter)
+                    .map(|(index, node)| {
+                        let chapter_id = format!(
+                            "chapter-{}",
+                            node.chapter_index.unwrap_or(index)
+                        );
+                        let current = storage
+                            .current_rewrite_revision(
+                                snapshot.source_id,
+                                snapshot.source_revision,
+                                &chapter_id,
+                            )
+                            .ok()
+                            .flatten();
+                        let history = storage
+                            .list_rewrite_revisions(
+                                snapshot.source_id,
+                                snapshot.source_revision,
+                                &chapter_id,
+                            )
+                            .unwrap_or_default();
+                        let revisions = history
+                            .iter()
+                            .map(|revision| {
+                                json!({
+                                    "id": revision.id,
+                                    "sourceRevision": revision.source_revision,
+                                    "splitRevision": revision.split_revision,
+                                    "chapterId": revision.chapter_id,
+                                    "sourceHash": revision.source_hash,
+                                    "resultHash": revision.result_hash,
+                                    "status": revision.status,
+                                    "qualityStatus": revision.quality_status,
+                                    "createdAt": revision.created_at,
+                                    "text": storage.read_rewrite_revision_text(revision.id).unwrap_or_default(),
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        let current_json = current.as_ref().map(|revision| {
+                            json!({
+                                "id": revision.id,
+                                "sourceRevision": revision.source_revision,
+                                "splitRevision": revision.split_revision,
+                                "chapterId": revision.chapter_id,
+                                "sourceHash": revision.source_hash,
+                                "resultHash": revision.result_hash,
+                                "status": revision.status,
+                                "qualityStatus": revision.quality_status,
+                                "createdAt": revision.created_at,
+                                "text": storage.read_rewrite_revision_text(revision.id).unwrap_or_default(),
+                            })
+                        });
+                        json!({
+                            "id": chapter_id,
+                            "order": node.chapter_index.unwrap_or(index),
+                            "title": node.title,
+                            "kind": node.kind,
+                            "text": node.text,
+                            "byteStart": node.byte_start,
+                            "byteEnd": node.byte_end,
+                            "sourceHash": sha256_hex(node.text.as_bytes()),
+                            "currentRewrite": current_json,
+                            "rewriteHistory": revisions,
+                            "summary": summary_chapters.iter().find(|chapter| chapter.chapter_id == format!("chapter-{}", node.chapter_index.unwrap_or(index))),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "project": project,
+                        "snapshot": snapshot,
+                        "source": {
+                            "id": source.id,
+                            "revision": source_revision.revision,
+                            "hash": source_revision.working_blob_hash,
+                            "byteLen": source_revision.working_byte_len,
+                            "encoding": source_revision.encoding,
+                        },
+                        "split": {
+                            "revision": split_revision.revision,
+                            "inputHash": split_revision.input_hash,
+                            "nodeCount": split_revision.node_count,
+                            "chapterCount": split_revision.chapter_count,
+                        },
+                        "summaryRun": summary_run,
+                        "summaryChapters": summary_chapters,
+                        "approvedSceneSet": approved_scene_set,
+                        "chapters": chapters,
+                        "workspace": {"stage": "summary", "reopenable": true},
+                    })),
+                )
+            }
             Err(error) => storage_error_response(error),
         },
         Err(error) => storage_error_response(error),
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
 }
 
 async fn list_models(State(state): State<AppState>) -> impl IntoResponse {
@@ -1270,6 +1409,7 @@ mod tests {
         body::{Body, to_bytes},
         http::{Request, StatusCode},
     };
+    use renovel_domain::ProjectCreationRequest;
     use renovel_storage::Storage;
     use runtime_contracts::HostKind;
     use runtime_core::RuntimeService;
@@ -1441,6 +1581,118 @@ mod tests {
                 .expect("splits")
                 .len(),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_route_returns_source_bound_chapters_and_revision_metadata() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage.create_project("workbench-source").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"Chapter 1\nold\nChapter 2\ntext", "UTF-8")
+            .expect("source");
+        let split = renovel_text::SplitDocument {
+            input_hash: "workbench-input".to_owned(),
+            input_byte_len: 28,
+            options: SplitOptions::default(),
+            preset: renovel_text::SplitPreset::English,
+            preset_scores: Vec::new(),
+            nodes: vec![
+                renovel_text::DocumentNode {
+                    kind: DocumentNodeKind::Chapter,
+                    title: Some("Chapter 1".to_owned()),
+                    text: "Chapter 1\nold\n".to_owned(),
+                    byte_start: 0,
+                    byte_end: 14,
+                    volume_number: None,
+                    chapter_number: Some(1),
+                    volume_index: None,
+                    chapter_index: Some(0),
+                    rule: "test".to_owned(),
+                    score: 100,
+                },
+                renovel_text::DocumentNode {
+                    kind: DocumentNodeKind::Chapter,
+                    title: Some("Chapter 2".to_owned()),
+                    text: "Chapter 2\ntext".to_owned(),
+                    byte_start: 14,
+                    byte_end: 28,
+                    volume_number: None,
+                    chapter_number: Some(2),
+                    volume_index: None,
+                    chapter_index: Some(1),
+                    rule: "test".to_owned(),
+                    score: 100,
+                },
+            ],
+            chapter_count: 2,
+            volume_count: 0,
+            warnings: Vec::new(),
+            requires_confirmation: false,
+        };
+        let split_revision = storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                &split.input_hash,
+                "{}",
+                &serde_json::to_vec(&split).expect("split json"),
+                2,
+                2,
+            )
+            .expect("split");
+        let model = storage
+            .create_model("mock", "workbench", "Workbench", "{}")
+            .expect("model");
+        let (template, template_revision) = storage
+            .create_template_with_revision("Workbench", None, br#"{"prompt":"neutral"}"#)
+            .expect("template");
+        let snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "workbench-project".to_owned(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split_revision.revision,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: template_revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 2,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "workbench-snapshot".to_owned(),
+            })
+            .expect("snapshot");
+        let response = router_with_storage(RuntimeService::new(HostKind::Web), storage)
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/projects/{}/workspace", snapshot.project_id))
+                    .body(Body::empty())
+                    .expect("workspace request"),
+            )
+            .await
+            .expect("workspace response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("workspace body");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("workspace json");
+        assert_eq!(payload["snapshot"]["sourceRevision"], 1);
+        assert_eq!(payload["split"]["chapterCount"], 2);
+        assert_eq!(payload["chapters"].as_array().expect("chapters").len(), 2);
+        assert_eq!(payload["chapters"][0]["id"], "chapter-0");
+        assert_eq!(payload["chapters"][1]["id"], "chapter-1");
+        assert_eq!(
+            payload["chapters"][0]["currentRewrite"],
+            serde_json::Value::Null
         );
     }
 
