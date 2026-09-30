@@ -9,7 +9,7 @@ Status: ready_for_review
 Rebuild the novel tool from the supplied Tauri/Rust contract through the serial PR pipeline.
 
 ## Current Position
-PR-00 through PR-04 are implemented and locally committed. PR-04 adds host-independent provider protocol adapters, model discovery, revisioned provider CRUD, URL policy, cancellation, and fail-closed credential references; no push was performed by this child agent.
+PR-00 through PR-05 are implemented and locally committed. PR-04 adds host-independent provider protocol adapters, model discovery, revisioned provider CRUD, URL policy, cancellation, and fail-closed credential references. PR-05 adds the evidence-backed versioned capability registry, conservative unknown-model validation, parameter audits, mock connection-test records, and a passed-only verified model list; no push was performed by this child agent.
 
 ## Recent Actions
 - Added reusable UI components for buttons, cards, fields, segmented controls, dialogs, tooltips, and loading/empty/error states.
@@ -21,6 +21,8 @@ PR-00 through PR-04 are implemented and locally committed. PR-04 adds host-indep
 - Recorded PR-03 validation, migration/rollback, unverified items, and review in `docs/pr/PR-03-report.md`.
 - Added `renovel-providers` with OpenAI Chat/Responses and Anthropic Messages adapters, safe route previews, paged model discovery, manual model fallback, SecretStore, and provider CRUD.
 - Recorded PR-04 validation, migration/rollback, unverified platform/live API items, and review in `docs/pr/PR-04-report.md`.
+- Added `renovel-capabilities` with exact baseline model profiles, distinct default/none semantics, temperature policy states, max-token/timeout validation, connection-test evidence, and verified-model separation.
+- Recorded PR-05 validation, migration/rollback, native test blocker, unverified live API items, and review in `docs/pr/PR-05-report.md`.
 
 ## Changed / Relevant Files
 - `apps/ui/src/App.tsx`: responsive workbench shell and runtime/project demo states.
@@ -31,6 +33,8 @@ PR-00 through PR-04 are implemented and locally committed. PR-04 adds host-indep
 - `crates/domain/src/lib.rs`: shared persistence-neutral entity records.
 - `crates/storage/src/lib.rs`: SQLite schema, repositories, immutable SHA-256 blobs, CAS, backups, and tests.
 - `docs/pr/PR-03-report.md`: PR-03 evidence and remaining risks.
+- `crates/capabilities/src/lib.rs`: versioned model profiles and conservative parameter validation.
+- `docs/pr/PR-05-report.md`: PR-05 evidence, migration, rollback, blockers, and review.
 
 ## Validation
 - `npm.cmd run lint` -> PASS with the installed MSVC Rust toolchain bin on `PATH`.
@@ -50,16 +54,20 @@ PR-00 through PR-04 are implemented and locally committed. PR-04 adds host-indep
 - `cargo test --workspace --no-fail-fast` -> PASS.
 - `cargo clippy --workspace --all-targets -- -D warnings` -> PASS.
 - `npm.cmd run lint` / `npm.cmd run test:unit` / `npm.cmd run build` / `npm.cmd run test:e2e` -> PASS.
+- PR-05 `cargo test -p renovel-capabilities --no-fail-fast` -> PASS: 7 tests.
+- PR-05 `cargo clippy -p renovel-capabilities --all-targets -- -D warnings` -> PASS.
+- PR-05 `cargo test --workspace --exclude renovel-native --no-fail-fast` -> PASS; root `npm.cmd run test:unit` remains BLOCKED by native `embed-resource` rustc discovery (exit 101).
 
 ## Blockers / Risks
 - No browser runner is available for screenshot and interactive focus verification; this remains a PR-02 limitation.
 - No real power-loss crash test was run; PR-03 covers transactional ordering, integrity checks, and backup/restore.
 - Tauri CLI, Android SDK/ADB, and Xcode/iOS remain later platform concerns.
 - Platform OS keychain persistence and live provider API smoke tests remain unverified by design.
+- The capability registry uses the contract baseline sources dated 2026-09-30; live model endpoints, SDK versions, and third-party gateway mappings remain unverified.
 
 ## Next Steps
-1. Parent agent verifies the scoped PR-04 commit and worktree.
-2. Continue with PR-05 capability registry only after PR-04 is accepted.
+1. Parent agent verifies the scoped PR-05 commit and worktree.
+2. Continue with PR-06 template CRUD/import/export only after PR-05 is accepted.
 
 ## Notes For Next Session
 - Use the centralized CSS custom properties for later screens; avoid reintroducing one-off colors.

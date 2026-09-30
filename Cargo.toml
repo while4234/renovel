@@ -3,6 +3,7 @@ members = [
   "crates/contracts",
   "crates/application",
   "crates/domain",
+  "crates/capabilities",
   "crates/providers",
   "crates/storage",
   "apps/server",
