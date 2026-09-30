@@ -1,0 +1,156 @@
+```json
+{
+  "通用NSFW.json": {
+    "sizeBytes": 8521,
+    "sha256": "ee9d34c1c6d8fad46f0b99650d4dcdb5608815b7e763ff523edbed5be33f5f4a"
+  },
+  "UI.zip": {
+    "sizeBytes": 3019030,
+    "sha256": "cfe1e83e585523d3858e609f0ef475f6c2d5fc505727954cd94a8e1c44e9bdd6"
+  },
+  "templateStructure": {
+    "topLevelKeys": [
+      "name",
+      "summaryTemplate",
+      "rewriteTemplate",
+      "identifyTemplate",
+      "breakthroughTemplate"
+    ],
+    "doubleEncodedFields": [
+      "rewriteTemplate",
+      "identifyTemplate"
+    ],
+    "categoryCount": 13,
+    "categoryPromptCount": 13
+  },
+  "uiImages": [
+    {
+      "path": "UI/1.png",
+      "sizeBytes": 104573,
+      "sha256": "ec79e171876f11741be9036fb8c4e9411377d51e8b57a2fdd90929c5eb0533dd"
+    },
+    {
+      "path": "UI/2.png",
+      "sizeBytes": 121761,
+      "sha256": "d0c5f1ab6d6316b5b83a8199de5f4b1b858159f6694cb0345d59b486af5d5307"
+    },
+    {
+      "path": "UI/3.png",
+      "sizeBytes": 107997,
+      "sha256": "8225b2fb41e812d65c0ac697e4032ce55c46dfd3d4217de67de30d0d37ca7529"
+    },
+    {
+      "path": "UI/4.png",
+      "sizeBytes": 106501,
+      "sha256": "62c8f696a8919301944aa92f9d15b9844c27cf51302b2e756804bf3c98416cc2"
+    },
+    {
+      "path": "UI/5.png",
+      "sizeBytes": 113896,
+      "sha256": "af91696c3fad16f40aa448bf4fc0da7775b4ebe9b231a0f89216854722beac4e"
+    },
+    {
+      "path": "UI/6.png",
+      "sizeBytes": 118338,
+      "sha256": "1644530dad48f1e737a08b4d2e4f7fd7b67faa7516b7598de6e510d900f69d65"
+    },
+    {
+      "path": "UI/7.png",
+      "sizeBytes": 101018,
+      "sha256": "dc7791a4fdc7896bca6e24d1cb883aa51259513da822277e2212f738fa719589"
+    },
+    {
+      "path": "UI/8.png",
+      "sizeBytes": 98187,
+      "sha256": "b85ed4bf0ab80d3809529943152102fa5f7567de63a3bbc773faea362d611f22"
+    },
+    {
+      "path": "UI/9.png",
+      "sizeBytes": 109964,
+      "sha256": "0fbc2329f0891d53746007da9d8470504494008dde716944c7acc9f371e0226b"
+    },
+    {
+      "path": "UI/10.png",
+      "sizeBytes": 110426,
+      "sha256": "65170e6e1a470a6b5f81bf0075f264fc973effffbb9e082c5a9d419af360246a"
+    },
+    {
+      "path": "UI/11.png",
+      "sizeBytes": 113473,
+      "sha256": "89a689b8a64ec1894b0001f9ab938f557c267b95d71ad67a5f5dd6ec568ae2bc"
+    },
+    {
+      "path": "UI/12.png",
+      "sizeBytes": 109390,
+      "sha256": "0ccde50ce5ab318bd18c6df6666608646852ff807f7983c42736d35b91a2367f"
+    },
+    {
+      "path": "UI/13.png",
+      "sizeBytes": 102305,
+      "sha256": "98ed5245ee48e4b4623803e6a413cda8c6c957367a7283ec1e9d5d5477cdc2bc"
+    },
+    {
+      "path": "UI/14.png",
+      "sizeBytes": 120223,
+      "sha256": "1085f36f72bfd58b8c6b190afa29ac6d79cc8faf7622bfb38cd4c252bdf093b8"
+    },
+    {
+      "path": "UI/15.png",
+      "sizeBytes": 120868,
+      "sha256": "d5965681aa128b719f3cda00df288bab0b8493e3cb269120666a0d0097ccf045"
+    },
+    {
+      "path": "UI/16.png",
+      "sizeBytes": 109122,
+      "sha256": "06ef8ee1a6f3d5f149661a2bfe9f3a219a447a18f71cfc814ea3295b2dfe4a32"
+    },
+    {
+      "path": "UI/17.png",
+      "sizeBytes": 96248,
+      "sha256": "60be0828078b600eb4442d117158a4c55145648b3fb1b589a5a8e145867ca3b2"
+    },
+    {
+      "path": "UI/18.png",
+      "sizeBytes": 229351,
+      "sha256": "0b5fd07699fe3e826925db968540429c938cf6c3b41cd97c854944822b160b80"
+    },
+    {
+      "path": "UI/19.png",
+      "sizeBytes": 147674,
+      "sha256": "86f1dd1ab06f66b78d8282cf52665ff89fa2b6b25cc50337773602da7e5cc72b"
+    },
+    {
+      "path": "UI/20.png",
+      "sizeBytes": 105548,
+      "sha256": "fe0dbf7b69bfe6049bf80d85073d0c2737e9d6dc381ca655a2792db101e29c84"
+    },
+    {
+      "path": "UI/21.png",
+      "sizeBytes": 103277,
+      "sha256": "0590896c1dc914e09184942b77a729b38f94edb0dedc818281c1b08b4a87a56c"
+    },
+    {
+      "path": "UI/22.png",
+      "sizeBytes": 399724,
+      "sha256": "821faaeaadc2cdc42c7a56f940ec77373e1c9d79d1415c7bba4b9c9264520f24"
+    },
+    {
+      "path": "UI/23.png",
+      "sizeBytes": 135031,
+      "sha256": "9c1ff18b98801a8453c9d5da74e16dafa7355ebded94a81d039df05f1b3d144c"
+    },
+    {
+      "path": "UI/24.png",
+      "sizeBytes": 110179,
+      "sha256": "bced879ca02998ed07536c2d936817ee879839f6df7638f48cb987e9c069ed3c"
+    },
+    {
+      "path": "UI/25.png",
+      "sizeBytes": 119708,
+      "sha256": "ac900fa5dc14a9be163a59b310e28ae8066509c04a2f6462c3e65d5efead3645"
+    }
+  ]
+}
+```
+
+---

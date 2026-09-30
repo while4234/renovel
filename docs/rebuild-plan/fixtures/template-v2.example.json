@@ -1,0 +1,126 @@
+```json
+{
+  "schemaVersion": 2,
+  "id": "template-neutral-13",
+  "name": "中性文学示例-13类",
+  "revision": 1,
+  "systemPrompt": "你是一名小说文字编辑。只进行非露骨的文学分析和润色，保留人物、事件与已知事实，严格遵守允许修改范围，范围外文字不得改变。",
+  "summaryPrompt": "只总结给定章节，不续写、不扩写、不猜测。仅返回JSON对象，包含characters字符串数组、keyEvents字符串数组和plot字符串；所有事实来自输入原文。",
+  "identification": {
+    "categories": [
+      {
+        "id": "cat_rain",
+        "name": "雨夜场景",
+        "conditions": "存在雨夜环境，并影响人物行动。",
+        "enabled": true,
+        "order": 0
+      },
+      {
+        "id": "cat_reunion",
+        "name": "重逢场景",
+        "conditions": "久别角色在当前章节重新见面。",
+        "enabled": true,
+        "order": 1
+      },
+      {
+        "id": "cat_chase",
+        "name": "追逐场景",
+        "conditions": "人物为逃离或追上目标而移动。",
+        "enabled": true,
+        "order": 2
+      },
+      {
+        "id": "cat_inquiry",
+        "name": "查证场景",
+        "conditions": "角色检查已出现的线索。",
+        "enabled": true,
+        "order": 3
+      },
+      {
+        "id": "cat_travel",
+        "name": "旅途场景",
+        "conditions": "角色从已知地点前往另一地点。",
+        "enabled": true,
+        "order": 4
+      },
+      {
+        "id": "cat_meal",
+        "name": "用餐场景",
+        "conditions": "角色围绕一餐交流或休息。",
+        "enabled": true,
+        "order": 5
+      },
+      {
+        "id": "cat_debate",
+        "name": "争论场景",
+        "conditions": "角色就明确问题持不同意见。",
+        "enabled": true,
+        "order": 6
+      },
+      {
+        "id": "cat_rescue",
+        "name": "援助场景",
+        "conditions": "角色帮助另一角色脱离非性化的困境。",
+        "enabled": true,
+        "order": 7
+      },
+      {
+        "id": "cat_training",
+        "name": "练习场景",
+        "conditions": "角色反复学习或练习技能。",
+        "enabled": true,
+        "order": 8
+      },
+      {
+        "id": "cat_parting",
+        "name": "告别场景",
+        "conditions": "角色明确离开或道别。",
+        "enabled": true,
+        "order": 9
+      },
+      {
+        "id": "cat_festival",
+        "name": "节庆场景",
+        "conditions": "角色参与明确节庆活动。",
+        "enabled": true,
+        "order": 10
+      },
+      {
+        "id": "cat_landscape",
+        "name": "远景场景",
+        "conditions": "叙述集中观察已有地点的景物。",
+        "enabled": true,
+        "order": 11
+      },
+      {
+        "id": "cat_aftermath",
+        "name": "收尾场景",
+        "conditions": "角色整理此前事件造成的后果。",
+        "enabled": true,
+        "order": 12
+      }
+    ]
+  },
+  "rewriting": {
+    "commonPrompt": "仅在批准窗口内补足环境、动作衔接或非露骨情绪细节。不得引入新关键人物、改变事件结果或改动只读上下文。",
+    "categoryPrompts": {
+      "cat_rain": "补足雨声、能见度与道路细节，保留行动结果。",
+      "cat_reunion": "补足非露骨的情绪与对话节奏，不改变人物关系。",
+      "cat_chase": "补足地形、方向与动作衔接，不改变胜负。",
+      "cat_inquiry": "补足观察过程，不凭空增加新证据。",
+      "cat_travel": "补足路途感受，不改变目的地和时间顺序。",
+      "cat_meal": "补足餐具、环境与停顿，不创造新的关键冲突。",
+      "cat_debate": "澄清已存在立场，不增加原文未给出的事实。",
+      "cat_rescue": "补足合作步骤，保持已确定的结果。",
+      "cat_training": "补足动作反馈与观察，不改变实力结论。",
+      "cat_parting": "补足非露骨情绪与环境，不改变去留决定。",
+      "cat_festival": "补足声音和空间层次，不增加关键剧情。",
+      "cat_landscape": "增强层次与观察顺序，不引入新地点。",
+      "cat_aftermath": "补足整理与情绪过渡，不逆转已经发生的事件。"
+    }
+  },
+  "extensions": {}
+}
+```
+
+---

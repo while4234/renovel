@@ -1,0 +1,61 @@
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:novel-studio:scene-assessment:v1",
+  "title": "ModelSceneAssessment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scenes"
+  ],
+  "properties": {
+    "scenes": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "categoryId",
+          "startParagraphId",
+          "endParagraphId",
+          "startQuote",
+          "endQuote",
+          "evidence"
+        ],
+        "properties": {
+          "categoryId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "startParagraphId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "endParagraphId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "startQuote": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "endQuote": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+---
