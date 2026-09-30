@@ -8,6 +8,7 @@ use runtime_contracts::{
 };
 
 mod pipeline;
+mod scene_review;
 mod source;
 mod split;
 mod summary;
@@ -15,6 +16,10 @@ mod wizard;
 
 pub use pipeline::{
     MockTask, PipelineError, PipelineRunRequest, PipelineRunSummary, PipelineService,
+};
+pub use scene_review::{
+    SceneCategoryRule, SceneDecision, SceneReviewError, SceneReviewQuery, SceneReviewRequest,
+    SceneReviewService,
 };
 pub use source::{
     IngestedSource, InputFile, InputFileError, InputFilePort, InputFileRequest, InputOrigin,
@@ -42,6 +47,7 @@ pub struct RuntimeService {
     wizard: Option<ProjectWizardService>,
     pipeline: Option<PipelineService>,
     summary: Option<SummaryService>,
+    scene_review: Option<SceneReviewService>,
 }
 
 impl RuntimeService {
@@ -53,6 +59,7 @@ impl RuntimeService {
             wizard: None,
             pipeline: None,
             summary: None,
+            scene_review: None,
         }
     }
 
@@ -60,6 +67,7 @@ impl RuntimeService {
         let pipeline = PipelineService::new(Arc::clone(&storage));
         let _ = pipeline.recover_after_restart();
         let summary = SummaryService::new(Arc::clone(&storage));
+        let scene_review = SceneReviewService::new(Arc::clone(&storage));
         Self {
             host,
             source_ingestion: Some(SourceIngestionService::new(Arc::clone(&storage))),
@@ -67,6 +75,7 @@ impl RuntimeService {
             wizard: Some(ProjectWizardService::new(Arc::clone(&storage))),
             pipeline: Some(pipeline),
             summary: Some(summary),
+            scene_review: Some(scene_review),
         }
     }
 
@@ -94,6 +103,10 @@ impl RuntimeService {
         self.summary.as_ref()
     }
 
+    pub fn scene_review(&self) -> Option<&SceneReviewService> {
+        self.scene_review.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
@@ -115,6 +128,9 @@ impl RuntimeService {
             capabilities.push("summary.runs".to_owned());
             capabilities.push("summary.history".to_owned());
             capabilities.push("summary.source-evidence".to_owned());
+        }
+        if self.scene_review.is_some() {
+            capabilities.push("summary.scene-review".to_owned());
         }
         capabilities
     }

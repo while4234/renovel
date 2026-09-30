@@ -107,6 +107,49 @@ pub struct SummaryChapterResponse {
     pub error_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneHighlightResponse {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneCandidateResponse {
+    pub id: String,
+    pub chapter_id: String,
+    pub source_hash: String,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source: serde_json::Value,
+    pub start_byte: Option<usize>,
+    pub end_byte: Option<usize>,
+    pub review_required: bool,
+    pub decision: String,
+    pub highlight: Option<SceneHighlightResponse>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedSceneSetResponse {
+    pub id: String,
+    pub project_id: String,
+    pub source_id: String,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub summary_run_id: String,
+    pub source_hash: String,
+    pub revision: i64,
+    pub status: String,
+    pub scenes: Vec<serde_json::Value>,
+    pub reviewed: Vec<serde_json::Value>,
+    pub category_rules: Vec<serde_json::Value>,
+    pub summary_revision_ids: Vec<String>,
+    pub created_at: i64,
+}
+
 pub trait RuntimePort {
     fn health(&self) -> HealthResponse;
     fn runtime(&self) -> RuntimeResponse;

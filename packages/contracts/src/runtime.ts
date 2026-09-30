@@ -72,4 +72,41 @@ export interface SummaryChapterResponse {
   errorMessage?: string | null;
 }
 
+export interface SceneHighlightResponse {
+  startByte: number;
+  endByte: number;
+  text: string;
+}
+
+export interface SceneCandidateResponse {
+  id: string;
+  chapterId: string;
+  sourceHash: string;
+  sourceRevision: number;
+  splitRevision: number;
+  source: Record<string, unknown>;
+  startByte?: number | null;
+  endByte?: number | null;
+  reviewRequired: boolean;
+  decision: string;
+  highlight?: SceneHighlightResponse | null;
+}
+
+export interface ApprovedSceneSetResponse {
+  id: string;
+  projectId: string;
+  sourceId: string;
+  sourceRevision: number;
+  splitRevision: number;
+  summaryRunId: string;
+  sourceHash: string;
+  revision: number;
+  status: string;
+  scenes: Record<string, unknown>[];
+  reviewed: Record<string, unknown>[];
+  categoryRules: Record<string, unknown>[];
+  summaryRevisionIds: string[];
+  createdAt: number;
+}
+
 export const runtimeContractVersion = "runtime.v1" as const;

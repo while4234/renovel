@@ -16,7 +16,7 @@ use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
 use runtime_core::{
     InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RuntimeService,
-    SummaryRunRequest,
+    SceneReviewQuery, SceneReviewRequest, SummaryRunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -71,6 +71,18 @@ pub fn router(service: RuntimeService) -> Router {
         .route(
             "/api/summary-runs/{run_id}/chapters",
             get(list_summary_chapters),
+        )
+        .route(
+            "/api/summary-runs/{run_id}/scene-candidates",
+            get(list_scene_candidates),
+        )
+        .route(
+            "/api/summary-runs/{run_id}/approved-scenes",
+            get(current_approved_scene_set).post(review_scenes),
+        )
+        .route(
+            "/api/summary-runs/{run_id}/approved-scenes/history",
+            get(approved_scene_set_history),
         )
         .route(
             "/api/summary-runs/{run_id}/chapters/{chapter_id}/regenerate",
@@ -479,6 +491,76 @@ async fn list_summary_chapters(
     }
 }
 
+async fn list_scene_candidates(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+    Query(query): Query<SceneReviewQuery>,
+) -> impl IntoResponse {
+    let Some(review) = state.service.scene_review() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "scene review storage is not configured"})),
+        );
+    };
+    match review.candidates(run_id, query) {
+        Ok(candidates) => (StatusCode::OK, Json(json!({"candidates": candidates}))),
+        Err(error) => scene_review_error_response(error),
+    }
+}
+
+async fn review_scenes(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+    Json(request): Json<SceneReviewRequest>,
+) -> impl IntoResponse {
+    let Some(review) = state.service.scene_review() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "scene review storage is not configured"})),
+        );
+    };
+    match review.review(run_id, request) {
+        Ok(set) => (StatusCode::CREATED, Json(json!({"set": set}))),
+        Err(error) => scene_review_error_response(error),
+    }
+}
+
+async fn current_approved_scene_set(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(review) = state.service.scene_review() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "scene review storage is not configured"})),
+        );
+    };
+    match review.current_set(run_id) {
+        Ok(Some(set)) => (StatusCode::OK, Json(json!({"set": set}))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "approved scene set not found"})),
+        ),
+        Err(error) => scene_review_error_response(error),
+    }
+}
+
+async fn approved_scene_set_history(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(review) = state.service.scene_review() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "scene review storage is not configured"})),
+        );
+    };
+    match review.history(run_id) {
+        Ok(sets) => (StatusCode::OK, Json(json!({"sets": sets}))),
+        Err(error) => scene_review_error_response(error),
+    }
+}
+
 async fn regenerate_summary_chapter(
     State(state): State<AppState>,
     Path((run_id, chapter_id)): Path<(EntityId, String)>,
@@ -837,6 +919,27 @@ fn summary_error_response(
         | runtime_core::SummaryError::Output { .. } => StatusCode::BAD_REQUEST,
         runtime_core::SummaryError::Model(_) => StatusCode::UNPROCESSABLE_ENTITY,
         runtime_core::SummaryError::Storage(_) => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
+fn scene_review_error_response(
+    error: runtime_core::SceneReviewError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &error {
+        runtime_core::SceneReviewError::Storage(renovel_storage::StorageError::NotFound {
+            ..
+        })
+        | runtime_core::SceneReviewError::CandidateNotFound(_)
+        | runtime_core::SceneReviewError::SourceChanged => StatusCode::NOT_FOUND,
+        runtime_core::SceneReviewError::ReviewRequired(_)
+        | runtime_core::SceneReviewError::UnconfirmedScenes(_)
+        | runtime_core::SceneReviewError::InvalidRange(_)
+        | runtime_core::SceneReviewError::InvalidCategory(_)
+        | runtime_core::SceneReviewError::InvalidDecision(_)
+        | runtime_core::SceneReviewError::InvalidEvidence(_)
+        | runtime_core::SceneReviewError::EmptySelection => StatusCode::BAD_REQUEST,
+        runtime_core::SceneReviewError::Storage(_) => StatusCode::UNPROCESSABLE_ENTITY,
     };
     (status, Json(json!({"error": error.to_string()})))
 }

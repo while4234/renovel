@@ -93,6 +93,52 @@
         "errorKind": { "type": ["string", "null"] },
         "errorMessage": { "type": ["string", "null"] }
       }
+    },
+    "SceneHighlightResponse": {
+      "type": "object",
+      "required": ["startByte", "endByte", "text"],
+      "properties": {
+        "startByte": { "type": "integer" },
+        "endByte": { "type": "integer" },
+        "text": { "type": "string" }
+      }
+    },
+    "SceneCandidateResponse": {
+      "type": "object",
+      "required": ["id", "chapterId", "sourceHash", "sourceRevision", "splitRevision", "source", "reviewRequired", "decision"],
+      "properties": {
+        "id": { "type": "string" },
+        "chapterId": { "type": "string" },
+        "sourceHash": { "type": "string" },
+        "sourceRevision": { "type": "integer" },
+        "splitRevision": { "type": "integer" },
+        "source": { "type": "object" },
+        "startByte": { "type": ["integer", "null"] },
+        "endByte": { "type": ["integer", "null"] },
+        "reviewRequired": { "type": "boolean" },
+        "decision": { "type": "string" },
+        "highlight": { "anyOf": [{ "$ref": "#/definitions/SceneHighlightResponse" }, { "type": "null" }] }
+      }
+    },
+    "ApprovedSceneSetResponse": {
+      "type": "object",
+      "required": ["id", "projectId", "sourceId", "sourceRevision", "splitRevision", "summaryRunId", "sourceHash", "revision", "status", "scenes", "reviewed", "categoryRules", "summaryRevisionIds", "createdAt"],
+      "properties": {
+        "id": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "sourceRevision": { "type": "integer" },
+        "splitRevision": { "type": "integer" },
+        "summaryRunId": { "type": "string" },
+        "sourceHash": { "type": "string" },
+        "revision": { "type": "integer" },
+        "status": { "type": "string" },
+        "scenes": { "type": "array", "items": { "type": "object" } },
+        "reviewed": { "type": "array", "items": { "type": "object" } },
+        "categoryRules": { "type": "array", "items": { "type": "object" } },
+        "summaryRevisionIds": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "integer" }
+      }
     }
   },
   "$defs": {

@@ -9,6 +9,7 @@ license.workspace = true
 renovel-domain = { path = "../domain" }
 rusqlite.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

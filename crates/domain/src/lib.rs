@@ -441,6 +441,88 @@ pub struct LocatedSceneAssessment {
     pub source_hash: String,
 }
 
+/// A deterministic, source-bound identifier for a scene candidate shown in
+/// the review workspace.  The identifier is derived by the application from
+/// the chapter, candidate position, and evidence; it is never supplied as a
+/// model coordinate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneCandidate {
+    pub id: String,
+    pub chapter_id: String,
+    pub source_hash: String,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source: SceneEvidence,
+    pub start_byte: Option<usize>,
+    pub end_byte: Option<usize>,
+    pub review_required: bool,
+    pub decision: String,
+    pub highlight: Option<SceneHighlight>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneHighlight {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneReviewRecord {
+    pub candidate_id: String,
+    pub chapter_id: String,
+    pub category_id: String,
+    pub category_ids: Vec<String>,
+    pub start_paragraph_id: String,
+    pub end_paragraph_id: String,
+    pub start_quote: String,
+    pub end_quote: String,
+    pub start_byte: Option<usize>,
+    pub end_byte: Option<usize>,
+    pub source_hash: String,
+    pub evidence: String,
+    pub decision: String,
+    pub review_required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneCategoryRuleSnapshot {
+    pub id: String,
+    pub name: String,
+    pub rule: String,
+    pub enabled: bool,
+}
+
+/// The immutable result of one explicit review action.  `scenes` contains
+/// approved, executable ranges only; `reviewed` retains rejected and adjusted
+/// candidates so the decision history remains auditable.  A later revision is
+/// appended when the user reviews another selection or source-bound data
+/// changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedSceneSet {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub summary_run_id: EntityId,
+    pub source_hash: String,
+    pub revision: i64,
+    pub status: String,
+    pub scenes: Vec<SceneReviewRecord>,
+    #[serde(default)]
+    pub reviewed: Vec<SceneReviewRecord>,
+    #[serde(default)]
+    pub category_rules: Vec<SceneCategoryRuleSnapshot>,
+    pub summary_revision_ids: Vec<EntityId>,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SummaryFailureKind {

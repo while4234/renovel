@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use unicode_segmentation::UnicodeSegmentation;
 
 const DEFAULT_CHUNK_CHARS: usize = 12_000;
 const DEFAULT_OVERLAP_CHARS: usize = 500;
@@ -495,7 +496,10 @@ impl SummaryService {
         if chapter.source_hash != task.source_hash {
             return Err(SummaryError::SourceChanged);
         }
-        self.process_chapter_with_mode(run_id, chapter_id, true)
+        let regenerated = self.process_chapter_with_mode(run_id, chapter_id, true)?;
+        self.storage
+            .invalidate_approved_scene_sets_for_chapter(run_id, chapter_id)?;
+        Ok(regenerated)
     }
 
     pub fn stop(&self, run_id: EntityId) -> Result<SummaryRun, SummaryError> {
@@ -910,7 +914,7 @@ fn merge_summaries(summaries: Vec<ChapterSummary>) -> ChapterSummary {
     }
 }
 
-fn locate_scenes(
+pub(crate) fn locate_scenes(
     text: &str,
     scenes: Vec<SceneEvidence>,
     source_hash: &str,
@@ -933,10 +937,20 @@ fn locate_scenes(
                     if start_quote.is_none() || end_quote.is_none() {
                         review_required = true;
                     }
-                    (
-                        start_quote.map(|range| range.0),
-                        end_quote.map(|range| range.1),
-                    )
+                    match (start_quote, end_quote) {
+                        (Some((start_byte, _)), Some((_, end_byte)))
+                            if start_byte < end_byte
+                                && text.is_char_boundary(start_byte)
+                                && text.is_char_boundary(end_byte) =>
+                        {
+                            (Some(start_byte), Some(end_byte))
+                        }
+                        (Some(_), Some(_)) => {
+                            review_required = true;
+                            (None, None)
+                        }
+                        _ => (None, None),
+                    }
                 }
                 _ => {
                     review_required = true;
@@ -984,9 +998,19 @@ fn unique_quote(text: &str, quote: &str, start: usize, end: usize) -> Option<(us
     let first = matches.next()?;
     if matches.next().is_some() {
         None
+    } else if !is_grapheme_boundary(text, first.0) || !is_grapheme_boundary(text, first.1) {
+        None
     } else {
         Some(first)
     }
+}
+
+fn is_grapheme_boundary(text: &str, offset: usize) -> bool {
+    offset == 0
+        || offset == text.len()
+        || text
+            .grapheme_indices(true)
+            .any(|(index, _)| index == offset)
 }
 
 fn chunk_text(text: &str, options: &SummaryOptions) -> Vec<Chunk> {
@@ -1471,6 +1495,18 @@ mod tests {
             evidence: "?".to_owned(),
         };
         assert!(locate_scenes(text, vec![unknown], &hash_text(text)).scenes[0].review_required);
+        let reversed = SceneEvidence {
+            category_id: "cat".to_owned(),
+            start_paragraph_id: "p1".to_owned(),
+            end_paragraph_id: "p1".to_owned(),
+            start_quote: "段".to_owned(),
+            end_quote: "第".to_owned(),
+            evidence: "反向".to_owned(),
+        };
+        let reversed = locate_scenes(text, vec![reversed], &hash_text(text)).scenes[0].clone();
+        assert!(reversed.review_required);
+        assert_eq!(reversed.start_byte, None);
+        assert_eq!(reversed.end_byte, None);
     }
 
     #[test]

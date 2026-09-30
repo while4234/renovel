@@ -12,18 +12,18 @@ use std::{
 };
 
 use renovel_domain::{
-    EntityId, Job, Model, PipelineAttempt, PipelineEvent, PipelineJob, PipelineJobSpec,
-    PipelineLease, PipelineResult, PipelineRun, Project, ProjectCreationRequest, ProjectSnapshot,
-    ProjectWizardDraft, ResultRecord, Run, Source, SourceDependent, SourceRevision, SplitRevision,
-    SummaryAttempt, SummaryChapterTask, SummaryRevision, SummaryRun, Template, TemplateRevision,
-    TemplateSnapshot,
+    ApprovedSceneSet, EntityId, Job, Model, PipelineAttempt, PipelineEvent, PipelineJob,
+    PipelineJobSpec, PipelineLease, PipelineResult, PipelineRun, Project, ProjectCreationRequest,
+    ProjectSnapshot, ProjectWizardDraft, ResultRecord, Run, SceneCategoryRuleSnapshot, Source,
+    SourceDependent, SourceRevision, SplitRevision, SummaryAttempt, SummaryChapterTask,
+    SummaryRevision, SummaryRun, Template, TemplateRevision, TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -405,6 +405,41 @@ CREATE TABLE IF NOT EXISTS summary_attempts (
 CREATE INDEX IF NOT EXISTS idx_summary_attempts_task ON summary_attempts(task_id, stage, attempt_no);
 "#;
 
+const MIGRATION_9: &str = r#"
+-- PR-12 stores explicit review decisions as append-only, source-bound sets.
+-- The chapter join preserves the summary revision used for each reviewed
+-- chapter so regeneration can invalidate only affected approvals.
+CREATE TABLE IF NOT EXISTS approved_scene_sets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    split_revision INTEGER NOT NULL CHECK (split_revision >= 1),
+    summary_run_id TEXT NOT NULL REFERENCES summary_runs(id) ON DELETE RESTRICT,
+    source_hash TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    status TEXT NOT NULL CHECK (status IN ('current', 'stale', 'superseded')),
+    scenes_json TEXT NOT NULL,
+    summary_revision_ids_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(summary_run_id, revision)
+);
+
+CREATE INDEX IF NOT EXISTS idx_approved_scene_sets_source
+    ON approved_scene_sets(source_id, source_revision, revision);
+CREATE INDEX IF NOT EXISTS idx_approved_scene_sets_run
+    ON approved_scene_sets(summary_run_id, status, revision);
+
+CREATE TABLE IF NOT EXISTS approved_scene_set_chapters (
+    set_id TEXT NOT NULL REFERENCES approved_scene_sets(id) ON DELETE CASCADE,
+    chapter_id TEXT NOT NULL,
+    summary_revision_id TEXT NOT NULL REFERENCES summary_revisions(id) ON DELETE RESTRICT,
+    PRIMARY KEY(set_id, chapter_id)
+);
+CREATE INDEX IF NOT EXISTS idx_approved_scene_set_chapters_revision
+    ON approved_scene_set_chapters(summary_revision_id);
+"#;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -460,6 +495,14 @@ pub struct SummaryChapterSpec {
     pub chapter_id: String,
     pub chapter_order: i64,
     pub source_hash: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+struct StoredSceneSet {
+    scenes: Vec<renovel_domain::SceneReviewRecord>,
+    reviewed: Vec<renovel_domain::SceneReviewRecord>,
+    #[serde(default)]
+    category_rules: Vec<SceneCategoryRuleSnapshot>,
 }
 
 #[derive(Debug, Clone)]
@@ -789,6 +832,10 @@ impl Storage {
             transaction.execute(
                 "UPDATE source_dependents SET status = 'stale' WHERE source_id = ?1 AND source_revision < ?2 AND status = 'current'",
                 params![source_id.to_string(), revision],
+            )?;
+            transaction.execute(
+                "UPDATE approved_scene_sets SET status = 'stale' WHERE source_id = ?1 AND status = 'current'",
+                [source_id.to_string()],
             )?;
             transaction.execute(
                 "UPDATE sources SET current_split_revision = 0, current_split_revision_id = NULL WHERE id = ?1",
@@ -1172,6 +1219,262 @@ impl Storage {
             .map_err(StorageError::from)
     }
 
+    /// Append a source-bound reviewed scene set.  The set and its chapter
+    /// revision joins are written in one transaction so a reproducible set
+    /// can never point at a missing summary revision.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_approved_scene_set(
+        &self,
+        project_id: EntityId,
+        source_id: EntityId,
+        source_revision: i64,
+        split_revision: i64,
+        summary_run_id: EntityId,
+        source_hash: &str,
+        scenes_json: &str,
+        summary_revision_ids_json: &str,
+        chapter_revisions: &[(String, EntityId)],
+    ) -> Result<ApprovedSceneSet, StorageError> {
+        if source_hash.trim().is_empty()
+            || scenes_json.trim().is_empty()
+            || summary_revision_ids_json.trim().is_empty()
+            || chapter_revisions.is_empty()
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "approved scene set requires source, scenes and summary revisions".to_owned(),
+            ));
+        }
+        let stored: StoredSceneSet = serde_json::from_str(scenes_json).map_err(|error| {
+            StorageError::InvalidPipelineConfig(format!("approved scenes are invalid: {error}"))
+        })?;
+        let summary_revision_ids: Vec<EntityId> = serde_json::from_str(summary_revision_ids_json)
+            .map_err(|error| {
+            StorageError::InvalidPipelineConfig(format!("summary revisions are invalid: {error}"))
+        })?;
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let owner: String = transaction
+            .query_row(
+                "SELECT project_id FROM sources WHERE id = ?1",
+                [source_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source",
+                id: source_id.to_string(),
+            })?;
+        if parse_id(&owner)? != project_id {
+            return Err(StorageError::InvalidPipelineConfig(
+                "approved scene source does not belong to project".to_owned(),
+            ));
+        }
+        let (current_source, current_split): (i64, i64) = transaction.query_row(
+            "SELECT current_revision, current_split_revision FROM sources WHERE id = ?1",
+            [source_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if current_source != source_revision {
+            return Err(StorageError::CasConflict {
+                entity: "source",
+                expected: source_revision,
+                current: current_source,
+            });
+        }
+        if current_split != split_revision {
+            return Err(StorageError::CasConflict {
+                entity: "split revision",
+                expected: split_revision,
+                current: current_split,
+            });
+        }
+        transaction
+            .query_row(
+                "SELECT 1 FROM source_revisions WHERE source_id = ?1 AND revision = ?2",
+                params![source_id.to_string(), source_revision],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source revision",
+                id: format!("{source_id}:{source_revision}"),
+            })?;
+        transaction
+            .query_row(
+                "SELECT 1 FROM split_revisions WHERE source_id = ?1 AND revision = ?2 AND source_revision = ?3",
+                params![source_id.to_string(), split_revision, source_revision],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "split revision",
+                id: format!("{source_id}:{split_revision}"),
+            })?;
+        let run: (EntityId, EntityId, i64, i64, String) = transaction
+            .query_row(
+                "SELECT project_id, source_id, source_revision, split_revision, source_hash FROM summary_runs WHERE id = ?1",
+                [summary_run_id.to_string()],
+                |row| {
+                    Ok((
+                        parse_id_value(row.get::<_, String>(0)?)?,
+                        parse_id_value(row.get::<_, String>(1)?)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary run",
+                id: summary_run_id.to_string(),
+            })?;
+        if run.0 != project_id
+            || run.1 != source_id
+            || run.2 != source_revision
+            || run.3 != split_revision
+            || run.4 != source_hash
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "approved scene set is not bound to the current summary source".to_owned(),
+            ));
+        }
+        if summary_revision_ids.len() != chapter_revisions.len()
+            || chapter_revisions
+                .iter()
+                .map(|(_, revision_id)| *revision_id)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != chapter_revisions.len()
+            || summary_revision_ids
+                .iter()
+                .any(|revision_id| !chapter_revisions.iter().any(|(_, id)| id == revision_id))
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "approved scene revisions do not match chapter bindings".to_owned(),
+            ));
+        }
+        let mut chapter_ids = std::collections::HashSet::new();
+        for (chapter_id, revision_id) in chapter_revisions {
+            if !chapter_ids.insert(chapter_id) {
+                return Err(StorageError::InvalidPipelineConfig(
+                    "approved scene set contains duplicate chapter bindings".to_owned(),
+                ));
+            }
+            let matches: Option<i64> = transaction
+                .query_row(
+                    "SELECT 1 FROM summary_revisions r JOIN summary_chapters c ON c.id = r.task_id AND c.current_revision_id = r.id WHERE r.id = ?1 AND r.run_id = ?2 AND r.chapter_id = ?3 AND r.identification_status IN ('succeeded', 'succeeded_with_review')",
+                    params![revision_id.to_string(), summary_run_id.to_string(), chapter_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if matches.is_none() {
+                return Err(StorageError::InvalidPipelineConfig(format!(
+                    "summary revision is not current and reviewable for chapter {chapter_id}"
+                )));
+            }
+        }
+        let revision: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM approved_scene_sets WHERE summary_run_id = ?1",
+            [summary_run_id.to_string()],
+            |row| row.get(0),
+        )?;
+        transaction.execute(
+            "UPDATE approved_scene_sets SET status = 'superseded' WHERE summary_run_id = ?1 AND status = 'current'",
+            [summary_run_id.to_string()],
+        )?;
+        let id = Uuid::new_v4();
+        let created_at = now();
+        transaction.execute(
+            "INSERT INTO approved_scene_sets(id, project_id, source_id, source_revision, split_revision, summary_run_id, source_hash, revision, status, scenes_json, summary_revision_ids_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'current', ?9, ?10, ?11)",
+            params![id.to_string(), project_id.to_string(), source_id.to_string(), source_revision, split_revision, summary_run_id.to_string(), source_hash, revision, scenes_json, summary_revision_ids_json, created_at],
+        )?;
+        for (chapter_id, revision_id) in chapter_revisions {
+            transaction.execute(
+                "INSERT INTO approved_scene_set_chapters(set_id, chapter_id, summary_revision_id) VALUES (?1, ?2, ?3)",
+                params![id.to_string(), chapter_id, revision_id.to_string()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(ApprovedSceneSet {
+            id,
+            project_id,
+            source_id,
+            source_revision,
+            split_revision,
+            summary_run_id,
+            source_hash: source_hash.to_owned(),
+            revision,
+            status: "current".to_owned(),
+            scenes: stored.scenes,
+            reviewed: stored.reviewed,
+            category_rules: stored.category_rules,
+            summary_revision_ids,
+            created_at,
+        })
+    }
+
+    pub fn get_approved_scene_set(
+        &self,
+        set_id: EntityId,
+    ) -> Result<ApprovedSceneSet, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, source_id, source_revision, split_revision, summary_run_id, source_hash, revision, status, scenes_json, summary_revision_ids_json, created_at FROM approved_scene_sets WHERE id = ?1",
+                [set_id.to_string()],
+                approved_scene_set_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "approved scene set",
+                id: set_id.to_string(),
+            })
+    }
+
+    pub fn list_approved_scene_sets(
+        &self,
+        summary_run_id: EntityId,
+    ) -> Result<Vec<ApprovedSceneSet>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, source_id, source_revision, split_revision, summary_run_id, source_hash, revision, status, scenes_json, summary_revision_ids_json, created_at FROM approved_scene_sets WHERE summary_run_id = ?1 ORDER BY revision, id",
+        )?;
+        let rows =
+            statement.query_map([summary_run_id.to_string()], approved_scene_set_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn current_approved_scene_set(
+        &self,
+        summary_run_id: EntityId,
+    ) -> Result<Option<ApprovedSceneSet>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, source_id, source_revision, split_revision, summary_run_id, source_hash, revision, status, scenes_json, summary_revision_ids_json, created_at FROM approved_scene_sets WHERE summary_run_id = ?1 AND status = 'current' ORDER BY revision DESC, id DESC LIMIT 1",
+                [summary_run_id.to_string()],
+                approved_scene_set_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn invalidate_approved_scene_sets_for_chapter(
+        &self,
+        summary_run_id: EntityId,
+        chapter_id: &str,
+    ) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        connection.execute(
+            "UPDATE approved_scene_sets SET status = 'stale' WHERE id IN (SELECT set_id FROM approved_scene_set_chapters WHERE chapter_id = ?1) AND summary_run_id = ?2 AND status = 'current'",
+            params![chapter_id, summary_run_id.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn request_summary_stop(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
         let connection = self.lock()?;
         connection.execute(
@@ -1305,6 +1608,10 @@ impl Storage {
             transaction.execute(
                 "UPDATE sources SET current_split_revision = ?1, current_split_revision_id = ?2 WHERE id = ?3 AND current_revision = ?4",
                 params![split.revision, split.id.to_string(), source_id.to_string(), source_revision],
+            )?;
+            transaction.execute(
+                "UPDATE approved_scene_sets SET status = 'stale' WHERE source_id = ?1 AND status = 'current'",
+                [source_id.to_string()],
             )?;
             transaction.commit()?;
             Ok(split)
@@ -3595,6 +3902,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![8_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 9 {
+                transaction.execute_batch(MIGRATION_9)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![9_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -3819,6 +4138,38 @@ fn summary_attempt_from_row(row: &Row<'_>) -> rusqlite::Result<SummaryAttempt> {
         status: row.get(4)?,
         error_kind: row.get(5)?,
         created_at: row.get(6)?,
+    })
+}
+
+fn approved_scene_set_from_row(row: &Row<'_>) -> rusqlite::Result<ApprovedSceneSet> {
+    let scenes_json: String = row.get(9)?;
+    let summary_revision_ids_json: String = row.get(10)?;
+    let stored: StoredSceneSet = serde_json::from_str(&scenes_json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    let summary_revision_ids: Vec<EntityId> = serde_json::from_str(&summary_revision_ids_json)
+        .map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                10,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+    Ok(ApprovedSceneSet {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        source_id: parse_id_value(row.get::<_, String>(2)?)?,
+        source_revision: row.get(3)?,
+        split_revision: row.get(4)?,
+        summary_run_id: parse_id_value(row.get::<_, String>(5)?)?,
+        source_hash: row.get(6)?,
+        revision: row.get(7)?,
+        status: row.get(8)?,
+        scenes: stored.scenes,
+        reviewed: stored.reviewed,
+        category_rules: stored.category_rules,
+        summary_revision_ids,
+        created_at: row.get(11)?,
     })
 }
 
@@ -4059,10 +4410,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 8);
+            assert_eq!(storage.schema_version().expect("schema version"), 9);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 8);
+        assert_eq!(storage.schema_version().expect("schema version"), 9);
     }
 
     #[test]
@@ -4303,7 +4654,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 8);
+        assert_eq!(restored.schema_version().expect("schema"), 9);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

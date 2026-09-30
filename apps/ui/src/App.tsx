@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { RuntimeResponse, SummaryChapterResponse, SummaryRunResponse } from "@renovel/contracts";
+import type { RuntimeResponse, SceneCandidateResponse, SummaryChapterResponse, SummaryRunResponse } from "@renovel/contracts";
 import { Button, Card, EmptyState, ErrorState, LoadingState, Modal, SegmentedControl, StatusBadge, TextField, Tooltip } from "./components/ui";
 
 type ConnectionState = "connecting" | "connected" | "unavailable";
@@ -15,6 +15,7 @@ type WizardDraft = {
 };
 type ProjectSnapshotData = { id: string; sourceId: string; sourceRevision: number; splitRevision: number; configJson?: string };
 type SummaryResult = { run: SummaryRunResponse; chapters: SummaryChapterResponse[]; warnings: { chapterId: string; warning: string; estimatedChars: number; budgetChars: number }[] };
+type SceneAnchorOverride = { categoryId: string; startParagraphId: string; endParagraphId: string; startQuote: string; endQuote: string };
 
 const navigation = [
   { id: "overview", label: "概览", icon: "⌂" }, { id: "projects", label: "项目", icon: "▣" },
@@ -89,11 +90,16 @@ function SummaryWorkspace({ projectId }: { projectId: string }) {
   const [snapshot, setSnapshot] = useState<ProjectSnapshotData | null>(null);
   const [result, setResult] = useState<SummaryResult | null>(null);
   const [selected, setSelected] = useState<{ chapterId: string; summary: string; identification: string; historyCount: number } | null>(null);
+  const [reviewChapterIds, setReviewChapterIds] = useState<string[]>([]);
+  const [candidates, setCandidates] = useState<SceneCandidateResponse[]>([]);
+  const [decisions, setDecisions] = useState<Record<string, "approve" | "reject"> >({});
+  const [overrides, setOverrides] = useState<Record<string, SceneAnchorOverride>>({});
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const load = async () => {
     try {
-      setError("");
+      setError(""); setNotice("");
       const project = await requestJson<{ snapshot: ProjectSnapshotData }>(`/api/projects/${projectId}`);
       setSnapshot(project.snapshot);
       const runs = await requestJson<{ runs: SummaryRunResponse[] }>(`/api/projects/${projectId}/summary-runs`);
@@ -105,27 +111,69 @@ function SummaryWorkspace({ projectId }: { projectId: string }) {
   const start = async () => {
     if (!snapshot) return;
     try {
-      setBusy(true); setError("");
+      setBusy(true); setError(""); setNotice("");
       const payload = await requestJson<{ run: SummaryRunResponse }>(`/api/projects/${projectId}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: snapshot.sourceId, sourceRevision: snapshot.sourceRevision, splitRevision: snapshot.splitRevision, snapshotJson: snapshot.configJson ?? JSON.stringify(snapshot), idempotencyKey: newId(), options: {} }) });
       setResult(await requestJson<SummaryResult>(`/api/summary-runs/${payload.run.id}/process`, { method: "POST" }));
     } catch (cause) { setError(cause instanceof Error ? cause.message : "无法开始总结"); } finally { setBusy(false); }
   };
   const control = async (action: "stop" | "continue" | "") => {
     if (!result) return;
-    try { setBusy(true); setError(""); const path = action ? `/api/summary-runs/${result.run.id}/${action}` : `/api/summary-runs/${result.run.id}`; if (action) await requestJson<{ run: SummaryRunResponse }>(path, { method: "POST" }); setResult(await requestJson<SummaryResult>(`/api/summary-runs/${result.run.id}`)); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法更新总结状态"); } finally { setBusy(false); }
+    try { setBusy(true); setError(""); setNotice(""); const path = action ? `/api/summary-runs/${result.run.id}/${action}` : `/api/summary-runs/${result.run.id}`; if (action) await requestJson<{ run: SummaryRunResponse }>(path, { method: "POST" }); setResult(await requestJson<SummaryResult>(`/api/summary-runs/${result.run.id}`)); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法更新总结状态"); } finally { setBusy(false); }
+  };
+  const loadCandidates = async (chapterIds: string[]) => {
+    if (!result || !chapterIds.length) { setCandidates([]); return; }
+    const query = chapterIds.map((chapterId) => `chapterIds=${encodeURIComponent(chapterId)}`).join("&");
+    const payload = await requestJson<{ candidates: SceneCandidateResponse[] }>(`/api/summary-runs/${result.run.id}/scene-candidates?${query}`);
+    setCandidates(payload.candidates);
+    setDecisions(Object.fromEntries(payload.candidates.map((candidate) => [candidate.id, candidate.decision === "rejected" || candidate.reviewRequired ? "reject" : "approve"])));
+    setOverrides(Object.fromEntries(payload.candidates.map((candidate) => {
+      const source = candidate.source as { categoryId?: unknown; startParagraphId?: unknown; endParagraphId?: unknown; startQuote?: unknown; endQuote?: unknown };
+      return [candidate.id, {
+        categoryId: typeof source.categoryId === "string" ? source.categoryId : "default",
+        startParagraphId: typeof source.startParagraphId === "string" ? source.startParagraphId : "",
+        endParagraphId: typeof source.endParagraphId === "string" ? source.endParagraphId : "",
+        startQuote: typeof source.startQuote === "string" ? source.startQuote : "",
+        endQuote: typeof source.endQuote === "string" ? source.endQuote : "",
+      } satisfies SceneAnchorOverride];
+    })));
+  };
+  const toggleReviewChapter = (chapterId: string, checked: boolean) => {
+    const next = checked ? [...new Set([...reviewChapterIds, chapterId])] : reviewChapterIds.filter((id) => id !== chapterId);
+    setReviewChapterIds(next);
+    if (selected) void loadCandidates(next).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "无法读取场景候选"));
   };
   const inspect = async (taskId: string, chapterId: string) => {
     try {
+      setError(""); setNotice("");
       const [current, history] = await Promise.all([
         requestJson<{ revision: { summaryJson?: string | null; identificationJson?: string | null } }>(`/api/summary-chapters/${taskId}`),
         requestJson<{ revisions: unknown[] }>(`/api/summary-chapters/${taskId}/history`),
       ]);
       setSelected({ chapterId, summary: current.revision.summaryJson ?? "{}", identification: current.revision.identificationJson ?? "{}", historyCount: history.revisions.length });
+      const nextChapterIds = reviewChapterIds.includes(chapterId) ? reviewChapterIds : [...reviewChapterIds, chapterId];
+      setReviewChapterIds(nextChapterIds);
+      if (result) {
+        await loadCandidates(nextChapterIds);
+      }
     } catch (cause) { setError(cause instanceof Error ? cause.message : "无法读取摘要版本"); }
+  };
+  const submitReview = async () => {
+    if (!result || !selected || !reviewChapterIds.length || !candidates.length) return;
+    try {
+      setBusy(true); setError(""); setNotice("");
+      const categoryIds = [...new Set(candidates.map((candidate) => {
+        return overrides[candidate.id]?.categoryId || "default";
+      }))];
+      const payload = await requestJson<{ set: unknown }>(`/api/summary-runs/${result.run.id}/approved-scenes`, {
+        method: "POST",
+        body: JSON.stringify({ sourceRevision: result.run.sourceRevision, splitRevision: result.run.splitRevision, chapterIds: reviewChapterIds, categories: categoryIds.map((id) => ({ id, name: id, rule: "用户审核通过的原文场景", enabled: true })), decisions: candidates.map((candidate) => ({ candidateId: candidate.id, action: decisions[candidate.id] ?? "reject", ...(overrides[candidate.id] ?? {}) })) }),
+      });
+      setNotice(`审核集合已保存（${JSON.stringify(payload.set).length} 字节）`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法保存场景审核"); } finally { setBusy(false); }
   };
   const canStop = result?.run.status === "queued" || result?.run.status === "running";
   const canContinue = result?.run.status === "paused" || result?.run.status === "stopping";
-  return <div className="workspace-page"><div className="page-heading"><div><p className="eyebrow">工作空间 / 内容总结</p><h1>章节总结与场景证据</h1><p className="page-description">总结和原文识别分别记录。每章绑定源文 hash、快照和历史版本。</p></div><div className="wizard-actions"><Button onClick={() => void start()} loading={busy} disabled={!snapshot}>开始总结</Button>{result && (canStop || canContinue) ? <Button variant="secondary" onClick={() => void control(canContinue ? "continue" : "stop")} disabled={busy}>{canContinue ? "继续" : "停止"}</Button> : null}<Button variant="quiet" onClick={() => void control("")} disabled={!result || busy}>检查状态</Button></div></div>{error ? <p className="field-error" role="alert">{error}</p> : null}{result?.warnings.length ? <Card><strong>上下文预算提示</strong>{result.warnings.map((warning) => <p className="field-hint" key={`${warning.chapterId}-${warning.warning}`}>{warning.chapterId}：{warning.warning}（{warning.estimatedChars}/{warning.budgetChars}）</p>)}</Card> : null}<Card><div className="card-heading"><div><p className="eyebrow">运行状态</p><h2>{result?.run.status ?? "尚未开始"}</h2></div>{result ? <StatusBadge tone={result.run.status === "completed" ? "success" : result.run.status === "completed_with_issues" ? "warning" : "neutral"}>{result.run.status}</StatusBadge> : null}</div>{result?.chapters.length ? <ol className="summary-chapter-list">{result.chapters.map((chapter) => <li key={chapter.id}><div><strong>{chapter.chapterId}</strong><span>源文 {chapter.sourceHash.slice(0, 12)} · 快照 {chapter.snapshotHash.slice(0, 12)}</span><span className="field-hint">总结：{chapter.summaryStatus}；识别：{chapter.identificationStatus}</span></div><StatusBadge tone={chapter.status === "succeeded" ? "success" : chapter.status === "failed" ? "danger" : "neutral"}>{chapter.status}</StatusBadge><Button variant="quiet" size="sm" onClick={() => void inspect(chapter.id, chapter.chapterId)} disabled={!chapter.currentRevisionId}>查看摘要与证据</Button></li>)}</ol> : <EmptyState title="等待章节任务" description="开始后按章节顺序查看总结和原文证据状态。" />}</Card>{selected ? <Card><div className="card-heading"><h2>{selected.chapterId} 当前版本（历史 {selected.historyCount}）</h2><Button variant="quiet" size="sm" onClick={() => setSelected(null)}>关闭</Button></div><p className="field-hint">人物、关键事件、剧情</p><pre className="summary-output">{selected.summary}</pre><p className="field-hint">原文场景证据与定位</p><pre className="summary-output">{selected.identification}</pre></Card> : null}</div>;
+  return <div className="workspace-page"><div className="page-heading"><div><p className="eyebrow">工作空间 / 内容总结</p><h1>章节总结与场景证据</h1><p className="page-description">总结和原文识别分别记录。每章绑定源文 hash、快照和历史版本。</p></div><div className="wizard-actions"><Button onClick={() => void start()} loading={busy} disabled={!snapshot}>开始总结</Button>{result && (canStop || canContinue) ? <Button variant="secondary" onClick={() => void control(canContinue ? "continue" : "stop")} disabled={busy}>{canContinue ? "继续" : "停止"}</Button> : null}<Button variant="quiet" onClick={() => void control("")} disabled={!result || busy}>检查状态</Button></div></div>{error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="field-hint" role="status">{notice}</p> : null}{result?.warnings.length ? <Card><strong>上下文预算提示</strong>{result.warnings.map((warning) => <p className="field-hint" key={`${warning.chapterId}-${warning.warning}`}>{warning.chapterId}：{warning.warning}（{warning.estimatedChars}/{warning.budgetChars}）</p>)}</Card> : null}<Card><div className="card-heading"><div><p className="eyebrow">运行状态</p><h2>{result?.run.status ?? "尚未开始"}</h2></div>{result ? <StatusBadge tone={result.run.status === "completed" ? "success" : result.run.status === "completed_with_issues" ? "warning" : "neutral"}>{result.run.status}</StatusBadge> : null}</div>{result?.chapters.length ? <><div className="field-hint">待审核章节：{reviewChapterIds.length ? `${reviewChapterIds.length} 章` : "尚未选择"}<label><input type="checkbox" checked={reviewChapterIds.length === result.chapters.length && result.chapters.length > 0} onChange={(event) => { const next = event.target.checked ? result.chapters.map((chapter) => chapter.chapterId) : []; setReviewChapterIds(next); if (selected) void loadCandidates(next).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "无法读取场景候选")); }} /> 全选</label></div><ol className="summary-chapter-list">{result.chapters.map((chapter) => <li key={chapter.id}><label><input type="checkbox" aria-label={`选择${chapter.chapterId}审核`} checked={reviewChapterIds.includes(chapter.chapterId)} onChange={(event) => toggleReviewChapter(chapter.chapterId, event.target.checked)} /><strong>{chapter.chapterId}</strong></label><div><span>源文 {chapter.sourceHash.slice(0, 12)} · 快照 {chapter.snapshotHash.slice(0, 12)}</span><span className="field-hint">总结：{chapter.summaryStatus}；识别：{chapter.identificationStatus}</span></div><StatusBadge tone={chapter.status === "succeeded" ? "success" : chapter.status === "failed" ? "danger" : "neutral"}>{chapter.status}</StatusBadge><Button variant="quiet" size="sm" onClick={() => void inspect(chapter.id, chapter.chapterId)} disabled={!chapter.currentRevisionId}>查看摘要与证据</Button></li>)}</ol></> : <EmptyState title="等待章节任务" description="开始后按章节顺序查看总结和原文证据状态。" />}</Card>{selected ? <><Card><div className="card-heading"><h2>{selected.chapterId} 当前版本（已选 {reviewChapterIds.length} 章；历史 {selected.historyCount}）</h2><Button variant="quiet" size="sm" onClick={() => setSelected(null)}>关闭</Button></div><p className="field-hint">人物、关键事件、剧情</p><pre className="summary-output">{selected.summary}</pre><p className="field-hint">原文场景证据与定位</p><pre className="summary-output">{selected.identification}</pre></Card><Card><div className="card-heading"><div><h2>场景审核</h2><p className="field-hint">证据范围由段落锚点解析；需要复核的候选不能直接进入改写计划。</p></div><Button onClick={() => void submitReview()} disabled={busy || !reviewChapterIds.length || !candidates.length}>保存审核结果</Button></div>{candidates.length ? candidates.map((candidate) => { const source = candidate.source as { categoryId?: unknown; startParagraphId?: unknown; endParagraphId?: unknown; startQuote?: unknown; endQuote?: unknown }; const override = overrides[candidate.id] ?? { categoryId: "default", startParagraphId: "", endParagraphId: "", startQuote: "", endQuote: "" }; const update = (field: keyof SceneAnchorOverride, value: string) => setOverrides((current) => ({ ...current, [candidate.id]: { ...override, [field]: value } })); return <div className="summary-scene-review" key={candidate.id}><div><strong>{String(source.categoryId ?? "未分类")}</strong><span className="field-hint">{candidate.chapterId} · {String(source.startParagraphId ?? "?")} → {String(source.endParagraphId ?? "?")}</span>{candidate.highlight ? <p><mark>{candidate.highlight.text}</mark></p> : <p className="field-error">找不到唯一原文证据，需要调整范围</p>}<div className="scene-anchor-fields"><label>类别<input className="text-input" value={override.categoryId} onChange={(event) => update("categoryId", event.target.value)} /></label><label>起始段落<input className="text-input" value={override.startParagraphId} onChange={(event) => update("startParagraphId", event.target.value)} /></label><label>结束段落<input className="text-input" value={override.endParagraphId} onChange={(event) => update("endParagraphId", event.target.value)} /></label><label>起始引用<input className="text-input" value={override.startQuote} onChange={(event) => update("startQuote", event.target.value)} /></label><label>结束引用<input className="text-input" value={override.endQuote} onChange={(event) => update("endQuote", event.target.value)} /></label></div></div><div className="wizard-actions"><Button variant={decisions[candidate.id] === "approve" ? "secondary" : "quiet"} size="sm" onClick={() => setDecisions((current) => ({ ...current, [candidate.id]: "approve" }))}>确认</Button><Button variant={decisions[candidate.id] === "reject" ? "secondary" : "quiet"} size="sm" onClick={() => setDecisions((current) => ({ ...current, [candidate.id]: "reject" }))}>驳回</Button></div></div>; }) : <EmptyState title="没有待审核场景" description="当前章节没有可供用户确认的原文候选。" />}</Card></> : null}</div>;
 }
 
 export default function App() {
