@@ -5,6 +5,7 @@
 //! to later PRs.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const CONTRACT_VERSION: &str = "runtime.v1";
 pub const SERVICE_NAME: &str = "renovel-runtime";
@@ -148,6 +149,53 @@ pub struct ApprovedSceneSetResponse {
     pub category_rules: Vec<serde_json::Value>,
     pub summary_revision_ids: Vec<String>,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteCategoryRuleResponse {
+    pub id: String,
+    pub name: String,
+    pub rule: String,
+    pub enabled: bool,
+    pub conflicts_with: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteWindowResponse {
+    pub window_id: String,
+    pub chapter_id: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub category_ids: Vec<String>,
+    pub category_rules: Vec<RewriteCategoryRuleResponse>,
+    pub original_text: String,
+    pub preceding_context: String,
+    pub following_context: String,
+    pub fixed_facts: BTreeMap<String, String>,
+    pub target_delta: usize,
+    pub weight: usize,
+    pub estimated_input_tokens: usize,
+    pub required_output_tokens: usize,
+    pub expected_original_hash: String,
+    pub input_hash: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewritePlanResponse {
+    pub plan_id: String,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source_hash: String,
+    pub target_delta: usize,
+    pub total_target_delta: usize,
+    pub input_hash: String,
+    pub skipped: bool,
+    pub skip_reason: Option<String>,
+    pub fixed_facts: BTreeMap<String, String>,
+    pub windows: Vec<RewriteWindowResponse>,
 }
 
 pub trait RuntimePort {

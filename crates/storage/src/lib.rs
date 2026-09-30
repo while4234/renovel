@@ -1531,6 +1531,7 @@ impl Storage {
     /// The snapshot blob is written before the transaction and is cleaned up
     /// when the compare-and-swap or database write fails.  Earlier split
     /// revisions remain available for rollback and audit.
+    #[allow(clippy::too_many_arguments)]
     pub fn append_split_revision(
         &self,
         source_id: EntityId,
@@ -3307,15 +3308,15 @@ impl Storage {
             transaction.commit()?;
             return Ok(None);
         };
-        if let Some(provider) = job.provider_scope.as_deref() {
-            if let Some((provider_limit, rpm_limit)) = transaction
+        if let Some(provider) = job.provider_scope.as_deref()
+            && let Some((provider_limit, rpm_limit)) = transaction
                 .query_row(
                     "SELECT max_concurrency, requests_per_minute FROM pipeline_provider_limits WHERE provider_scope = ?1",
                     [provider],
                     |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
                 )
                 .optional()?
-            {
+        {
                 let active_provider: i64 = transaction.query_row(
                     "SELECT COUNT(*) FROM pipeline_attempts a JOIN pipeline_jobs j ON j.id = a.job_id JOIN pipeline_runs r ON r.id = j.run_id WHERE r.status = 'running' AND j.provider_scope = ?1 AND a.status IN ('leased', 'running')",
                     [provider],
@@ -3337,7 +3338,6 @@ impl Storage {
                     }
                 }
             }
-        }
         let attempt_no = job.attempt + 1;
         let attempt_id = Uuid::new_v4();
         let lease_token = Uuid::new_v4().to_string();

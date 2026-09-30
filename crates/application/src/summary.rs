@@ -581,6 +581,7 @@ impl SummaryService {
             .ok_or_else(|| SummaryError::ChapterNotFound(chapter_id.to_owned()))
     }
 
+    #[allow(clippy::type_complexity)]
     fn generate_summary(
         &self,
         run: &SummaryRun,
@@ -670,6 +671,7 @@ impl SummaryService {
         ))
     }
 
+    #[allow(clippy::type_complexity)]
     fn generate_identification(
         &self,
         run: &SummaryRun,
@@ -996,9 +998,10 @@ fn unique_quote(text: &str, quote: &str, start: usize, end: usize) -> Option<(us
         .match_indices(quote)
         .map(|(offset, _)| (start + offset, start + offset + quote.len()));
     let first = matches.next()?;
-    if matches.next().is_some() {
-        None
-    } else if !is_grapheme_boundary(text, first.0) || !is_grapheme_boundary(text, first.1) {
+    if matches.next().is_some()
+        || !is_grapheme_boundary(text, first.0)
+        || !is_grapheme_boundary(text, first.1)
+    {
         None
     } else {
         Some(first)

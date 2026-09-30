@@ -17,19 +17,14 @@ pub const DEFAULT_MAX_SPLIT_BYTES: usize = 50 * 1024 * 1024;
 pub const DEFAULT_MAX_CHAPTERS: usize = 10_000;
 pub const DEFAULT_MAX_NODES: usize = 20_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SplitPreset {
+    #[default]
     Auto,
     Chinese,
     English,
     Custom,
-}
-
-impl Default for SplitPreset {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +84,10 @@ impl DocumentNode {
 
     pub fn len(&self) -> usize {
         self.byte_end.saturating_sub(self.byte_start)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -615,16 +614,16 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
             chapter_number,
         });
     }
-    if options.allow_short_numeric {
-        if let Some((number, _)) = parse_short_numeric(normalized) {
-            return Some(ParsedLabel {
-                kind: MarkKind::Chapter,
-                rule: "short-numeric".to_owned(),
-                score: 60,
-                volume_number: None,
-                chapter_number: Some(number),
-            });
-        }
+    if options.allow_short_numeric
+        && let Some((number, _)) = parse_short_numeric(normalized)
+    {
+        return Some(ParsedLabel {
+            kind: MarkKind::Chapter,
+            rule: "short-numeric".to_owned(),
+            score: 60,
+            volume_number: None,
+            chapter_number: Some(number),
+        });
     }
     None
 }
@@ -956,40 +955,39 @@ fn build_nodes(
             }
             continue;
         }
-        if mark.kind == MarkKind::Chapter {
-            if let Some(number) = mark.volume_number {
-                if current_volume.map(|(_, current)| current) != Some(number) {
-                    volume_index += 1;
-                    current_volume = Some((volume_index, number));
-                }
-            }
+        if mark.kind == MarkKind::Chapter
+            && let Some(number) = mark.volume_number
+            && current_volume.map(|(_, current)| current) != Some(number)
+        {
+            volume_index += 1;
+            current_volume = Some((volume_index, number));
         }
         let title_key = semantic_title(&mark.title);
         if !title_key.is_empty() && !seen_titles.insert(title_key) {
             warnings.push(format!("duplicate chapter title detected: {}", mark.title));
         }
-        if mark.kind == MarkKind::Chapter {
-            if let Some(number) = mark.chapter_number {
-                let volume_key = current_volume.map(|(index, _)| index);
-                if let Some(previous) = last_chapter_number.insert(volume_key, number) {
-                    if number > previous.saturating_add(1) {
-                        warnings.push(format!(
-                            "chapter numbering jumps from {previous} to {number}{}",
-                            volume_key
-                                .map(|index| format!(" in volume {index}"))
-                                .unwrap_or_default()
-                        ));
-                    } else if number < previous {
-                        warnings.push(format!(
-                            "chapter numbering resets or goes backwards at {}",
-                            mark.title
-                        ));
-                    }
+        if mark.kind == MarkKind::Chapter
+            && let Some(number) = mark.chapter_number
+        {
+            let volume_key = current_volume.map(|(index, _)| index);
+            if let Some(previous) = last_chapter_number.insert(volume_key, number) {
+                if number > previous.saturating_add(1) {
+                    warnings.push(format!(
+                        "chapter numbering jumps from {previous} to {number}{}",
+                        volume_key
+                            .map(|index| format!(" in volume {index}"))
+                            .unwrap_or_default()
+                    ));
+                } else if number < previous {
+                    warnings.push(format!(
+                        "chapter numbering resets or goes backwards at {}",
+                        mark.title
+                    ));
                 }
-                let entries = seen_chapter_number.entry(volume_key).or_default();
-                if entries.insert(number, mark.line_index).is_some() {
-                    warnings.push(format!("duplicate chapter number detected: {number}"));
-                }
+            }
+            let entries = seen_chapter_number.entry(volume_key).or_default();
+            if entries.insert(number, mark.line_index).is_some() {
+                warnings.push(format!("duplicate chapter number detected: {number}"));
             }
         }
         pending = Some((mark.start, mark));
@@ -1015,7 +1013,7 @@ fn build_nodes(
             current_volume,
         ));
     }
-    if nodes.iter().any(|node| node.len() == 0) {
+    if nodes.iter().any(DocumentNode::is_empty) {
         warnings.push(
             "an empty chapter boundary was detected; review the preview before saving".to_owned(),
         );

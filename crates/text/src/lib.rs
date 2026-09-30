@@ -201,7 +201,7 @@ pub fn inspect(bytes: &[u8], maximum: usize) -> Result<DecodePreview, DecodeErro
             candidates.push(candidate(encoding, &text));
         }
     }
-    candidates.sort_by(|left, right| right.score.cmp(&left.score));
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.score));
     let (suggested_encoding, confidence, warning) = match candidates.as_slice() {
         [] => (None, DetectionConfidence::ManualSelectionRequired, Some("No lossless decoder accepted these bytes; the file is malformed or uses an unsupported encoding.".to_owned())),
         [only] => (Some(only.encoding), DetectionConfidence::High, None),
@@ -305,10 +305,11 @@ fn decode_strict(bytes: &[u8], kind: EncodingKind) -> Result<String, usize> {
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, usize> {
-    if bytes.len() % 2 != 0 {
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
         return Err(bytes.len().saturating_sub(1));
     }
-    let units = bytes.chunks_exact(2).map(|pair| {
+    let units = pairs.iter().map(|pair| {
         if little_endian {
             u16::from_le_bytes([pair[0], pair[1]])
         } else {

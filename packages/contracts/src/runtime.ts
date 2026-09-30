@@ -109,4 +109,62 @@ export interface ApprovedSceneSetResponse {
   createdAt: number;
 }
 
+export interface RewriteByteRange {
+  startByte: number;
+  endByte: number;
+}
+
+export interface RewriteCategoryRule {
+  id: string;
+  name: string;
+  rule: string;
+  enabled?: boolean;
+  conflictsWith?: string[];
+}
+
+export interface RewriteChapter {
+  chapterId: string;
+  text: string;
+  protectedRanges?: RewriteByteRange[];
+  precedingContext?: string;
+  followingContext?: string;
+}
+
+export interface RewriteWindow {
+  windowId: string;
+  chapterId: string;
+  startByte: number;
+  endByte: number;
+  categoryIds: string[];
+  categoryRules: RewriteCategoryRule[];
+  originalText: string;
+  precedingContext: string;
+  followingContext: string;
+  fixedFacts: Record<string, string>;
+  targetDelta: number;
+  weight: number;
+  estimatedInputTokens: number;
+  requiredOutputTokens: number;
+  expectedOriginalHash: string;
+  inputHash: string;
+}
+
+export interface RewritePlan {
+  planId: string;
+  sourceRevision: number;
+  splitRevision: number;
+  sourceHash: string;
+  targetDelta: number;
+  totalTargetDelta: number;
+  inputHash: string;
+  skipped: boolean;
+  skipReason?: string | null;
+  fixedFacts: Record<string, string>;
+  windows: RewriteWindow[];
+}
+
+export interface RewritePlanResponse {
+  plan: RewritePlan;
+}
+
 export const runtimeContractVersion = "runtime.v1" as const;

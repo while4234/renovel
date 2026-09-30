@@ -15,8 +15,8 @@ use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind};
 use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
 use runtime_core::{
-    InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RuntimeService,
-    SceneReviewQuery, SceneReviewRequest, SummaryRunRequest,
+    InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RewritePlanRequest,
+    RuntimeService, SceneReviewQuery, SceneReviewRequest, SummaryRunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -84,6 +84,7 @@ pub fn router(service: RuntimeService) -> Router {
             "/api/summary-runs/{run_id}/approved-scenes/history",
             get(approved_scene_set_history),
         )
+        .route("/api/rewrite/plan", post(build_rewrite_plan))
         .route(
             "/api/summary-runs/{run_id}/chapters/{chapter_id}/regenerate",
             post(regenerate_summary_chapter),
@@ -223,6 +224,25 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn runtime(State(state): State<AppState>) -> impl IntoResponse {
     Json::<RuntimeResponse>(state.service.runtime())
+}
+
+async fn build_rewrite_plan(
+    State(state): State<AppState>,
+    Json(request): Json<RewritePlanRequest>,
+) -> impl IntoResponse {
+    let Some(planner) = state.service.rewrite_plan() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "rewrite planning is not configured" })),
+        );
+    };
+    match planner.plan(request) {
+        Ok(plan) => (StatusCode::OK, Json(json!({ "plan": plan }))),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": error.to_string() })),
+        ),
+    }
 }
 
 async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {

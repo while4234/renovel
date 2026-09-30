@@ -139,6 +139,80 @@
         "summaryRevisionIds": { "type": "array", "items": { "type": "string" } },
         "createdAt": { "type": "integer" }
       }
+    },
+    "RewriteByteRange": {
+      "type": "object",
+      "required": ["startByte", "endByte"],
+      "properties": {
+        "startByte": { "type": "integer", "minimum": 0 },
+        "endByte": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "RewriteCategoryRule": {
+      "type": "object",
+      "required": ["id", "name", "rule"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "rule": { "type": "string", "minLength": 1 },
+        "enabled": { "type": "boolean", "default": true },
+        "conflictsWith": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "RewriteChapter": {
+      "type": "object",
+      "required": ["chapterId", "text"],
+      "properties": {
+        "chapterId": { "type": "string", "minLength": 1 },
+        "text": { "type": "string" },
+        "protectedRanges": { "type": "array", "items": { "$ref": "#/definitions/RewriteByteRange" } },
+        "precedingContext": { "type": "string" },
+        "followingContext": { "type": "string" }
+      }
+    },
+    "RewriteWindow": {
+      "type": "object",
+      "required": ["windowId", "chapterId", "startByte", "endByte", "categoryIds", "categoryRules", "originalText", "precedingContext", "followingContext", "fixedFacts", "targetDelta", "weight", "estimatedInputTokens", "requiredOutputTokens", "expectedOriginalHash", "inputHash"],
+      "properties": {
+        "windowId": { "type": "string" },
+        "chapterId": { "type": "string" },
+        "startByte": { "type": "integer", "minimum": 0 },
+        "endByte": { "type": "integer", "minimum": 0 },
+        "categoryIds": { "type": "array", "items": { "type": "string" } },
+        "categoryRules": { "type": "array", "items": { "$ref": "#/definitions/RewriteCategoryRule" } },
+        "originalText": { "type": "string" },
+        "precedingContext": { "type": "string" },
+        "followingContext": { "type": "string" },
+        "fixedFacts": { "type": "object", "additionalProperties": { "type": "string" } },
+        "targetDelta": { "type": "integer", "minimum": 0 },
+        "weight": { "type": "integer", "minimum": 1 },
+        "estimatedInputTokens": { "type": "integer", "minimum": 0 },
+        "requiredOutputTokens": { "type": "integer", "minimum": 0 },
+        "expectedOriginalHash": { "type": "string" },
+        "inputHash": { "type": "string" }
+      }
+    },
+    "RewritePlan": {
+      "type": "object",
+      "required": ["planId", "sourceRevision", "splitRevision", "sourceHash", "targetDelta", "totalTargetDelta", "inputHash", "skipped", "fixedFacts", "windows"],
+      "properties": {
+        "planId": { "type": "string" },
+        "sourceRevision": { "type": "integer" },
+        "splitRevision": { "type": "integer" },
+        "sourceHash": { "type": "string" },
+        "targetDelta": { "type": "integer", "minimum": 0 },
+        "totalTargetDelta": { "type": "integer", "minimum": 0 },
+        "inputHash": { "type": "string" },
+        "skipped": { "type": "boolean" },
+        "skipReason": { "type": ["string", "null"] },
+        "fixedFacts": { "type": "object", "additionalProperties": { "type": "string" } },
+        "windows": { "type": "array", "items": { "$ref": "#/definitions/RewriteWindow" } }
+      }
+    },
+    "RewritePlanResponse": {
+      "type": "object",
+      "required": ["plan"],
+      "properties": { "plan": { "$ref": "#/definitions/RewritePlan" } }
     }
   },
   "$defs": {

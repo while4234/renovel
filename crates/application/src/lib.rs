@@ -8,6 +8,7 @@ use runtime_contracts::{
 };
 
 mod pipeline;
+mod rewrite_plan;
 mod scene_review;
 mod source;
 mod split;
@@ -17,6 +18,11 @@ mod wizard;
 pub use pipeline::{
     MockTask, PipelineError, PipelineRunRequest, PipelineRunSummary, PipelineService,
 };
+pub use renovel_domain::{
+    RewriteByteRange, RewriteCategoryRule, RewriteChapter, RewritePlan, RewritePlanRequest,
+    RewriteWindow,
+};
+pub use rewrite_plan::{RewritePlanError, RewritePlanService, build_rewrite_plan};
 pub use scene_review::{
     SceneCategoryRule, SceneDecision, SceneReviewError, SceneReviewQuery, SceneReviewRequest,
     SceneReviewService,
@@ -48,6 +54,7 @@ pub struct RuntimeService {
     pipeline: Option<PipelineService>,
     summary: Option<SummaryService>,
     scene_review: Option<SceneReviewService>,
+    rewrite_plan: Option<RewritePlanService>,
 }
 
 impl RuntimeService {
@@ -60,6 +67,7 @@ impl RuntimeService {
             pipeline: None,
             summary: None,
             scene_review: None,
+            rewrite_plan: Some(RewritePlanService::new()),
         }
     }
 
@@ -76,6 +84,7 @@ impl RuntimeService {
             pipeline: Some(pipeline),
             summary: Some(summary),
             scene_review: Some(scene_review),
+            rewrite_plan: Some(RewritePlanService::new()),
         }
     }
 
@@ -107,6 +116,10 @@ impl RuntimeService {
         self.scene_review.as_ref()
     }
 
+    pub fn rewrite_plan(&self) -> Option<&RewritePlanService> {
+        self.rewrite_plan.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
@@ -131,6 +144,9 @@ impl RuntimeService {
         }
         if self.scene_review.is_some() {
             capabilities.push("summary.scene-review".to_owned());
+        }
+        if self.rewrite_plan.is_some() {
+            capabilities.push("rewrite.plan".to_owned());
         }
         capabilities
     }

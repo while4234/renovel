@@ -1,6 +1,7 @@
 //! Persistence-neutral domain records shared by native and web hosts.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub type EntityId = uuid::Uuid;
 
@@ -521,6 +522,153 @@ pub struct ApprovedSceneSet {
     pub category_rules: Vec<SceneCategoryRuleSnapshot>,
     pub summary_revision_ids: Vec<EntityId>,
     pub created_at: i64,
+}
+
+/// A byte range that is either editable (when it came from an approved
+/// scene) or protected (for example a chapter title).  Ranges are local to a
+/// chapter's immutable working text and always use UTF-8 byte boundaries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteByteRange {
+    pub start_byte: usize,
+    pub end_byte: usize,
+}
+
+/// Source text and the explicit protected ranges supplied to the planner.
+/// The planner never discovers or invents an editable range from this text;
+/// it only intersects ranges already present in an ApprovedSceneSet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteChapter {
+    pub chapter_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub protected_ranges: Vec<RewriteByteRange>,
+    #[serde(default)]
+    pub preceding_context: String,
+    #[serde(default)]
+    pub following_context: String,
+}
+
+/// A rule snapshot used by planning.  `conflicts_with` is explicit metadata;
+/// the planner refuses conflicting category combinations instead of choosing
+/// one rule implicitly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteCategoryRule {
+    pub id: String,
+    pub name: String,
+    pub rule: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub conflicts_with: Vec<String>,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Input to the deterministic local rewrite planner.  Zero token limits mean
+/// that the caller has not supplied a limit; no provider is consulted by this
+/// planner.  `fixed_facts` is copied into every window as read-only data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewritePlanRequest {
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source_hash: String,
+    pub target_delta: usize,
+    pub approved_scene_set: ApprovedSceneSet,
+    pub chapters: Vec<RewriteChapter>,
+    #[serde(default)]
+    pub rules: Vec<RewriteCategoryRule>,
+    #[serde(default)]
+    pub fixed_facts: BTreeMap<String, String>,
+    #[serde(default)]
+    pub context_chars: usize,
+    #[serde(default)]
+    pub max_input_tokens: usize,
+    #[serde(default)]
+    pub max_output_tokens: usize,
+    #[serde(default)]
+    pub token_limit: usize,
+}
+
+impl Default for RewritePlanRequest {
+    fn default() -> Self {
+        Self {
+            source_revision: 0,
+            split_revision: 0,
+            source_hash: String::new(),
+            target_delta: 0,
+            approved_scene_set: ApprovedSceneSet {
+                id: uuid::Uuid::nil(),
+                project_id: uuid::Uuid::nil(),
+                source_id: uuid::Uuid::nil(),
+                source_revision: 0,
+                split_revision: 0,
+                summary_run_id: uuid::Uuid::nil(),
+                source_hash: String::new(),
+                revision: 0,
+                status: String::new(),
+                scenes: Vec::new(),
+                reviewed: Vec::new(),
+                category_rules: Vec::new(),
+                summary_revision_ids: Vec::new(),
+                created_at: 0,
+            },
+            chapters: Vec::new(),
+            rules: Vec::new(),
+            fixed_facts: BTreeMap::new(),
+            context_chars: 0,
+            max_input_tokens: 0,
+            max_output_tokens: 0,
+            token_limit: 0,
+        }
+    }
+}
+
+/// One planned, non-overlapping edit window.  `original_text` and both hashes
+/// are captured before any model call so PR-14 can reject stale or fabricated
+/// patches without consulting a model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteWindow {
+    pub window_id: String,
+    pub chapter_id: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub category_ids: Vec<String>,
+    pub category_rules: Vec<RewriteCategoryRule>,
+    pub original_text: String,
+    pub preceding_context: String,
+    pub following_context: String,
+    pub fixed_facts: BTreeMap<String, String>,
+    pub target_delta: usize,
+    pub weight: usize,
+    pub estimated_input_tokens: usize,
+    pub required_output_tokens: usize,
+    pub expected_original_hash: String,
+    pub input_hash: String,
+}
+
+/// A deterministic rewrite plan.  A skipped plan is a valid result when the
+/// approved set has no executable scenes; its target and delta are both zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewritePlan {
+    pub plan_id: String,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source_hash: String,
+    pub target_delta: usize,
+    pub total_target_delta: usize,
+    pub input_hash: String,
+    pub skipped: bool,
+    pub skip_reason: Option<String>,
+    pub fixed_facts: BTreeMap<String, String>,
+    pub windows: Vec<RewriteWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
