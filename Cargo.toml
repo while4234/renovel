@@ -2,6 +2,8 @@
 members = [
   "crates/contracts",
   "crates/application",
+  "crates/domain",
+  "crates/storage",
   "apps/server",
   "apps/native/src-tauri",
 ]
@@ -18,7 +20,10 @@ repository = "https://github.com/while4234/renovel"
 axum = { version = "0.8.4", default-features = false, features = ["json", "tokio", "http1"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
+sha2 = "0.10.9"
 tauri = { version = "2.5.1", features = [] }
 thiserror = "2.0.12"
 tokio = { version = "1.45.1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tower = { version = "0.5.2", features = ["util"] }
+uuid = { version = "1.23.4", features = ["v4", "serde"] }
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "backup"] }

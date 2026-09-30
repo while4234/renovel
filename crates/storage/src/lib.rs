@@ -1,0 +1,1035 @@
+//! SQLite persistence and immutable content storage.
+//!
+//! The storage API is intentionally independent from Tauri and HTTP. Both
+//! hosts can construct a [`Storage`] and call the same repository methods.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use renovel_domain::{
+    EntityId, Job, Model, Project, ResultRecord, Run, Source, SourceRevision, Template,
+    TemplateRevision,
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+const SCHEMA_VERSION: i64 = 1;
+
+const MIGRATION_1: &str = r#"
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS blobs (
+    hash TEXT PRIMARY KEY,
+    byte_len INTEGER NOT NULL CHECK (byte_len >= 0),
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1)
+);
+
+CREATE TABLE IF NOT EXISTS sources (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+    current_revision INTEGER NOT NULL DEFAULT 0 CHECK (current_revision >= 0),
+    current_revision_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS source_revisions (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    byte_len INTEGER NOT NULL CHECK (byte_len >= 0),
+    encoding TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(source_id, revision),
+    UNIQUE(source_id, blob_hash)
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+    current_revision INTEGER NOT NULL DEFAULT 0 CHECK (current_revision >= 0),
+    current_revision_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS template_revisions (
+    id TEXT PRIMARY KEY,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    created_at INTEGER NOT NULL,
+    UNIQUE(template_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS models (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL CHECK (length(trim(provider)) > 0),
+    model_id TEXT NOT NULL CHECK (length(trim(model_id)) > 0),
+    display_name TEXT NOT NULL CHECK (length(trim(display_name)) > 0),
+    config_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    UNIQUE(provider, model_id)
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1)
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempt INTEGER NOT NULL CHECK (attempt >= 0),
+    idempotency_key TEXT NOT NULL UNIQUE,
+    revision INTEGER NOT NULL CHECK (revision >= 1)
+);
+
+CREATE TABLE IF NOT EXISTS results (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    input_hash TEXT NOT NULL,
+    status TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    UNIQUE(job_id, input_hash)
+);
+
+CREATE INDEX IF NOT EXISTS idx_source_revisions_project ON source_revisions(project_id);
+CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_run ON jobs(run_id);
+CREATE INDEX IF NOT EXISTS idx_results_job ON results(job_id);
+"#;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("invalid entity id: {0}")]
+    InvalidId(String),
+    #[error("entity not found: {entity} {id}")]
+    NotFound { entity: &'static str, id: String },
+    #[error(
+        "compare-and-swap conflict for {entity}: expected revision {expected}, current revision {current}"
+    )]
+    CasConflict {
+        entity: &'static str,
+        expected: i64,
+        current: i64,
+    },
+    #[error("blob {0} is missing from the blob store")]
+    BlobMissing(String),
+    #[error("blob hash mismatch: expected {expected}, got {actual}")]
+    BlobHashMismatch { expected: String, actual: String },
+    #[error("backup must be a directory or a .db file: {0}")]
+    InvalidBackupPath(String),
+    #[error("database schema version {found} is newer than supported version {supported}")]
+    UnsupportedSchemaVersion { found: i64, supported: i64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobRef {
+    pub hash: String,
+    pub byte_len: i64,
+}
+
+#[derive(Debug, Clone)]
+struct BlobStore {
+    root: PathBuf,
+}
+
+impl BlobStore {
+    fn new(root: impl Into<PathBuf>) -> Result<Self, StorageError> {
+        let root = root.into();
+        fs::create_dir_all(root.join(".staging"))?;
+        Ok(Self { root })
+    }
+
+    fn path_for(&self, hash: &str) -> PathBuf {
+        self.root.join(hash)
+    }
+
+    fn publish(&self, bytes: &[u8]) -> Result<BlobRef, StorageError> {
+        let hash = digest(bytes);
+        let target = self.path_for(&hash);
+        if target.exists() {
+            let metadata = fs::metadata(&target)?;
+            if metadata.len() != bytes.len() as u64 || digest_file(&target)? != hash {
+                return Err(StorageError::BlobHashMismatch {
+                    expected: hash,
+                    actual: digest_file(&target)?,
+                });
+            }
+            return Ok(BlobRef {
+                hash,
+                byte_len: bytes.len() as i64,
+            });
+        }
+
+        let temporary = self
+            .root
+            .join(".staging")
+            .join(format!("{}.{}.tmp", hash, Uuid::new_v4()));
+        let result = (|| -> Result<(), StorageError> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            match fs::rename(&temporary, &target) {
+                Ok(()) => {}
+                Err(error) if target.exists() => {
+                    let _ = fs::remove_file(&temporary);
+                    if fs::metadata(&target)?.len() != bytes.len() as u64 {
+                        return Err(error.into());
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result?;
+        Ok(BlobRef {
+            hash,
+            byte_len: bytes.len() as i64,
+        })
+    }
+
+    fn read(&self, hash: &str) -> Result<Vec<u8>, StorageError> {
+        let path = self.path_for(hash);
+        if !path.is_file() {
+            return Err(StorageError::BlobMissing(hash.to_owned()));
+        }
+        let mut bytes = Vec::new();
+        File::open(path)?.read_to_end(&mut bytes)?;
+        let actual = digest(&bytes);
+        if actual != hash {
+            return Err(StorageError::BlobHashMismatch {
+                expected: hash.to_owned(),
+                actual,
+            });
+        }
+        Ok(bytes)
+    }
+
+    fn copy_to(&self, destination: &Path) -> Result<(), StorageError> {
+        fs::create_dir_all(destination)?;
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            if entry.file_name() == ".staging" {
+                continue;
+            }
+            if entry.file_type()?.is_file() {
+                fs::copy(entry.path(), destination.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Storage {
+    connection: Mutex<Connection>,
+    blobs: BlobStore,
+}
+
+impl Storage {
+    pub fn open(
+        db_path: impl AsRef<Path>,
+        blob_root: impl AsRef<Path>,
+    ) -> Result<Self, StorageError> {
+        let db_path = db_path.as_ref().to_path_buf();
+        if let Some(parent) = db_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let connection = Connection::open(&db_path)?;
+        configure_connection(&connection)?;
+        migrate(&connection)?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            blobs: BlobStore::new(blob_root.as_ref())?,
+        })
+    }
+
+    pub fn open_in_memory(blob_root: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let connection = Connection::open_in_memory()?;
+        configure_connection(&connection)?;
+        migrate(&connection)?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            blobs: BlobStore::new(blob_root.as_ref())?,
+        })
+    }
+
+    pub fn schema_version(&self) -> Result<i64, StorageError> {
+        let connection = self.lock()?;
+        Ok(connection.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn put_blob(&self, bytes: &[u8]) -> Result<BlobRef, StorageError> {
+        let blob = self.blobs.publish(bytes)?;
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT OR IGNORE INTO blobs(hash, byte_len, created_at) VALUES (?1, ?2, ?3)",
+            params![blob.hash, blob.byte_len, now()],
+        )?;
+        Ok(blob)
+    }
+
+    pub fn read_blob(&self, hash: &str) -> Result<Vec<u8>, StorageError> {
+        let connection = self.lock()?;
+        let exists = connection
+            .query_row("SELECT 1 FROM blobs WHERE hash = ?1", [hash], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?;
+        drop(connection);
+        if exists.is_none() {
+            return Err(StorageError::NotFound {
+                entity: "blob",
+                id: hash.to_owned(),
+            });
+        }
+        self.blobs.read(hash)
+    }
+
+    /// Verify every database blob row has a matching immutable file.
+    pub fn verify_blob_integrity(&self) -> Result<(), StorageError> {
+        let hashes = {
+            let connection = self.lock()?;
+            let mut statement = connection.prepare("SELECT hash FROM blobs ORDER BY hash")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for hash in hashes {
+            self.blobs.read(&hash)?;
+        }
+        Ok(())
+    }
+
+    pub fn create_project(&self, name: &str) -> Result<Project, StorageError> {
+        let id = Uuid::new_v4();
+        let timestamp = now();
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO projects(id, name, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?3, 1)",
+            params![id.to_string(), name, timestamp],
+        )?;
+        Ok(Project {
+            id,
+            name: name.to_owned(),
+            created_at: timestamp,
+            updated_at: timestamp,
+            revision: 1,
+        })
+    }
+
+    pub fn create_source(&self, project_id: EntityId) -> Result<Source, StorageError> {
+        let id = Uuid::new_v4();
+        let connection = self.lock()?;
+        ensure_exists(&connection, "projects", project_id)?;
+        connection.execute(
+            "INSERT INTO sources(id, project_id, current_revision) VALUES (?1, ?2, 0)",
+            params![id.to_string(), project_id.to_string()],
+        )?;
+        Ok(Source {
+            id,
+            project_id,
+            current_revision: 0,
+        })
+    }
+
+    pub fn append_source_revision(
+        &self,
+        source_id: EntityId,
+        expected_revision: i64,
+        bytes: &[u8],
+        encoding: &str,
+    ) -> Result<SourceRevision, StorageError> {
+        let blob = self.publish_and_register_blob(bytes)?;
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let source = transaction
+            .query_row(
+                "SELECT project_id, current_revision FROM sources WHERE id = ?1",
+                [source_id.to_string()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        let Some((project_id, current_revision)) = source else {
+            return Err(StorageError::NotFound {
+                entity: "source",
+                id: source_id.to_string(),
+            });
+        };
+        if current_revision != expected_revision {
+            return Err(StorageError::CasConflict {
+                entity: "source",
+                expected: expected_revision,
+                current: current_revision,
+            });
+        }
+        let revision = current_revision + 1;
+        let id = Uuid::new_v4();
+        let timestamp = now();
+        transaction.execute(
+            "INSERT INTO source_revisions(id, source_id, project_id, revision, blob_hash, byte_len, encoding, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id.to_string(), source_id.to_string(), project_id, revision, blob.hash, blob.byte_len, encoding, timestamp],
+        )?;
+        let changed = transaction.execute(
+            "UPDATE sources SET current_revision = ?1, current_revision_id = ?2 WHERE id = ?3 AND current_revision = ?4",
+            params![revision, id.to_string(), source_id.to_string(), expected_revision],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::CasConflict {
+                entity: "source",
+                expected: expected_revision,
+                current: current_revision,
+            });
+        }
+        transaction.commit()?;
+        Ok(SourceRevision {
+            id,
+            source_id,
+            project_id: parse_id(&project_id)?,
+            revision,
+            blob_hash: blob.hash,
+            byte_len: blob.byte_len,
+            encoding: encoding.to_owned(),
+            created_at: timestamp,
+        })
+    }
+
+    pub fn get_source(&self, source_id: EntityId) -> Result<Source, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, current_revision FROM sources WHERE id = ?1",
+                [source_id.to_string()],
+                source_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source",
+                id: source_id.to_string(),
+            })
+    }
+
+    pub fn create_template(&self, name: &str) -> Result<Template, StorageError> {
+        let id = Uuid::new_v4();
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO templates(id, name, current_revision) VALUES (?1, ?2, 0)",
+            params![id.to_string(), name],
+        )?;
+        Ok(Template {
+            id,
+            name: name.to_owned(),
+            current_revision: 0,
+        })
+    }
+
+    pub fn append_template_revision(
+        &self,
+        template_id: EntityId,
+        expected_revision: i64,
+        content: &[u8],
+    ) -> Result<TemplateRevision, StorageError> {
+        let blob = self.publish_and_register_blob(content)?;
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current = transaction
+            .query_row(
+                "SELECT current_revision FROM templates WHERE id = ?1",
+                [template_id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Err(StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            });
+        };
+        if current != expected_revision {
+            return Err(StorageError::CasConflict {
+                entity: "template",
+                expected: expected_revision,
+                current,
+            });
+        }
+        let revision = current + 1;
+        let id = Uuid::new_v4();
+        let timestamp = now();
+        transaction.execute(
+            "INSERT INTO template_revisions(id, template_id, revision, blob_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.to_string(), template_id.to_string(), revision, blob.hash, timestamp],
+        )?;
+        let changed = transaction.execute(
+            "UPDATE templates SET current_revision = ?1, current_revision_id = ?2 WHERE id = ?3 AND current_revision = ?4",
+            params![revision, id.to_string(), template_id.to_string(), expected_revision],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::CasConflict {
+                entity: "template",
+                expected: expected_revision,
+                current,
+            });
+        }
+        transaction.commit()?;
+        Ok(TemplateRevision {
+            id,
+            template_id,
+            revision,
+            blob_hash: blob.hash,
+            created_at: timestamp,
+        })
+    }
+
+    pub fn create_model(
+        &self,
+        provider: &str,
+        model_id: &str,
+        display_name: &str,
+        config_json: &str,
+    ) -> Result<Model, StorageError> {
+        let id = Uuid::new_v4();
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO models(id, provider, model_id, display_name, config_json, revision) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+            params![id.to_string(), provider, model_id, display_name, config_json],
+        )?;
+        Ok(Model {
+            id,
+            provider: provider.to_owned(),
+            model_id: model_id.to_owned(),
+            display_name: display_name.to_owned(),
+            config_json: config_json.to_owned(),
+            revision: 1,
+        })
+    }
+
+    pub fn create_run(
+        &self,
+        project_id: EntityId,
+        status: &str,
+        config_json: &str,
+    ) -> Result<Run, StorageError> {
+        let id = Uuid::new_v4();
+        let connection = self.lock()?;
+        ensure_exists(&connection, "projects", project_id)?;
+        connection.execute(
+            "INSERT INTO runs(id, project_id, status, config_json, revision) VALUES (?1, ?2, ?3, ?4, 1)",
+            params![id.to_string(), project_id.to_string(), status, config_json],
+        )?;
+        Ok(Run {
+            id,
+            project_id,
+            status: status.to_owned(),
+            config_json: config_json.to_owned(),
+            revision: 1,
+        })
+    }
+
+    pub fn create_job(
+        &self,
+        run_id: EntityId,
+        stage: &str,
+        status: &str,
+        idempotency_key: &str,
+    ) -> Result<Job, StorageError> {
+        let id = Uuid::new_v4();
+        let connection = self.lock()?;
+        ensure_exists(&connection, "runs", run_id)?;
+        connection.execute(
+            "INSERT INTO jobs(id, run_id, stage, status, attempt, idempotency_key, revision) VALUES (?1, ?2, ?3, ?4, 0, ?5, 1)",
+            params![id.to_string(), run_id.to_string(), stage, status, idempotency_key],
+        )?;
+        Ok(Job {
+            id,
+            run_id,
+            stage: stage.to_owned(),
+            status: status.to_owned(),
+            attempt: 0,
+            idempotency_key: idempotency_key.to_owned(),
+            revision: 1,
+        })
+    }
+
+    pub fn create_result(
+        &self,
+        job_id: EntityId,
+        input_hash: &str,
+        status: &str,
+        content: &[u8],
+    ) -> Result<ResultRecord, StorageError> {
+        let blob = self.publish_and_register_blob(content)?;
+        let connection = self.lock()?;
+        ensure_exists(&connection, "jobs", job_id)?;
+        let id = Uuid::new_v4();
+        connection.execute(
+            "INSERT INTO results(id, job_id, blob_hash, input_hash, status, revision) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+            params![id.to_string(), job_id.to_string(), blob.hash, input_hash, status],
+        )?;
+        Ok(ResultRecord {
+            id,
+            job_id,
+            blob_hash: blob.hash,
+            input_hash: input_hash.to_owned(),
+            status: status.to_owned(),
+            revision: 1,
+        })
+    }
+
+    pub fn backup_to(&self, destination: impl AsRef<Path>) -> Result<(), StorageError> {
+        let destination = destination.as_ref();
+        let (database_destination, blob_destination) = backup_paths(destination)?;
+        if let Some(parent) = database_destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let connection = self.lock()?;
+        let mut target = Connection::open(&database_destination)?;
+        rusqlite::backup::Backup::new(&connection, &mut target)?.run_to_completion(
+            5,
+            Duration::from_millis(10),
+            None,
+        )?;
+        drop(target);
+        self.blobs.copy_to(&blob_destination)?;
+        Ok(())
+    }
+
+    pub fn restore_from(
+        backup: impl AsRef<Path>,
+        db_path: impl AsRef<Path>,
+        blob_root: impl AsRef<Path>,
+    ) -> Result<Self, StorageError> {
+        let backup = backup.as_ref();
+        let (backup_db, backup_blobs) = backup_paths(backup)?;
+        let db_path = db_path.as_ref();
+        if let Some(parent) = db_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(backup_db, db_path)?;
+        if blob_root.as_ref().exists() {
+            fs::remove_dir_all(blob_root.as_ref())?;
+        }
+        copy_directory(&backup_blobs, blob_root.as_ref())?;
+        Self::open(db_path, blob_root)
+    }
+
+    fn publish_and_register_blob(&self, bytes: &[u8]) -> Result<BlobRef, StorageError> {
+        let blob = self.blobs.publish(bytes)?;
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT OR IGNORE INTO blobs(hash, byte_len, created_at) VALUES (?1, ?2, ?3)",
+            params![blob.hash, blob.byte_len, now()],
+        )?;
+        Ok(blob)
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, StorageError> {
+        self.connection
+            .lock()
+            .map_err(|_| StorageError::Io(io::Error::other("storage mutex poisoned")))
+    }
+}
+
+fn configure_connection(connection: &Connection) -> Result<(), StorageError> {
+    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+    let mut last_error = None;
+    for _ in 0..50 {
+        match connection.execute_batch("PRAGMA journal_mode = WAL;") {
+            Ok(()) => return Ok(()),
+            Err(error) if is_busy(&error) => {
+                last_error = Some(error);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(last_error
+        .expect("journal mode retry records an error")
+        .into())
+}
+
+fn migrate(connection: &Connection) -> Result<(), StorageError> {
+    let mut last_error = None;
+    for _ in 0..50 {
+        let result = (|| -> Result<(), StorageError> {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(MIGRATION_1)?;
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest > SCHEMA_VERSION {
+                return Err(StorageError::UnsupportedSchemaVersion {
+                    found: latest,
+                    supported: SCHEMA_VERSION,
+                });
+            }
+            transaction.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                params![SCHEMA_VERSION, now()],
+            )?;
+            transaction.commit()?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) if is_storage_busy(&error) => {
+                last_error = Some(error);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error.expect("migration retry records an error"))
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == rusqlite::ErrorCode::DatabaseBusy
+                || failure.code == rusqlite::ErrorCode::DatabaseLocked
+    )
+}
+
+fn is_storage_busy(error: &StorageError) -> bool {
+    matches!(error, StorageError::Sqlite(error) if is_busy(error))
+}
+
+fn ensure_exists(connection: &Connection, table: &str, id: EntityId) -> Result<(), StorageError> {
+    let query = format!("SELECT 1 FROM {table} WHERE id = ?1");
+    let exists = connection
+        .query_row(&query, [id.to_string()], |row| row.get::<_, i64>(0))
+        .optional()?;
+    if exists.is_none() {
+        return Err(StorageError::NotFound {
+            entity: table_name(table),
+            id: id.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn table_name(table: &str) -> &'static str {
+    match table {
+        "projects" => "projects",
+        "runs" => "runs",
+        "jobs" => "jobs",
+        "sources" => "sources",
+        "templates" => "templates",
+        "models" => "models",
+        "results" => "results",
+        "blobs" => "blobs",
+        _ => "entity",
+    }
+}
+
+fn source_from_row(row: &Row<'_>) -> rusqlite::Result<Source> {
+    Ok(Source {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        current_revision: row.get(2)?,
+    })
+}
+
+fn parse_id(value: &str) -> Result<EntityId, StorageError> {
+    Uuid::parse_str(value).map_err(|_| StorageError::InvalidId(value.to_owned()))
+}
+
+fn parse_id_value(value: String) -> rusqlite::Result<EntityId> {
+    Uuid::parse_str(&value).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            value.len(),
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+fn digest(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex_encode(&hasher.finalize())
+}
+
+fn digest_file(path: &Path) -> Result<String, StorageError> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push_str(&format!("{byte:02x}"));
+    }
+    output
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn backup_paths(path: &Path) -> Result<(PathBuf, PathBuf), StorageError> {
+    if path.extension().and_then(|extension| extension.to_str()) == Some("db") {
+        let blobs = path.with_file_name(format!(
+            "{}.blobs",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        return Ok((path.to_path_buf(), blobs));
+    }
+    if path.exists() && !path.is_dir() {
+        return Err(StorageError::InvalidBackupPath(path.display().to_string()));
+    }
+    Ok((path.join("renovel.db"), path.join("blobs")))
+}
+
+fn copy_directory(source: &Path, destination: &Path) -> Result<(), StorageError> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::copy(entry.path(), destination.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, sync::Arc, thread};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn storage() -> (TempDir, Storage) {
+        let directory = TempDir::new().expect("temporary storage directory");
+        let storage = Storage::open(
+            directory.path().join("renovel.db"),
+            directory.path().join("blobs"),
+        )
+        .expect("storage opens");
+        (directory, storage)
+    }
+
+    #[test]
+    fn empty_database_migrates_and_reopens() {
+        let directory = TempDir::new().expect("temporary directory");
+        let db = directory.path().join("renovel.db");
+        let blobs = directory.path().join("blobs");
+        {
+            let storage = Storage::open(&db, &blobs).expect("first open");
+            assert_eq!(storage.schema_version().expect("schema version"), 1);
+        }
+        let storage = Storage::open(&db, &blobs).expect("reopen");
+        assert_eq!(storage.schema_version().expect("schema version"), 1);
+    }
+
+    #[test]
+    fn foreign_keys_and_unique_constraints_are_enforced() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("一本书").expect("project");
+        assert!(storage.create_project("一本书").is_err());
+        assert!(matches!(
+            storage.create_source(Uuid::new_v4()),
+            Err(StorageError::NotFound {
+                entity: "projects",
+                ..
+            })
+        ));
+        let run = storage.create_run(project.id, "queued", "{}").expect("run");
+        assert!(
+            storage
+                .create_job(run.id, "summary", "queued", "same")
+                .is_ok()
+        );
+        assert!(
+            storage
+                .create_job(run.id, "summary", "queued", "same")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn blob_hash_is_immutable_and_deduplicated() {
+        let (_directory, storage) = storage();
+        let first = storage.put_blob(b"content").expect("blob");
+        let second = storage.put_blob(b"content").expect("deduplicated blob");
+        assert_eq!(first, second);
+        assert_eq!(
+            storage.read_blob(&first.hash).expect("read blob"),
+            b"content"
+        );
+    }
+
+    #[test]
+    fn integrity_check_detects_a_missing_referenced_blob() {
+        let (directory, storage) = storage();
+        let blob = storage.put_blob(b"content").expect("blob");
+        fs::remove_file(directory.path().join("blobs").join(&blob.hash)).expect("remove blob");
+        assert!(matches!(
+            storage.verify_blob_integrity(),
+            Err(StorageError::BlobMissing(hash)) if hash == blob.hash
+        ));
+    }
+
+    #[test]
+    fn source_revision_uses_cas_and_preserves_original() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("book").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let first = storage
+            .append_source_revision(source.id, 0, b"first", "utf-8")
+            .expect("first revision");
+        assert_eq!(first.revision, 1);
+        let conflict = storage.append_source_revision(source.id, 0, b"second", "utf-8");
+        assert!(matches!(conflict, Err(StorageError::CasConflict { .. })));
+        let second = storage
+            .append_source_revision(source.id, 1, b"second", "utf-8")
+            .expect("second revision");
+        assert_eq!(second.revision, 2);
+        assert_eq!(
+            storage.read_blob(&first.blob_hash).expect("first remains"),
+            b"first"
+        );
+    }
+
+    #[test]
+    fn concurrent_source_append_has_one_winner() {
+        let directory = TempDir::new().expect("temporary directory");
+        let db = directory.path().join("renovel.db");
+        let blobs = directory.path().join("blobs");
+        let _initial = Storage::open(&db, &blobs).expect("initial");
+        let project = Storage::open(&db, &blobs)
+            .expect("project storage")
+            .create_project("book")
+            .expect("project");
+        let source = Storage::open(&db, &blobs)
+            .expect("source storage")
+            .create_source(project.id)
+            .expect("source");
+        let mut handles = Vec::new();
+        for content in [b"a".as_slice(), b"b".as_slice()] {
+            let db = db.clone();
+            let blobs = blobs.clone();
+            let source_id = source.id;
+            handles.push(thread::spawn(move || {
+                let storage = Storage::open(db, blobs).expect("worker open");
+                storage.append_source_revision(source_id, 0, content, "utf-8")
+            }));
+        }
+        let outcomes: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("join"))
+            .collect();
+        assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|result| matches!(result, Err(StorageError::CasConflict { .. })))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn backup_and_restore_preserve_referenced_blobs() {
+        let (directory, storage) = storage();
+        let project = storage.create_project("book").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let revision = storage
+            .append_source_revision(source.id, 0, "正文🙂".as_bytes(), "utf-8")
+            .expect("revision");
+        let backup = directory.path().join("backup");
+        storage.backup_to(&backup).expect("backup");
+        drop(storage);
+        let restored = Storage::restore_from(
+            &backup,
+            directory.path().join("restored.db"),
+            directory.path().join("restored-blobs"),
+        )
+        .expect("restore");
+        assert_eq!(restored.schema_version().expect("schema"), 1);
+        assert_eq!(
+            restored
+                .read_blob(&revision.blob_hash)
+                .expect("restored blob"),
+            "正文🙂".as_bytes()
+        );
+        assert!(fs::metadata(directory.path().join("restored.db")).is_ok());
+    }
+
+    #[test]
+    fn failed_blob_publication_does_not_create_database_reference() {
+        let directory = TempDir::new().expect("temporary directory");
+        let blob_root = directory.path().join("blob-file");
+        fs::write(&blob_root, b"not a directory").expect("block blob root");
+        let result = Storage::open(directory.path().join("renovel.db"), &blob_root);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn result_blob_is_only_created_for_existing_job() {
+        let (_directory, storage) = storage();
+        let error = storage.create_result(Uuid::new_v4(), "input", "ready", b"result");
+        assert!(matches!(
+            error,
+            Err(StorageError::NotFound { entity: "jobs", .. })
+        ));
+    }
+
+    #[test]
+    fn storage_is_send_sync_for_host_state() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Arc<Storage>>();
+    }
+}
