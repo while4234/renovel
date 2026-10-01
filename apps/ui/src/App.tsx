@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { RuntimeResponse, SceneCandidateResponse, SummaryChapterResponse, SummaryRunResponse } from "@renovel/contracts";
 import { Button, Card, EmptyState, ErrorState, LoadingState, Modal, SegmentedControl, StatusBadge, TextField, Tooltip } from "./components/ui";
 import { Workbench } from "./workbench";
+import { appFetch, isNativeRuntime, listenNativeClose, nativeInvoke } from "./native";
 
 declare global {
   interface Window { __RENOVEL_CSRF_TOKEN__?: string | null }
@@ -43,7 +44,7 @@ async function authFetch(url: string, init: RequestInit = {}): Promise<Response>
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("content-type") && !(init.body instanceof ArrayBuffer)) headers.set("content-type", "application/json");
   if (init.method && !["GET", "HEAD", "OPTIONS"].includes(init.method.toUpperCase()) && csrfToken) headers.set("x-csrf-token", csrfToken);
-  return fetch(url, { ...init, headers, credentials: "include" });
+  return appFetch(url, { ...init, headers, credentials: "include" });
 }
 
 function readTheme(): Theme {
@@ -267,6 +268,25 @@ function SummaryWorkspace({ projectId }: { projectId: string }) {
 function AuthenticatedApp() {
   const { state, runtime, retry } = useRuntime(); const [theme, setTheme] = useState<Theme>(readTheme); const [active, setActive] = useState<Page>("overview"); const [wizardOpen, setWizardOpen] = useState(false); const [workspaceProject, setWorkspaceProject] = useState<string | null>(null);
   useEffect(() => { document.documentElement.dataset.theme = theme; window.localStorage.setItem("renovel-theme", theme); }, [theme]);
+  useEffect(() => {
+    if (!isNativeRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listenNativeClose((notice) => {
+      if (window.confirm(notice.message)) {
+        void nativeInvoke("native_confirm_close");
+      } else {
+        void nativeInvoke("native_cancel_close");
+      }
+    }).then((cleanup) => {
+      if (active) unlisten = cleanup;
+      else cleanup();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
   const openWizard = () => { setWizardOpen(true); setActive("projects"); };
   if (wizardOpen) return <div className="wizard-app-shell"><div className="app-main"><main className="content" tabIndex={-1}><ProjectWizard onClose={() => setWizardOpen(false)} onWorkspace={(projectId) => { setWizardOpen(false); setWorkspaceProject(projectId); setActive("projects"); }} /></main></div></div>;
   return <div className="app-shell"><AppSidebar active={active} onNavigate={setActive} theme={theme} onThemeChange={setTheme} /><div className="app-main"><header className="mobile-header"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><strong>RENovel</strong></div><button className="icon-button" type="button" aria-label="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button></header><main className="content" tabIndex={-1}>{active === "overview" ? <Overview state={state} runtime={runtime} onRetry={retry} onCreateProject={openWizard} /> : null}{active === "projects" ? (workspaceProject ? <Workbench projectId={workspaceProject} /> : <PlaceholderPage title="项目" description="集中查看和管理你的小说项目。" action={<Button onClick={openWizard}>新建项目</Button>} />) : null}{active === "templates" ? <PlaceholderPage title="模板" description="管理摘要、识别和改写所使用的提示词模板。" /> : null}{active === "settings" ? (workspaceProject ? <ProjectSettingsPanel projectId={workspaceProject} /> : <><div className="page-heading"><div><p className="eyebrow">工作空间 / 设置</p><h1>设置</h1><p className="page-description">选择一个项目后查看其独立副本、锁定原因与失效影响。</p></div></div><Card className="settings-card"><ThemePicker theme={theme} onChange={setTheme} /><p className="field-hint">尚未打开项目工作台。</p></Card></>) : null}</main><MobileNavigation active={active} onNavigate={setActive} /></div></div>;

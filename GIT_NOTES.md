@@ -10,9 +10,9 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest commit: PR-19 scoped local commit; see `git rev-parse HEAD` for the immutable hash.
-- Working tree: clean after the PR-19 scoped local commit; parent pipeline owns review and push.
-- Validation: PR-19 Rust fmt/clippy/workspace tests, focused auth/SSRF checks, npm lint/typecheck/contracts/build/unit, configured E2E, and diff check pass. Default E2E still needs the installed Cargo override because the script points at an unavailable `C:\Users\Hi` path; direct cargo fmt likewise needs the installed toolchain override.
+- Latest commit: PR-20 scoped local commit; see `git rev-parse HEAD` for the immutable hash.
+- Working tree: clean after the PR-20 scoped local commit; parent pipeline owns review and push.
+- Validation: PR-20 Rust fmt/clippy/workspace tests, native/export tests, npm lint/typecheck/contracts/build/unit, configured E2E, Windows native release launch/reopen/single-instance smoke, and diff check pass. Tauri CLI packaging, macOS/Linux runners, and native picker accessibility interaction remain explicitly unverified.
 
 ## Change Log
 
@@ -26,6 +26,7 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 - PR-09 local commit: adds persisted six-step project creation drafts, atomic immutable project snapshots, idempotent creation, staging cleanup, Web routes, and responsive wizard UI.
 - PR-08 scoped commit: adds lossless preset/custom chapter splitting, preview/save parity, cancellation and resource limits, append-only split revisions, and Web/native boundaries.
 - PR-07: adds lossless TXT decoding, source ingestion ports, immutable working/raw blobs, append-only source dependents, and host boundaries.
+- PR-20 scoped commit: adds persistent Tauri app-data storage, loopback UI API transport with narrow Tauri-origin CORS, native directory selection/validation/opening and safe export routing, minimal event/window capabilities, process/OS single-instance locking, clean/unclean recovery markers, close confirmation events, native OS keyring commands with zeroization, bundle metadata, and Windows release/launch/reopen/single-instance evidence. No push or deployment performed.
 
 ## Rollback Notes
 
@@ -53,3 +54,4 @@ Schema migration 12 is additive and adds append-only export snapshots bound to i
 - PR-18 local implementation: additive migration 12 for source/split-bound immutable export snapshots; full original fallback and selected scope export; merged TXT, chapter ZIP, partial summary Markdown/JSON; same-scope statistics and hash checks; safe native-directory writes, conflict handling, browser destination wording, HTTP/Tauri/UI boundaries, and contract parity. Focused export tests 7/7, workspace Rust, clippy, npm lint/typecheck/contracts/build/unit, configured E2E, and diff check pass. Default E2E exits 1 on the repository's unavailable C:\Users\Hi path; configured Cargo override passes. No push or deployment performed.
 
 - PR-19 local implementation: secure production Axum router with persistent Web storage and durable worker recovery; single-user Argon2id setup/login/session with CSRF and exact-origin checks; authenticated SSE replay and snapshot downloads; administrator-owned HTTPS/IPv4/IPv6/DNS/redirect SSRF policy; browser auth/CSRF request gate; deployment and rollback documentation. No push or deployment performed.
+- PR-20 local implementation: native Tauri lifecycle and filesystem boundary described above; Windows current-platform smoke passes, macOS/Linux and installer tooling are recorded as unavailable. No push or deployment performed.

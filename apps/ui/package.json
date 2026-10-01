@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@renovel/contracts": "0.1.0",
+    "@tauri-apps/api": "2.12.1",
     "@vitejs/plugin-react": "4.3.4",
     "react": "19.1.0",
     "react-dom": "19.1.0",

@@ -1,31 +1,34 @@
+mod host;
+
+use host::{
+    CloseRequestNotice, DirectoryInfo, LifecycleStatus, NativeAppState, choose_directory,
+    credential_store_available, delete_credential, get_credential, open_directory, set_credential,
+    validate_directory,
+};
 use renovel_domain::{EntityId, ProjectSettings};
 use renovel_text::EncodingKind;
 use renovel_text::split::{SplitOptions, SplitPreview};
-use runtime_contracts::{HealthResponse, HostKind, RuntimePort, RuntimeResponse};
+use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::{
     ExportPreview, ExportRequest, ExportResult, InputFilePort, InputFileRequest, InputOrigin,
-    OwnedBytesInputFilePort, ProjectSettingsPayload, RuntimeService, SettingsImpactPreview,
+    OwnedBytesInputFilePort, ProjectSettingsPayload, SettingsImpactPreview,
 };
-use tauri::State;
+use tauri::{Emitter, Manager, State, Window, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
-struct AppState {
-    service: RuntimeService,
-}
-
 #[tauri::command]
-fn health(state: State<'_, AppState>) -> HealthResponse {
+fn health(state: State<'_, NativeAppState>) -> HealthResponse {
     state.service.health()
 }
 
 #[tauri::command]
-fn runtime(state: State<'_, AppState>) -> RuntimeResponse {
+fn runtime(state: State<'_, NativeAppState>) -> RuntimeResponse {
     state.service.runtime()
 }
 
 #[tauri::command]
 fn ingest_source(
-    state: State<'_, AppState>,
+    state: State<'_, NativeAppState>,
     source_id: EntityId,
     expected_revision: i64,
     display_name: String,
@@ -56,7 +59,7 @@ fn ingest_source(
 
 #[tauri::command]
 fn preview_split(
-    state: State<'_, AppState>,
+    state: State<'_, NativeAppState>,
     source_id: EntityId,
     source_revision: i64,
     options: SplitOptions,
@@ -77,7 +80,7 @@ fn preview_split(
 
 #[tauri::command]
 fn confirm_split(
-    state: State<'_, AppState>,
+    state: State<'_, NativeAppState>,
     source_id: EntityId,
     source_revision: i64,
     options: SplitOptions,
@@ -100,7 +103,7 @@ fn confirm_split(
 
 #[tauri::command]
 fn get_project_settings(
-    state: State<'_, AppState>,
+    state: State<'_, NativeAppState>,
     project_id: EntityId,
 ) -> Result<ProjectSettings, String> {
     state
@@ -113,7 +116,7 @@ fn get_project_settings(
 
 #[tauri::command]
 fn preview_project_settings(
-    state: State<'_, AppState>,
+    state: State<'_, NativeAppState>,
     project_id: EntityId,
     payload: ProjectSettingsPayload,
 ) -> Result<SettingsImpactPreview, String> {
@@ -127,7 +130,7 @@ fn preview_project_settings(
 
 #[tauri::command]
 fn save_project_settings(
-    state: State<'_, AppState>,
+    state: State<'_, NativeAppState>,
     project_id: EntityId,
     payload: ProjectSettingsPayload,
 ) -> Result<ProjectSettings, String> {
@@ -141,7 +144,7 @@ fn save_project_settings(
 
 #[tauri::command]
 fn preview_export(
-    state: State<'_, AppState>,
+    state: State<'_, NativeAppState>,
     request: ExportRequest,
 ) -> Result<ExportPreview, String> {
     state
@@ -154,7 +157,7 @@ fn preview_export(
 
 #[tauri::command]
 fn create_export(
-    state: State<'_, AppState>,
+    state: State<'_, NativeAppState>,
     request: ExportRequest,
 ) -> Result<ExportResult, String> {
     state
@@ -165,13 +168,100 @@ fn create_export(
         .map_err(|error| error.to_string())
 }
 
-fn main() {
-    let state = AppState {
-        service: RuntimeService::new(HostKind::Native),
-    };
+#[tauri::command]
+fn native_api_base(state: State<'_, NativeAppState>) -> String {
+    state.api_base().to_owned()
+}
 
+#[tauri::command]
+fn native_choose_directory(initial: Option<String>) -> Option<DirectoryInfo> {
+    choose_directory(initial)
+}
+
+#[tauri::command]
+fn native_validate_directory(path: String) -> Result<DirectoryInfo, String> {
+    validate_directory(std::path::Path::new(&path)).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_open_directory(path: String) -> Result<(), String> {
+    open_directory(std::path::Path::new(&path)).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_lifecycle_status(state: State<'_, NativeAppState>) -> LifecycleStatus {
+    state.lifecycle.status()
+}
+
+#[tauri::command]
+fn native_set_task_activity(state: State<'_, NativeAppState>, active: bool) {
+    state.lifecycle.set_active_tasks(active);
+}
+
+#[tauri::command]
+fn native_confirm_close(window: Window, state: State<'_, NativeAppState>) -> Result<(), String> {
+    state.lifecycle.approve_close();
+    window.close().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_cancel_close(state: State<'_, NativeAppState>) {
+    state.lifecycle.set_active_tasks(true);
+}
+
+#[tauri::command]
+fn native_credential_store_available() -> bool {
+    credential_store_available()
+}
+
+#[tauri::command]
+fn native_set_credential(credential_ref: String, secret: String) -> Result<(), String> {
+    set_credential(&credential_ref, &secret).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_get_credential(credential_ref: String) -> Result<Option<String>, String> {
+    get_credential(&credential_ref).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_delete_credential(credential_ref: String) -> Result<(), String> {
+    delete_credential(&credential_ref).map_err(|error| error.to_string())
+}
+
+fn main() {
     tauri::Builder::default()
-        .manage(state)
+        .setup(|app| {
+            match NativeAppState::initialize(app) {
+                Ok(Some(state)) => {
+                    app.manage(state);
+                }
+                Ok(None) => {
+                    app.handle().exit(0);
+                }
+                Err(error) => return Err(Box::new(error)),
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let Some(state) = window.app_handle().try_state::<NativeAppState>() else {
+                    return;
+                };
+                if state.lifecycle.request_close() {
+                    api.prevent_close();
+                    let _ = window.app_handle().emit(
+                        "native-close-requested",
+                        CloseRequestNotice {
+                            active_tasks: true,
+                            message: "仍有任务正在运行，关闭会保留任务并在下次启动时恢复。",
+                        },
+                    );
+                } else {
+                    state.lifecycle.mark_clean();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             health,
             runtime,
@@ -182,8 +272,27 @@ fn main() {
             preview_project_settings,
             save_project_settings,
             preview_export,
-            create_export
+            create_export,
+            native_api_base,
+            native_choose_directory,
+            native_validate_directory,
+            native_open_directory,
+            native_lifecycle_status,
+            native_set_task_activity,
+            native_confirm_close,
+            native_cancel_close,
+            native_credential_store_available,
+            native_set_credential,
+            native_get_credential,
+            native_delete_credential
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Renovel");
+        .build(tauri::generate_context!())
+        .expect("error while building Renovel")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. })
+                && let Some(state) = app_handle.try_state::<NativeAppState>()
+            {
+                state.lifecycle.mark_clean();
+            }
+        });
 }

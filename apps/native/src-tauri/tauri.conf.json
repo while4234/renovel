@@ -18,10 +18,16 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:4317; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'",
+      "capabilities": ["default"]
     }
   },
   "bundle": {
-    "active": false
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.ico"],
+    "category": "Utility",
+    "shortDescription": "可追溯的小说处理工作台",
+    "longDescription": "RENovel 使用共享 Rust 核心提供本地、可恢复的小说处理工作台。"
   }
 }

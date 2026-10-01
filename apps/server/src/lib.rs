@@ -237,6 +237,59 @@ fn base_router() -> Router<AppState> {
 
 pub fn router_with_storage(service: RuntimeService, storage: Arc<Storage>) -> Router {
     router(RuntimeService::with_storage(service.host(), storage))
+        .layer(middleware::from_fn(native_cors_middleware))
+}
+
+/// The desktop WebView serves the UI from a Tauri origin and talks to the
+/// loopback API on an ephemeral port.  Keep this CORS allowance narrow to the
+/// Tauri origins used by the supported desktop runtimes; the API still binds
+/// to loopback and the regular web router keeps its exact-origin middleware.
+async fn native_cors_middleware(request: Request, next: Next) -> Response {
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| is_native_origin(value))
+        .map(str::to_owned);
+    if request.method() == Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        if let Some(origin) = origin.as_deref() {
+            add_native_cors_headers(&mut response, origin);
+        }
+        return response;
+    }
+    let mut response = next.run(request).await;
+    if let Some(origin) = origin.as_deref() {
+        add_native_cors_headers(&mut response, origin);
+    }
+    response
+}
+
+fn is_native_origin(origin: &str) -> bool {
+    matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    )
+}
+
+fn add_native_cors_headers(response: &mut Response, origin: &str) {
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(origin) {
+        headers.insert("access-control-allow-origin", value);
+    }
+    headers.insert(
+        "access-control-allow-credentials",
+        HeaderValue::from_static("true"),
+    );
+    headers.insert(
+        "access-control-allow-methods",
+        HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
+    );
+    headers.insert(
+        "access-control-allow-headers",
+        HeaderValue::from_static("content-type,authorization,x-csrf-token"),
+    );
+    headers.insert("vary", HeaderValue::from_static("Origin"));
 }
 
 pub fn secure_router_with_storage(

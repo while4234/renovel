@@ -1,0 +1,563 @@
+//! Native-only lifecycle, filesystem, and credential adapters.
+//!
+//! The web host deliberately cannot access this module.  All filesystem access
+//! is initiated by an explicit native command and the runtime still receives a
+//! validated destination path before it writes an export.
+
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions},
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use fs2::FileExt;
+use keyring::Entry;
+use renovel_storage::Storage;
+use runtime_contracts::HostKind;
+use runtime_core::RuntimeService;
+use serde::{Deserialize, Serialize};
+use tauri::Manager;
+use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroize;
+
+const CREDENTIAL_SERVICE: &str = "com.while4234.renovel";
+
+static PROCESS_LOCKS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+#[derive(Debug, Error)]
+pub enum NativeHostError {
+    #[error("native app data directory is unavailable: {0}")]
+    AppData(String),
+    #[error("native storage could not be opened: {0}")]
+    Storage(String),
+    #[error("native instance lock failed: {0}")]
+    InstanceLock(String),
+    #[error("the native app is already running")]
+    AlreadyRunning,
+    #[error("native session marker failed: {0}")]
+    SessionMarker(String),
+    #[error("directory is invalid: {0}")]
+    InvalidDirectory(String),
+    #[error("directory is not writable: {0}")]
+    DirectoryPermission(String),
+    #[error("credential store failed: {0}")]
+    Credential(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryInfo {
+    pub path: String,
+    pub writable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleStatus {
+    pub recovered_from_crash: bool,
+    pub active_tasks: bool,
+    pub close_requested: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseRequestNotice {
+    pub active_tasks: bool,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SessionRecord {
+    pid: u32,
+    started_at: u64,
+    clean_shutdown: bool,
+}
+
+/// A process-owned lock.  OS lock release after a crash makes the next launch
+/// recoverable without trusting a stale PID file.
+pub struct InstanceLock {
+    file: File,
+    path: PathBuf,
+    process_key: PathBuf,
+}
+
+impl InstanceLock {
+    pub fn acquire(path: impl Into<PathBuf>) -> Result<Self, NativeHostError> {
+        let path = path.into();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| NativeHostError::InstanceLock(error.to_string()))?;
+        }
+        let process_key = path
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok())
+            .unwrap_or_else(|| path.parent().unwrap_or_else(|| Path::new(".")).to_owned())
+            .join(path.file_name().unwrap_or_default());
+        let process_locks = PROCESS_LOCKS.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut process_locks = process_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if process_locks.contains(&process_key) {
+            return Err(NativeHostError::AlreadyRunning);
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| NativeHostError::InstanceLock(error.to_string()))?;
+        if let Err(error) = file.try_lock_exclusive() {
+            if error.kind() == io::ErrorKind::WouldBlock
+                || matches!(error.raw_os_error(), Some(32 | 33))
+            {
+                return Err(NativeHostError::AlreadyRunning);
+            }
+            return Err(NativeHostError::InstanceLock(error.to_string()));
+        }
+
+        file.set_len(0)
+            .and_then(|_| {
+                use std::io::Write;
+                let mut handle = &file;
+                writeln!(handle, "{}", std::process::id())
+            })
+            .map_err(|error| NativeHostError::InstanceLock(error.to_string()))?;
+        process_locks.insert(process_key.clone());
+        Ok(Self {
+            file,
+            path,
+            process_key,
+        })
+    }
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+        let _ = fs::remove_file(&self.path);
+        if let Some(process_locks) = PROCESS_LOCKS.get() {
+            let mut process_locks = process_locks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            process_locks.remove(&self.process_key);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct RecoveryMarker {
+    path: PathBuf,
+}
+
+impl RecoveryMarker {
+    pub fn begin(path: impl Into<PathBuf>) -> Result<(Self, bool), NativeHostError> {
+        let marker = Self { path: path.into() };
+        if let Some(parent) = marker.path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| NativeHostError::SessionMarker(error.to_string()))?;
+        }
+        let recovered = match fs::read(&marker.path) {
+            Ok(bytes) => serde_json::from_slice::<SessionRecord>(&bytes)
+                .map(|record| !record.clean_shutdown)
+                .unwrap_or(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(NativeHostError::SessionMarker(error.to_string())),
+        };
+        marker.write(SessionRecord {
+            pid: std::process::id(),
+            started_at: unix_now(),
+            clean_shutdown: false,
+        })?;
+        Ok((marker, recovered))
+    }
+
+    pub fn mark_clean(&self) {
+        let _ = self.write(SessionRecord {
+            pid: std::process::id(),
+            started_at: unix_now(),
+            clean_shutdown: true,
+        });
+    }
+
+    fn write(&self, record: SessionRecord) -> Result<(), NativeHostError> {
+        let bytes = serde_json::to_vec(&record)
+            .map_err(|error| NativeHostError::SessionMarker(error.to_string()))?;
+        let temporary = self.path.with_extension("tmp");
+        fs::write(&temporary, bytes)
+            .and_then(|_| fs::rename(&temporary, &self.path))
+            .map_err(|error| NativeHostError::SessionMarker(error.to_string()))
+    }
+}
+
+pub struct LifecycleState {
+    marker: RecoveryMarker,
+    recovered_from_crash: bool,
+    active_tasks: AtomicBool,
+    close_requested: AtomicBool,
+    close_approved: AtomicBool,
+}
+
+impl LifecycleState {
+    fn new(marker: RecoveryMarker, recovered_from_crash: bool) -> Self {
+        Self {
+            marker,
+            recovered_from_crash,
+            active_tasks: AtomicBool::new(false),
+            close_requested: AtomicBool::new(false),
+            close_approved: AtomicBool::new(false),
+        }
+    }
+
+    pub fn set_active_tasks(&self, active: bool) {
+        self.active_tasks.store(active, Ordering::Release);
+        if !active {
+            self.close_requested.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn request_close(&self) -> bool {
+        let blocked = self.active_tasks.load(Ordering::Acquire)
+            && !self.close_approved.load(Ordering::Acquire);
+        self.close_requested.store(blocked, Ordering::Release);
+        blocked
+    }
+
+    pub fn approve_close(&self) {
+        self.close_approved.store(true, Ordering::Release);
+        self.close_requested.store(false, Ordering::Release);
+    }
+
+    pub fn mark_clean(&self) {
+        self.marker.mark_clean();
+    }
+
+    pub fn status(&self) -> LifecycleStatus {
+        LifecycleStatus {
+            recovered_from_crash: self.recovered_from_crash,
+            active_tasks: self.active_tasks.load(Ordering::Acquire),
+            close_requested: self.close_requested.load(Ordering::Acquire),
+        }
+    }
+}
+
+pub struct NativeAppState {
+    pub(crate) service: RuntimeService,
+    pub(crate) lifecycle: Arc<LifecycleState>,
+    api_base: String,
+    shutdown: CancellationToken,
+    _instance_lock: InstanceLock,
+}
+
+impl NativeAppState {
+    pub fn initialize<R: tauri::Runtime>(
+        app: &tauri::App<R>,
+    ) -> Result<Option<Self>, NativeHostError> {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| NativeHostError::AppData(error.to_string()))?;
+        fs::create_dir_all(&data_dir)
+            .map_err(|error| NativeHostError::AppData(error.to_string()))?;
+        let instance_lock = match InstanceLock::acquire(data_dir.join("instance.lock")) {
+            Ok(lock) => lock,
+            Err(NativeHostError::AlreadyRunning) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let (marker, recovered_from_crash) = RecoveryMarker::begin(data_dir.join("session.json"))?;
+        let storage = Arc::new(
+            Storage::open(data_dir.join("renovel.db"), data_dir.join("blobs"))
+                .map_err(|error| NativeHostError::Storage(error.to_string()))?,
+        );
+        let service = RuntimeService::with_storage(HostKind::Native, Arc::clone(&storage));
+        let listener = tauri::async_runtime::block_on(bind_local_api())
+            .map_err(|error| NativeHostError::Storage(error.to_string()))?;
+        let address = listener
+            .local_addr()
+            .map_err(|error| NativeHostError::Storage(error.to_string()))?;
+        let shutdown = CancellationToken::new();
+        let shutdown_signal = shutdown.clone();
+        let api_router = renovel_server::router_with_storage(service.clone(), storage);
+        tauri::async_runtime::spawn(async move {
+            let _ = axum::serve(listener, api_router)
+                .with_graceful_shutdown(shutdown_signal.cancelled_owned())
+                .await;
+        });
+        Ok(Some(Self {
+            service,
+            lifecycle: Arc::new(LifecycleState::new(marker, recovered_from_crash)),
+            api_base: format!("http://{address}"),
+            shutdown,
+            _instance_lock: instance_lock,
+        }))
+    }
+
+    pub(crate) fn api_base(&self) -> &str {
+        &self.api_base
+    }
+}
+
+impl Drop for NativeAppState {
+    fn drop(&mut self) {
+        self.lifecycle.mark_clean();
+        self.shutdown.cancel();
+    }
+}
+
+async fn bind_local_api() -> io::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await
+}
+
+pub fn choose_directory(initial: Option<String>) -> Option<DirectoryInfo> {
+    let mut dialog = rfd::FileDialog::new().set_title("选择 Renovel 文件夹");
+    if let Some(path) = initial.filter(|value| !value.trim().is_empty()) {
+        let candidate = PathBuf::from(path);
+        if candidate.is_dir() {
+            dialog = dialog.set_directory(candidate);
+        }
+    }
+    dialog
+        .pick_folder()
+        .and_then(|path| validate_directory(&path).ok())
+}
+
+pub fn validate_directory(path: &Path) -> Result<DirectoryInfo, NativeHostError> {
+    if path.as_os_str().is_empty() {
+        return Err(NativeHostError::InvalidDirectory(
+            "directory path is empty".to_owned(),
+        ));
+    }
+    let metadata = fs::metadata(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            NativeHostError::InvalidDirectory("directory does not exist".to_owned())
+        } else {
+            NativeHostError::InvalidDirectory(error.to_string())
+        }
+    })?;
+    if !metadata.is_dir() {
+        return Err(NativeHostError::InvalidDirectory(
+            "selected path is a file, not a directory".to_owned(),
+        ));
+    }
+    probe_writable(path)?;
+    Ok(DirectoryInfo {
+        path: path.to_string_lossy().into_owned(),
+        writable: true,
+    })
+}
+
+pub fn open_directory(path: &Path) -> Result<(), NativeHostError> {
+    validate_directory(path)?;
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("explorer.exe");
+        command.arg(path);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(path);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| NativeHostError::InvalidDirectory(error.to_string()))
+}
+
+fn probe_writable(path: &Path) -> Result<(), NativeHostError> {
+    let probe = path.join(format!(
+        ".renovel-write-test-{}-{}",
+        std::process::id(),
+        unix_now()
+    ));
+    match OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(file) => {
+            drop(file);
+            fs::remove_file(&probe)
+                .map_err(|error| NativeHostError::DirectoryPermission(error.to_string()))?;
+            Ok(())
+        }
+        Err(error) => Err(NativeHostError::DirectoryPermission(error.to_string())),
+    }
+}
+
+pub fn credential_store_available() -> bool {
+    Entry::store_status().is_ok()
+}
+
+pub fn set_credential(credential_ref: &str, secret: &str) -> Result<(), NativeHostError> {
+    validate_credential_ref(credential_ref)?;
+    if secret.is_empty() {
+        return Err(NativeHostError::Credential(
+            "credential value cannot be empty".to_owned(),
+        ));
+    }
+    let entry = Entry::new(CREDENTIAL_SERVICE, credential_ref)
+        .map_err(|error| NativeHostError::Credential(error.to_string()))?;
+    let mut secret = secret.to_owned();
+    let result = entry
+        .set_password(&secret)
+        .map_err(|error| NativeHostError::Credential(error.to_string()));
+    secret.zeroize();
+    result
+}
+
+pub fn get_credential(credential_ref: &str) -> Result<Option<String>, NativeHostError> {
+    validate_credential_ref(credential_ref)?;
+    let entry = Entry::new(CREDENTIAL_SERVICE, credential_ref)
+        .map_err(|error| NativeHostError::Credential(error.to_string()))?;
+    match entry.get_password() {
+        Ok(secret) => Ok(Some(secret)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(NativeHostError::Credential(error.to_string())),
+    }
+}
+
+pub fn delete_credential(credential_ref: &str) -> Result<(), NativeHostError> {
+    validate_credential_ref(credential_ref)?;
+    let entry = Entry::new(CREDENTIAL_SERVICE, credential_ref)
+        .map_err(|error| NativeHostError::Credential(error.to_string()))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(NativeHostError::Credential(error.to_string())),
+    }
+}
+
+fn validate_credential_ref(credential_ref: &str) -> Result<(), NativeHostError> {
+    let value = credential_ref.trim();
+    if value.is_empty() || value.len() > 255 || value.chars().any(char::is_control) {
+        return Err(NativeHostError::Credential(
+            "credential reference must be a non-empty, short opaque identifier".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn instance_lock_blocks_a_second_owner_and_recovers_after_drop() {
+        let directory = TempDir::new().expect("temp directory");
+        let path = directory.path().join("instance.lock");
+        let first = InstanceLock::acquire(&path).expect("first lock");
+        assert!(matches!(
+            InstanceLock::acquire(&path),
+            Err(NativeHostError::AlreadyRunning)
+        ));
+        drop(first);
+        let _second = InstanceLock::acquire(&path).expect("lock after release");
+    }
+
+    #[test]
+    fn recovery_marker_reports_unclean_previous_session() {
+        let directory = TempDir::new().expect("temp directory");
+        let path = directory.path().join("session.json");
+        fs::write(
+            &path,
+            serde_json::to_vec(&SessionRecord {
+                pid: 99,
+                started_at: 1,
+                clean_shutdown: false,
+            })
+            .expect("session JSON"),
+        )
+        .expect("write marker");
+        let (marker, recovered) = RecoveryMarker::begin(&path).expect("begin");
+        assert!(recovered);
+        marker.mark_clean();
+        let record: SessionRecord =
+            serde_json::from_slice(&fs::read(&path).expect("read marker")).expect("record");
+        assert!(record.clean_shutdown);
+    }
+
+    #[test]
+    fn directory_validation_distinguishes_file_and_folder() {
+        let directory = TempDir::new().expect("temp directory");
+        let file = directory.path().join("occupied.txt");
+        fs::write(&file, b"fixture").expect("fixture");
+        assert!(matches!(
+            validate_directory(&file),
+            Err(NativeHostError::InvalidDirectory(message)) if message.contains("file")
+        ));
+        assert!(
+            validate_directory(directory.path())
+                .expect("writable directory")
+                .writable
+        );
+    }
+
+    #[test]
+    fn credential_reference_never_accepts_secret_like_invalid_values() {
+        assert!(validate_credential_ref("").is_err());
+        assert!(validate_credential_ref("provider\nsecret").is_err());
+        assert!(validate_credential_ref("provider/demo").is_ok());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_credential_round_trip_uses_the_os_store() {
+        if !credential_store_available() {
+            return;
+        }
+        let credential_ref = format!("pr20-test/{}", std::process::id());
+        let secret = "pr20-neutral-secret";
+        let _ = delete_credential(&credential_ref);
+        set_credential(&credential_ref, secret).expect("store credential");
+        let loaded = get_credential(&credential_ref).expect("read credential");
+        delete_credential(&credential_ref).expect("delete credential");
+        assert_eq!(loaded.as_deref(), Some(secret));
+        assert_eq!(
+            get_credential(&credential_ref).expect("read deleted credential"),
+            None
+        );
+    }
+
+    #[test]
+    fn lifecycle_requires_explicit_confirmation_before_closing_active_tasks() {
+        let directory = TempDir::new().expect("temp directory");
+        let (marker, recovered) =
+            RecoveryMarker::begin(directory.path().join("session.json")).expect("marker");
+        let state = LifecycleState::new(marker, recovered);
+        state.set_active_tasks(true);
+        assert!(state.request_close());
+        assert!(state.status().close_requested);
+        state.approve_close();
+        assert!(!state.request_close());
+    }
+
+    #[test]
+    fn invalid_directory_does_not_spawn_a_process() {
+        let missing = PathBuf::from("this-directory-does-not-exist-for-renovel");
+        assert!(open_directory(&missing).is_err());
+    }
+}
