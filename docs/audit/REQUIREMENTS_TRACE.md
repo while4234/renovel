@@ -1,6 +1,6 @@
 ﻿# PR-00 需求 → PR → 测试追踪
 
-本表从 `docs/rebuild-plan/ACCEPTANCE.md` 的 81 条验收行生成。PR-00 只建立追踪，不把待实现验收标记为通过。每个 ID 的最终命令、退出码和证据文件由对应 PR 报告补充。
+本表从 `docs/rebuild-plan/ACCEPTANCE.md` 的 81 条验收行生成。PR-00 建立追踪；各完成 PR 的报告提供命令、退出码和证据文件。PR-23 补充了 Z01/Z02 的回归、安全和性能证据；Z03 仍由 PR-24 完成。
 
 | ID | PR | 检查点 | 计划证据/状态 |
 |---|---|---|---|
@@ -82,8 +82,8 @@
 | N01 | PR-20 | 桌面证据 | 待 PR-20：该 PR 的实现测试与 docs/pr/PR-20-report.md；当前 PLANNED |
 | N02 | PR-21 | Android证据 | 待 PR-21：该 PR 的实现测试与 docs/pr/PR-21-report.md；当前 PLANNED |
 | N03 | PR-22 | 第一版平台范围记录 | PR-22 延续记录 Windows Web/桌面/Android 为 release gate，macOS/Linux/iOS 为 deferred；证据见 `docs/pr/PR-22-report.md`，当前继续由 PR-23/24 补齐三平台最终验收 |
-| Z01 | PR-23 | 安全与内容 | 待 PR-23：该 PR 的实现测试与 docs/pr/PR-23-report.md；当前 PLANNED |
-| Z02 | PR-23 | 性能证据 | 待 PR-23：该 PR 的实现测试与 docs/pr/PR-23-report.md；当前 PLANNED |
+| Z01 | PR-23 | 安全与内容 | `scripts/pr23-regression.mjs` secret scan、Cargo/npm license metadata、dependency tree 与 Rust credential/auth tests；证据见 `docs/pr/PR-23-report.md`；PASS |
+| Z02 | PR-23 | 性能证据 | Neutral fixture p95 profile、Windows Web E2E、Windows desktop native check、Android emulator install/launch/relaunch/trim timings；证据见 `docs/pr/PR-23-report.md`；PASS（observed profile, no threshold change） |
 | Z03 | PR-24 | 发行与恢复 | 待 PR-24：该 PR 的实现测试与 docs/pr/PR-24-report.md；当前 PLANNED |
 
-总数：81 条；当前状态：PLANNED（未执行产品验收）。
+总数：81 条；当前状态：PR-23 已补充 Z01/Z02 回归证据；其余行按各 PR 报告与 PR-24 最终验收状态维护。

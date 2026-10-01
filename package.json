@@ -2,6 +2,7 @@
   "name": "renovel",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Shared Rust runtime and cross-platform novel workspace",
   "workspaces": [
     "apps/ui",
@@ -20,6 +21,7 @@
     "typecheck": "npm --prefix apps/ui run typecheck",
     "test:unit": "node scripts/run-cargo.mjs test --workspace && npm --prefix apps/ui run test:unit",
     "test:contracts": "node scripts/generate-contracts.mjs --check && node scripts/contract-test.mjs",
+    "test:pr23": "node scripts/pr23-regression.mjs",
     "test:e2e": "node scripts/e2e.mjs",
     "build:rust": "node scripts/run-cargo.mjs build -p renovel-server",
     "build": "npm run build:rust && npm --prefix apps/ui run build",

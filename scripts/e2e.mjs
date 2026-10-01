@@ -7,9 +7,10 @@ const bind = `127.0.0.1:${port}`;
 const defaultToolchain = process.platform === "win32"
   ? "stable-x86_64-pc-windows-msvc"
   : "stable";
-const cargo = process.env.CARGO ?? (process.platform === "win32"
-  ? "C:\\Users\\Hi\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\bin\\cargo.exe"
-  : "cargo");
+// Resolve Cargo from the caller's project-local toolchain/PATH.  A machine-
+// specific absolute fallback makes the smoke test fail on every other
+// checkout and can accidentally bypass the toolchain selected by env.ps1.
+const cargo = process.env.CARGO ?? "cargo";
 const server = spawn(cargo, ["run", "-p", "renovel-server"], {
   env: {
     ...process.env,
