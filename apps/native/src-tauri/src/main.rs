@@ -3,8 +3,8 @@ use renovel_text::EncodingKind;
 use renovel_text::split::{SplitOptions, SplitPreview};
 use runtime_contracts::{HealthResponse, HostKind, RuntimePort, RuntimeResponse};
 use runtime_core::{
-    InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, ProjectSettingsPayload,
-    RuntimeService, SettingsImpactPreview,
+    ExportPreview, ExportRequest, ExportResult, InputFilePort, InputFileRequest, InputOrigin,
+    OwnedBytesInputFilePort, ProjectSettingsPayload, RuntimeService, SettingsImpactPreview,
 };
 use tauri::State;
 use tokio_util::sync::CancellationToken;
@@ -139,6 +139,32 @@ fn save_project_settings(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn preview_export(
+    state: State<'_, AppState>,
+    request: ExportRequest,
+) -> Result<ExportPreview, String> {
+    state
+        .service
+        .export()
+        .ok_or_else(|| "export storage is not configured".to_owned())?
+        .preview(&request)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn create_export(
+    state: State<'_, AppState>,
+    request: ExportRequest,
+) -> Result<ExportResult, String> {
+    state
+        .service
+        .export()
+        .ok_or_else(|| "export storage is not configured".to_owned())?
+        .export(&request)
+        .map_err(|error| error.to_string())
+}
+
 fn main() {
     let state = AppState {
         service: RuntimeService::new(HostKind::Native),
@@ -154,7 +180,9 @@ fn main() {
             confirm_split,
             get_project_settings,
             preview_project_settings,
-            save_project_settings
+            save_project_settings,
+            preview_export,
+            create_export
         ])
         .run(tauri::generate_context!())
         .expect("error while running Renovel");

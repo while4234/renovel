@@ -10,9 +10,9 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest commit: PR-16 scoped local commit (`feat: add long-text workbench and diff review`); see `git rev-parse HEAD` for the immutable hash.
-- Working tree: PR-16 changes are prepared as one scoped local commit; parent pipeline owns review and push.
-- Validation: Rust fmt/clippy/workspace tests, npm lint/typecheck/contracts/build/unit, focused workbench checks, and configured E2E pass. Default E2E still needs the installed Cargo override because the script points at an unavailable `C:\Users\Hi` path.
+- Latest commit: PR-18 scoped local commit; see `git rev-parse HEAD` for the immutable hash.
+- Working tree: PR-18 changes are prepared as one scoped local commit; parent pipeline owns review and push.
+- Validation: Rust fmt/clippy/workspace tests, focused export checks, npm lint/typecheck/contracts/build/unit, and configured E2E pass. Default E2E still needs the installed Cargo override because the script points at an unavailable `C:\Users\Hi` path.
 
 ## Change Log
 
@@ -35,6 +35,7 @@ Schema migration 6 is additive and adds scheduler tables and indexes. Migration 
 Schema migration 8 is additive and adds summary runs, ordered chapter tasks, append-only summary revisions, and per-stage attempts. Stop summary processing and retain the prior current revision if a new result fails; source and snapshot hashes keep evidence bound to the same immutable inputs.
 Schema migration 9 is additive and adds append-only approved scene sets plus chapter-to-summary-revision joins. Source, split, and reviewed-chapter changes mark current sets stale while preserving history. To roll back behavior, explicitly append the desired same-source historical decisions as a new revision.
 Schema migration 10 is additive and adds append-only rewrite candidate rows/current chapter pointers plus source-bound window replacement cache. To roll back behavior, restore a retained historical rewrite revision pointer; source and split revisions remain unchanged. Failed or duplicate blob publication is cleaned when no database reference exists.
+Schema migration 12 is additive and adds append-only export snapshots bound to immutable source/split revisions. To roll back behavior, stop directory writes and re-render or retry from retained snapshots; source, split, rewrite, summary, and prior output rows remain untouched.
 
 ## Validation Notes
 
@@ -49,3 +50,4 @@ Schema migration 10 is additive and adds append-only rewrite candidate rows/curr
 
 
 - PR-17 local implementation: additive migration 11 for project Basic/AI/strategy/config copies and revisions, one shared project operation lock, derived invalidations, and reference-only global config; settings impact/CAS HTTP and Tauri boundaries; field dependency matrix; source replacement/re-split confirmations; active pipeline/summary/regeneration/rewrite lock lifecycle; stale quality outputs excluded from current reads; synchronized Rust/JSON/TypeScript contracts. Focused storage 28/28, runtime-core 52/52, server 11/11, workspace Rust, clippy, npm lint/typecheck/contracts/build/unit, configured E2E, and diff check pass. Default E2E exits 1 on the repository's unavailable C:\Users\Hi path; configured Cargo override passes. No push or deployment performed.
+- PR-18 local implementation: additive migration 12 for source/split-bound immutable export snapshots; full original fallback and selected scope export; merged TXT, chapter ZIP, partial summary Markdown/JSON; same-scope statistics and hash checks; safe native-directory writes, conflict handling, browser destination wording, HTTP/Tauri/UI boundaries, and contract parity. Focused export tests 7/7, workspace Rust, clippy, npm lint/typecheck/contracts/build/unit, configured E2E, and diff check pass. Default E2E exits 1 on the repository's unavailable C:\Users\Hi path; configured Cargo override passes. No push or deployment performed.

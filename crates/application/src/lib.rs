@@ -7,6 +7,7 @@ use runtime_contracts::{
     CONTRACT_VERSION, HealthResponse, HostKind, RuntimePort, RuntimeResponse, SERVICE_NAME,
 };
 
+mod export;
 mod pipeline;
 mod rewrite;
 mod rewrite_plan;
@@ -17,6 +18,11 @@ mod source;
 mod split;
 mod summary;
 mod wizard;
+
+pub use export::{
+    ExportArtifact, ExportConflictPolicy, ExportDestination, ExportError, ExportMode,
+    ExportPreview, ExportRequest, ExportResult, ExportService, compute_export_statistics,
+};
 
 pub use pipeline::{
     MockTask, PipelineError, PipelineRunRequest, PipelineRunSummary, PipelineService,
@@ -80,6 +86,7 @@ pub struct RuntimeService {
     rewrite_plan: Option<RewritePlanService>,
     rewrite: Option<RewriteService>,
     settings: Option<SettingsService>,
+    export: Option<ExportService>,
 }
 
 impl RuntimeService {
@@ -95,6 +102,7 @@ impl RuntimeService {
             rewrite_plan: Some(RewritePlanService::new()),
             rewrite: None,
             settings: None,
+            export: None,
         }
     }
 
@@ -105,6 +113,7 @@ impl RuntimeService {
         let scene_review = SceneReviewService::new(Arc::clone(&storage));
         let rewrite = RewriteService::new(Arc::clone(&storage));
         let settings = SettingsService::new(Arc::clone(&storage));
+        let export = ExportService::new(Arc::clone(&storage));
         Self {
             host,
             source_ingestion: Some(SourceIngestionService::new(Arc::clone(&storage))),
@@ -116,6 +125,7 @@ impl RuntimeService {
             rewrite_plan: Some(RewritePlanService::new()),
             rewrite: Some(rewrite),
             settings: Some(settings),
+            export: Some(export),
         }
     }
 
@@ -159,6 +169,10 @@ impl RuntimeService {
         self.settings.as_ref()
     }
 
+    pub fn export(&self) -> Option<&ExportService> {
+        self.export.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
@@ -196,6 +210,12 @@ impl RuntimeService {
         if self.settings.is_some() {
             capabilities.push("project.settings".to_owned());
             capabilities.push("project.settings-impact".to_owned());
+        }
+        if self.export.is_some() {
+            capabilities.push("export.partial".to_owned());
+            capabilities.push("export.snapshot".to_owned());
+            capabilities.push("export.browser-download".to_owned());
+            capabilities.push("export.native-directory".to_owned());
         }
         capabilities
     }

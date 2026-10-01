@@ -12,7 +12,7 @@ import type {
 import { Button, Card, EmptyState, ErrorState, LoadingState, StatusBadge, TextField } from "./components/ui";
 
 type JsonRecord = Record<string, unknown>;
-type Stage = "summary" | "review" | "rewrite" | "retry" | "compare";
+type Stage = "summary" | "review" | "rewrite" | "retry" | "compare" | "export";
 type ChapterFilter = "all" | "needs-review" | "running" | "failed" | "changed";
 
 type RewriteRevision = {
@@ -88,6 +88,7 @@ const stageItems: Array<{ id: Stage; label: string; description: string }> = [
   { id: "rewrite", label: "改写", description: "冻结范围并生成候选" },
   { id: "retry", label: "重试", description: "技术失败与质量修复" },
   { id: "compare", label: "对比", description: "审阅当前与历史版本" },
+  { id: "export", label: "导出", description: "部分正文、总结与统计" },
 ];
 
 const rowHeight = 62;
@@ -309,6 +310,61 @@ function CompareStage({ chapter, target, onRefresh }: { chapter: WorkbenchChapte
   return <div className="workbench-stage-panel"><div className="stage-panel-header"><div><p className="eyebrow">第五阶段 / 对比</p><h2>{chapter.title || chapter.id} 的差异审阅</h2><p className="page-description">差异来自相同 sourceRevision 的原文和当前/历史 rewrite revision；查看不会授权或提交改写。</p></div><Button variant="quiet" onClick={onRefresh}>刷新当前版本</Button></div><VersionStats chapter={displayChapter} target={target} /><div className="version-picker"><label htmlFor="history-revision">对比版本</label><select id="history-revision" value={historyId ?? "current"} onChange={(event) => setHistoryId(event.target.value === "current" ? null : event.target.value)}><option value="current">当前版本</option>{chapter.rewriteHistory.map((revision, index) => <option key={revision.id} value={revision.id}>历史 {index + 1} · {revision.qualityStatus} · 源 {revision.sourceRevision}</option>)}</select><span className="field-hint">历史版本 {chapter.rewriteHistory.length} 个；当前指针独立保存。</span></div>{selected ? <DiffReview chapter={displayChapter} /> : <EmptyState icon="⇄" title="还没有改写版本" description="完成审核和改写后，这里会显示原文与当前候选。" />}</div>;
 }
 
+type ExportSnapshotView = {
+  snapshot: { id: string; mode: string; chapters: Array<{ chapterId: string; source: string; qualityStatus: string; warning?: string | null }>; };
+  manifest: {
+    statistics: { fullOriginalCount: number; sameScopeOriginalCount: number; outputCount: number; actualDelta: number; growthRate?: number | null };
+    warnings: string[];
+    files: Array<{ filename: string; format: string; byteLen: number; sha256: string }>;
+  };
+  destinationNotice: string;
+};
+
+function ExportStage({ projectId, payload }: { projectId: string; payload: WorkbenchPayload }) {
+  const [mode, setMode] = useState<"full_with_original_fallback" | "selected">("full_with_original_fallback");
+  const [selected, setSelected] = useState<string[]>(payload.chapters.filter((chapter) => Boolean(chapter.currentRewrite)).map((chapter) => chapter.id));
+  const [formats, setFormats] = useState({ mergedTxt: true, chaptersZip: false, summaryMarkdown: true, summaryJson: true });
+  const [preview, setPreview] = useState<ExportSnapshotView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const request = () => ({
+    projectId,
+    sourceId: payload.snapshot.sourceId,
+    sourceRevision: payload.snapshot.sourceRevision,
+    splitRevision: payload.snapshot.splitRevision,
+    mode,
+    chapterIds: selected,
+    includeShortCandidates: false,
+    ...formats,
+    filenameStem: payload.project.name,
+    destination: "browser_download",
+    conflictPolicy: "fail",
+  });
+  const previewExport = async () => {
+    try {
+      setBusy(true); setError("");
+      const value = await requestJson<{ preview: ExportSnapshotView }>(`/api/projects/${projectId}/exports/preview`, { method: "POST", body: JSON.stringify(request()) });
+      setPreview(value.preview);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法预览导出"); } finally { setBusy(false); }
+  };
+  const createExport = async () => {
+    try {
+      setBusy(true); setError(""); setNotice("");
+      const value = await requestJson<{ result: ExportSnapshotView & { artifacts: Array<{ filename: string; content?: number[] }> } }>(`/api/projects/${projectId}/exports`, { method: "POST", body: JSON.stringify(request()) });
+      setPreview(value.result);
+      for (const artifact of value.result.artifacts) {
+        if (!artifact.content) continue;
+        const blob = new Blob([Uint8Array.from(artifact.content)], { type: artifact.filename.endsWith(".json") ? "application/json" : "text/plain" });
+        const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = artifact.filename; anchor.click(); URL.revokeObjectURL(url);
+      }
+      setNotice(value.result.destinationNotice);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法创建导出"); } finally { setBusy(false); }
+  };
+  const toggleFormat = (key: keyof typeof formats) => setFormats((current) => ({ ...current, [key]: !current[key] }));
+  return <div className="workbench-stage-panel"><div className="stage-panel-header"><div><p className="eyebrow">第六阶段 / 部分导出</p><h2>正文、总结与同范围统计</h2><p className="page-description">未完成章节会在 manifest 中说明并回填原文；导出前冻结快照，后续任务不会改变正在生成的文件。</p></div><div className="stage-panel-actions"><Button variant="secondary" onClick={() => void previewExport()} loading={busy}>预览导出</Button><Button onClick={() => void createExport()} loading={busy}>创建导出</Button></div></div>{error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="workbench-notice" role="status">{notice}</p> : null}<Card><div className="export-options"><label>模式<select value={mode} onChange={(event) => setMode(event.target.value as typeof mode)}><option value="full_with_original_fallback">整书（未完成章回填原文）</option><option value="selected">选定章节</option></select></label><fieldset><legend>文件</legend>{([ ["mergedTxt", "合并 TXT"], ["chaptersZip", "逐章 ZIP"], ["summaryMarkdown", "总结 Markdown"], ["summaryJson", "总结 JSON"] ] as Array<[keyof typeof formats, string]>).map(([key, label]) => <label key={key}><input type="checkbox" checked={formats[key]} onChange={() => toggleFormat(key)} />{label}</label>)}</fieldset></div>{mode === "selected" ? <div className="export-chapter-picker"><strong>选择章节（至少一章）</strong>{payload.chapters.map((chapter) => <label key={chapter.id}><input type="checkbox" checked={selected.includes(chapter.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...new Set([...current, chapter.id])] : current.filter((id) => id !== chapter.id))} />{chapter.title || chapter.id}{chapter.currentRewrite ? " · 已改写" : " · 原文回填"}</label>)}</div> : null}</Card>{preview ? <Card><div className="card-heading"><div><p className="eyebrow">ExportSnapshot {preview.snapshot.id.slice(0, 8)}</p><h3>同范围统计</h3></div><StatusBadge tone={preview.manifest.warnings.length ? "warning" : "success"}>{preview.manifest.warnings.length ? "含回填说明" : "可导出"}</StatusBadge></div><div className="version-stats"><div><span>整书原文</span><strong>{preview.manifest.statistics.fullOriginalCount.toLocaleString()}</strong></div><div><span>本次范围原文</span><strong>{preview.manifest.statistics.sameScopeOriginalCount.toLocaleString()}</strong></div><div><span>输出</span><strong>{preview.manifest.statistics.outputCount.toLocaleString()}</strong></div><div><span>净增</span><strong>{preview.manifest.statistics.actualDelta >= 0 ? "+" : ""}{preview.manifest.statistics.actualDelta.toLocaleString()}</strong></div></div>{preview.manifest.warnings.length ? <ul className="export-warning-list">{preview.manifest.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}<p className="field-hint">{preview.destinationNotice}</p><ul className="export-file-list">{preview.manifest.files.map((file) => <li key={file.filename}><span>{file.filename}</span><span>{file.byteLen.toLocaleString()} bytes · {file.sha256.slice(0, 12)}</span></li>)}</ul></Card> : null}</div>;
+}
+
 export function Workbench({ projectId }: { projectId: string }) {
   const [payload, setPayload] = useState<WorkbenchPayload | null>(null);
   const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null);
@@ -419,5 +475,5 @@ export function Workbench({ projectId }: { projectId: string }) {
   if (loading) return <div className="workbench-loading"><LoadingState label="正在加载工作台源文、章节和历史版本" /></div>;
   if (!payload) return <ErrorState title="工作台无法加载" description={error || "服务端没有返回可复现的源文快照。"} action={<Button variant="secondary" onClick={() => { setLoading(true); void load(); }}>重新加载</Button>} />;
   if (!payload.chapters.length) return <EmptyState icon="⌘" title="当前拆分没有章节" description="先在拆分预览中确认至少一个章节，再打开长文工作台。" />;
-  return <div className="workbench-page"><StageNavigation stage={stage} onChange={setStage} /><div className="workbench-layout"><aside className="workbench-sidebar"><VirtualChapterTree chapters={payload.chapters} selectedId={chapter?.id ?? null} filter={filter} onFilterChange={setFilter} onSelect={setSelectedId} /><Card className="workbench-project-meta"><p className="eyebrow">项目快照</p><strong>{payload.project.name}</strong><span>源版本 {payload.snapshot.sourceRevision} · 拆分 {payload.snapshot.splitRevision}</span><span>{payload.source.encoding} · {payload.source.byteLen.toLocaleString()} bytes</span></Card></aside><main className="workbench-main" aria-live="polite">{error && stage !== "summary" && stage !== "review" && stage !== "rewrite" && stage !== "retry" ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="workbench-notice" role="status">{notice}</p> : null}{chapter ? stage === "summary" ? <SummaryStage payload={payload} result={summaryResult} onStart={() => void startSummary()} onControl={(action) => void controlSummary(action)} busy={busy} error={error} /> : stage === "review" ? <ReviewStage chapter={chapter} target={payload.snapshot.targetCharacters} result={summaryResult} candidates={candidates} decisions={decisions} overrides={overrides} busy={busy} onLoad={() => void loadCandidates()} onDecision={(id, decision) => setDecisions((current) => ({ ...current, [id]: decision }))} onOverride={(id, value) => setOverrides((current) => ({ ...current, [id]: value }))} onSave={() => void saveReview()} /> : stage === "rewrite" ? <RewriteStage chapter={chapter} plan={plan} responseDraft={responseDraft} target={payload.snapshot.targetCharacters} busy={busy} error={error} onBuildPlan={() => void buildPlan()} onDraftChange={(windowId, text) => setDrafts((current) => ({ ...current, [chapter.id]: { ...(current[chapter.id] ?? {}), [windowId]: text } }))} onPublish={() => void publish("initial")} /> : stage === "retry" ? <RetryStage chapter={chapter} plan={plan} responseDraft={responseDraft} quality={quality[chapter.id] ?? null} busy={busy} error={error} onRetry={(lane) => void publish(lane === "technical" ? "technical_failure" : "quality_repair")} onEdit={() => setStage("rewrite")} /> : <CompareStage chapter={chapter} target={payload.snapshot.targetCharacters} onRefresh={() => { setLoading(true); void load(); }} /> : null}</main></div></div>;
+  return <div className="workbench-page"><StageNavigation stage={stage} onChange={setStage} /><div className="workbench-layout"><aside className="workbench-sidebar"><VirtualChapterTree chapters={payload.chapters} selectedId={chapter?.id ?? null} filter={filter} onFilterChange={setFilter} onSelect={setSelectedId} /><Card className="workbench-project-meta"><p className="eyebrow">项目快照</p><strong>{payload.project.name}</strong><span>源版本 {payload.snapshot.sourceRevision} · 拆分 {payload.snapshot.splitRevision}</span><span>{payload.source.encoding} · {payload.source.byteLen.toLocaleString()} bytes</span></Card></aside><main className="workbench-main" aria-live="polite">{error && stage !== "summary" && stage !== "review" && stage !== "rewrite" && stage !== "retry" ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="workbench-notice" role="status">{notice}</p> : null}{stage === "export" ? <ExportStage projectId={projectId} payload={payload} /> : chapter ? stage === "summary" ? <SummaryStage payload={payload} result={summaryResult} onStart={() => void startSummary()} onControl={(action) => void controlSummary(action)} busy={busy} error={error} /> : stage === "review" ? <ReviewStage chapter={chapter} target={payload.snapshot.targetCharacters} result={summaryResult} candidates={candidates} decisions={decisions} overrides={overrides} busy={busy} onLoad={() => void loadCandidates()} onDecision={(id, decision) => setDecisions((current) => ({ ...current, [id]: decision }))} onOverride={(id, value) => setOverrides((current) => ({ ...current, [id]: value }))} onSave={() => void saveReview()} /> : stage === "rewrite" ? <RewriteStage chapter={chapter} plan={plan} responseDraft={responseDraft} target={payload.snapshot.targetCharacters} busy={busy} error={error} onBuildPlan={() => void buildPlan()} onDraftChange={(windowId, text) => setDrafts((current) => ({ ...current, [chapter.id]: { ...(current[chapter.id] ?? {}), [windowId]: text } }))} onPublish={() => void publish("initial")} /> : stage === "retry" ? <RetryStage chapter={chapter} plan={plan} responseDraft={responseDraft} quality={quality[chapter.id] ?? null} busy={busy} error={error} onRetry={(lane) => void publish(lane === "technical" ? "technical_failure" : "quality_repair")} onEdit={() => setStage("rewrite")} /> : <CompareStage chapter={chapter} target={payload.snapshot.targetCharacters} onRefresh={() => { setLoading(true); void load(); }} /> : null}</main></div></div>;
 }

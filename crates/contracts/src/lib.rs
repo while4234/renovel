@@ -47,6 +47,34 @@ pub struct RuntimeResponse {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct ExportRequest {
+    pub project_id: String,
+    pub source_id: String,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub mode: String,
+    pub chapter_ids: Vec<String>,
+    pub include_short_candidates: bool,
+    pub merged_txt: bool,
+    pub chapters_zip: bool,
+    pub summary_markdown: bool,
+    pub summary_json: bool,
+    pub filename_stem: String,
+    pub destination: String,
+    pub conflict_policy: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportFileResponse {
+    pub filename: String,
+    pub format: String,
+    pub byte_len: usize,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct PipelineRunResponse {
     pub id: String,
     pub project_id: String,

@@ -12,20 +12,21 @@ use std::{
 };
 
 use renovel_domain::{
-    ApprovedSceneSet, DerivedInvalidation, EntityId, GlobalConfig, Job, Model, PatchSet,
-    PipelineAttempt, PipelineEvent, PipelineJob, PipelineJobSpec, PipelineLease, PipelineResult,
-    PipelineRun, Project, ProjectCreationRequest, ProjectOperationLock, ProjectSettings,
-    ProjectSettingsRevision, ProjectSnapshot, ProjectWizardDraft, ResultRecord, RewriteRevision,
-    RewriteWindowCacheEntry, Run, SceneCategoryRuleSnapshot, Source, SourceDependent,
-    SourceRevision, SplitRevision, SummaryAttempt, SummaryChapterTask, SummaryRevision, SummaryRun,
-    Template, TemplateRevision, TemplateSnapshot,
+    ApprovedSceneSet, DerivedInvalidation, EntityId, ExportSnapshot, ExportSnapshotRecord,
+    GlobalConfig, Job, Model, PatchSet, PipelineAttempt, PipelineEvent, PipelineJob,
+    PipelineJobSpec, PipelineLease, PipelineResult, PipelineRun, Project, ProjectCreationRequest,
+    ProjectOperationLock, ProjectSettings, ProjectSettingsRevision, ProjectSnapshot,
+    ProjectWizardDraft, ResultRecord, RewriteRevision, RewriteWindowCacheEntry, Run,
+    SceneCategoryRuleSnapshot, Source, SourceDependent, SourceRevision, SplitRevision,
+    SummaryAttempt, SummaryChapterTask, SummaryRevision, SummaryRun, Template, TemplateRevision,
+    TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -556,6 +557,26 @@ CREATE TABLE IF NOT EXISTS global_config (
 );
 INSERT OR IGNORE INTO global_config(id, revision, provider_json, credential_refs_json, updated_at)
 VALUES (1, 1, '{}', '[]', strftime('%s','now'));
+"#;
+
+const MIGRATION_12: &str = r#"
+-- PR-18 freezes every export selection before rendering.  The JSON payload
+-- contains the chapter text and source decisions, so later task completion
+-- cannot mutate an in-flight export.
+CREATE TABLE IF NOT EXISTS export_snapshots (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    split_revision INTEGER NOT NULL CHECK (split_revision >= 1),
+    source_hash TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('full_with_original_fallback', 'selected')),
+    snapshot_hash TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_export_snapshots_project
+    ON export_snapshots(project_id, created_at, id);
 "#;
 
 #[derive(Debug, Error)]
@@ -2776,6 +2797,131 @@ impl Storage {
         )?;
         let rows = statement.query_map([source_id.to_string()], split_revision_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Persist an immutable export selection after validating that its source
+    /// and split revisions still belong to the project.  Rendering can safely
+    /// continue from the returned JSON even when later tasks publish results.
+    pub fn append_export_snapshot(
+        &self,
+        snapshot: &ExportSnapshot,
+        snapshot_json: &str,
+    ) -> Result<ExportSnapshotRecord, StorageError> {
+        if snapshot_json.trim().is_empty()
+            || snapshot.source_hash.trim().is_empty()
+            || snapshot.snapshot_hash.trim().is_empty()
+            || snapshot.mode != "selected" && snapshot.mode != "full_with_original_fallback"
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "export snapshot metadata is incomplete".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let owner: Option<(String, i64, i64)> = transaction
+            .query_row(
+                "SELECT project_id, current_revision, current_split_revision FROM sources WHERE id = ?1",
+                [snapshot.source_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((project_id, current_source, current_split)) = owner else {
+            return Err(StorageError::NotFound {
+                entity: "source",
+                id: snapshot.source_id.to_string(),
+            });
+        };
+        if parse_id(&project_id)? != snapshot.project_id {
+            return Err(StorageError::InvalidPipelineConfig(
+                "export source does not belong to project".to_owned(),
+            ));
+        }
+        if current_source != snapshot.source_revision {
+            return Err(StorageError::CasConflict {
+                entity: "source",
+                expected: snapshot.source_revision,
+                current: current_source,
+            });
+        }
+        if current_split != snapshot.split_revision {
+            return Err(StorageError::CasConflict {
+                entity: "split revision",
+                expected: snapshot.split_revision,
+                current: current_split,
+            });
+        }
+        transaction
+            .query_row(
+                "SELECT 1 FROM split_revisions WHERE source_id = ?1 AND source_revision = ?2 AND revision = ?3",
+                params![snapshot.source_id.to_string(), snapshot.source_revision, snapshot.split_revision],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "split revision",
+                id: format!("{}:{}", snapshot.source_id, snapshot.split_revision),
+            })?;
+        transaction.execute(
+            "INSERT INTO export_snapshots(id, project_id, source_id, source_revision, split_revision, source_hash, mode, snapshot_hash, snapshot_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                snapshot.id.to_string(),
+                snapshot.project_id.to_string(),
+                snapshot.source_id.to_string(),
+                snapshot.source_revision,
+                snapshot.split_revision,
+                snapshot.source_hash,
+                snapshot.mode,
+                snapshot.snapshot_hash,
+                snapshot_json,
+                snapshot.created_at,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(ExportSnapshotRecord {
+            id: snapshot.id,
+            project_id: snapshot.project_id,
+            source_id: snapshot.source_id,
+            source_revision: snapshot.source_revision,
+            split_revision: snapshot.split_revision,
+            source_hash: snapshot.source_hash.clone(),
+            mode: snapshot.mode.clone(),
+            snapshot_hash: snapshot.snapshot_hash.clone(),
+            snapshot_json: snapshot_json.to_owned(),
+            created_at: snapshot.created_at,
+        })
+    }
+
+    pub fn get_export_snapshot(
+        &self,
+        snapshot_id: EntityId,
+    ) -> Result<ExportSnapshotRecord, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, mode, snapshot_hash, snapshot_json, created_at FROM export_snapshots WHERE id = ?1",
+                [snapshot_id.to_string()],
+                export_snapshot_record_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "export snapshot",
+                id: snapshot_id.to_string(),
+            })
+    }
+
+    pub fn list_export_snapshots(
+        &self,
+        project_id: EntityId,
+    ) -> Result<Vec<ExportSnapshotRecord>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, mode, snapshot_hash, snapshot_json, created_at FROM export_snapshots WHERE project_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows =
+            statement.query_map([project_id.to_string()], export_snapshot_record_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
     }
 
     pub fn register_source_dependent(
@@ -5025,6 +5171,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![11_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 12 {
+                transaction.execute_batch(MIGRATION_12)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![12_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -5502,6 +5660,21 @@ fn project_snapshot_from_row(row: &Row<'_>) -> rusqlite::Result<ProjectSnapshot>
     })
 }
 
+fn export_snapshot_record_from_row(row: &Row<'_>) -> rusqlite::Result<ExportSnapshotRecord> {
+    Ok(ExportSnapshotRecord {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        source_id: parse_id_value(row.get::<_, String>(2)?)?,
+        source_revision: row.get(3)?,
+        split_revision: row.get(4)?,
+        source_hash: row.get(5)?,
+        mode: row.get(6)?,
+        snapshot_hash: row.get(7)?,
+        snapshot_json: row.get(8)?,
+        created_at: row.get(9)?,
+    })
+}
+
 fn source_revision_from_row(row: &Row<'_>) -> rusqlite::Result<SourceRevision> {
     Ok(SourceRevision {
         id: parse_id_value(row.get::<_, String>(0)?)?,
@@ -5681,10 +5854,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 11);
+            assert_eq!(storage.schema_version().expect("schema version"), 12);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 11);
+        assert_eq!(storage.schema_version().expect("schema version"), 12);
     }
 
     #[test]
@@ -6086,7 +6259,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 11);
+        assert_eq!(restored.schema_version().expect("schema"), 12);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

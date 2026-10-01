@@ -906,3 +906,111 @@ pub struct SummaryAttempt {
     pub error_kind: Option<String>,
     pub created_at: i64,
 }
+
+/// The source selected for one chapter in an immutable export snapshot.
+/// Rewrite candidates are referenced by their revision id; chapters without a
+/// current exportable candidate are explicitly represented as original text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportChapterSource {
+    Original,
+    Rewrite,
+}
+
+/// A chapter and the exact text selected for an export.  The original text is
+/// retained alongside the output so statistics can be recomputed from the
+/// same range without reading mutable project state later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportChapterSnapshot {
+    pub chapter_id: String,
+    pub chapter_order: i64,
+    pub title: Option<String>,
+    pub source: ExportChapterSource,
+    pub revision_id: Option<EntityId>,
+    pub quality_status: String,
+    pub status: String,
+    pub original_text: String,
+    pub output_text: String,
+    pub original_hash: String,
+    pub output_hash: String,
+    pub summary_json: Option<String>,
+    pub identification_json: Option<String>,
+    pub warning: Option<String>,
+}
+
+/// A frozen, source-bound export selection.  All rendering and statistics use
+/// this record, so completing another task cannot change an in-flight export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSnapshot {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source_hash: String,
+    pub mode: String,
+    pub selected_chapter_ids: Vec<String>,
+    pub chapters: Vec<ExportChapterSnapshot>,
+    pub full_original_text: String,
+    pub scope_original_text: String,
+    pub scope_output_text: String,
+    pub include_short_candidates: bool,
+    pub created_at: i64,
+    pub snapshot_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportStatistics {
+    pub metric_version: String,
+    pub full_original_count: usize,
+    pub same_scope_original_count: usize,
+    pub output_count: usize,
+    pub actual_delta: i64,
+    pub net_added: i64,
+    pub growth_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportFileManifest {
+    pub filename: String,
+    pub format: String,
+    pub byte_len: usize,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportManifest {
+    pub snapshot_id: EntityId,
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub mode: String,
+    pub chapters: Vec<ExportChapterSnapshot>,
+    pub statistics: ExportStatistics,
+    pub files: Vec<ExportFileManifest>,
+    pub warnings: Vec<String>,
+    pub created_at: i64,
+}
+
+/// A persisted export snapshot record.  `snapshot_json` is intentionally
+/// append-only and contains no credentials or absolute destination paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSnapshotRecord {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub source_hash: String,
+    pub mode: String,
+    pub snapshot_hash: String,
+    pub snapshot_json: String,
+    pub created_at: i64,
+}

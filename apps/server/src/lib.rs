@@ -56,6 +56,12 @@ pub fn router(service: RuntimeService) -> Router {
             get(list_project_settings_revisions),
         )
         .route(
+            "/api/projects/{project_id}/exports/preview",
+            post(preview_export),
+        )
+        .route("/api/projects/{project_id}/exports", post(create_export))
+        .route("/api/exports/{snapshot_id}", get(get_export_snapshot))
+        .route(
             "/api/projects/{project_id}/settings/invalidations",
             get(list_project_setting_invalidations),
         )
@@ -457,6 +463,73 @@ async fn get_project_settings(
     match settings.get(project_id) {
         Ok(value) => (StatusCode::OK, Json(json!({"settings": value}))),
         Err(error) => settings_error_response(error),
+    }
+}
+
+async fn preview_export(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(mut request): Json<runtime_core::ExportRequest>,
+) -> impl IntoResponse {
+    let Some(export) = state.service.export() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "export storage is not configured"})),
+        );
+    };
+    if request.project_id != project_id {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "export project does not match route"})),
+        );
+    }
+    // A web server never writes to a server-side path on behalf of the
+    // browser.  Directory selection belongs to the client File System Access
+    // API; unsupported browsers receive a normal download instead.
+    request.destination = runtime_core::ExportDestination::BrowserDownload;
+    match export.preview(&request) {
+        Ok(preview) => (StatusCode::OK, Json(json!({"preview": preview}))),
+        Err(error) => export_error_response(error),
+    }
+}
+
+async fn create_export(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(mut request): Json<runtime_core::ExportRequest>,
+) -> impl IntoResponse {
+    let Some(export) = state.service.export() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "export storage is not configured"})),
+        );
+    };
+    if request.project_id != project_id {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "export project does not match route"})),
+        );
+    }
+    request.destination = runtime_core::ExportDestination::BrowserDownload;
+    match export.export(&request) {
+        Ok(result) => (StatusCode::CREATED, Json(json!({"result": result}))),
+        Err(error) => export_error_response(error),
+    }
+}
+
+async fn get_export_snapshot(
+    State(state): State<AppState>,
+    Path(snapshot_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(export) = state.service.export() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "export storage is not configured"})),
+        );
+    };
+    match export.get_snapshot(snapshot_id) {
+        Ok(snapshot) => (StatusCode::OK, Json(json!({"snapshot": snapshot}))),
+        Err(error) => export_error_response(error),
     }
 }
 
@@ -1337,6 +1410,32 @@ fn settings_error_response(
         runtime_core::SettingsError::InvalidJson { .. }
         | runtime_core::SettingsError::RawCredential => StatusCode::BAD_REQUEST,
         runtime_core::SettingsError::Storage(_) => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
+fn export_error_response(
+    error: runtime_core::ExportError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &error {
+        runtime_core::ExportError::StaleSelection(_)
+        | runtime_core::ExportError::NameCollision(_)
+        | runtime_core::ExportError::DirectoryCancelled => StatusCode::CONFLICT,
+        runtime_core::ExportError::UnsafeDestination(_)
+        | runtime_core::ExportError::InvalidRequest(_)
+        | runtime_core::ExportError::InvalidSplit(_) => StatusCode::BAD_REQUEST,
+        runtime_core::ExportError::DestinationPermission(_)
+        | runtime_core::ExportError::DiskFull(_)
+        | runtime_core::ExportError::Write(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        runtime_core::ExportError::NoChapters => StatusCode::UNPROCESSABLE_ENTITY,
+        runtime_core::ExportError::Serialization(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        runtime_core::ExportError::Storage(renovel_storage::StorageError::NotFound { .. }) => {
+            StatusCode::NOT_FOUND
+        }
+        runtime_core::ExportError::Storage(renovel_storage::StorageError::CasConflict {
+            ..
+        }) => StatusCode::CONFLICT,
+        runtime_core::ExportError::Storage(_) => StatusCode::UNPROCESSABLE_ENTITY,
     };
     (status, Json(json!({"error": error.to_string()})))
 }

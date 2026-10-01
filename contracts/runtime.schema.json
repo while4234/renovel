@@ -94,6 +94,107 @@
         "errorMessage": { "type": ["string", "null"] }
       }
     },
+    "ExportRequest": {
+      "type": "object",
+      "required": ["projectId", "sourceId", "sourceRevision", "splitRevision", "mode", "chapterIds", "includeShortCandidates", "mergedTxt", "chaptersZip", "summaryMarkdown", "summaryJson", "filenameStem", "destination", "conflictPolicy"],
+      "properties": {
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "sourceRevision": { "type": "integer", "minimum": 1 },
+        "splitRevision": { "type": "integer", "minimum": 1 },
+        "mode": { "type": "string", "enum": ["full_with_original_fallback", "selected"] },
+        "chapterIds": { "type": "array", "items": { "type": "string" } },
+        "includeShortCandidates": { "type": "boolean" },
+        "mergedTxt": { "type": "boolean" },
+        "chaptersZip": { "type": "boolean" },
+        "summaryMarkdown": { "type": "boolean" },
+        "summaryJson": { "type": "boolean" },
+        "filenameStem": { "type": "string", "minLength": 1 },
+        "destination": { "oneOf": [{ "type": "string", "enum": ["browser_download"] }, { "type": "object" }] },
+        "conflictPolicy": { "type": "string", "enum": ["fail", "increment"] }
+      }
+    },
+    "ExportFileResponse": {
+      "type": "object",
+      "required": ["filename", "format", "byteLen", "sha256"],
+      "properties": {
+        "filename": { "type": "string" },
+        "format": { "type": "string" },
+        "byteLen": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string" }
+      }
+    },
+    "ExportChapterSnapshot": {
+      "type": "object",
+      "required": ["chapterId", "chapterOrder", "source", "qualityStatus", "status", "originalText", "outputText", "originalHash", "outputHash"],
+      "properties": {
+        "chapterId": { "type": "string" },
+        "chapterOrder": { "type": "integer" },
+        "title": { "type": ["string", "null"] },
+        "source": { "type": "string", "enum": ["original", "rewrite"] },
+        "revisionId": { "type": ["string", "null"] },
+        "qualityStatus": { "type": "string" },
+        "status": { "type": "string" },
+        "originalText": { "type": "string" },
+        "outputText": { "type": "string" },
+        "originalHash": { "type": "string" },
+        "outputHash": { "type": "string" },
+        "summaryJson": { "type": ["string", "null"] },
+        "identificationJson": { "type": ["string", "null"] },
+        "warning": { "type": ["string", "null"] }
+      }
+    },
+    "ExportStatistics": {
+      "type": "object",
+      "required": ["metricVersion", "fullOriginalCount", "sameScopeOriginalCount", "outputCount", "actualDelta", "netAdded"],
+      "properties": {
+        "metricVersion": { "type": "string" },
+        "fullOriginalCount": { "type": "integer", "minimum": 0 },
+        "sameScopeOriginalCount": { "type": "integer", "minimum": 0 },
+        "outputCount": { "type": "integer", "minimum": 0 },
+        "actualDelta": { "type": "integer" },
+        "netAdded": { "type": "integer" },
+        "growthRate": { "type": ["number", "null"] }
+      }
+    },
+    "ExportSnapshot": {
+      "type": "object",
+      "required": ["id", "projectId", "sourceId", "sourceRevision", "splitRevision", "sourceHash", "mode", "selectedChapterIds", "chapters", "fullOriginalText", "scopeOriginalText", "scopeOutputText", "includeShortCandidates", "createdAt", "snapshotHash"],
+      "properties": {
+        "id": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "sourceRevision": { "type": "integer" },
+        "splitRevision": { "type": "integer" },
+        "sourceHash": { "type": "string" },
+        "mode": { "type": "string", "enum": ["full_with_original_fallback", "selected"] },
+        "selectedChapterIds": { "type": "array", "items": { "type": "string" } },
+        "chapters": { "type": "array", "items": { "$ref": "#/definitions/ExportChapterSnapshot" } },
+        "fullOriginalText": { "type": "string" },
+        "scopeOriginalText": { "type": "string" },
+        "scopeOutputText": { "type": "string" },
+        "includeShortCandidates": { "type": "boolean" },
+        "createdAt": { "type": "integer" },
+        "snapshotHash": { "type": "string" }
+      }
+    },
+    "ExportManifest": {
+      "type": "object",
+      "required": ["snapshotId", "projectId", "sourceId", "sourceRevision", "splitRevision", "mode", "chapters", "statistics", "files", "warnings", "createdAt"],
+      "properties": {
+        "snapshotId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "sourceRevision": { "type": "integer" },
+        "splitRevision": { "type": "integer" },
+        "mode": { "type": "string" },
+        "chapters": { "type": "array", "items": { "$ref": "#/definitions/ExportChapterSnapshot" } },
+        "statistics": { "$ref": "#/definitions/ExportStatistics" },
+        "files": { "type": "array", "items": { "$ref": "#/definitions/ExportFileResponse" } },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "integer" }
+      }
+    },
     "SceneHighlightResponse": {
       "type": "object",
       "required": ["startByte", "endByte", "text"],

@@ -109,6 +109,111 @@ export interface ApprovedSceneSetResponse {
   createdAt: number;
 }
 
+export type ExportMode = "full_with_original_fallback" | "selected";
+
+export type ExportConflictPolicy = "fail" | "increment";
+
+export interface ExportRequest {
+  projectId: string;
+  sourceId: string;
+  sourceRevision: number;
+  splitRevision: number;
+  mode: ExportMode;
+  chapterIds: string[];
+  includeShortCandidates: boolean;
+  mergedTxt: boolean;
+  chaptersZip: boolean;
+  summaryMarkdown: boolean;
+  summaryJson: boolean;
+  filenameStem: string;
+  destination: Record<string, unknown>;
+  conflictPolicy: ExportConflictPolicy;
+}
+
+export interface ExportFileResponse {
+  filename: string;
+  format: string;
+  byteLen: number;
+  sha256: string;
+}
+
+export interface ExportChapterSnapshot {
+  chapterId: string;
+  chapterOrder: number;
+  title?: string | null;
+  source: "original" | "rewrite";
+  revisionId?: string | null;
+  qualityStatus: string;
+  status: string;
+  originalText: string;
+  outputText: string;
+  originalHash: string;
+  outputHash: string;
+  summaryJson?: string | null;
+  identificationJson?: string | null;
+  warning?: string | null;
+}
+
+export interface ExportStatistics {
+  metricVersion: string;
+  fullOriginalCount: number;
+  sameScopeOriginalCount: number;
+  outputCount: number;
+  actualDelta: number;
+  netAdded: number;
+  growthRate?: number | null;
+}
+
+export interface ExportSnapshot {
+  id: string;
+  projectId: string;
+  sourceId: string;
+  sourceRevision: number;
+  splitRevision: number;
+  sourceHash: string;
+  mode: ExportMode;
+  selectedChapterIds: string[];
+  chapters: ExportChapterSnapshot[];
+  fullOriginalText: string;
+  scopeOriginalText: string;
+  scopeOutputText: string;
+  includeShortCandidates: boolean;
+  createdAt: number;
+  snapshotHash: string;
+}
+
+export interface ExportManifest {
+  snapshotId: string;
+  projectId: string;
+  sourceId: string;
+  sourceRevision: number;
+  splitRevision: number;
+  mode: ExportMode;
+  chapters: ExportChapterSnapshot[];
+  statistics: ExportStatistics;
+  files: ExportFileResponse[];
+  warnings: string[];
+  createdAt: number;
+}
+
+export interface ExportPreview {
+  snapshot: ExportSnapshot;
+  manifest: ExportManifest;
+  destinationNotice: string;
+}
+
+export interface ExportArtifact extends ExportFileResponse {
+  content?: number[];
+  path?: string | null;
+}
+
+export interface ExportResult {
+  snapshot: ExportSnapshot;
+  manifest: ExportManifest;
+  artifacts: ExportArtifact[];
+  destinationNotice: string;
+}
+
 export interface RewriteByteRange {
   startByte: number;
   endByte: number;
