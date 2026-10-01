@@ -12,6 +12,7 @@ mod rewrite;
 mod rewrite_plan;
 mod rewrite_quality;
 mod scene_review;
+mod settings;
 mod source;
 mod split;
 mod summary;
@@ -46,6 +47,9 @@ pub use scene_review::{
     SceneCategoryRule, SceneDecision, SceneReviewError, SceneReviewQuery, SceneReviewRequest,
     SceneReviewService,
 };
+pub use settings::{
+    ProjectSettingsPayload, SettingsError, SettingsImpact, SettingsImpactPreview, SettingsService,
+};
 pub use source::{
     IngestedSource, InputFile, InputFileError, InputFilePort, InputFileRequest, InputOrigin,
     NativeInputFilePort, OwnedBytesInputFilePort, SourceIngestionError, SourceIngestionService,
@@ -75,6 +79,7 @@ pub struct RuntimeService {
     scene_review: Option<SceneReviewService>,
     rewrite_plan: Option<RewritePlanService>,
     rewrite: Option<RewriteService>,
+    settings: Option<SettingsService>,
 }
 
 impl RuntimeService {
@@ -89,6 +94,7 @@ impl RuntimeService {
             scene_review: None,
             rewrite_plan: Some(RewritePlanService::new()),
             rewrite: None,
+            settings: None,
         }
     }
 
@@ -98,6 +104,7 @@ impl RuntimeService {
         let summary = SummaryService::new(Arc::clone(&storage));
         let scene_review = SceneReviewService::new(Arc::clone(&storage));
         let rewrite = RewriteService::new(Arc::clone(&storage));
+        let settings = SettingsService::new(Arc::clone(&storage));
         Self {
             host,
             source_ingestion: Some(SourceIngestionService::new(Arc::clone(&storage))),
@@ -108,6 +115,7 @@ impl RuntimeService {
             scene_review: Some(scene_review),
             rewrite_plan: Some(RewritePlanService::new()),
             rewrite: Some(rewrite),
+            settings: Some(settings),
         }
     }
 
@@ -147,6 +155,10 @@ impl RuntimeService {
         self.rewrite.as_ref()
     }
 
+    pub fn settings(&self) -> Option<&SettingsService> {
+        self.settings.as_ref()
+    }
+
     fn capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["runtime.health".to_owned(), "runtime.info".to_owned()];
         if self.source_ingestion.is_some() {
@@ -180,6 +192,10 @@ impl RuntimeService {
             capabilities.push("rewrite.technical-retry".to_owned());
             capabilities.push("rewrite.quality-retry".to_owned());
             capabilities.push("rewrite.regenerate".to_owned());
+        }
+        if self.settings.is_some() {
+            capabilities.push("project.settings".to_owned());
+            capabilities.push("project.settings-impact".to_owned());
         }
         capabilities
     }

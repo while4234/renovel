@@ -1,9 +1,10 @@
-use renovel_domain::EntityId;
+use renovel_domain::{EntityId, ProjectSettings};
 use renovel_text::EncodingKind;
 use renovel_text::split::{SplitOptions, SplitPreview};
 use runtime_contracts::{HealthResponse, HostKind, RuntimePort, RuntimeResponse};
 use runtime_core::{
-    InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RuntimeService,
+    InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, ProjectSettingsPayload,
+    RuntimeService, SettingsImpactPreview,
 };
 use tauri::State;
 use tokio_util::sync::CancellationToken;
@@ -97,6 +98,47 @@ fn confirm_split(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn get_project_settings(
+    state: State<'_, AppState>,
+    project_id: EntityId,
+) -> Result<ProjectSettings, String> {
+    state
+        .service
+        .settings()
+        .ok_or_else(|| "project settings storage is not configured".to_owned())?
+        .get(project_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn preview_project_settings(
+    state: State<'_, AppState>,
+    project_id: EntityId,
+    payload: ProjectSettingsPayload,
+) -> Result<SettingsImpactPreview, String> {
+    state
+        .service
+        .settings()
+        .ok_or_else(|| "project settings storage is not configured".to_owned())?
+        .preview(project_id, &payload)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn save_project_settings(
+    state: State<'_, AppState>,
+    project_id: EntityId,
+    payload: ProjectSettingsPayload,
+) -> Result<ProjectSettings, String> {
+    state
+        .service
+        .settings()
+        .ok_or_else(|| "project settings storage is not configured".to_owned())?
+        .save(project_id, &payload)
+        .map_err(|error| error.to_string())
+}
+
 fn main() {
     let state = AppState {
         service: RuntimeService::new(HostKind::Native),
@@ -109,7 +151,10 @@ fn main() {
             runtime,
             ingest_source,
             preview_split,
-            confirm_split
+            confirm_split,
+            get_project_settings,
+            preview_project_settings,
+            save_project_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running Renovel");

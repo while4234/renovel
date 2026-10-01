@@ -241,6 +241,38 @@ pub struct SummaryService {
     options: Arc<Mutex<HashMap<EntityId, SummaryOptions>>>,
 }
 
+struct SummaryOperationGuard {
+    storage: Arc<Storage>,
+    project_id: EntityId,
+    lock_id: EntityId,
+}
+
+impl SummaryOperationGuard {
+    fn acquire(
+        storage: Arc<Storage>,
+        project_id: EntityId,
+        kind: &str,
+        reason: &str,
+        affected_chapters: i64,
+    ) -> Result<Self, SummaryError> {
+        let lock =
+            storage.acquire_project_operation_lock(project_id, kind, reason, affected_chapters)?;
+        Ok(Self {
+            storage,
+            project_id,
+            lock_id: lock.lock_id,
+        })
+    }
+}
+
+impl Drop for SummaryOperationGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .storage
+            .release_project_operation_lock(self.project_id, self.lock_id);
+    }
+}
+
 impl SummaryService {
     pub fn new(storage: Arc<Storage>) -> Self {
         Self::with_model(storage, Arc::new(DeterministicSummaryModel))
@@ -321,13 +353,20 @@ impl SummaryService {
     pub fn run(&self, run_id: EntityId) -> Result<SummaryRunResult, SummaryError> {
         let tasks = self.storage.list_summary_chapters(run_id)?;
         let run = self.storage.get_summary_run(run_id)?;
+        let _operation_lock = SummaryOperationGuard::acquire(
+            Arc::clone(&self.storage),
+            run.project_id,
+            "summary",
+            "summary and scene identification are running",
+            tasks.len() as i64,
+        )?;
         for task in tasks {
             let current = self.storage.get_summary_run(run_id)?;
             if current.stop_requested || current.status == "stopping" || current.status == "paused"
             {
                 break;
             }
-            self.process_chapter(run_id, &task.chapter_id)?;
+            self.process_chapter_with_mode(run_id, &task.chapter_id, false)?;
         }
         let run = self.storage.reconcile_summary_run(run.id)?;
         self.result(run)
@@ -340,6 +379,14 @@ impl SummaryService {
         run_id: EntityId,
         chapter_id: &str,
     ) -> Result<SummaryChapterTask, SummaryError> {
+        let run = self.storage.get_summary_run(run_id)?;
+        let _operation_lock = SummaryOperationGuard::acquire(
+            Arc::clone(&self.storage),
+            run.project_id,
+            "summary-chapter",
+            &format!("single chapter summary is running: {chapter_id}"),
+            1,
+        )?;
         self.process_chapter_with_mode(run_id, chapter_id, false)
     }
 
@@ -492,14 +539,23 @@ impl SummaryService {
     ) -> Result<SummaryChapterTask, SummaryError> {
         let task = self.storage.get_summary_chapter_by_id(run_id, chapter_id)?;
         let run = self.storage.get_summary_run(run_id)?;
+        let _operation_lock = SummaryOperationGuard::acquire(
+            Arc::clone(&self.storage),
+            run.project_id,
+            "summary-chapter-regeneration",
+            &format!("single chapter regeneration is running: {chapter_id}"),
+            1,
+        )?;
         let chapter = self.chapter_for_run(&run, chapter_id)?;
         if chapter.source_hash != task.source_hash {
             return Err(SummaryError::SourceChanged);
         }
-        let regenerated = self.process_chapter_with_mode(run_id, chapter_id, true)?;
-        self.storage
-            .invalidate_approved_scene_sets_for_chapter(run_id, chapter_id)?;
-        Ok(regenerated)
+        let result = self.process_chapter_with_mode(run_id, chapter_id, true);
+        if result.is_ok() {
+            self.storage
+                .invalidate_approved_scene_sets_for_chapter(run_id, chapter_id)?;
+        }
+        result
     }
 
     pub fn stop(&self, run_id: EntityId) -> Result<SummaryRun, SummaryError> {

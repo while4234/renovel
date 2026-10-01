@@ -88,6 +88,8 @@ pub enum RewriteError {
     DuplicatePublication(String),
     #[error("rewrite storage failed: {0}")]
     Storage(String),
+    #[error("rewrite operation is locked: {0}")]
+    OperationLocked(String),
     #[error("rewrite quality evaluation failed: {0}")]
     Quality(String),
     #[error("rewrite quality repair reached the maximum of {MAX_QUALITY_REPAIR_ROUNDS} rounds")]
@@ -125,6 +127,8 @@ impl From<StorageError> for RewriteError {
             } => Self::SourceSnapshot(
                 "rewrite source changed before candidate publication".to_owned(),
             ),
+            locked @ (StorageError::ProjectOperationLocked { .. }
+            | StorageError::ProjectRunLocked { .. }) => Self::OperationLocked(locked.to_string()),
             other => Self::Storage(other.to_string()),
         }
     }
@@ -675,6 +679,38 @@ pub struct RewriteService {
     fences: Arc<Mutex<RewriteFenceState>>,
 }
 
+struct OperationLockGuard {
+    storage: Arc<Storage>,
+    project_id: EntityId,
+    lock_id: EntityId,
+}
+
+impl OperationLockGuard {
+    fn acquire(
+        storage: Arc<Storage>,
+        project_id: EntityId,
+        kind: &str,
+        reason: &str,
+        affected_chapters: i64,
+    ) -> Result<Self, RewriteError> {
+        let lock =
+            storage.acquire_project_operation_lock(project_id, kind, reason, affected_chapters)?;
+        Ok(Self {
+            storage,
+            project_id,
+            lock_id: lock.lock_id,
+        })
+    }
+}
+
+impl Drop for OperationLockGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .storage
+            .release_project_operation_lock(self.project_id, self.lock_id);
+    }
+}
+
 impl RewriteService {
     pub fn new(storage: Arc<Storage>) -> Self {
         Self {
@@ -850,6 +886,19 @@ impl RewriteService {
                 "a skipped rewrite plan cannot contain executable windows".to_owned(),
             ));
         }
+        let affected_chapters = plan
+            .windows
+            .iter()
+            .map(|window| window.chapter_id.as_str())
+            .collect::<HashSet<_>>()
+            .len() as i64;
+        let _operation_lock = OperationLockGuard::acquire(
+            Arc::clone(&self.storage),
+            request.project_id,
+            "rewrite-publication",
+            "chapter rewrite publication is running",
+            affected_chapters,
+        )?;
         self.validate_source_snapshot(&request)?;
         let response = parse_model_response(&request.response_json)?;
         let patch_sets = build_patch_sets_with_tolerance(

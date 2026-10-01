@@ -137,6 +137,15 @@ p { line-height: 1.55; }
 .projects-card { min-height: 330px; display: grid; place-items: center; }
 .placeholder-page > .card { margin-top: 38px; }
 .settings-card { max-width: 720px; }
+.settings-json-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.settings-json-grid label { display: grid; gap: 8px; color: var(--color-text-secondary); font-size: 13px; font-weight: 600; }
+.settings-json { min-height: 150px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; line-height: 1.55; }
+.settings-lock-card { margin-bottom: 18px; border-color: var(--color-warning); background: var(--color-warning-surface); }
+.settings-lock-card p { margin: 8px 0 0; color: var(--color-text-secondary); font-size: 13px; }
+.settings-impact-list { display: grid; gap: 10px; margin: 20px 0 0; padding: 0; list-style: none; }
+.settings-impact-list li { display: grid; grid-template-columns: minmax(100px, .35fr) minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 12px 0; border-top: 1px solid var(--color-border); color: var(--color-text-secondary); font-size: 13px; }
+.settings-impact-list li strong { color: var(--color-text); }
+@media (max-width: 760px) { .settings-json-grid { grid-template-columns: 1fr; } .settings-impact-list li { grid-template-columns: 1fr; gap: 5px; } }
 
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 18px; border: 1px solid transparent; border-radius: 999px; font-size: 14px; font-weight: 600; transition: transform .18s ease, background .18s ease, border-color .18s ease; }
 .button:hover:not(:disabled) { transform: translateY(-1px); }

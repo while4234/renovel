@@ -236,4 +236,58 @@ export interface RewritePublicationResponse {
   skipped: boolean;
 }
 
+export interface ProjectSettingsResponse {
+  id: string;
+  projectId: string;
+  revision: number;
+  baseJson: string;
+  aiJson: string;
+  strategyJson: string;
+  configJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProjectSettingsPayload {
+  expectedRevision: number;
+  baseJson: string;
+  aiJson: string;
+  strategyJson: string;
+  configJson: string;
+}
+
+export interface ProjectOperationLock {
+  projectId: string;
+  lockId: string;
+  kind: string;
+  reason: string;
+  affectedChapters: number;
+  acquiredAt: number;
+}
+
+export interface SettingsImpact {
+  kind: string;
+  affectedChapters: number;
+  affectedResults: number;
+  chapterIds: string[];
+  reason: string;
+}
+
+export interface SettingsImpactPreview {
+  projectId: string;
+  currentRevision: number;
+  expectedRevision: number;
+  changedFields: string[];
+  impacts: SettingsImpact[];
+  lock: ProjectOperationLock | null;
+  canSave: boolean;
+}
+
+export interface GlobalConfigResponse {
+  revision: number;
+  providerJson: string;
+  credentialRefsJson: string;
+  updatedAt: number;
+}
+
 export const runtimeContractVersion = "runtime.v1" as const;

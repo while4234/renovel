@@ -134,6 +134,68 @@ pub struct ResultRecord {
     pub revision: i64,
 }
 
+/// Mutable project configuration is kept as an append-only revision stream.
+/// The three JSON objects intentionally remain separate so the application can
+/// invalidate only the derived records affected by one field group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSettings {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub revision: i64,
+    pub base_json: String,
+    pub ai_json: String,
+    pub strategy_json: String,
+    pub config_json: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSettingsRevision {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub revision: i64,
+    pub base_json: String,
+    pub ai_json: String,
+    pub strategy_json: String,
+    pub config_json: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectOperationLock {
+    pub project_id: EntityId,
+    pub lock_id: EntityId,
+    pub kind: String,
+    pub reason: String,
+    pub affected_chapters: i64,
+    pub acquired_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalConfig {
+    pub revision: i64,
+    pub provider_json: String,
+    pub credential_refs_json: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedInvalidation {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub kind: String,
+    pub chapter_id: Option<String>,
+    pub reason: String,
+    pub settings_revision: i64,
+    pub created_at: i64,
+}
+
 /// A persisted six-step project creation draft.  The draft only contains
 /// references to immutable source/split/model/template revisions and the
 /// values entered in the wizard, so refreshing the UI never changes global

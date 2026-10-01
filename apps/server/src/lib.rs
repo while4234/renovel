@@ -43,6 +43,22 @@ pub fn router(service: RuntimeService) -> Router {
         .route("/api/runtime", get(runtime))
         .route("/api/projects", get(list_projects))
         .route("/api/projects/{project_id}", get(get_project))
+        .route(
+            "/api/projects/{project_id}/settings",
+            get(get_project_settings).put(save_project_settings),
+        )
+        .route(
+            "/api/projects/{project_id}/settings/impact",
+            post(preview_project_settings_impact),
+        )
+        .route(
+            "/api/projects/{project_id}/settings/revisions",
+            get(list_project_settings_revisions),
+        )
+        .route(
+            "/api/projects/{project_id}/settings/invalidations",
+            get(list_project_setting_invalidations),
+        )
         .route("/api/projects/{project_id}/runs", post(start_pipeline_run))
         .route(
             "/api/projects/{project_id}/workspace",
@@ -107,6 +123,10 @@ pub fn router(service: RuntimeService) -> Router {
         )
         .route("/api/models", get(list_models).post(create_model))
         .route("/api/templates", get(list_templates).post(create_template))
+        .route(
+            "/api/global-config",
+            get(get_global_config).put(save_global_config),
+        )
         .route(
             "/api/project-wizard/drafts/{draft_id}",
             get(get_draft).put(save_draft).delete(delete_draft),
@@ -207,6 +227,14 @@ struct ProjectPayload {
     snapshot: Option<renovel_domain::ProjectSnapshot>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GlobalConfigRequest {
+    expected_revision: i64,
+    provider_json: String,
+    credential_refs_json: String,
+}
+
 pub async fn serve(bind: SocketAddr, service: RuntimeService) -> Result<(), std::io::Error> {
     ensure_loopback(bind)?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -271,6 +299,7 @@ async fn publish_rewrite(
                 | runtime_core::RewriteError::LateResponse
                 | runtime_core::RewriteError::DuplicateResponse
                 | runtime_core::RewriteError::DuplicatePublication(_) => StatusCode::CONFLICT,
+                runtime_core::RewriteError::OperationLocked(_) => StatusCode::CONFLICT,
                 runtime_core::RewriteError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
             };
@@ -298,6 +327,7 @@ async fn retry_rewrite_quality(
                 | runtime_core::RewriteError::DuplicateResponse
                 | runtime_core::RewriteError::DuplicatePublication(_)
                 | runtime_core::RewriteError::QualityRepairLimit => StatusCode::CONFLICT,
+                runtime_core::RewriteError::OperationLocked(_) => StatusCode::CONFLICT,
                 runtime_core::RewriteError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
             };
@@ -324,6 +354,7 @@ async fn retry_rewrite_technical(
                 | runtime_core::RewriteError::LateResponse
                 | runtime_core::RewriteError::DuplicateResponse
                 | runtime_core::RewriteError::DuplicatePublication(_) => StatusCode::CONFLICT,
+                runtime_core::RewriteError::OperationLocked(_) => StatusCode::CONFLICT,
                 runtime_core::RewriteError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
             };
@@ -350,6 +381,7 @@ async fn regenerate_rewrite(
                 | runtime_core::RewriteError::LateResponse
                 | runtime_core::RewriteError::DuplicateResponse
                 | runtime_core::RewriteError::DuplicatePublication(_) => StatusCode::CONFLICT,
+                runtime_core::RewriteError::OperationLocked(_) => StatusCode::CONFLICT,
                 runtime_core::RewriteError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
             };
@@ -409,6 +441,121 @@ async fn get_project(
             )
         }
         Err(error) => storage_error_response(error),
+    }
+}
+
+async fn get_project_settings(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(settings) = state.service.settings() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project settings are not configured"})),
+        );
+    };
+    match settings.get(project_id) {
+        Ok(value) => (StatusCode::OK, Json(json!({"settings": value}))),
+        Err(error) => settings_error_response(error),
+    }
+}
+
+async fn preview_project_settings_impact(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(payload): Json<runtime_core::ProjectSettingsPayload>,
+) -> impl IntoResponse {
+    let Some(settings) = state.service.settings() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project settings are not configured"})),
+        );
+    };
+    match settings.preview(project_id, &payload) {
+        Ok(value) => (StatusCode::OK, Json(json!({"preview": value}))),
+        Err(error) => settings_error_response(error),
+    }
+}
+
+async fn save_project_settings(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(payload): Json<runtime_core::ProjectSettingsPayload>,
+) -> impl IntoResponse {
+    let Some(settings) = state.service.settings() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project settings are not configured"})),
+        );
+    };
+    match settings.save(project_id, &payload) {
+        Ok(value) => (StatusCode::OK, Json(json!({"settings": value}))),
+        Err(error) => settings_error_response(error),
+    }
+}
+
+async fn list_project_settings_revisions(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(settings) = state.service.settings() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project settings are not configured"})),
+        );
+    };
+    match settings.revisions(project_id) {
+        Ok(values) => (StatusCode::OK, Json(json!({"revisions": values}))),
+        Err(error) => settings_error_response(error),
+    }
+}
+
+async fn list_project_setting_invalidations(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(settings) = state.service.settings() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project settings are not configured"})),
+        );
+    };
+    match settings.invalidations(project_id) {
+        Ok(values) => (StatusCode::OK, Json(json!({"invalidations": values}))),
+        Err(error) => settings_error_response(error),
+    }
+}
+
+async fn get_global_config(State(state): State<AppState>) -> impl IntoResponse {
+    let Some(settings) = state.service.settings() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "global config is not configured"})),
+        );
+    };
+    match settings.global() {
+        Ok(value) => (StatusCode::OK, Json(json!({"config": value}))),
+        Err(error) => settings_error_response(error),
+    }
+}
+
+async fn save_global_config(
+    State(state): State<AppState>,
+    Json(payload): Json<GlobalConfigRequest>,
+) -> impl IntoResponse {
+    let Some(settings) = state.service.settings() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "global config is not configured"})),
+        );
+    };
+    match settings.save_global(
+        payload.expected_revision,
+        &payload.provider_json,
+        &payload.credential_refs_json,
+    ) {
+        Ok(value) => (StatusCode::OK, Json(json!({"config": value}))),
+        Err(error) => settings_error_response(error),
     }
 }
 
@@ -1174,6 +1321,52 @@ fn storage_error_response(
     (status, Json(json!({"error": error.to_string()})))
 }
 
+fn settings_error_response(
+    error: runtime_core::SettingsError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &error {
+        runtime_core::SettingsError::Storage(
+            renovel_storage::StorageError::ProjectOperationLocked { .. }
+            | renovel_storage::StorageError::ProjectRunLocked { .. }
+            | renovel_storage::StorageError::GlobalConfigLocked { .. }
+            | renovel_storage::StorageError::CasConflict { .. },
+        ) => StatusCode::CONFLICT,
+        runtime_core::SettingsError::Storage(renovel_storage::StorageError::NotFound {
+            ..
+        }) => StatusCode::NOT_FOUND,
+        runtime_core::SettingsError::InvalidJson { .. }
+        | runtime_core::SettingsError::RawCredential => StatusCode::BAD_REQUEST,
+        runtime_core::SettingsError::Storage(_) => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
+fn source_error_response(
+    error: runtime_core::SourceIngestionError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &error {
+        runtime_core::SourceIngestionError::Storage(
+            renovel_storage::StorageError::ProjectRunLocked { .. }
+            | renovel_storage::StorageError::ProjectOperationLocked { .. },
+        ) => StatusCode::CONFLICT,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
+fn split_error_response(
+    error: runtime_core::SplitServiceError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &error {
+        runtime_core::SplitServiceError::Storage(
+            renovel_storage::StorageError::ProjectRunLocked { .. }
+            | renovel_storage::StorageError::ProjectOperationLocked { .. },
+        ) => StatusCode::CONFLICT,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
 fn pipeline_error_response(
     error: runtime_core::PipelineError,
 ) -> (StatusCode, Json<serde_json::Value>) {
@@ -1205,6 +1398,10 @@ fn summary_error_response(
         | runtime_core::SummaryError::ChapterNotFound(_)
         | runtime_core::SummaryError::SourceChanged => StatusCode::NOT_FOUND,
         runtime_core::SummaryError::Stopped => StatusCode::CONFLICT,
+        runtime_core::SummaryError::Storage(
+            renovel_storage::StorageError::ProjectOperationLocked { .. }
+            | renovel_storage::StorageError::ProjectRunLocked { .. },
+        ) => StatusCode::CONFLICT,
         runtime_core::SummaryError::InvalidOptions(_)
         | runtime_core::SummaryError::NoChapters(_)
         | runtime_core::SummaryError::Output { .. } => StatusCode::BAD_REQUEST,
@@ -1230,6 +1427,10 @@ fn scene_review_error_response(
         | runtime_core::SceneReviewError::InvalidDecision(_)
         | runtime_core::SceneReviewError::InvalidEvidence(_)
         | runtime_core::SceneReviewError::EmptySelection => StatusCode::BAD_REQUEST,
+        runtime_core::SceneReviewError::Storage(
+            renovel_storage::StorageError::ProjectOperationLocked { .. }
+            | renovel_storage::StorageError::ProjectRunLocked { .. },
+        ) => StatusCode::CONFLICT,
         runtime_core::SceneReviewError::Storage(_) => StatusCode::UNPROCESSABLE_ENTITY,
     };
     (status, Json(json!({"error": error.to_string()})))
@@ -1297,10 +1498,7 @@ async fn ingest_source(
         &CancellationToken::new(),
     ) {
         Ok(result) => (StatusCode::CREATED, Json(serde_json::json!(result))),
-        Err(error) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"error": error.to_string()})),
-        ),
+        Err(error) => source_error_response(error),
     }
 }
 
@@ -1324,10 +1522,7 @@ async fn preview_split(
     .await;
     match result {
         Ok(Ok(preview)) => (StatusCode::OK, Json(serde_json::json!(preview))),
-        Ok(Err(error)) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"error": error.to_string()})),
-        ),
+        Ok(Err(error)) => split_error_response(error),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("split worker failed: {error}")})),
@@ -1361,10 +1556,7 @@ async fn confirm_split(
     .await;
     match result {
         Ok(Ok(saved)) => (StatusCode::CREATED, Json(serde_json::json!(saved))),
-        Ok(Err(error)) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"error": error.to_string()})),
-        ),
+        Ok(Err(error)) => split_error_response(error),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("split worker failed: {error}")})),
@@ -2054,5 +2246,122 @@ mod tests {
             serde_json::from_slice(&body).expect("current revision JSON");
         assert_eq!(current_json["revision"]["status"], "succeeded");
         assert!(current_json["revision"]["summaryJson"].is_string());
+    }
+
+    #[tokio::test]
+    async fn project_settings_http_preview_lock_and_cas_are_enforced() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage.create_project("settings-http").expect("project");
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/projects/{}/settings", project.id))
+                    .body(Body::empty())
+                    .expect("settings request"),
+            )
+            .await
+            .expect("settings response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("settings body");
+        let current: serde_json::Value = serde_json::from_slice(&body).expect("settings JSON");
+        let settings = &current["settings"];
+        let expected_revision = settings["revision"].as_i64().expect("revision");
+        let payload = serde_json::json!({
+            "expectedRevision": expected_revision,
+            "baseJson": settings["baseJson"],
+            "aiJson": settings["aiJson"],
+            "strategyJson": "{\"targetCharacters\":9000}",
+            "configJson": settings["configJson"]
+        });
+        let impact = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/projects/{}/settings/impact", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&payload).expect("impact JSON"),
+                    ))
+                    .expect("impact request"),
+            )
+            .await
+            .expect("impact response");
+        assert_eq!(impact.status(), StatusCode::OK);
+        let impact_body = to_bytes(impact.into_body(), usize::MAX)
+            .await
+            .expect("impact body");
+        let impact_json: serde_json::Value =
+            serde_json::from_slice(&impact_body).expect("impact JSON");
+        assert_eq!(impact_json["preview"]["impacts"][0]["kind"], "quality");
+
+        let lock = storage
+            .acquire_project_operation_lock(project.id, "rewrite", "quality repair", 2)
+            .expect("lock");
+        let blocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/projects/{}/settings", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&payload).expect("save JSON")))
+                    .expect("save request"),
+            )
+            .await
+            .expect("blocked response");
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        let blocked_body = to_bytes(blocked.into_body(), usize::MAX)
+            .await
+            .expect("blocked body");
+        let blocked_json: serde_json::Value =
+            serde_json::from_slice(&blocked_body).expect("blocked JSON");
+        assert!(
+            blocked_json["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("quality repair")
+        );
+        storage
+            .release_project_operation_lock(project.id, lock.lock_id)
+            .expect("release");
+        let saved = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/projects/{}/settings", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&payload).expect("save JSON")))
+                    .expect("save request"),
+            )
+            .await
+            .expect("save response");
+        assert_eq!(saved.status(), StatusCode::OK);
+        let stale = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/projects/{}/settings", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&payload).expect("stale JSON"),
+                    ))
+                    .expect("stale request"),
+            )
+            .await
+            .expect("stale response");
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
     }
 }

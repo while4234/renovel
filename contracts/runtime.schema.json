@@ -140,6 +140,78 @@
         "createdAt": { "type": "integer" }
       }
     },
+    "ProjectSettingsResponse": {
+      "type": "object",
+      "required": ["id", "projectId", "revision", "baseJson", "aiJson", "strategyJson", "configJson", "createdAt", "updatedAt"],
+      "properties": {
+        "id": { "type": "string" },
+        "projectId": { "type": "string" },
+        "revision": { "type": "integer" },
+        "baseJson": { "type": "string" },
+        "aiJson": { "type": "string" },
+        "strategyJson": { "type": "string" },
+        "configJson": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      }
+    },
+    "ProjectSettingsPayload": {
+      "type": "object",
+      "required": ["expectedRevision", "baseJson", "aiJson", "strategyJson", "configJson"],
+      "properties": {
+        "expectedRevision": { "type": "integer" },
+        "baseJson": { "type": "string" },
+        "aiJson": { "type": "string" },
+        "strategyJson": { "type": "string" },
+        "configJson": { "type": "string" }
+      }
+    },
+    "ProjectOperationLock": {
+      "type": "object",
+      "required": ["projectId", "lockId", "kind", "reason", "affectedChapters", "acquiredAt"],
+      "properties": {
+        "projectId": { "type": "string" },
+        "lockId": { "type": "string" },
+        "kind": { "type": "string" },
+        "reason": { "type": "string" },
+        "affectedChapters": { "type": "integer" },
+        "acquiredAt": { "type": "integer" }
+      }
+    },
+    "SettingsImpact": {
+      "type": "object",
+      "required": ["kind", "affectedChapters", "affectedResults", "chapterIds", "reason"],
+      "properties": {
+        "kind": { "type": "string" },
+        "affectedChapters": { "type": "integer" },
+        "affectedResults": { "type": "integer" },
+        "chapterIds": { "type": "array", "items": { "type": "string" } },
+        "reason": { "type": "string" }
+      }
+    },
+    "SettingsImpactPreview": {
+      "type": "object",
+      "required": ["projectId", "currentRevision", "expectedRevision", "changedFields", "impacts", "lock", "canSave"],
+      "properties": {
+        "projectId": { "type": "string" },
+        "currentRevision": { "type": "integer" },
+        "expectedRevision": { "type": "integer" },
+        "changedFields": { "type": "array", "items": { "type": "string" } },
+        "impacts": { "type": "array", "items": { "$ref": "#/definitions/SettingsImpact" } },
+        "lock": { "anyOf": [{ "$ref": "#/definitions/ProjectOperationLock" }, { "type": "null" }] },
+        "canSave": { "type": "boolean" }
+      }
+    },
+    "GlobalConfigResponse": {
+      "type": "object",
+      "required": ["revision", "providerJson", "credentialRefsJson", "updatedAt"],
+      "properties": {
+        "revision": { "type": "integer" },
+        "providerJson": { "type": "string" },
+        "credentialRefsJson": { "type": "string" },
+        "updatedAt": { "type": "integer" }
+      }
+    },
     "RewriteByteRange": {
       "type": "object",
       "required": ["startByte", "endByte"],

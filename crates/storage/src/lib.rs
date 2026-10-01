@@ -12,19 +12,20 @@ use std::{
 };
 
 use renovel_domain::{
-    ApprovedSceneSet, EntityId, Job, Model, PatchSet, PipelineAttempt, PipelineEvent, PipelineJob,
-    PipelineJobSpec, PipelineLease, PipelineResult, PipelineRun, Project, ProjectCreationRequest,
-    ProjectSnapshot, ProjectWizardDraft, ResultRecord, RewriteRevision, RewriteWindowCacheEntry,
-    Run, SceneCategoryRuleSnapshot, Source, SourceDependent, SourceRevision, SplitRevision,
-    SummaryAttempt, SummaryChapterTask, SummaryRevision, SummaryRun, Template, TemplateRevision,
-    TemplateSnapshot,
+    ApprovedSceneSet, DerivedInvalidation, EntityId, GlobalConfig, Job, Model, PatchSet,
+    PipelineAttempt, PipelineEvent, PipelineJob, PipelineJobSpec, PipelineLease, PipelineResult,
+    PipelineRun, Project, ProjectCreationRequest, ProjectOperationLock, ProjectSettings,
+    ProjectSettingsRevision, ProjectSnapshot, ProjectWizardDraft, ResultRecord, RewriteRevision,
+    RewriteWindowCacheEntry, Run, SceneCategoryRuleSnapshot, Source, SourceDependent,
+    SourceRevision, SplitRevision, SummaryAttempt, SummaryChapterTask, SummaryRevision, SummaryRun,
+    Template, TemplateRevision, TemplateSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -495,6 +496,68 @@ CREATE INDEX IF NOT EXISTS idx_rewrite_window_cache_plan
     ON rewrite_window_cache(source_id, source_revision, chapter_id, plan_id, window_id, created_at);
 "#;
 
+const MIGRATION_11: &str = r#"
+-- PR-17 keeps mutable project settings and invalidation decisions separate
+-- from immutable snapshots.  A single operation lock is shared by native and
+-- HTTP hosts, so disabling a button is never the concurrency boundary.
+CREATE TABLE IF NOT EXISTS project_settings (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    base_json TEXT NOT NULL,
+    ai_json TEXT NOT NULL,
+    strategy_json TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_settings_revisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    base_json TEXT NOT NULL,
+    ai_json TEXT NOT NULL,
+    strategy_json TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(project_id, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_project_settings_revisions_project
+    ON project_settings_revisions(project_id, revision);
+
+CREATE TABLE IF NOT EXISTS project_operation_locks (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    lock_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    affected_chapters INTEGER NOT NULL CHECK (affected_chapters >= 0),
+    acquired_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS derived_invalidations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    chapter_id TEXT,
+    reason TEXT NOT NULL,
+    settings_revision INTEGER NOT NULL CHECK (settings_revision >= 0),
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_derived_invalidations_project
+    ON derived_invalidations(project_id, kind, chapter_id, created_at);
+
+CREATE TABLE IF NOT EXISTS global_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    provider_json TEXT NOT NULL,
+    credential_refs_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO global_config(id, revision, provider_json, credential_refs_json, updated_at)
+VALUES (1, 1, '{}', '[]', strftime('%s','now'));
+"#;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -526,6 +589,18 @@ pub enum StorageError {
         project_id: EntityId,
         run_id: EntityId,
     },
+    #[error(
+        "project {project_id} is locked for {kind}: {reason} ({affected_chapters} affected chapters)"
+    )]
+    ProjectOperationLocked {
+        project_id: EntityId,
+        lock_id: EntityId,
+        kind: String,
+        reason: String,
+        affected_chapters: i64,
+    },
+    #[error("global configuration is locked by {affected_projects} active project(s)")]
+    GlobalConfigLocked { affected_projects: i64 },
     #[error("run {run_id} is not accepting this operation in state {status}")]
     InvalidRunState { run_id: EntityId, status: String },
     #[error("attempt lease is invalid or fenced")]
@@ -786,6 +861,489 @@ impl Storage {
                 entity: "project",
                 id: project_id.to_string(),
             })
+    }
+
+    /// Return the current mutable settings, creating an isolated copy from the
+    /// immutable wizard snapshot on first access. Projects created by older
+    /// migrations receive empty JSON groups and can be edited normally.
+    pub fn get_or_create_project_settings(
+        &self,
+        project_id: EntityId,
+    ) -> Result<ProjectSettings, StorageError> {
+        if let Ok(settings) = self.get_project_settings(project_id) {
+            return Ok(settings);
+        }
+        let snapshot = self.get_project_snapshot(project_id).ok();
+        let (base_json, ai_json, strategy_json, config_json) = snapshot
+            .map(|snapshot| {
+                (
+                    serde_json::json!({
+                        "sourceId": snapshot.source_id,
+                        "sourceRevision": snapshot.source_revision,
+                        "splitRevision": snapshot.split_revision,
+                        "templateId": snapshot.template_id,
+                        "templateRevision": snapshot.template_revision,
+                    })
+                    .to_string(),
+                    serde_json::json!({
+                        "modelId": snapshot.model_id,
+                        "modelRevision": snapshot.model_revision,
+                        "modelConfig": serde_json::from_str::<serde_json::Value>(&snapshot.model_config_json).unwrap_or(serde_json::Value::Null),
+                    })
+                    .to_string(),
+                    serde_json::json!({
+                        "mode": snapshot.mode,
+                        "concurrency": snapshot.concurrency,
+                        "targetCharacters": snapshot.target_characters,
+                    })
+                    .to_string(),
+                    snapshot.config_json,
+                )
+            })
+            .unwrap_or_else(|| ("{}".to_owned(), "{}".to_owned(), "{}".to_owned(), "{}".to_owned()));
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        ensure_exists(&transaction, "projects", project_id)?;
+        if let Some(settings) = transaction
+            .query_row(
+                "SELECT id, project_id, revision, base_json, ai_json, strategy_json, config_json, created_at, updated_at FROM project_settings WHERE project_id = ?1",
+                [project_id.to_string()],
+                project_settings_from_row,
+            )
+            .optional()?
+        {
+            transaction.commit()?;
+            return Ok(settings);
+        }
+        let id = Uuid::new_v4();
+        let revision = 1_i64;
+        let timestamp = now();
+        transaction.execute(
+            "INSERT INTO project_settings(id, project_id, revision, base_json, ai_json, strategy_json, config_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![id.to_string(), project_id.to_string(), revision, base_json, ai_json, strategy_json, config_json, timestamp],
+        )?;
+        transaction.execute(
+            "INSERT INTO project_settings_revisions(id, project_id, revision, base_json, ai_json, strategy_json, config_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id.to_string(), project_id.to_string(), revision, base_json, ai_json, strategy_json, config_json, timestamp],
+        )?;
+        transaction.commit()?;
+        Ok(ProjectSettings {
+            id,
+            project_id,
+            revision,
+            base_json,
+            ai_json,
+            strategy_json,
+            config_json,
+            created_at: timestamp,
+            updated_at: timestamp,
+        })
+    }
+
+    pub fn get_project_settings(
+        &self,
+        project_id: EntityId,
+    ) -> Result<ProjectSettings, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, revision, base_json, ai_json, strategy_json, config_json, created_at, updated_at FROM project_settings WHERE project_id = ?1",
+                [project_id.to_string()],
+                project_settings_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound { entity: "project settings", id: project_id.to_string() })
+    }
+
+    pub fn list_project_settings_revisions(
+        &self,
+        project_id: EntityId,
+    ) -> Result<Vec<ProjectSettingsRevision>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, revision, base_json, ai_json, strategy_json, config_json, created_at FROM project_settings_revisions WHERE project_id = ?1 ORDER BY revision, id",
+        )?;
+        let rows =
+            statement.query_map([project_id.to_string()], project_settings_revision_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Append a settings revision using a compare-and-swap on the caller's
+    /// revision. Invalidation rows are written in the same transaction, so a
+    /// failed save cannot leave a partially stale project.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_project_settings(
+        &self,
+        project_id: EntityId,
+        expected_revision: i64,
+        base_json: &str,
+        ai_json: &str,
+        strategy_json: &str,
+        config_json: &str,
+        invalidations: &[(String, Option<String>, String)],
+    ) -> Result<ProjectSettings, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        ensure_exists(&transaction, "projects", project_id)?;
+        ensure_project_settings_unlocked_tx(&transaction, project_id)?;
+        let current = transaction
+            .query_row(
+                "SELECT revision FROM project_settings WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let current = if let Some(current) = current {
+            current
+        } else {
+            return Err(StorageError::NotFound {
+                entity: "project settings",
+                id: project_id.to_string(),
+            });
+        };
+        if current != expected_revision {
+            return Err(StorageError::CasConflict {
+                entity: "project settings",
+                expected: expected_revision,
+                current,
+            });
+        }
+        let next_revision = current + 1;
+        let timestamp = now();
+        let revision_id = Uuid::new_v4();
+        transaction.execute(
+            "INSERT INTO project_settings_revisions(id, project_id, revision, base_json, ai_json, strategy_json, config_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![revision_id.to_string(), project_id.to_string(), next_revision, base_json, ai_json, strategy_json, config_json, timestamp],
+        )?;
+        let changed = transaction.execute(
+            "UPDATE project_settings SET revision = ?1, base_json = ?2, ai_json = ?3, strategy_json = ?4, config_json = ?5, updated_at = ?6 WHERE project_id = ?7 AND revision = ?8",
+            params![next_revision, base_json, ai_json, strategy_json, config_json, timestamp, project_id.to_string(), expected_revision],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::CasConflict {
+                entity: "project settings",
+                expected: expected_revision,
+                current: next_revision,
+            });
+        }
+        for (kind, chapter_id, reason) in invalidations {
+            transaction.execute(
+                "INSERT INTO derived_invalidations(id, project_id, kind, chapter_id, reason, settings_revision, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![Uuid::new_v4().to_string(), project_id.to_string(), kind, chapter_id, reason, next_revision, timestamp],
+            )?;
+            if kind == "rewrite_output" {
+                if let Some(chapter_id) = chapter_id {
+                    transaction.execute(
+                        "UPDATE rewrite_revisions SET status = 'historical' WHERE project_id = ?1 AND chapter_id = ?2 AND status = 'current'",
+                        params![project_id.to_string(), chapter_id],
+                    )?;
+                    transaction.execute(
+                        "DELETE FROM rewrite_current WHERE source_id IN (SELECT id FROM sources WHERE project_id = ?1) AND chapter_id = ?2",
+                        params![project_id.to_string(), chapter_id],
+                    )?;
+                } else {
+                    transaction.execute(
+                        "UPDATE rewrite_revisions SET status = 'historical' WHERE project_id = ?1 AND status = 'current'",
+                        [project_id.to_string()],
+                    )?;
+                    transaction.execute(
+                        "DELETE FROM rewrite_current WHERE source_id IN (SELECT id FROM sources WHERE project_id = ?1)",
+                        [project_id.to_string()],
+                    )?;
+                }
+            }
+            if kind == "quality" {
+                if let Some(chapter_id) = chapter_id {
+                    transaction.execute(
+                        "UPDATE rewrite_revisions SET quality_status = 'stale' WHERE project_id = ?1 AND chapter_id = ?2 AND status = 'current'",
+                        params![project_id.to_string(), chapter_id],
+                    )?;
+                } else {
+                    transaction.execute(
+                        "UPDATE rewrite_revisions SET quality_status = 'stale' WHERE project_id = ?1 AND status = 'current'",
+                        [project_id.to_string()],
+                    )?;
+                }
+            }
+            if kind == "scenes" {
+                transaction.execute(
+                    "UPDATE approved_scene_sets SET status = 'stale' WHERE project_id = ?1 AND status = 'current'",
+                    [project_id.to_string()],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.get_project_settings(project_id)
+    }
+
+    pub fn list_derived_invalidations(
+        &self,
+        project_id: EntityId,
+    ) -> Result<Vec<DerivedInvalidation>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, kind, chapter_id, reason, settings_revision, created_at FROM derived_invalidations WHERE project_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([project_id.to_string()], derived_invalidation_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn clear_derived_invalidations(
+        &self,
+        project_id: EntityId,
+        kinds: &[&str],
+    ) -> Result<(), StorageError> {
+        if kinds.is_empty() {
+            return Ok(());
+        }
+        let connection = self.lock()?;
+        let placeholders = std::iter::repeat_n("?", kinds.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let query = format!(
+            "DELETE FROM derived_invalidations WHERE project_id = ?1 AND kind IN ({placeholders})"
+        );
+        let mut values = Vec::<rusqlite::types::Value>::with_capacity(kinds.len() + 1);
+        values.push(project_id.to_string().into());
+        values.extend(kinds.iter().map(|kind| (*kind).to_owned().into()));
+        connection.execute(&query, rusqlite::params_from_iter(values))?;
+        Ok(())
+    }
+
+    pub fn acquire_project_operation_lock(
+        &self,
+        project_id: EntityId,
+        kind: &str,
+        reason: &str,
+        affected_chapters: i64,
+    ) -> Result<ProjectOperationLock, StorageError> {
+        if kind.trim().is_empty() || reason.trim().is_empty() || affected_chapters < 0 {
+            return Err(StorageError::InvalidPipelineConfig(
+                "operation lock metadata is invalid".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        ensure_exists(&transaction, "projects", project_id)?;
+        if let Some((lock_id, existing_kind, existing_reason, existing_count)) = transaction
+            .query_row(
+                "SELECT lock_id, kind, reason, affected_chapters FROM project_operation_locks WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?)),
+            )
+            .optional()?
+        {
+            return Err(StorageError::ProjectOperationLocked {
+                project_id,
+                lock_id: parse_id(&lock_id)?,
+                kind: existing_kind,
+                reason: existing_reason,
+                affected_chapters: existing_count,
+            });
+        }
+        if let Some(run_id) = transaction
+            .query_row(
+                "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Err(StorageError::ProjectRunLocked {
+                project_id,
+                run_id: parse_id(&run_id)?,
+            });
+        }
+        let lock = ProjectOperationLock {
+            project_id,
+            lock_id: Uuid::new_v4(),
+            kind: kind.to_owned(),
+            reason: reason.to_owned(),
+            affected_chapters,
+            acquired_at: now(),
+        };
+        transaction.execute(
+            "INSERT INTO project_operation_locks(project_id, lock_id, kind, reason, affected_chapters, acquired_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![project_id.to_string(), lock.lock_id.to_string(), lock.kind, lock.reason, lock.affected_chapters, lock.acquired_at],
+        )?;
+        transaction.commit()?;
+        Ok(lock)
+    }
+
+    pub fn release_project_operation_lock(
+        &self,
+        project_id: EntityId,
+        lock_id: EntityId,
+    ) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        connection.execute(
+            "DELETE FROM project_operation_locks WHERE project_id = ?1 AND lock_id = ?2",
+            params![project_id.to_string(), lock_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn project_operation_lock(
+        &self,
+        project_id: EntityId,
+    ) -> Result<Option<ProjectOperationLock>, StorageError> {
+        let connection = self.lock()?;
+        let explicit = connection
+            .query_row(
+                "SELECT project_id, lock_id, kind, reason, affected_chapters, acquired_at FROM project_operation_locks WHERE project_id = ?1",
+                [project_id.to_string()],
+                project_operation_lock_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)?;
+        if explicit.is_some() {
+            return Ok(explicit);
+        }
+        connection
+            .query_row(
+                "SELECT r.id, COUNT(c.id), r.updated_at FROM summary_runs r LEFT JOIN summary_chapters c ON c.run_id = r.id WHERE r.project_id = ?1 AND r.status IN ('running', 'stopping') GROUP BY r.id ORDER BY r.updated_at DESC, r.id DESC LIMIT 1",
+                [project_id.to_string()],
+                |row| {
+                    Ok(ProjectOperationLock {
+                        project_id,
+                        lock_id: parse_id_value(row.get::<_, String>(0)?)?,
+                        kind: "summary".to_owned(),
+                        reason: "summary and scene identification are running".to_owned(),
+                        affected_chapters: row.get(1)?,
+                        acquired_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn count_project_chapters(&self, project_id: EntityId) -> Result<i64, StorageError> {
+        let connection = self.lock()?;
+        Ok(connection.query_row(
+            "SELECT COALESCE((SELECT chapter_count FROM split_revisions sr JOIN sources s ON s.id = sr.source_id WHERE s.project_id = ?1 AND sr.revision = s.current_split_revision), 0)",
+            [project_id.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn chapters_using_categories(
+        &self,
+        project_id: EntityId,
+        _category_ids: &[String],
+    ) -> Result<Vec<String>, StorageError> {
+        // Category usage is stored with the reviewed scene JSON. Keep the
+        // query source-bound and conservative when old rows have no category
+        // index: every chapter in the current summary is affected.
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT c.chapter_id FROM summary_chapters c JOIN summary_runs r ON r.id = c.run_id WHERE r.project_id = ?1 ORDER BY c.chapter_order, c.chapter_id",
+        )?;
+        let rows = statement.query_map([project_id.to_string()], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn count_project_derived_results(
+        &self,
+        project_id: EntityId,
+        kind: &str,
+    ) -> Result<i64, StorageError> {
+        let connection = self.lock()?;
+        let count = match kind {
+            "summary" | "identification" | "scenes" => connection.query_row(
+                "SELECT COUNT(*) FROM summary_revisions r JOIN summary_runs run ON run.id = r.run_id WHERE run.project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get(0),
+            )?,
+            "rewrite_plan" | "rewrite_output" | "quality" => connection.query_row(
+                "SELECT COUNT(*) FROM rewrite_revisions WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get(0),
+            )?,
+            _ => 0,
+        };
+        Ok(count)
+    }
+
+    pub fn get_global_config(&self) -> Result<GlobalConfig, StorageError> {
+        let connection = self.lock()?;
+        connection.query_row(
+            "SELECT revision, provider_json, credential_refs_json, updated_at FROM global_config WHERE id = 1",
+            [],
+            |row| Ok(GlobalConfig { revision: row.get(0)?, provider_json: row.get(1)?, credential_refs_json: row.get(2)?, updated_at: row.get(3)? }),
+        ).map_err(StorageError::from)
+    }
+
+    pub fn save_global_config(
+        &self,
+        expected_revision: i64,
+        provider_json: &str,
+        credential_refs_json: &str,
+    ) -> Result<GlobalConfig, StorageError> {
+        let provider_value =
+            serde_json::from_str::<serde_json::Value>(provider_json).map_err(|error| {
+                StorageError::InvalidPipelineConfig(format!(
+                    "provider config JSON is invalid: {error}"
+                ))
+            })?;
+        let credential_refs_value = serde_json::from_str::<serde_json::Value>(credential_refs_json)
+            .map_err(|error| {
+                StorageError::InvalidPipelineConfig(format!(
+                    "credential references JSON is invalid: {error}"
+                ))
+            })?;
+        if contains_secret_key_value(&provider_value)
+            || contains_secret_key_value(&credential_refs_value)
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "global config accepts credential references, never raw credentials".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let locked_projects: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM (SELECT project_id FROM project_operation_locks UNION SELECT project_id FROM pipeline_project_locks UNION SELECT project_id FROM summary_runs WHERE status IN ('running', 'stopping'))",
+            [],
+            |row| row.get(0),
+        )?;
+        if locked_projects > 0 {
+            return Err(StorageError::GlobalConfigLocked {
+                affected_projects: locked_projects,
+            });
+        }
+        let current: i64 = transaction.query_row(
+            "SELECT revision FROM global_config WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        if current != expected_revision {
+            return Err(StorageError::CasConflict {
+                entity: "global config",
+                expected: expected_revision,
+                current,
+            });
+        }
+        let revision = current + 1;
+        let timestamp = now();
+        transaction.execute(
+            "UPDATE global_config SET revision = ?1, provider_json = ?2, credential_refs_json = ?3, updated_at = ?4 WHERE id = 1 AND revision = ?5",
+            params![revision, provider_json, credential_refs_json, timestamp, expected_revision],
+        )?;
+        transaction.commit()?;
+        Ok(GlobalConfig {
+            revision,
+            provider_json: provider_json.to_owned(),
+            credential_refs_json: credential_refs_json.to_owned(),
+            updated_at: timestamp,
+        })
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, StorageError> {
@@ -1172,7 +1730,7 @@ impl Storage {
         let connection = self.lock()?;
         connection
             .query_row(
-                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3",
+                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3 AND r.status = 'current' AND r.quality_status <> 'stale'",
                 params![source_id.to_string(), source_revision, chapter_id],
                 rewrite_revision_from_row,
             )
@@ -1467,6 +2025,7 @@ impl Storage {
                 "summary source does not belong to project".to_owned(),
             ));
         }
+        ensure_project_unlocked_tx(&transaction, project_id)?;
         transaction
             .query_row(
                 "SELECT 1 FROM source_revisions WHERE source_id = ?1 AND revision = ?2",
@@ -1986,10 +2545,29 @@ impl Storage {
 
     pub fn continue_summary_run(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
         let connection = self.lock()?;
-        connection.execute(
-            "UPDATE summary_runs SET status = CASE WHEN status IN ('paused', 'stopping') THEN 'running' ELSE status END, stop_requested = 0, revision = revision + 1, updated_at = ?1 WHERE id = ?2",
-            params![now(), run_id.to_string()],
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let (project_id, status): (EntityId, String) = transaction
+            .query_row(
+                "SELECT project_id, status FROM summary_runs WHERE id = ?1",
+                [run_id.to_string()],
+                |row| Ok((parse_id_value(row.get::<_, String>(0)?)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary run",
+                id: run_id.to_string(),
+            })?;
+        if !matches!(status.as_str(), "paused" | "stopping") {
+            return Err(StorageError::InvalidRunState { run_id, status });
+        }
+        ensure_project_unlocked_tx(&transaction, project_id)?;
+        let timestamp = now();
+        transaction.execute(
+            "UPDATE summary_runs SET status = 'running', stop_requested = 0, revision = revision + 1, updated_at = ?1 WHERE id = ?2",
+            params![timestamp, run_id.to_string()],
         )?;
+        transaction.commit()?;
         drop(connection);
         self.get_summary_run(run_id)
     }
@@ -2022,6 +2600,15 @@ impl Storage {
             "UPDATE summary_runs SET status = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
             params![status, now(), run_id.to_string()],
         )?;
+        if matches!(
+            status,
+            "paused" | "completed" | "completed_with_issues" | "cancelled"
+        ) {
+            connection.execute(
+                "DELETE FROM project_operation_locks WHERE lock_id = ?1",
+                [run_id.to_string()],
+            )?;
+        }
         drop(connection);
         self.get_summary_run(run_id)
     }
@@ -2200,17 +2787,18 @@ impl Storage {
     ) -> Result<SourceDependent, StorageError> {
         let connection = self.lock()?;
         let transaction = connection.unchecked_transaction()?;
-        let current: i64 = transaction
+        let (project_id, current): (EntityId, i64) = transaction
             .query_row(
-                "SELECT current_revision FROM sources WHERE id = ?1",
+                "SELECT project_id, current_revision FROM sources WHERE id = ?1",
                 [source_id.to_string()],
-                |row| row.get(0),
+                |row| Ok((parse_id_value(row.get::<_, String>(0)?)?, row.get(1)?)),
             )
             .optional()?
             .ok_or_else(|| StorageError::NotFound {
                 entity: "source",
                 id: source_id.to_string(),
             })?;
+        ensure_project_unlocked_tx(&transaction, project_id)?;
         if current != source_revision {
             return Err(StorageError::CasConflict {
                 entity: "source",
@@ -3237,19 +3825,7 @@ impl Storage {
             transaction.commit()?;
             return Ok(existing);
         }
-        if let Some(run_id) = transaction
-            .query_row(
-                "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
-                [project_id.to_string()],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        {
-            return Err(StorageError::ProjectRunLocked {
-                project_id,
-                run_id: parse_id(&run_id)?,
-            });
-        }
+        ensure_project_unlocked_tx(&transaction, project_id)?;
         let generation: i64 = transaction.query_row(
             "SELECT COALESCE(MAX(generation), 0) + 1 FROM pipeline_runs WHERE project_id = ?1",
             [project_id.to_string()],
@@ -3310,6 +3886,10 @@ impl Storage {
             }
             return Err(error.into());
         }
+        transaction.execute(
+            "INSERT INTO project_operation_locks(project_id, lock_id, kind, reason, affected_chapters, acquired_at) VALUES (?1, ?2, 'pipeline', 'pipeline run is active', ?3, ?4)",
+            params![project_id.to_string(), run_id.to_string(), jobs.len() as i64, timestamp],
+        )?;
         for (index, job) in jobs.iter().enumerate() {
             if job.stage.trim().is_empty()
                 || job.idempotency_key.trim().is_empty()
@@ -3500,6 +4080,10 @@ impl Storage {
                 "DELETE FROM pipeline_project_locks WHERE run_id = ?1",
                 [run_id.to_string()],
             )?;
+            transaction.execute(
+                "DELETE FROM project_operation_locks WHERE project_id = (SELECT project_id FROM pipeline_runs WHERE id = ?1) AND lock_id = ?1",
+                [run_id.to_string()],
+            )?;
             append_pipeline_event_tx(&transaction, run_id, "run_cancelled", "{}", timestamp)?;
         }
         transaction.commit()?;
@@ -3547,6 +4131,10 @@ impl Storage {
                 "DELETE FROM pipeline_project_locks WHERE run_id = ?1",
                 [run_id.to_string()],
             )?;
+            transaction.execute(
+                "DELETE FROM project_operation_locks WHERE project_id = (SELECT project_id FROM pipeline_runs WHERE id = ?1) AND lock_id = ?1",
+                [run_id.to_string()],
+            )?;
         } else if matches!(run.status.as_str(), "running" | "queued")
             && pending_jobs == 0
             && active_attempts == 0
@@ -3559,6 +4147,10 @@ impl Storage {
             .to_owned();
             transaction.execute(
                 "DELETE FROM pipeline_project_locks WHERE run_id = ?1",
+                [run_id.to_string()],
+            )?;
+            transaction.execute(
+                "DELETE FROM project_operation_locks WHERE project_id = (SELECT project_id FROM pipeline_runs WHERE id = ?1) AND lock_id = ?1",
                 [run_id.to_string()],
             )?;
         }
@@ -3623,6 +4215,10 @@ impl Storage {
             "INSERT INTO pipeline_project_locks(project_id, run_id, generation, acquired_at) VALUES (?1, ?2, ?3, ?4)",
             params![run.project_id.to_string(), run_id.to_string(), run.generation, timestamp],
         )?;
+        transaction.execute(
+            "INSERT INTO project_operation_locks(project_id, lock_id, kind, reason, affected_chapters, acquired_at) VALUES (?1, ?2, 'pipeline', 'pipeline run is active', (SELECT COUNT(*) FROM pipeline_jobs WHERE run_id = ?2), ?3)",
+            params![run.project_id.to_string(), run_id.to_string(), timestamp],
+        )?;
         append_pipeline_event_tx(&transaction, run_id, "run_continued", "{}", timestamp)?;
         transaction.commit()?;
         drop(connection);
@@ -3657,6 +4253,10 @@ impl Storage {
             )?;
             transaction.execute(
                 "DELETE FROM pipeline_project_locks WHERE run_id = ?1",
+                [run_id],
+            )?;
+            transaction.execute(
+                "DELETE FROM project_operation_locks WHERE project_id = (SELECT project_id FROM pipeline_runs WHERE id = ?1) AND lock_id = ?1",
                 [run_id],
             )?;
             append_pipeline_event_tx(
@@ -4164,19 +4764,7 @@ impl Storage {
         let connection = self.lock()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
-        if let Some(run_id) = transaction
-            .query_row(
-                "SELECT run_id FROM pipeline_project_locks WHERE project_id = ?1",
-                [project_id.to_string()],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        {
-            return Err(StorageError::ProjectRunLocked {
-                project_id,
-                run_id: parse_id(&run_id)?,
-            });
-        }
+        ensure_project_settings_unlocked_tx(&transaction, project_id)?;
         let timestamp = now();
         let changed = transaction.execute(
             "UPDATE projects SET name = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3 AND revision = ?4",
@@ -4425,6 +5013,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![10_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 11 {
+                transaction.execute_batch(MIGRATION_11)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![11_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -4482,6 +5082,57 @@ fn ensure_project_unlocked_tx(
         return Err(StorageError::ProjectRunLocked {
             project_id,
             run_id: parse_id(&run_id)?,
+        });
+    }
+    if let Some((lock_id, kind, reason, affected_chapters)) = transaction
+        .query_row(
+            "SELECT lock_id, kind, reason, affected_chapters FROM project_operation_locks WHERE project_id = ?1",
+            [project_id.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?
+    {
+        return Err(StorageError::ProjectOperationLocked {
+            project_id,
+            lock_id: parse_id(&lock_id)?,
+            kind,
+            reason,
+            affected_chapters,
+        });
+    }
+    Ok(())
+}
+
+/// Settings and global configuration writes also wait for an active summary
+/// run.  Summary runs are intentionally created before processing starts so
+/// the run id can be resumed, therefore their durable run status is the
+/// authoritative lock until the processing guard is acquired.
+fn ensure_project_settings_unlocked_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    project_id: EntityId,
+) -> Result<(), StorageError> {
+    ensure_project_unlocked_tx(transaction, project_id)?;
+    if let Some((run_id, affected_chapters)) = transaction
+        .query_row(
+            "SELECT r.id, COUNT(c.id) FROM summary_runs r LEFT JOIN summary_chapters c ON c.run_id = r.id WHERE r.project_id = ?1 AND r.status IN ('running', 'stopping') GROUP BY r.id ORDER BY r.updated_at DESC, r.id DESC LIMIT 1",
+            [project_id.to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?
+    {
+        return Err(StorageError::ProjectOperationLocked {
+            project_id,
+            lock_id: parse_id(&run_id)?,
+            kind: "summary".to_owned(),
+            reason: "summary and scene identification are running".to_owned(),
+            affected_chapters,
         });
     }
     Ok(())
@@ -4768,6 +5419,56 @@ fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
+fn project_settings_from_row(row: &Row<'_>) -> rusqlite::Result<ProjectSettings> {
+    Ok(ProjectSettings {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        revision: row.get(2)?,
+        base_json: row.get(3)?,
+        ai_json: row.get(4)?,
+        strategy_json: row.get(5)?,
+        config_json: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+fn project_settings_revision_from_row(row: &Row<'_>) -> rusqlite::Result<ProjectSettingsRevision> {
+    Ok(ProjectSettingsRevision {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        revision: row.get(2)?,
+        base_json: row.get(3)?,
+        ai_json: row.get(4)?,
+        strategy_json: row.get(5)?,
+        config_json: row.get(6)?,
+        created_at: row.get(7)?,
+    })
+}
+
+fn project_operation_lock_from_row(row: &Row<'_>) -> rusqlite::Result<ProjectOperationLock> {
+    Ok(ProjectOperationLock {
+        project_id: parse_id_value(row.get::<_, String>(0)?)?,
+        lock_id: parse_id_value(row.get::<_, String>(1)?)?,
+        kind: row.get(2)?,
+        reason: row.get(3)?,
+        affected_chapters: row.get(4)?,
+        acquired_at: row.get(5)?,
+    })
+}
+
+fn derived_invalidation_from_row(row: &Row<'_>) -> rusqlite::Result<DerivedInvalidation> {
+    Ok(DerivedInvalidation {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        kind: row.get(2)?,
+        chapter_id: row.get(3)?,
+        reason: row.get(4)?,
+        settings_revision: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
 fn model_from_row(row: &Row<'_>) -> rusqlite::Result<Model> {
     Ok(Model {
         id: parse_id_value(row.get::<_, String>(0)?)?,
@@ -4904,6 +5605,25 @@ fn hex_encode(bytes: &[u8]) -> String {
     output
 }
 
+fn contains_secret_key_value(value: &serde_json::Value) -> bool {
+    fn visit(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(map) => map.iter().any(|(key, value)| {
+                let key = key.to_ascii_lowercase();
+                key.contains("apikey")
+                    || key.contains("api_key")
+                    || key == "token"
+                    || key.contains("secret")
+                    || key.contains("password")
+                    || visit(value)
+            }),
+            serde_json::Value::Array(values) => values.iter().any(visit),
+            _ => false,
+        }
+    }
+    visit(value)
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4961,10 +5681,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 10);
+            assert_eq!(storage.schema_version().expect("schema version"), 11);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 10);
+        assert_eq!(storage.schema_version().expect("schema version"), 11);
     }
 
     #[test]
@@ -5034,6 +5754,167 @@ mod tests {
             storage.read_blob(&first.blob_hash).expect("first remains"),
             b"first"
         );
+    }
+
+    #[test]
+    fn project_settings_are_isolated_cas_revisions_and_global_credentials_are_references_only() {
+        let (_directory, storage) = storage();
+        let first = storage.create_project("first").expect("project");
+        let second = storage.create_project("second").expect("project");
+        let first_settings = storage
+            .get_or_create_project_settings(first.id)
+            .expect("first settings");
+        let second_settings = storage
+            .get_or_create_project_settings(second.id)
+            .expect("second settings");
+        let saved = storage
+            .save_project_settings(
+                first.id,
+                first_settings.revision,
+                r#"{"name":"first"}"#,
+                r#"{"model":"a"}"#,
+                r#"{"targetCharacters":9000}"#,
+                r#"{"schemaVersion":2}"#,
+                &[("quality".to_owned(), None, "target changed".to_owned())],
+            )
+            .expect("settings save");
+        assert_eq!(saved.revision, 2);
+        assert_eq!(
+            storage
+                .get_project_settings(second.id)
+                .expect("second unchanged")
+                .revision,
+            second_settings.revision
+        );
+        assert!(matches!(
+            storage.save_project_settings(
+                first.id,
+                first_settings.revision,
+                "{}",
+                "{}",
+                "{}",
+                "{}",
+                &[],
+            ),
+            Err(StorageError::CasConflict {
+                entity: "project settings",
+                ..
+            })
+        ));
+        assert!(matches!(
+            storage.save_global_config(1, r#"{"apiKey":"secret"}"#, "[]"),
+            Err(StorageError::InvalidPipelineConfig(_))
+        ));
+    }
+
+    #[test]
+    fn project_operation_lock_blocks_settings_and_reports_reason_until_release() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("locked").expect("project");
+        let settings = storage
+            .get_or_create_project_settings(project.id)
+            .expect("settings");
+        let lock = storage
+            .acquire_project_operation_lock(project.id, "rewrite", "quality repair", 3)
+            .expect("lock");
+        let result = storage.save_project_settings(
+            project.id,
+            settings.revision,
+            "{}",
+            "{}",
+            "{}",
+            "{}",
+            &[],
+        );
+        assert!(matches!(
+            result,
+            Err(StorageError::ProjectOperationLocked {
+                kind,
+                reason,
+                affected_chapters: 3,
+                ..
+            }) if kind == "rewrite" && reason == "quality repair"
+        ));
+        storage
+            .release_project_operation_lock(project.id, lock.lock_id)
+            .expect("release");
+        storage
+            .save_project_settings(project.id, settings.revision, "{}", "{}", "{}", "{}", &[])
+            .expect("save after release");
+    }
+
+    #[test]
+    fn active_summary_run_blocks_settings_until_it_is_stopped() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("summary-lock").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("source revision");
+        storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "input",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let run = storage
+            .start_summary_run(
+                project.id,
+                source.id,
+                source_revision.revision,
+                1,
+                "source-hash",
+                "snapshot-hash",
+                "{}",
+                "summary-lock-run",
+                &[SummaryChapterSpec {
+                    chapter_id: "chapter-0".to_owned(),
+                    chapter_order: 0,
+                    source_hash: "chapter-hash".to_owned(),
+                }],
+            )
+            .expect("summary run");
+        let visible_lock = storage
+            .project_operation_lock(project.id)
+            .expect("visible summary lock")
+            .expect("active summary lock");
+        assert_eq!(visible_lock.kind, "summary");
+        assert_eq!(
+            visible_lock.reason,
+            "summary and scene identification are running"
+        );
+        assert_eq!(visible_lock.affected_chapters, 1);
+        let settings = storage
+            .get_or_create_project_settings(project.id)
+            .expect("settings");
+        let blocked = storage.save_project_settings(
+            project.id,
+            settings.revision,
+            "{}",
+            "{}",
+            "{}",
+            "{}",
+            &[],
+        );
+        assert!(matches!(
+            blocked,
+            Err(StorageError::ProjectOperationLocked {
+                kind,
+                reason,
+                affected_chapters: 1,
+                ..
+            }) if kind == "summary" && reason == "summary and scene identification are running"
+        ));
+        storage.request_summary_stop(run.id).expect("request stop");
+        storage.reconcile_summary_run(run.id).expect("reconcile");
+        storage
+            .save_project_settings(project.id, settings.revision, "{}", "{}", "{}", "{}", &[])
+            .expect("save after stop");
     }
 
     #[test]
@@ -5205,7 +6086,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 10);
+        assert_eq!(restored.schema_version().expect("schema"), 11);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)
@@ -5806,6 +6687,35 @@ mod tests {
             .restore_rewrite_revision(source.id, 1, "chapter-1", first.id)
             .expect("restore");
         assert_eq!(restored.status, "current");
+        let settings = storage
+            .get_or_create_project_settings(project.id)
+            .expect("settings");
+        storage
+            .save_project_settings(
+                project.id,
+                settings.revision,
+                "{}",
+                "{}",
+                r#"{"targetCharacters":9000}"#,
+                "{}",
+                &[("quality".to_owned(), None, "target changed".to_owned())],
+            )
+            .expect("quality invalidation");
+        assert!(
+            storage
+                .current_rewrite_revision(source.id, 1, "chapter-1")
+                .expect("stale current")
+                .is_none()
+        );
+        assert_eq!(
+            storage
+                .list_rewrite_revisions(source.id, 1, "chapter-1")
+                .expect("history")
+                .first()
+                .expect("historical candidate")
+                .quality_status,
+            "stale"
+        );
     }
 
     #[test]
