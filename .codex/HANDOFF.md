@@ -3,73 +3,69 @@
 Last updated: 2026-10-01 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: completed; ready_for_review
+Status: ready_for_review
 
 ## Current Goal
 
-Close PR-24 release, documentation, recovery, support-boundary, and final
-acceptance evidence for Windows Web, Windows desktop, and Android. Keep
-macOS/Linux/iOS explicitly deferred.
+Fix the GitHub Actions `CI / validate` failure that occurs after pushes to
+`main`, so the repository's cross-platform Rust and Node validation can run on
+the GitHub-hosted Linux runner.
 
 ## Current Position
 
-PR-24 changes are complete and all available gates pass locally. The release
-commit `063deb40adcbf8ac719d362b98a5569f3a4de5d3` is present on both `HEAD`
-and `origin/main`; there is no pending feature commit, push, merge, publish,
-or deployment. Release artifacts are generated below the ignored
-`artifacts/private/` directory.
+The failure was traced to the Ubuntu job compiling the Tauri native workspace
+crate without its WebKitGTK/GTK/glib development packages. The workflow now
+installs those packages on a pinned `ubuntu-24.04` runner and uses current
+Node 24-compatible checkout/setup actions. Local validation passes; the remote
+workflow still needs one post-push run for confirmation.
 
 ## Recent Actions
 
-- Added the deterministic provider-free PR-24 flow test for import, lossless
-  split, summary, source-evidence review, rewrite, comparison, selected
-  export, hashes/statistics, and backup/restore.
-- Added `scripts/pr24-release.mjs`, root release/flow commands, clean Windows
-  README instructions, Web env/nginx placeholders, usage and
-  migration/backup/recovery manuals, release notes, and support matrix.
-- Updated `docs/audit/REQUIREMENTS_TRACE.md` with PR-24 closure evidence and
-  explicit deferred platform boundaries.
-- Generated the local ignored bundle at
-  `artifacts/private/renovel-0.1.0/`; no credentials or user data are inside.
+- Inspected the CI workflow and repository history; prior PR reports recorded
+  the same missing `glib-2.0` dependency failure.
+- Updated `.github/workflows/ci.yml` with Tauri Linux packages, `ubuntu-24.04`,
+  `actions/checkout@v7`, and `actions/setup-node@v7`.
+- Parsed the workflow YAML, checked required dependency entries, and ran
+  `git diff --check` successfully.
+- Ran the CI command sequence locally: lint, typecheck, contracts, workspace
+  unit tests, and build all passed.
+- Recreated npm dependencies with `npm ci --ignore-scripts` using the project
+  local cache and temp directories under `.codex/toolchains`.
+
+## Changed / Relevant Files
+
+- `.github/workflows/ci.yml`: GitHub Actions runner, action versions, and Linux
+  system dependencies.
+- `.codex/toolchains/env.ps1`: project-local cache/toolchain routing used for
+  local validation.
+- `package.json`, `.nvmrc`: Node/npm versions consumed by CI and local checks.
 
 ## Validation
 
-- `cargo fmt --all -- --check` -> PASS.
-- `cargo clippy --workspace --all-targets -- -D warnings` -> PASS.
-- `cargo test --workspace --no-fail-fast` -> PASS, including PR-23 and PR-24
-  integration tests and doc tests.
-- `npm.cmd run lint`, `typecheck`, `test:contracts`, `build`, `test:unit`,
-  `test:e2e`, `test:pr23`, and `test:pr24-flow` -> PASS.
-- `cargo build --release -p renovel-server` and `cargo build --release
-  -p renovel-native` -> PASS on Windows.
-- `npm.cmd run release:check -- --strict` -> PASS; Web/Desktop/Android
-  payload hashes and sizes recorded in `docs/pr/PR-24-report.md`.
-- `npm.cmd ci --ignore-scripts` -> PASS after releasing a stale local Vite
-  process; runner emitted Node 24.15 versus declared >=24.19 warning.
+- `python -c "import yaml; ..."` -> PASS; workflow YAML parses.
+- Workflow dependency assertions -> PASS.
+- `npm.cmd run lint`, `typecheck`, `test:contracts`, `test:unit`, `build` -> PASS.
+- `npm.cmd ci --ignore-scripts` -> PASS; npm cache and temp paths resolved under
+  `D:\workspace\reNovel\.codex\toolchains`.
 - `git diff --check` -> PASS.
 
 ## Blockers / Risks
 
-- Public HTTPS/DNS deployment, live provider smoke, installer packaging and
-  signing, Android SAF/Keystore UI, neutral Android UI flow, and real hardware
-  were not run.
-- Standard Tauri Android packaging remains `BLOCKED_PLATFORM` at Windows
-  `jniLibs` symlink creation; direct Gradle arm64 APK evidence passes.
-- macOS/Linux/iOS are DEFERRED and must never be called supported or passing.
-- `npm audit --omit=dev` reports one high Vite 6.3.5 development-server
-  advisory; production release serves built static files and keeps Vite local,
-  but dependency remediation is a follow-up.
+- `gh` CLI has no valid login session and an invalid `GITHUB_TOKEN` is present;
+  Git authentication remains configured through Git Credential Manager.
+- GitHub-hosted `apt` packages are installed on the ephemeral Ubuntu runner,
+  not vendored into the Windows checkout.
 
 ## Next Steps
 
-1. Parent may perform any remaining mechanical verification and authorized
-   delivery; no feature or release artifact changes are pending.
-2. Keep the deferred and NOT RUN boundaries in the PR-24 report when referring
-   to release support.
+1. Commit the workflow and required repository notes.
+2. Push the commit to `origin/main` and confirm the new CI run.
+3. If the remote log reports another platform-specific package, add it to the
+   same Linux dependency step and rerun the local workflow checks.
 
 ## Notes For Next Session
 
 - Dot-source `D:\workspace\reNovel\.codex\toolchains\env.ps1` before Rust,
-  Android, or npm commands. Keep caches and toolchains under the repository.
-- Release outputs are intentionally ignored; never add `artifacts/private/`,
-  databases, blobs, auth files, provider keys, or novel text to Git.
+  Android, or npm commands so caches and toolchains stay under the project.
+- Do not stage `node_modules`, `target`, artifacts, credentials, or user novel
+  content.

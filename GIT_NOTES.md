@@ -10,11 +10,13 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest completed PR-24 release baseline: `063deb40adcbf8ac719d362b98a5569f3a4de5d3` (`docs: package PR-24 release evidence`), present on both `HEAD` and `origin/main` at the final handoff audit.
-- Working tree: PR-24 feature, release, and artifact documentation is complete; this follow-up is a docs-only process-note correction. No feature commit, amend, merge, deployment, signing, or immutable manifest/state rewrite is pending.
-- Validation: project-local fmt, clippy, workspace tests (including PR-23 and PR-24 integration tests), npm lint/typecheck/contracts/build/unit/e2e, `npm run test:pr23`, `npm run test:pr24-flow`, release server/native builds, strict release-check hashes, clean-install retry, and `git diff --check` pass. Standard Tauri Android packaging remains BLOCKED_PLATFORM at Windows symlink creation; SAF/Keystore/neutral-novel UI flows remain NOT RUN; macOS/Linux/iOS remain DEFERRED.
+- Latest completed PR-24 release baseline: `063deb40adcbf8ac719d362b98a5569f3a4de5d3` (`docs: package PR-24 release evidence`), present on both `HEAD` and `origin/main` before this CI workflow fix.
+- Working tree: GitHub Actions CI dependency fix is ready for commit; no generated artifacts, credentials, or user content are staged.
+- Validation: workflow YAML/dependency assertions, `npm ci --ignore-scripts`, npm lint/typecheck/contracts/unit/build, and `git diff --check` pass. The remote workflow needs one post-push confirmation.
 
 ## Change Log
+
+- 2026-10-01: `.github/workflows/ci.yml` now pins `ubuntu-24.04`, uses Node 24-compatible checkout/setup actions, and installs the Tauri WebKitGTK/GTK/glib development dependencies missing from the Ubuntu CI runner.
 
 - PR-12 local commit (current `HEAD`): adds additive migration 9 for source-bound ApprovedSceneSet revisions and chapter-summary revision joins; deterministic paragraph/quote scene candidates and highlights; explicit approve/reject/category/range review with partial-review accumulation, overlap merging, source/split/regeneration invalidation, planning fences, HTTP routes, bulk review UI, and Rust/JSON/TypeScript contract parity. No push or deployment performed.
 - PR-13 local commit (current HEAD): adds deterministic source-bound RewritePlan/window construction, overlap and exact-union handling, weighted integer budget allocation, rule/conflict and stale-snapshot validation, protected/read-only context and fixed facts, token feasibility checks, no-scene skip semantics, rewrite planning HTTP capability, and Rust/JSON/TypeScript contract parity. Also repairs inherited Rust 1.98 Clippy findings required by the workspace gate. No push or deployment performed.
