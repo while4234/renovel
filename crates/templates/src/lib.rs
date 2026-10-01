@@ -153,8 +153,12 @@ pub enum TemplateError {
 #[derive(Debug, Deserialize)]
 struct LegacyEnvelope {
     name: String,
-    #[serde(rename = "summaryTemplate")]
-    summary_template: String,
+    /// Older AI2API/FleshOut exports omit a summary prompt.  Keep the
+    /// legacy field optional so importing those documents does not require a
+    /// fabricated prompt; the current document model represents the missing
+    /// value as an empty summary prompt.
+    #[serde(default, rename = "summaryTemplate")]
+    summary_template: Option<String>,
     #[serde(rename = "rewriteTemplate")]
     rewrite_template: String,
     #[serde(rename = "identifyTemplate")]
@@ -205,14 +209,19 @@ pub fn parse_template(bytes: &[u8]) -> Result<ParsedTemplate, TemplateError> {
         .as_object()
         .ok_or_else(|| TemplateError::InvalidDocument("top-level JSON must be an object".into()))?;
 
-    let (document, source_format) = if object
-        .get("schemaVersion")
-        .and_then(Value::as_u64)
-        .is_some_and(|version| version == u64::from(TEMPLATE_SCHEMA_VERSION))
-    {
-        (parse_v2(value)?, TemplateFormat::V2)
-    } else {
-        (parse_v1(value)?, TemplateFormat::V1)
+    let (document, source_format) = match object.get("schemaVersion") {
+        None => (parse_v1(value)?, TemplateFormat::V1),
+        Some(version) if version.as_u64() == Some(u64::from(TEMPLATE_SCHEMA_VERSION)) => {
+            (parse_v2(value)?, TemplateFormat::V2)
+        }
+        Some(version) => {
+            let version = version
+                .as_u64()
+                .map_or_else(|| version.to_string(), |version| version.to_string());
+            return Err(TemplateError::InvalidDocument(format!(
+                "unsupported schemaVersion {version}"
+            )));
+        }
     };
     validate_document(&document)?;
     let risk_flags = collect_risk_flags(&document);
@@ -267,7 +276,7 @@ fn parse_v1(value: Value) -> Result<TemplateDocument, TemplateError> {
         name: legacy.name,
         revision: 1,
         system_prompt: legacy.breakthrough_template,
-        summary_prompt: legacy.summary_template,
+        summary_prompt: legacy.summary_template.unwrap_or_default(),
         identification: Identification {
             categories,
             extensions: BTreeMap::new(),
@@ -805,6 +814,76 @@ mod tests {
             parse_template(input),
             Err(TemplateError::InvalidNestedJson { field, .. }) if field == "rewriteTemplate"
         ));
+    }
+
+    #[test]
+    fn legacy_template_without_summary_prompt_maps_all_required_concepts() {
+        let input = serde_json::json!({
+            "name": "legacy",
+            "rewriteTemplate": serde_json::json!({
+                "commonPrompt": "common",
+                "categoryPrompts": {"scene": "scene rule"},
+            })
+            .to_string(),
+            "identifyTemplate": serde_json::json!({
+                "categories": [{
+                    "id": "scene",
+                    "name": "Scene",
+                    "conditions": "condition",
+                }],
+            })
+            .to_string(),
+            "breakthroughTemplate": "system",
+        });
+        let parsed = parse_template(&serde_json::to_vec(&input).expect("legacy JSON"))
+            .expect("legacy template should import");
+
+        assert_eq!(parsed.source_format, TemplateFormat::V1);
+        assert_eq!(parsed.document.schema_version, TEMPLATE_SCHEMA_VERSION);
+        assert_eq!(parsed.document.summary_prompt, "");
+        assert_eq!(parsed.document.system_prompt, "system");
+        assert_eq!(parsed.document.identification.categories.len(), 1);
+        assert_eq!(parsed.document.rewriting.common_prompt, "common");
+        assert_eq!(
+            parsed.document.rewriting.category_prompts.get("scene"),
+            Some(&"scene rule".to_owned())
+        );
+    }
+
+    #[test]
+    fn explicit_unsupported_schema_version_is_rejected_before_legacy_parsing() {
+        let input = br#"{"schemaVersion":3,"name":"future"}"#;
+        assert!(matches!(
+            parse_template(input),
+            Err(TemplateError::InvalidDocument(message))
+                if message == "unsupported schemaVersion 3"
+        ));
+    }
+
+    #[test]
+    fn configured_external_template_round_trips_without_logging_prompt_text() {
+        let Some(path) = std::env::var_os("RENOVEL_TEMPLATE_FIXTURE") else {
+            return;
+        };
+        let bytes = fs::read(path).expect("configured template fixture");
+        let parsed = parse_template(&bytes).expect("configured template should import");
+        assert_eq!(parsed.source_format, TemplateFormat::V1);
+        assert!(!parsed.document.name.is_empty());
+        assert!(!parsed.document.system_prompt.is_empty());
+        assert!(!parsed.document.identification.categories.is_empty());
+        assert!(!parsed.document.rewriting.common_prompt.is_empty());
+
+        let exported = export_v2(&parsed.document).expect("v2 export");
+        let reparsed = parse_template(&exported.bytes).expect("v2 re-read");
+        assert_eq!(reparsed.document.name, parsed.document.name);
+        assert_eq!(
+            reparsed.document.identification.categories.len(),
+            parsed.document.identification.categories.len()
+        );
+        assert_eq!(
+            reparsed.document.rewriting.category_prompts.len(),
+            parsed.document.rewriting.category_prompts.len()
+        );
     }
 
     #[test]
