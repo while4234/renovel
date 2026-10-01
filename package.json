@@ -22,7 +22,9 @@
     "test:unit": "node scripts/run-cargo.mjs test --workspace && npm --prefix apps/ui run test:unit",
     "test:contracts": "node scripts/generate-contracts.mjs --check && node scripts/contract-test.mjs",
     "test:pr23": "node scripts/pr23-regression.mjs",
+    "test:pr24-flow": "node scripts/run-cargo.mjs test -p runtime-core --test pr24_release_flow -- --nocapture",
     "test:e2e": "node scripts/e2e.mjs",
+    "release:check": "node scripts/pr24-release.mjs --strict",
     "build:rust": "node scripts/run-cargo.mjs build -p renovel-server",
     "build": "npm run build:rust && npm --prefix apps/ui run build",
     "tauri": "tauri"

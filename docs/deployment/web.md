@@ -1,5 +1,12 @@
 # RENovel Web deployment
 
+For the release bundle and claim boundaries, see
+[`docs/release/README.md`](../release/README.md) and
+[`docs/release/SUPPORT_MATRIX.md`](../release/SUPPORT_MATRIX.md). Copy the
+placeholder values from [`web.env.example`](web.env.example) and review the
+TLS reverse-proxy example in [`web.nginx.example.conf`](web.nginx.example.conf);
+they contain no credentials or private deployment paths.
+
 The Web host is a single-user service. It keeps the SQLite database, immutable
 blobs, and the one-way password hash under one data directory. The browser
 receives session and CSRF tokens, never provider credentials. Use a neutral

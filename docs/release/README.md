@@ -1,0 +1,30 @@
+# RENovel 0.1.0 release evidence
+
+Run `npm.cmd run release:check` from a Windows checkout after building the
+server, UI, native executable, and the available Android APK. The command
+writes an ignored bundle below `artifacts/private/renovel-0.1.0/` containing:
+
+- `web/renovel-server.exe` and the Vite `web/ui/` static files;
+- `windows-desktop/renovel-native.exe`;
+- `android/renovel-arm64.apk` when the direct Gradle arm64 artifact exists;
+- `manifest.json` and `SHA256SUMS.txt`, generated from the exact bytes in the
+  bundle; and
+- the safe Web environment and nginx examples used for deployment review.
+
+The script records the source commit and does not publish, upload, sign, or
+modify a remote service. It does not include `renovel.db`, `blobs/`,
+`web-auth.json`, provider credentials, or novel text. Keep the artifact bundle
+and its checksum file together when moving it between review systems.
+
+The current first-release support decision is evidence-scoped:
+
+| Platform | Release role | Evidence in this checkout | Claim boundary |
+| --- | --- | --- | --- |
+| Windows Web | gate | secure loopback Web E2E, clean provider-free Rust flow, server/UI bundle | Public DNS/TLS deployment and live provider smoke were not run. |
+| Windows desktop | gate | release executable build and launch/reopen/single-instance evidence | Installer packaging and signing were not run; the executable is unsigned evidence. |
+| Android | gate | direct Gradle arm64 debug APK, emulator install/launch/relaunch/trim evidence | Standard Tauri CLI packaging is `BLOCKED_PLATFORM` by Windows symlink privileges; SAF/Keystore UI and real hardware were not run. |
+| macOS / Linux | deferred | no first-release runner or signing evidence | Deferred; never call supported or passing. |
+| iOS | deferred | no implementation/build/device evidence | Deferred; never call supported or passing. |
+
+These boundaries are repeated in
+[`SUPPORT_MATRIX.md`](SUPPORT_MATRIX.md) and the final PR report.

@@ -59,3 +59,18 @@ Schema migration 12 is additive and adds append-only export snapshots bound to i
 - PR-22 continuation (local scoped docs commit): first-release release gates are Windows Web, Windows desktop, and Android; macOS/Linux/iOS are explicitly deferred. PR-22 is a scope/dependency record only; original PR-08–PR-21 manifest/state remains immutable and PR-21 Android evidence is preserved. No runtime code or iOS source added; parent pipeline owns push and remote verification.
 - PR-23 local scoped implementation: provider-free ten-chapter fault matrix (retry/network, delayed/late response fencing, duplicate publication, backup/restore/blob integrity, same-scope export arithmetic), fixture/byte-boundary/security/license/dependency regression script, p95 profile, portable Cargo resolution, and Windows Web/Desktop/Android evidence. No thresholds were changed; public deployment, installer/signing, Android UI SAF/Keystore, live-provider, real-hardware, and deferred-platform checks remain explicitly unverified or deferred.
 - PR-23 validation: project-local fmt, clippy, full workspace tests, npm lint/typecheck/contracts/build/unit/e2e, `npm run test:pr23`, Windows native check, Android emulator install/launch/relaunch/trim smoke, and diff check all pass. No push, amend, merge, deployment, or history rewrite performed.
+
+- PR-24 local scoped implementation: provider-free import→summary→review→rewrite→compare→selected-export acceptance test with hashes/statistics and backup/restore; ignored Windows Web/Desktop/Android artifact bundle with SHA-256 manifest; clean-start README; Web deployment placeholders; usage, migration, backup, and recovery manuals; release notes; truthful support matrix; and final requirements traceability. All available Rust/npm gates, Web E2E, release builds, and strict release check pass. The exact one-commit hash is reported by the parent after commit; no push, amend, merge, deployment, or signing performed.
+
+## PR-24 Validation Notes
+
+- `npm.cmd run release:check -- --strict` output is retained under ignored
+  `artifacts/private/renovel-0.1.0/`; do not stage this directory.
+- Windows Web/Desktop and direct Android APK evidence is local and scoped.
+  Public HTTPS/DNS, live provider, signed installer, Android SAF/Keystore UI,
+  real hardware, and macOS/Linux/iOS are not represented as passed evidence.
+- `npm.cmd ci --ignore-scripts` passed after releasing a stale local Vite
+  process; Node 24.15.0 emitted the repository's declared-engine warning
+  (>=24.19.0). `npm audit --omit=dev` reports one high Vite 6.3.5 development
+  server advisory; production release serves static assets and keeps Vite
+  loopback-only, but dependency remediation remains follow-up work.
