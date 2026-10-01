@@ -66,6 +66,8 @@ pub struct LifecycleStatus {
     pub recovered_from_crash: bool,
     pub active_tasks: bool,
     pub close_requested: bool,
+    pub backgrounded: bool,
+    pub low_memory: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -205,6 +207,8 @@ pub struct LifecycleState {
     active_tasks: AtomicBool,
     close_requested: AtomicBool,
     close_approved: AtomicBool,
+    backgrounded: AtomicBool,
+    low_memory: AtomicBool,
 }
 
 impl LifecycleState {
@@ -215,6 +219,8 @@ impl LifecycleState {
             active_tasks: AtomicBool::new(false),
             close_requested: AtomicBool::new(false),
             close_approved: AtomicBool::new(false),
+            backgrounded: AtomicBool::new(false),
+            low_memory: AtomicBool::new(false),
         }
     }
 
@@ -232,6 +238,18 @@ impl LifecycleState {
         blocked
     }
 
+    pub fn set_mobile_state(&self, state: &str) {
+        match state {
+            "background" => self.backgrounded.store(true, Ordering::Release),
+            "foreground" => {
+                self.backgrounded.store(false, Ordering::Release);
+                self.low_memory.store(false, Ordering::Release);
+            }
+            "low_memory" => self.low_memory.store(true, Ordering::Release),
+            _ => {}
+        }
+    }
+
     pub fn approve_close(&self) {
         self.close_approved.store(true, Ordering::Release);
         self.close_requested.store(false, Ordering::Release);
@@ -246,6 +264,8 @@ impl LifecycleState {
             recovered_from_crash: self.recovered_from_crash,
             active_tasks: self.active_tasks.load(Ordering::Acquire),
             close_requested: self.close_requested.load(Ordering::Acquire),
+            backgrounded: self.backgrounded.load(Ordering::Acquire),
+            low_memory: self.low_memory.load(Ordering::Acquire),
         }
     }
 }

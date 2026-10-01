@@ -10,6 +10,7 @@ members = [
   "crates/templates",
   "apps/server",
   "apps/native/src-tauri",
+  "apps/native/tauri-plugin-android-bridge",
 ]
 resolver = "2"
 

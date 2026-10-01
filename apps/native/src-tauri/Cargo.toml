@@ -11,9 +11,6 @@ tauri-build = { version = "2.3.0", features = [] }
 
 [dependencies]
 axum.workspace = true
-fs2 = "0.4.3"
-keyring = { version = "4.2.0", default-features = false, features = ["v1", "apple-native-keyring-store", "windows-native-keyring-store", "zbus-secret-service-keyring-store"] }
-rfd = "0.17.2"
 renovel-server = { path = "../../server" }
 runtime-contracts = { path = "../../../crates/contracts" }
 runtime-core = { path = "../../../crates/application" }
@@ -30,3 +27,11 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tempfile = "3.23.0"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+fs2 = "0.4.3"
+keyring = { version = "4.2.0", default-features = false, features = ["v1", "apple-native-keyring-store", "windows-native-keyring-store", "zbus-secret-service-keyring-store"] }
+rfd = "0.17.2"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+renovel-mobile-bridge = { path = "../tauri-plugin-android-bridge" }

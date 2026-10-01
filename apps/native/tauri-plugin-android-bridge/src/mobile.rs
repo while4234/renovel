@@ -1,0 +1,103 @@
+use serde::de::DeserializeOwned;
+use tauri::plugin::{PluginApi, PluginHandle};
+use tauri::{AppHandle, Runtime};
+
+use crate::{
+    BridgeError, MobileCredentialResult, MobileDocument, MobileDocumentContent, MobileDocumentWrite,
+};
+
+#[cfg(target_os = "android")]
+const PLUGIN_IDENTIFIER: &str = "com.while4234.renovel.mobilebridge";
+
+pub fn init<R: Runtime, C: DeserializeOwned>(
+    _app: &AppHandle<R>,
+    api: PluginApi<R, C>,
+) -> Result<MobileBridge<R>, BridgeError> {
+    #[cfg(target_os = "android")]
+    let handle = api
+        .register_android_plugin(PLUGIN_IDENTIFIER, "RenovelMobileBridgePlugin")
+        .map_err(|error| BridgeError::Failed(error.to_string()))?;
+    #[cfg(target_os = "ios")]
+    return Err(BridgeError::Unavailable);
+    #[cfg(target_os = "android")]
+    Ok(MobileBridge(handle))
+}
+
+pub struct MobileBridge<R: Runtime>(PluginHandle<R>);
+
+impl<R: Runtime> MobileBridge<R> {
+    pub fn open_document(&self) -> Result<MobileDocument, BridgeError> {
+        self.0
+            .run_mobile_plugin("openDocument", ())
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+
+    pub fn read_document(&self, uri: &str) -> Result<MobileDocumentContent, BridgeError> {
+        self.0
+            .run_mobile_plugin("readDocument", serde_json::json!({ "uri": uri }))
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+
+    pub fn create_document(
+        &self,
+        file_name: &str,
+        mime_type: &str,
+    ) -> Result<MobileDocument, BridgeError> {
+        self.0
+            .run_mobile_plugin(
+                "createDocument",
+                serde_json::json!({ "fileName": file_name, "mimeType": mime_type }),
+            )
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+
+    pub fn write_document(
+        &self,
+        uri: &str,
+        content_base64: &str,
+    ) -> Result<MobileDocumentWrite, BridgeError> {
+        self.0
+            .run_mobile_plugin(
+                "writeDocument",
+                serde_json::json!({ "uri": uri, "contentBase64": content_base64 }),
+            )
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+
+    pub fn set_credential(&self, credential_ref: &str, secret: &str) -> Result<(), BridgeError> {
+        let result: MobileCredentialResult = self
+            .0
+            .run_mobile_plugin(
+                "setCredential",
+                serde_json::json!({ "credentialRef": credential_ref, "secret": secret }),
+            )
+            .map_err(|e| BridgeError::Failed(e.to_string()))?;
+        if result.present {
+            Ok(())
+        } else {
+            Err(BridgeError::Failed(
+                "Android Keystore did not persist credential".to_owned(),
+            ))
+        }
+    }
+
+    pub fn get_credential(&self, credential_ref: &str) -> Result<Option<String>, BridgeError> {
+        self.0
+            .run_mobile_plugin(
+                "getCredential",
+                serde_json::json!({ "credentialRef": credential_ref }),
+            )
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+
+    pub fn delete_credential(&self, credential_ref: &str) -> Result<(), BridgeError> {
+        let _: MobileCredentialResult = self
+            .0
+            .run_mobile_plugin(
+                "deleteCredential",
+                serde_json::json!({ "credentialRef": credential_ref }),
+            )
+            .map_err(|e| BridgeError::Failed(e.to_string()))?;
+        Ok(())
+    }
+}

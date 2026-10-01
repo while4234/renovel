@@ -3,45 +3,44 @@
 Last updated: 2026-10-01 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: PR-20 implementation and required validation complete in one scoped commit; parent review/push pending
+Status: PR-21 Android implementation and local validation complete; final local commit pending parent review/push
 
 ## Current Goal
 
-Deliver PR-20's native desktop file, lifecycle, credential, capability, and platform-validation path without widening the Web/native boundary.
+Deliver PR-21 Android adaptation without widening the shared Rust/UI boundary: safe-area/touch/keyboard behavior, content URI import, SAF export, Keystore credentials, lifecycle/recovery, low-memory signaling, and remote-mode notice.
 
 ## Current Position
 
-PR-20 code and documentation are complete in the working tree. The Tauri host now owns persistent native storage, loopback API transport, validated directory operations, lifecycle recovery, single-instance locking, OS keyring access, and a minimal capability set. No push, merge, deployment, or history rewrite was performed.
+Android code, bridge plugin, UI paths, capabilities, and docs are complete in the working tree. Desktop remains on its existing filesystem and OS keyring adapters. No push, merge, deployment, or history rewrite was performed.
 
 ## Recent Actions
 
-- Added Tauri native persistent storage and loopback API startup with narrow Tauri-origin CORS.
-- Added process/OS single-instance locking, clean/unclean session markers, durable restart recovery, close confirmation events, and UI task activity wiring.
-- Added directory picker, writable-directory validation, safe directory opening, native export destination routing, OS keyring commands, and zeroization after credential writes.
-- Reduced Tauri capabilities to event/window defaults and added desktop bundle metadata.
-- Added Windows release build, launch/close/reopen/single-instance smoke evidence plus explicit macOS/Linux and installer limitations.
+- Split the Tauri entry into shared commands plus desktop and Android hosts. Android uses app-private SQLite/blob storage, a session marker, durable runtime recovery, loopback API, and content-URI rejection at the filesystem boundary.
+- Added `renovel-mobile-bridge` with Android SAF import/export, bounded provider streams, Android Keystore AES-GCM credentials, pause/resume/stop/memory lifecycle events, and generated command permissions.
+- Added mobile UI document import/export, lifecycle notices, remote-mode wording, safe-area viewport variables, keyboard input sizing, and mobile touch targets.
+- Added Android setup/behavior docs and the PR-21 validation report.
 
 ## Changed / Relevant Files
 
-- `apps/native/src-tauri/src/host.rs`, `apps/native/src-tauri/src/main.rs`, `apps/native/src-tauri/Cargo.toml`
-- `apps/native/src-tauri/capabilities/default.json`, `apps/native/src-tauri/tauri.conf.json`
-- `apps/server/src/lib.rs`
-- `apps/ui/src/native.ts`, `apps/ui/src/App.tsx`, `apps/ui/src/workbench.tsx`, `apps/ui/package.json`
-- `Cargo.lock`, `package-lock.json`
-- `docs/pr/PR-20-report.md`
+- `apps/native/src-tauri/src/lib.rs`, `src/main.rs`, `src/host.rs`, `src/host_android.rs`, `Cargo.toml`
+- `apps/native/tauri-plugin-android-bridge/` (Rust plugin, Android Kotlin/Gradle, permission definitions)
+- `apps/native/src-tauri/capabilities/mobile.json`, `tauri.conf.json`
+- `apps/ui/src/native.ts`, `src/App.tsx`, `src/workbench.tsx`, `src/styles.css`, `index.html`
+- `docs/platform/android.md`, `docs/pr/PR-21-report.md`
+- `Cargo.lock`, `package.json`, `package-lock.json`
 
 ## Validation
 
-- Installed toolchain: `C:\Users\RondleLiu\.cargo\bin\cargo.exe` with `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc`.
-- Rust fmt, workspace Clippy with `-D warnings`, workspace tests, native/export focused tests, UI lint/typecheck/contract checks, production build, unit suite, configured E2E smoke, native release build, Windows launch/reopen/single-instance smoke, and `git diff --check` pass.
-- `cargo tauri --version` is unavailable because the Tauri CLI is not installed. macOS/Linux build/run/keychain and native picker interaction remain unverified and are recorded in `docs/pr/PR-20-report.md`.
+- PASS: Rust fmt check, workspace Clippy with `-D warnings`, workspace tests/doc tests, native check, bridge host and `aarch64-linux-android` bridge-only checks.
+- PASS: npm lint/typecheck/contracts, production build, UI/unit tests, configured E2E smoke, and `git diff --check`.
+- BLOCKED_PLATFORM: Android init/build/device checks. SDK directory has no platform-tools/emulator/cmdline-tools; Android NDK clang is missing, so the full native Android target check and Gradle/Kotlin/device validation remain unverified. Exact evidence is in `docs/pr/PR-21-report.md`.
 
 ## Blockers / Risks
 
-- No external provider call or real novel was used; only neutral/local checks were used.
-- Windows evidence is complete to the available native-app depth. macOS/Linux runners and installer tooling remain release blockers; do not represent them as passing.
+- Android verification requires Android SDK command-line tools, platform-tools, emulator or device, NDK clang, and generated `apps/native/src-tauri/gen/android`.
+- No secrets, tokens, cookies, credentials, or real novel content were written to the handoff or repository.
 
 ## Next Steps
 
-- Parent pipeline should verify the scoped commit and perform any authorized push; this child must not push.
-- Parent pipeline performs mechanical verification and authorized push.
+- Run `git diff --check`, remove generated plugin permission output if present, stage only PR-21 files, and create one scoped commit.
+- Report the exact commit hash and validation/blocker table to the parent pipeline. Parent owns authorized push; do not push or amend here.

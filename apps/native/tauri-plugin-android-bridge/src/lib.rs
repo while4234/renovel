@@ -1,0 +1,215 @@
+use serde::{Deserialize, Serialize};
+use tauri::plugin::{Builder, TauriPlugin};
+use tauri::{AppHandle, Manager, Runtime};
+use thiserror::Error;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use mobile::MobileBridge;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct MobileBridge;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileDocument {
+    pub uri: String,
+    pub display_name: String,
+    pub byte_len: usize,
+    pub persisted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileDocumentContent {
+    pub uri: String,
+    pub display_name: String,
+    pub content_base64: String,
+    pub byte_len: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileDocumentWrite {
+    pub uri: String,
+    pub byte_len: usize,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileCredentialResult {
+    pub present: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum BridgeError {
+    #[error("Android bridge is unavailable on this host")]
+    Unavailable,
+    #[error("mobile bridge failed: {0}")]
+    Failed(String),
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn unavailable<T>() -> Result<T, String> {
+    Err(BridgeError::Unavailable.to_string())
+}
+
+#[tauri::command]
+fn mobile_open_document<R: Runtime>(app: AppHandle<R>) -> Result<MobileDocument, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return app
+        .state::<MobileBridge<R>>()
+        .open_document()
+        .map_err(|e| e.to_string());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        unavailable()
+    }
+}
+
+#[tauri::command]
+fn mobile_read_document<R: Runtime>(
+    app: AppHandle<R>,
+    uri: String,
+) -> Result<MobileDocumentContent, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return app
+        .state::<MobileBridge<R>>()
+        .read_document(&uri)
+        .map_err(|e| e.to_string());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, uri);
+        unavailable()
+    }
+}
+
+#[tauri::command]
+fn mobile_create_document<R: Runtime>(
+    app: AppHandle<R>,
+    file_name: String,
+    mime_type: String,
+) -> Result<MobileDocument, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return app
+        .state::<MobileBridge<R>>()
+        .create_document(&file_name, &mime_type)
+        .map_err(|e| e.to_string());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, file_name, mime_type);
+        unavailable()
+    }
+}
+
+#[tauri::command]
+fn mobile_write_document<R: Runtime>(
+    app: AppHandle<R>,
+    uri: String,
+    content_base64: String,
+) -> Result<MobileDocumentWrite, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return app
+        .state::<MobileBridge<R>>()
+        .write_document(&uri, &content_base64)
+        .map_err(|e| e.to_string());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, uri, content_base64);
+        unavailable()
+    }
+}
+
+#[tauri::command]
+fn mobile_set_credential<R: Runtime>(
+    app: AppHandle<R>,
+    credential_ref: String,
+    secret: String,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return app
+        .state::<MobileBridge<R>>()
+        .set_credential(&credential_ref, &secret)
+        .map_err(|e| e.to_string());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, credential_ref, secret);
+        unavailable()
+    }
+}
+
+#[tauri::command]
+fn mobile_get_credential<R: Runtime>(
+    app: AppHandle<R>,
+    credential_ref: String,
+) -> Result<Option<String>, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return app
+        .state::<MobileBridge<R>>()
+        .get_credential(&credential_ref)
+        .map_err(|e| e.to_string());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, credential_ref);
+        unavailable()
+    }
+}
+
+#[tauri::command]
+fn mobile_delete_credential<R: Runtime>(
+    app: AppHandle<R>,
+    credential_ref: String,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return app
+        .state::<MobileBridge<R>>()
+        .delete_credential(&credential_ref)
+        .map_err(|e| e.to_string());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, credential_ref);
+        unavailable()
+    }
+}
+
+#[tauri::command]
+fn mobile_bridge_available<R: Runtime>(app: AppHandle<R>) -> bool {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        true
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("renovel-mobile-bridge")
+        .setup(|app, _api| {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let bridge = mobile::init(app, _api)
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let bridge = MobileBridge;
+            app.manage(bridge);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            mobile_open_document,
+            mobile_read_document,
+            mobile_create_document,
+            mobile_write_document,
+            mobile_set_credential,
+            mobile_get_credential,
+            mobile_delete_credential,
+            mobile_bridge_available,
+        ])
+        .build()
+}

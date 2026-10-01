@@ -10,9 +10,9 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest commit: PR-20 scoped local commit; see `git rev-parse HEAD` for the immutable hash.
-- Working tree: clean after the PR-20 scoped local commit; parent pipeline owns review and push.
-- Validation: PR-20 Rust fmt/clippy/workspace tests, native/export tests, npm lint/typecheck/contracts/build/unit, configured E2E, Windows native release launch/reopen/single-instance smoke, and diff check pass. Tauri CLI packaging, macOS/Linux runners, and native picker accessibility interaction remain explicitly unverified.
+- Latest commit: PR-21 scoped local commit; see `git rev-parse HEAD` for the immutable hash.
+- Working tree: PR-21 Android implementation and docs are staged for one local commit; parent pipeline owns review and push.
+- Validation: PR-21 Rust fmt/clippy/workspace tests, native and bridge checks, Android bridge-only target check, npm lint/typecheck/contracts/build/unit, configured E2E, and diff check pass. Android SDK/NDK/device and generated project checks remain explicitly blocked and are recorded in `docs/pr/PR-21-report.md`.
 
 ## Change Log
 
@@ -55,3 +55,4 @@ Schema migration 12 is additive and adds append-only export snapshots bound to i
 
 - PR-19 local implementation: secure production Axum router with persistent Web storage and durable worker recovery; single-user Argon2id setup/login/session with CSRF and exact-origin checks; authenticated SSE replay and snapshot downloads; administrator-owned HTTPS/IPv4/IPv6/DNS/redirect SSRF policy; browser auth/CSRF request gate; deployment and rollback documentation. No push or deployment performed.
 - PR-20 local implementation: native Tauri lifecycle and filesystem boundary described above; Windows current-platform smoke passes, macOS/Linux and installer tooling are recorded as unavailable. No push or deployment performed.
+- PR-21 local implementation: Android host split, SAF content-URI bridge, bounded provider I/O, Android Keystore credential adapter, lifecycle/low-memory events, mobile-safe UI, remote-mode notice, mobile capability permissions, and Android setup documentation. Rust/UI local gates pass; Android SDK/NDK/emulator/device checks are BLOCKED_PLATFORM. No push or deployment performed.

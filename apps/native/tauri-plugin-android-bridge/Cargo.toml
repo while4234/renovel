@@ -1,0 +1,26 @@
+[package]
+name = "renovel-mobile-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+links = "renovel-mobile-bridge"
+
+[package.metadata.platforms.support]
+windows = { level = "partial", notes = "Desktop keeps the existing native directory and OS credential adapters." }
+linux = { level = "partial", notes = "Desktop keeps the existing native directory and OS credential adapters." }
+macos = { level = "partial", notes = "Desktop keeps the existing native directory and OS credential adapters." }
+android = { level = "full", notes = "SAF content URIs, Android Keystore credentials, lifecycle events, and low-memory notifications." }
+ios = { level = "none", notes = "The Android bridge is intentionally not used by the iOS host." }
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+tauri-plugin = { version = "2.7.1", features = ["build"] }
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri = { workspace = true, features = ["wry"] }

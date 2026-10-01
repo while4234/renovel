@@ -1,0 +1,2 @@
+# Keep the plugin entry point and Tauri callback methods reachable in release builds.
+-keep class com.while4234.renovel.mobilebridge.RenovelMobileBridgePlugin { *; }

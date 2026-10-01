@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile",
+  "description": "Android document provider, credential, and lifecycle bridge",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": [
+    "core:event:default",
+    "core:window:default",
+    "renovel-mobile-bridge:default"
+  ]
+}

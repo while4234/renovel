@@ -10,7 +10,7 @@ import type {
   SummaryRunResponse,
 } from "@renovel/contracts";
 import { Button, Card, EmptyState, ErrorState, LoadingState, StatusBadge, TextField } from "./components/ui";
-import { appFetch, isNativeRuntime, nativeInvoke } from "./native";
+import { appFetch, isAndroidRuntime, isNativeRuntime, mobileCreateDocument, mobileWriteDocument, nativeInvoke } from "./native";
 
 type JsonRecord = Record<string, unknown>;
 type Stage = "summary" | "review" | "rewrite" | "retry" | "compare" | "export";
@@ -372,7 +372,10 @@ function ExportStage({ projectId, payload }: { projectId: string; payload: Workb
   const previewExport = async () => {
     try {
       setBusy(true); setError("");
-      if (isNativeRuntime()) {
+      if (isAndroidRuntime()) {
+        const value = await nativeInvoke<ExportSnapshotView>("preview_export", { request: request() });
+        setPreview(value);
+      } else if (isNativeRuntime()) {
         const directory = await chooseNativeDirectory();
         if (!directory) return;
         const value = await nativeInvoke<ExportSnapshotView>("preview_export", { request: nativeRequest(directory) });
@@ -386,7 +389,19 @@ function ExportStage({ projectId, payload }: { projectId: string; payload: Workb
   const createExport = async () => {
     try {
       setBusy(true); setError(""); setNotice("");
-      if (isNativeRuntime()) {
+      if (isAndroidRuntime()) {
+        const result = await nativeInvoke<ExportSnapshotView & { artifacts: Array<{ filename: string; content?: number[] }> }>("create_export", { request: request() });
+        setPreview(result);
+        let saved = 0;
+        for (const artifact of result.artifacts) {
+          if (!artifact.content) continue;
+          const mimeType = artifact.filename.endsWith(".zip") ? "application/zip" : artifact.filename.endsWith(".json") ? "application/json" : "text/plain";
+          const destination = await mobileCreateDocument(artifact.filename, mimeType);
+          await mobileWriteDocument(destination.uri, Uint8Array.from(artifact.content));
+          saved += 1;
+        }
+        setNotice(saved ? `已通过系统文档保存 ${saved} 个文件。` : result.destinationNotice);
+      } else if (isNativeRuntime()) {
         const directory = await chooseNativeDirectory();
         if (!directory) return;
         const result = await nativeInvoke<ExportSnapshotView & { artifacts: Array<{ filename: string; path?: string }> }>("create_export", { request: nativeRequest(directory) });
@@ -405,7 +420,7 @@ function ExportStage({ projectId, payload }: { projectId: string; payload: Workb
     } catch (cause) { setError(cause instanceof Error ? cause.message : "无法创建导出"); } finally { setBusy(false); }
   };
   const toggleFormat = (key: keyof typeof formats) => setFormats((current) => ({ ...current, [key]: !current[key] }));
-  return <div className="workbench-stage-panel"><div className="stage-panel-header"><div><p className="eyebrow">第六阶段 / 部分导出</p><h2>正文、总结与同范围统计</h2><p className="page-description">未完成章节会在 manifest 中说明并回填原文；导出前冻结快照，后续任务不会改变正在生成的文件。</p></div><div className="stage-panel-actions"><Button variant="secondary" onClick={() => void previewExport()} loading={busy}>预览导出</Button><Button onClick={() => void createExport()} loading={busy}>创建导出</Button></div></div>{error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="workbench-notice" role="status">{notice}</p> : null}<Card><div className="export-options"><label>模式<select value={mode} onChange={(event) => setMode(event.target.value as typeof mode)}><option value="full_with_original_fallback">整书（未完成章回填原文）</option><option value="selected">选定章节</option></select></label><fieldset><legend>文件</legend>{([ ["mergedTxt", "合并 TXT"], ["chaptersZip", "逐章 ZIP"], ["summaryMarkdown", "总结 Markdown"], ["summaryJson", "总结 JSON"] ] as Array<[keyof typeof formats, string]>).map(([key, label]) => <label key={key}><input type="checkbox" checked={formats[key]} onChange={() => toggleFormat(key)} />{label}</label>)}</fieldset></div>{mode === "selected" ? <div className="export-chapter-picker"><strong>选择章节（至少一章）</strong>{payload.chapters.map((chapter) => <label key={chapter.id}><input type="checkbox" checked={selected.includes(chapter.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...new Set([...current, chapter.id])] : current.filter((id) => id !== chapter.id))} />{chapter.title || chapter.id}{chapter.currentRewrite ? " · 已改写" : " · 原文回填"}</label>)}</div> : null}{isNativeRuntime() ? <p className="field-hint">导出目录：{nativeDirectory ?? "点击预览或创建导出选择目录"}{nativeDirectory ? <Button variant="quiet" size="sm" onClick={() => void nativeInvoke("native_open_directory", { path: nativeDirectory })}>打开目录</Button> : null}</p> : null}</Card>{preview ? <Card><div className="card-heading"><div><p className="eyebrow">ExportSnapshot {preview.snapshot.id.slice(0, 8)}</p><h3>同范围统计</h3></div><StatusBadge tone={preview.manifest.warnings.length ? "warning" : "success"}>{preview.manifest.warnings.length ? "含回填说明" : "可导出"}</StatusBadge></div><div className="version-stats"><div><span>整书原文</span><strong>{preview.manifest.statistics.fullOriginalCount.toLocaleString()}</strong></div><div><span>本次范围原文</span><strong>{preview.manifest.statistics.sameScopeOriginalCount.toLocaleString()}</strong></div><div><span>输出</span><strong>{preview.manifest.statistics.outputCount.toLocaleString()}</strong></div><div><span>净增</span><strong>{preview.manifest.statistics.actualDelta >= 0 ? "+" : ""}{preview.manifest.statistics.actualDelta.toLocaleString()}</strong></div></div>{preview.manifest.warnings.length ? <ul className="export-warning-list">{preview.manifest.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}<p className="field-hint">{preview.destinationNotice}</p><ul className="export-file-list">{preview.manifest.files.map((file) => <li key={file.filename}><span>{file.filename}</span><span>{file.byteLen.toLocaleString()} bytes · {file.sha256.slice(0, 12)}</span></li>)}</ul></Card> : null}</div>;
+  return <div className="workbench-stage-panel"><div className="stage-panel-header"><div><p className="eyebrow">第六阶段 / 部分导出</p><h2>正文、总结与同范围统计</h2><p className="page-description">未完成章节会在 manifest 中说明并回填原文；导出前冻结快照，后续任务不会改变正在生成的文件。</p></div><div className="stage-panel-actions"><Button variant="secondary" onClick={() => void previewExport()} loading={busy}>预览导出</Button><Button onClick={() => void createExport()} loading={busy}>创建导出</Button></div></div>{error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="workbench-notice" role="status">{notice}</p> : null}<Card><div className="export-options"><label>模式<select value={mode} onChange={(event) => setMode(event.target.value as typeof mode)}><option value="full_with_original_fallback">整书（未完成章回填原文）</option><option value="selected">选定章节</option></select></label><fieldset><legend>文件</legend>{([ ["mergedTxt", "合并 TXT"], ["chaptersZip", "逐章 ZIP"], ["summaryMarkdown", "总结 Markdown"], ["summaryJson", "总结 JSON"] ] as Array<[keyof typeof formats, string]>).map(([key, label]) => <label key={key}><input type="checkbox" checked={formats[key]} onChange={() => toggleFormat(key)} />{label}</label>)}</fieldset></div>{mode === "selected" ? <div className="export-chapter-picker"><strong>选择章节（至少一章）</strong>{payload.chapters.map((chapter) => <label key={chapter.id}><input type="checkbox" checked={selected.includes(chapter.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...new Set([...current, chapter.id])] : current.filter((id) => id !== chapter.id))} />{chapter.title || chapter.id}{chapter.currentRewrite ? " · 已改写" : " · 原文回填"}</label>)}</div> : null}{isNativeRuntime() && !isAndroidRuntime() ? <p className="field-hint">导出目录：{nativeDirectory ?? "点击预览或创建导出选择目录"}{nativeDirectory ? <Button variant="quiet" size="sm" onClick={() => void nativeInvoke("native_open_directory", { path: nativeDirectory })}>打开目录</Button> : null}</p> : isAndroidRuntime() ? <p className="field-hint">Android 导出会逐个打开系统文档保存位置，并通过 SAF 写入 content URI。</p> : null}</Card>{preview ? <Card><div className="card-heading"><div><p className="eyebrow">ExportSnapshot {preview.snapshot.id.slice(0, 8)}</p><h3>同范围统计</h3></div><StatusBadge tone={preview.manifest.warnings.length ? "warning" : "success"}>{preview.manifest.warnings.length ? "含回填说明" : "可导出"}</StatusBadge></div><div className="version-stats"><div><span>整书原文</span><strong>{preview.manifest.statistics.fullOriginalCount.toLocaleString()}</strong></div><div><span>本次范围原文</span><strong>{preview.manifest.statistics.sameScopeOriginalCount.toLocaleString()}</strong></div><div><span>输出</span><strong>{preview.manifest.statistics.outputCount.toLocaleString()}</strong></div><div><span>净增</span><strong>{preview.manifest.statistics.actualDelta >= 0 ? "+" : ""}{preview.manifest.statistics.actualDelta.toLocaleString()}</strong></div></div>{preview.manifest.warnings.length ? <ul className="export-warning-list">{preview.manifest.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}<p className="field-hint">{preview.destinationNotice}</p><ul className="export-file-list">{preview.manifest.files.map((file) => <li key={file.filename}><span>{file.filename}</span><span>{file.byteLen.toLocaleString()} bytes · {file.sha256.slice(0, 12)}</span></li>)}</ul></Card> : null}</div>;
 }
 
 export function Workbench({ projectId }: { projectId: string }) {
