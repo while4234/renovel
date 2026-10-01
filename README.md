@@ -46,6 +46,21 @@ the Rust process behind a TLS reverse proxy. See
 [`docs/deployment/web.md`](docs/deployment/web.md) and the safe placeholder
 configuration in [`docs/deployment/web.env.example`](docs/deployment/web.env.example).
 
+To build and launch the Windows desktop app, use the Tauri release command so
+the Vite UI is embedded in the executable:
+
+```powershell
+Set-Location D:\workspace\reNovel
+. .\.codex\toolchains\env.ps1
+npm.cmd run build:desktop
+Start-Process .\target\release\renovel-native.exe
+```
+
+The portable executable is `target/release/renovel-native.exe`; it does not
+need a Web server or a separate `127.0.0.1:5173` process. The optional
+`npm.cmd run build:desktop:installer` command attempts the WiX/NSIS installer
+bundle when the Windows packaging tools are available.
+
 ## Neutral acceptance flow
 
 The provider-free release flow uses
@@ -89,8 +104,8 @@ release builds exist:
 ```powershell
 . .\.codex\toolchains\env.ps1
 npm.cmd run build
-cargo build --release -p renovel-server
-cargo build --release -p renovel-native
+npm.cmd run build:desktop
+npm.cmd run build:rust
 npm.cmd run release:check
 ```
 

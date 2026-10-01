@@ -312,5 +312,9 @@ function AuthenticatedApp() {
 }
 
 export default function App() {
-  return <AuthGate><AuthenticatedApp /></AuthGate>;
+  // Native hosts expose a process-local API and do not use the Web host's
+  // remote session gate. Keeping this branch here prevents desktop/Android
+  // builds from waiting on a browser cookie that the local runtime does not
+  // require, while the Web app keeps its password bootstrap flow.
+  return isNativeRuntime() ? <AuthenticatedApp /> : <AuthGate><AuthenticatedApp /></AuthGate>;
 }

@@ -16,6 +16,18 @@ modify a remote service. It does not include `renovel.db`, `blobs/`,
 `web-auth.json`, provider credentials, or novel text. Keep the artifact bundle
 and its checksum file together when moving it between review systems.
 
+Build the portable Windows executable with the repository's Tauri wrapper:
+
+```powershell
+. .\.codex\toolchains\env.ps1
+npm.cmd run build:desktop
+```
+
+This runs the UI build automatically and writes
+`target/release/renovel-native.exe`. The optional
+`npm.cmd run build:desktop:installer` command creates WiX/NSIS bundles when
+the local packaging tools are available.
+
 The current first-release support decision is evidence-scoped:
 
 | Platform | Release role | Evidence in this checkout | Claim boundary |

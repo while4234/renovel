@@ -5,7 +5,8 @@
   "identifier": "com.while4234.renovel",
   "build": {
     "frontendDist": "../../ui/dist",
-    "devUrl": "http://127.0.0.1:5173"
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm.cmd run build:ui"
   },
   "app": {
     "windows": [

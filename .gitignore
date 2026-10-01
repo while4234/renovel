@@ -16,6 +16,7 @@ auth.json
 credentials.json
 secrets.json
 secrets.*
+/test.txt
 
 # Local noise and build output
 .DS_Store

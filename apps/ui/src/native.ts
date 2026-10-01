@@ -38,7 +38,10 @@ let apiBasePromise: Promise<string> | null = null;
 async function nativeApiBase(): Promise<string> {
   if (!isNativeRuntime()) return "";
   if (!apiBasePromise) {
-    apiBasePromise = invoke<string>("native_api_base").catch(() => "");
+    apiBasePromise = invoke<string>("native_api_base").then((base) => {
+      if (!base) throw new Error("本地运行时地址不可用");
+      return base;
+    });
   }
   return apiBasePromise;
 }

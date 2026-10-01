@@ -35,3 +35,8 @@ test("interactive UI exposes labels and keyboard semantics", async () => {
   assert.match(components, /role="tooltip"/);
   assert.match(components, /htmlFor=\{fieldId\}/);
 });
+
+test("native hosts bypass the Web authentication gate", async () => {
+  const app = await read("apps/ui/src/App.tsx");
+  assert.match(app, /isNativeRuntime\(\)\s*\?\s*<AuthenticatedApp \/>\s*:\s*<AuthGate>/);
+});
