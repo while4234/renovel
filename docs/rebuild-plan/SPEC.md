@@ -304,7 +304,21 @@ Web V1 单用户，但仍必须认证；默认 loopback，不在未配置鉴权�
 
 原始 NSFW 文件与真实小说不提交公共仓库、截图基线或 CI 数据；用中性 golden fixtures 验证格式与工程功能。应用不内置露骨/非自愿性扩写策略，不通过改提示词、轮换供应商或删除安全规则绕开拒绝。
 
-## 18. 完成定义、性能目标和未做内容
+## 18. 第一版平台范围、完成定义、性能目标和未做内容
+
+### 18.1 第一版支持矩阵（2026-10-01 范围决定）
+
+第一版发行门槛只覆盖 Windows Web（Windows 浏览器）、Windows 桌面端和 Android。平台“支持”仍须同时具备实现、可复现测试或设备证据；下表记录当前基线，不把编译成功或架构设计当作平台通过：
+
+| 平台 | 第一版状态 | 当前基线与未完成证据 |
+|---|---|---|
+| Windows Web（Windows 浏览器） | release gate | PR-19 的认证 Web API、共享 UI、loopback E2E 在当前 Windows checkout 通过；公共 TLS/真实部署与 PR-23/24 的干净环境流程仍待记录。 |
+| Windows 桌面端 | release gate | PR-20 的 Windows release build、启动/重开、单实例与 Windows 凭据往返 smoke 通过；Tauri CLI 安装包/签名未验证。 |
+| Android | release gate | PR-21 的 bridge 编译、aarch64 native check、直接 Gradle arm64 debug APK、模拟器安装/启动和 force-stop/trim-memory 命令 smoke 通过；标准 Tauri CLI 的 Windows `jniLibs` symlink 为 `BLOCKED_PLATFORM`，SAF/Keystore/生命周期 UI 往返未运行。 |
+| macOS / Linux | deferred | 不属于第一版发行门槛；PR-20 的当前 runner 未验证记录继续有效，不能写成支持完成。 |
+| iOS | deferred | 原 iOS PR-22 实现、构建、签名、模拟器和真机范围因用户范围决定撤回；本延续 PR-22 只记录范围与依赖，不新增 iOS 源码，不声称 Apple 设备通过。 |
+
+PR-23 的故障、性能、安全与内容回归只对前三个 release-gate 平台计入发行证据；PR-24 必须分别列出这三个流水线和设备/打包结果，并保留 deferred 平台的未验证状态。原有功能阈值、数据不变量、真实失败记录和验收矩阵不因平台范围调整而放宽。原 PR-08–PR-21 manifest/state 保持不可变；本节是新的范围决策记录。
 
 PR 验收见 ACCEPTANCE 与每张卡。功能“支持”需要代码+可复现测试/设备证据，不把编译成功等同真机验证。mock 覆盖网络/协议分支；真实 API smoke test 是用户授权的单独验证，不必全量付费跑书。
 

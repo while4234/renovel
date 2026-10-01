@@ -3,51 +3,53 @@
 Last updated: 2026-10-01 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: PR-21 Android verification-fix changes are ready for one local commit on top of 9d1639e91b1bbb85a0da1105d17c0524851de60d; PR-22 iOS/macOS work remains explicitly deferred
+Status: done for the PR-22 scope decision; ready for parent verification and the serial PR-23 handoff
 
 ## Current Goal
 
-Keep the first release scope to Windows Web, Windows desktop, and Android. Preserve the PR-21 shared Rust/UI boundary and do not start iOS/macOS implementation in this release line.
+Keep first-release scope limited to Windows Web, Windows desktop, and Android. Record macOS, Linux, and iOS as deferred and remove iOS/macOS implementation from the PR-23/PR-24 prerequisite chain while preserving PR-21 Android evidence and the immutable PR-08–PR-21 history.
 
 ## Current Position
 
-PR-21 Android code, bridge plugin, UI paths, capabilities, docs, and the verification-fix changes are in the working tree on top of the baseline above. Desktop remains on its existing filesystem and OS keyring adapters. PR-22 iOS/macOS adaptation is blocked/deferred by the current product scope, with no iOS source retained in the workspace. No push, merge, deployment, or history rewrite was performed.
+PR-22 continuation is documentation-only and has a scoped local commit ready. `a7c07a7f195609a493eaccac5b34ced00b6059d6` was the verified local/remote base. No runtime code, iOS source, `.codex/pr-pipeline/renovel-pr08-24*` manifest/state, dependency, push, merge, deployment, or history rewrite was performed.
 
 ## Recent Actions
 
-- PR-21 split the Tauri entry into shared commands plus desktop and Android hosts. Android uses app-private SQLite/blob storage, a session marker, durable runtime recovery, loopback API, and content-URI rejection at the filesystem boundary.
-- PR-21 added `renovel-mobile-bridge` with Android SAF import/export, bounded provider streams, Android Keystore AES-GCM credentials, pause/resume/stop/memory lifecycle events, and generated command permissions.
-- PR-21 added mobile UI document import/export, lifecycle notices, remote-mode wording, safe-area viewport variables, keyboard input sizing, and mobile touch targets.
-- A project-local dependency setup lane prepared Rust stable 1.98.1, Android SDK API 37/build-tools 37, NDK 29, platform-tools, an emulator, and the `renovel-api37` AVD under `D:\workspace\reNovel\.codex\toolchains`; headless emulator boot smoke passed.
-- Android revalidation fixed the missing valid PNG icon, moved the mobile entry attribute to the function accepted by the proc macro, added the Android dynamic-library crate types, corrected Kotlin credential string resolution, and added the root `tauri` npm script required by generated Gradle tasks.
-- `npx.cmd tauri android init` and full `aarch64-linux-android` native check pass. The standard `npx.cmd tauri android build --debug --target aarch64` reaches Rust output but is BLOCKED_PLATFORM when Windows denies its `jniLibs` symlink; direct Gradle `:app:assembleArm64Debug` (with the verified `.so` copied into `jniLibs`) passes Kotlin/APK packaging. The APK installs and launches on `emulator-5554` without a crash; force-stop/relaunch and trim-memory command smoke pass.
-- The attempted PR-22 iOS/macOS implementation was withdrawn when the first-release scope was narrowed; the worktree returned to the pushed PR-21 baseline.
+- Updated `docs/rebuild-plan/PR_PLAN.md`, `SPEC.md`, and `ACCEPTANCE.md` with one release-gate matrix: Windows Web, Windows desktop, Android.
+- Replaced the PR-22 card with the scope/deferral record; updated PR-23/PR-24 cards to require independent gate evidence and keep deferred platforms out of completion claims.
+- Added `docs/pr/PR-22-report.md` with the 2026-10-01 scope decision, current Web/Desktop/Android evidence, preserved PR-21 limitations, and residual risks.
+- Updated the plan README and requirements trace so the iOS row is a deferred scope record rather than an implementation gate.
+- Preserved PR-21 Android report evidence: direct Gradle arm64 APK and emulator smoke pass; standard Tauri symlink step is `BLOCKED_PLATFORM`; UI-driven SAF/Keystore flows are not run.
 
 ## Changed / Relevant Files
 
-- `apps/native/src-tauri/src/lib.rs`, `src/main.rs`, `src/host.rs`, `src/host_android.rs`, `Cargo.toml`
-- `apps/native/tauri-plugin-android-bridge/` (Rust plugin, Android Kotlin/Gradle, permission definitions)
-- `apps/native/src-tauri/capabilities/mobile.json`, `tauri.conf.json`
-- `apps/ui/src/native.ts`, `src/App.tsx`, `src/workbench.tsx`, `src/styles.css`, `index.html`
-- `docs/platform/android.md`, `docs/pr/PR-21-report.md`
-- `Cargo.lock`, `package.json`, `package-lock.json`
+- `docs/rebuild-plan/PR_PLAN.md`, `SPEC.md`, `ACCEPTANCE.md`: first-release matrix and dependency rules.
+- `docs/rebuild-plan/prs/PR-22.md`, `PR-23.md`, `PR-24.md`: continuation cards and per-platform gates.
+- `docs/pr/PR-22-report.md`: scoped report and evidence ledger.
+- `docs/rebuild-plan/README.md`, `docs/audit/REQUIREMENTS_TRACE.md`: traceability scope wording.
+- `docs/pr/PR-19-report.md`, `docs/pr/PR-20-report.md`, `docs/pr/PR-21-report.md`: prior evidence to preserve and cite.
 
 ## Validation
 
-- PASS: PR-21 Rust fmt check, workspace Clippy with `-D warnings`, workspace tests/doc tests, native check, bridge host and `aarch64-linux-android` bridge-only checks.
-- PASS: PR-21 npm lint/typecheck/contracts, production build, UI/unit tests, configured E2E smoke, and `git diff --check`.
-- PASS: project-local Android toolchain setup, `tauri android init`, full `aarch64-linux-android` native check with NDK clang, direct Gradle/Kotlin arm64 debug packaging, APK install/launch, force-stop/relaunch, and trim-memory device command smoke.
-- BLOCKED_PLATFORM: standard Tauri Android build's Windows symlink step (`Creation symbolic link is not allowed for this system`; Developer Mode/`SeCreateSymbolicLinkPrivilege` unavailable).
-- NOT RUN: UI-driven SAF picker import/export, neutral novel import/process/save, Keystore credential round-trip, and lifecycle/recovery notices; bridge sources are compiled and APK launch is verified.
+- `git diff --check` -> PASS after documentation edits.
+- Platform scope/dependency scan -> PASS; only Windows Web/desktop/Android are release gates and macOS/Linux/iOS are explicit deferred rows.
+- Runtime-change guard -> PASS; no `apps/`, `crates/`, `packages/`, or runtime config paths changed.
+- Full Rust/UI/product suites -> not run; this continuation is documentation-only and reuses prior PR-19/20/21 evidence.
 
 ## Blockers / Risks
 
-- Standard CLI packaging still requires Windows Developer Mode or `SeCreateSymbolicLinkPrivilege`; direct Gradle packaging evidence is recorded in `docs/pr/PR-21-report.md`.
-- UI-driven SAF/Keystore/lifecycle/recovery acceptance remains a follow-up if a scripted emulator interaction path is added.
-- iOS/macOS build, signing, simulator, and device work is explicitly deferred until the product scope reopens.
-- No secrets, tokens, cookies, credentials, or real novel content were written to the handoff or repository.
+- Android standard Tauri CLI packaging still needs Windows Developer Mode or `SeCreateSymbolicLinkPrivilege`; direct Gradle packaging evidence is recorded in PR-21.
+- Windows installer/signing, public Web deployment, Android UI-driven SAF/Keystore/lifecycle flows, and all deferred-platform builds remain unverified.
+- PR-23 must run regression/performance/security checks on the three release-gate platforms; PR-24 must provide final artifacts, hashes, recovery instructions, and a truthful support matrix.
 
 ## Next Steps
 
-- Commit the scoped verification-fix files once final diff review is complete; parent pipeline owns any push.
-- Keep PR-22 marked blocked/deferred until iOS/macOS is explicitly brought back into scope; do not add iOS source during the current release line.
+1. Parent pipeline mechanically verifies this scoped docs commit and performs any authorized push.
+2. Start PR-23 only after this commit is verified on the remote base; run required regression/performance/security checks for Windows Web, Windows desktop, and Android.
+3. PR-24 then produces release artifacts and final traceability; keep macOS/Linux/iOS marked deferred until explicit scope reopens.
+
+## Notes For Next Session
+
+- Do not edit the immutable `.codex/pr-pipeline/renovel-pr08-24*` files to represent this continuation.
+- A deferred platform is not a failed first-release gate, but its absence must remain visible as `deferred`/`NOT RUN`/`BLOCKED_PLATFORM`; never claim support from another platform's evidence.
+- No secrets, tokens, cookies, credentials, real provider calls, or real novel content belong in docs, handoff, or reports.

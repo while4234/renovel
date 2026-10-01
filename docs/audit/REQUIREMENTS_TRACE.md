@@ -81,7 +81,7 @@
 | W03 | PR-19 | 远端生命周期 | 待 PR-19：该 PR 的实现测试与 docs/pr/PR-19-report.md；当前 PLANNED |
 | N01 | PR-20 | 桌面证据 | 待 PR-20：该 PR 的实现测试与 docs/pr/PR-20-report.md；当前 PLANNED |
 | N02 | PR-21 | Android证据 | 待 PR-21：该 PR 的实现测试与 docs/pr/PR-21-report.md；当前 PLANNED |
-| N03 | PR-22 | iOS证据 | 待 PR-22：该 PR 的实现测试与 docs/pr/PR-22-report.md；当前 PLANNED |
+| N03 | PR-22 | 第一版平台范围记录 | PR-22 延续记录 Windows Web/桌面/Android 为 release gate，macOS/Linux/iOS 为 deferred；证据见 `docs/pr/PR-22-report.md`，当前继续由 PR-23/24 补齐三平台最终验收 |
 | Z01 | PR-23 | 安全与内容 | 待 PR-23：该 PR 的实现测试与 docs/pr/PR-23-report.md；当前 PLANNED |
 | Z02 | PR-23 | 性能证据 | 待 PR-23：该 PR 的实现测试与 docs/pr/PR-23-report.md；当前 PLANNED |
 | Z03 | PR-24 | 发行与恢复 | 待 PR-24：该 PR 的实现测试与 docs/pr/PR-24-report.md；当前 PLANNED |

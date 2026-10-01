@@ -1,6 +1,6 @@
 # 小说工具重建 · Codex 多 PR 开发包
 
-设计基准日：2026-09-30。目标：通用小说分析与非露骨文学改写；Tauri + Rust；Web / 桌面 / Android / iOS；Apple 风格 UI。这里是开发提示词、规格与测试合同，不是已完成的应用代码。
+设计基准日：2026-09-30。目标：通用小说分析与非露骨文学改写；Tauri + Rust；第一版交付范围为 Windows Web / Windows 桌面 / Android；macOS、Linux、iOS 延期。这里是开发提示词、规格与测试合同，不是已完成的应用代码。
 
 ## 使用方式
 

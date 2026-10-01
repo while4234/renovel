@@ -10,9 +10,9 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest commit: PR-21 scoped baseline `9d1639e91b1bbb85a0da1105d17c0524851de60d`; this verification-fix working tree is prepared for one follow-up local commit.
-- Working tree: PR-21 Android verification fixes and updated report/handoff are ready for the parent pipeline to review and push; no push or amend performed.
-- Validation: Rust fmt/clippy, full `aarch64-linux-android` native check with project-local NDK clang, npm lint/typecheck/contracts, direct Gradle/Kotlin arm64 debug packaging, APK install/launch, force-stop/relaunch, and trim-memory command smoke pass. The standard Tauri Android wrapper is BLOCKED_PLATFORM at Windows symlink creation; UI-driven SAF/Keystore/neutral novel flows remain NOT RUN. Exact evidence is in `docs/pr/PR-21-report.md`.
+- Latest committed baseline before this continuation: `a7c07a7f195609a493eaccac5b34ced00b6059d6` (`fix: complete Android bridge verification follow-up`); the scoped PR-22 documentation commit is the current local continuation and its exact hash is reported to the parent pipeline.
+- Working tree: PR-22 first-release platform-scope documentation is prepared for one scoped local commit; no push, amend, merge, deployment, or immutable manifest/state rewrite is performed.
+- Validation: documentation scope/dependency scan and `git diff --check` pass; no runtime paths changed. PR-21 Android Rust/native/Gradle/APK/device evidence remains authoritative: standard Tauri Android wrapper is BLOCKED_PLATFORM at Windows symlink creation; UI-driven SAF/Keystore/neutral novel flows remain NOT RUN. Exact evidence is in `docs/pr/PR-21-report.md`.
 
 ## Change Log
 
@@ -56,3 +56,4 @@ Schema migration 12 is additive and adds append-only export snapshots bound to i
 - PR-19 local implementation: secure production Axum router with persistent Web storage and durable worker recovery; single-user Argon2id setup/login/session with CSRF and exact-origin checks; authenticated SSE replay and snapshot downloads; administrator-owned HTTPS/IPv4/IPv6/DNS/redirect SSRF policy; browser auth/CSRF request gate; deployment and rollback documentation. No push or deployment performed.
 - PR-20 local implementation: native Tauri lifecycle and filesystem boundary described above; Windows current-platform smoke passes, macOS/Linux and installer tooling are recorded as unavailable. No push or deployment performed.
 - PR-21 local implementation: Android host split, SAF content-URI bridge, bounded provider I/O, Android Keystore credential adapter, lifecycle/low-memory events, mobile-safe UI, remote-mode notice, mobile capability permissions, and Android setup documentation. Follow-up verification fixes add a valid PNG bundle icon, Android crate types and mobile entry placement, Kotlin credential response handling, and the root `tauri` npm script. `tauri android init`, native Android check, direct Gradle/Kotlin APK packaging, and emulator install/launch pass; the standard CLI symlink step is BLOCKED_PLATFORM. No push or deployment performed.
+- PR-22 continuation (local scoped docs commit): first-release release gates are Windows Web, Windows desktop, and Android; macOS/Linux/iOS are explicitly deferred. PR-22 is a scope/dependency record only; original PR-08–PR-21 manifest/state remains immutable and PR-21 Android evidence is preserved. No runtime code or iOS source added; parent pipeline owns push and remote verification.
