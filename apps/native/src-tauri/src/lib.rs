@@ -1,5 +1,3 @@
-#![cfg_attr(mobile, tauri::mobile_entry_point)]
-
 #[cfg(desktop)]
 mod host;
 #[cfg(mobile)]
@@ -244,6 +242,7 @@ fn native_delete_credential(credential_ref: String) -> Result<(), String> {
     delete_credential(&credential_ref).map_err(|error| error.to_string())
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(mobile)]

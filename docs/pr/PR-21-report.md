@@ -1,6 +1,6 @@
 # PR-21 · Android 适配与原生桥接
 
-Status: **completed locally; Android platform verification blocked**
+Status: **completed locally; direct Android APK/device checks pass, with the Tauri wrapper symlink step blocked by Windows privileges**
 
 Commit: see `git rev-parse HEAD` (the final hash is reported to the parent pipeline)
 
@@ -33,18 +33,21 @@ All local commands ran in the Windows checkout. Rust commands used `C:\Users\Ron
 | `CARGO=C:\Users\RondleLiu\.cargo\bin\cargo.exe npm.cmd run test:e2e` | PASS, configured loopback smoke |
 | `git diff --check` | PASS |
 
-## BLOCKED_PLATFORM evidence
-
-The Android SDK directory is present but empty of required tools. `adb`, `emulator`, and `sdkmanager` are not on `PATH`; `C:\Users\RondleLiu\AppData\Local\Android\Sdk\platform-tools\adb.exe`, `emulator\emulator.exe`, and `cmdline-tools\latest\bin\sdkmanager.bat` do not exist.
+The following checks used the project-local environment from `D:\workspace\reNovel\.codex\toolchains\env.ps1` (Rust 1.98.1, Android SDK API 37, NDK 29, Gradle cache, and the `renovel-api37` AVD):
 
 | Android check | Result |
 | --- | --- |
-| `npx.cmd tauri android init` | BLOCKED_PLATFORM: Tauri found `C:\Users\RondleLiu\AppData\Local\Android/Sdk` but failed to ensure the Android environment and directed manual command-line-tools setup; `gen/android` was not created |
-| `npx.cmd tauri android build` | BLOCKED_PLATFORM: `gen/android` does not exist because Android init could not complete |
-| `cargo check -p renovel-native --target aarch64-linux-android` | BLOCKED_PLATFORM: `libsqlite3-sys` cannot find `aarch64-linux-android-clang`/`clang.exe`; Android NDK toolchain is unavailable |
-| Android Gradle/Kotlin compile, emulator launch, device launch, SAF picker, Keystore round-trip, lifecycle/background/low-memory smoke | NOT RUN; blocked by missing SDK/NDK/emulator/device |
+| `npx.cmd tauri android init` | PASS; generated `apps/native/src-tauri/gen/android` |
+| `cargo check -p renovel-native --target aarch64-linux-android` with NDK clang/linker overrides | PASS; full native crate and mobile bridge checked for `aarch64-linux-android` |
+| `npx.cmd tauri android build --debug --target aarch64` | **BLOCKED_PLATFORM** after Rust compilation: Windows denied creation of the CLI's `jniLibs` symlink (`Creation symbolic link is not allowed for this system`; Developer Mode/`SeCreateSymbolicLinkPrivilege` is disabled) |
+| `gradlew.bat :app:assembleArm64Debug -x :app:rustBuildArm64Debug --stacktrace` after copying the verified `.so` into `jniLibs/arm64-v8a` | PASS; Kotlin bridge, Tauri Android libraries, resources, signing, and arm64 debug APK packaged successfully |
+| `adb devices` | PASS; `emulator-5554` reported `device` for AVD `renovel-api37` |
+| `adb install -r .../app-arm64-debug.apk` | PASS; APK installed successfully (213,654,799 bytes) |
+| `adb shell monkey -p com.while4234.renovel 1` + resumed-activity/pid/logcat check | PASS; `MainActivity` resumed with a live process and no `FATAL EXCEPTION`/`AndroidRuntime` crash |
+| force-stop/relaunch and `adb shell am send-trim-memory com.while4234.renovel RUNNING_LOW` | PASS command/device smoke; process relaunched and remained resumable |
+| SAF picker import/export, neutral novel import/process/save, Keystore credential round-trip, and UI lifecycle/recovery notices | NOT RUN through UI automation in this headless acceptance pass; bridge code is compiled and APK launch is verified |
 
-The bridge-only Rust Android target check does not validate Kotlin compilation, Android packaging, SAF provider behavior, Keystore hardware/software backing, or lifecycle callbacks on a device. Those remain explicit platform checks for a runner with SDK command-line tools, NDK, and an emulator or attached device.
+The wrapper symlink failure is a Windows host privilege limitation, not a Rust, Kotlin, or Android SDK compile failure. The direct Gradle path used the same generated project, compiled bridge sources, and a native `.so` produced by the same `aarch64-linux-android` build, so it verifies packaging independently while preserving the exact blocker for a standard CLI run. No real novel, provider secret, token, or external account was used.
 
 ## Rollback and remaining limits
 

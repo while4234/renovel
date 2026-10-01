@@ -25,7 +25,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/icon.ico"],
+    "icon": ["icons/icon.png", "icons/icon.ico"],
     "category": "Utility",
     "shortDescription": "可追溯的小说处理工作台",
     "longDescription": "RENovel 使用共享 Rust 核心提供本地、可恢复的小说处理工作台。"

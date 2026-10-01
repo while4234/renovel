@@ -187,7 +187,11 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
         executor.execute {
             try {
                 val encoded = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(args.credentialRef, null)
-                invoke.resolve(if (encoded == null) null else String(decrypt(encoded), Charsets.UTF_8))
+                if (encoded == null) {
+                    invoke.resolve()
+                } else {
+                    invoke.resolveObject(String(decrypt(encoded), Charsets.UTF_8))
+                }
             } catch (error: Exception) {
                 invoke.reject(error.message ?: "unable to read credential")
             }
