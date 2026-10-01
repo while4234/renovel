@@ -3,7 +3,7 @@
 Last updated: 2026-10-01 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: ready_for_review
+Status: completed; ready_for_review
 
 ## Current Goal
 
@@ -13,10 +13,11 @@ macOS/Linux/iOS explicitly deferred.
 
 ## Current Position
 
-PR-24 changes are complete and all available gates pass locally. Release
-artifacts are generated below the ignored `artifacts/private/` directory. One
-scoped local commit remains to be created; do not push, amend, merge, publish,
-or deploy from this handoff.
+PR-24 changes are complete and all available gates pass locally. The release
+commit `063deb40adcbf8ac719d362b98a5569f3a4de5d3` is present on both `HEAD`
+and `origin/main`; there is no pending feature commit, push, merge, publish,
+or deployment. Release artifacts are generated below the ignored
+`artifacts/private/` directory.
 
 ## Recent Actions
 
@@ -61,10 +62,10 @@ or deploy from this handoff.
 
 ## Next Steps
 
-1. Stage only the intentional PR-24 files and create one scoped local commit.
-2. Report `git rev-parse HEAD`, changed files, validation outcomes, skipped
-   checks, residual risks, and final worktree state to the parent pipeline.
-3. Parent performs mechanical base verification and any authorized push.
+1. Parent may perform any remaining mechanical verification and authorized
+   delivery; no feature or release artifact changes are pending.
+2. Keep the deferred and NOT RUN boundaries in the PR-24 report when referring
+   to release support.
 
 ## Notes For Next Session
 

@@ -10,9 +10,9 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest committed baseline before this PR: `c11f5b455bfb14e31603f6576d5299e212979cc6` (`docs: record first-release platform scope`); the scoped PR-23 commit hash is reported to the parent pipeline after commit.
-- Working tree: PR-23 fault/security/performance regression evidence is prepared for one scoped local commit; no push, amend, merge, deployment, or immutable manifest/state rewrite is performed.
-- Validation: project-local fmt, clippy, workspace tests (including 3 PR-23 integration tests), npm lint/typecheck/contracts/build/unit/e2e, `npm run test:pr23`, Windows native check, Android emulator install/launch/relaunch/trim smoke, and `git diff --check` pass. Standard Tauri Android packaging remains BLOCKED_PLATFORM at Windows symlink creation; SAF/Keystore/neutral-novel UI flows remain NOT RUN.
+- Latest completed PR-24 release baseline: `063deb40adcbf8ac719d362b98a5569f3a4de5d3` (`docs: package PR-24 release evidence`), present on both `HEAD` and `origin/main` at the final handoff audit.
+- Working tree: PR-24 feature, release, and artifact documentation is complete; this follow-up is a docs-only process-note correction. No feature commit, amend, merge, deployment, signing, or immutable manifest/state rewrite is pending.
+- Validation: project-local fmt, clippy, workspace tests (including PR-23 and PR-24 integration tests), npm lint/typecheck/contracts/build/unit/e2e, `npm run test:pr23`, `npm run test:pr24-flow`, release server/native builds, strict release-check hashes, clean-install retry, and `git diff --check` pass. Standard Tauri Android packaging remains BLOCKED_PLATFORM at Windows symlink creation; SAF/Keystore/neutral-novel UI flows remain NOT RUN; macOS/Linux/iOS remain DEFERRED.
 
 ## Change Log
 
@@ -60,7 +60,9 @@ Schema migration 12 is additive and adds append-only export snapshots bound to i
 - PR-23 local scoped implementation: provider-free ten-chapter fault matrix (retry/network, delayed/late response fencing, duplicate publication, backup/restore/blob integrity, same-scope export arithmetic), fixture/byte-boundary/security/license/dependency regression script, p95 profile, portable Cargo resolution, and Windows Web/Desktop/Android evidence. No thresholds were changed; public deployment, installer/signing, Android UI SAF/Keystore, live-provider, real-hardware, and deferred-platform checks remain explicitly unverified or deferred.
 - PR-23 validation: project-local fmt, clippy, full workspace tests, npm lint/typecheck/contracts/build/unit/e2e, `npm run test:pr23`, Windows native check, Android emulator install/launch/relaunch/trim smoke, and diff check all pass. No push, amend, merge, deployment, or history rewrite performed.
 
-- PR-24 local scoped implementation: provider-free import→summary→review→rewrite→compare→selected-export acceptance test with hashes/statistics and backup/restore; ignored Windows Web/Desktop/Android artifact bundle with SHA-256 manifest; clean-start README; Web deployment placeholders; usage, migration, backup, and recovery manuals; release notes; truthful support matrix; and final requirements traceability. All available Rust/npm gates, Web E2E, release builds, and strict release check pass. The exact one-commit hash is reported by the parent after commit; no push, amend, merge, deployment, or signing performed.
+- PR-24 local scoped implementation: provider-free import→summary→review→rewrite→compare→selected-export acceptance test with hashes/statistics and backup/restore; ignored Windows Web/Desktop/Android artifact bundle with SHA-256 manifest; clean-start README; Web deployment placeholders; usage, migration, backup, and recovery manuals; release notes; truthful support matrix; and final requirements traceability. All available Rust/npm gates, Web E2E, release builds, and strict release check pass. Completed release commit: `063deb40adcbf8ac719d362b98a5569f3a4de5d3`; no feature push, amend, merge, deployment, or signing was performed by the PR-24 agent.
+
+- PR-24 handoff correction (docs-only follow-up): synchronize `.codex/HANDOFF.md` and `GIT_NOTES.md` with the completed `HEAD`/`origin/main` baseline above; no feature, release, or artifact files changed.
 
 ## PR-24 Validation Notes
 
