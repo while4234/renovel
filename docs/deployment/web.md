@@ -1,0 +1,85 @@
+# RENovel Web deployment
+
+The Web host is a single-user service. It keeps the SQLite database, immutable
+blobs, and the one-way password hash under one data directory. The browser
+receives session and CSRF tokens, never provider credentials. Use a neutral
+mock provider for local checks; configure a real provider only through the
+server's administrator-owned settings.
+
+## Local loopback
+
+From the repository root, use the installed Rust toolchain and choose a data
+directory that is backed up separately from the application binary:
+
+```powershell
+$env:RENOVEL_DATA_DIR = "$pwd\.renovel-data"
+$env:RENOVEL_ALLOWED_ORIGIN = "http://localhost:5173"
+npm.cmd run build
+cargo run -p renovel-server
+```
+
+Open the same origin through a local reverse proxy or the Vite development
+proxy. The first request to `/api/auth/status` reports that initialization is
+needed. Set an eight-character-or-longer management password in the browser;
+the service writes only a salted password hash to
+`$RENOVEL_DATA_DIR\web-auth.json`. The database is
+`$RENOVEL_DATA_DIR\renovel.db` and immutable content-addressed blobs are in
+`$RENOVEL_DATA_DIR\blobs`.
+
+The default bind is `127.0.0.1:4317`. It is intentionally loopback-only. A
+browser served from another local port must be listed in
+`RENOVEL_ALLOWED_ORIGIN`; this is an exact origin including scheme and port.
+
+## HTTPS reverse proxy
+
+Terminate TLS at a reverse proxy and keep the Rust process on loopback. The
+proxy must preserve the `Host` header and set `X-Forwarded-Proto: https` so the
+session cookie receives its `Secure` attribute. For nginx:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name renovel.example.test;
+
+    location / {
+        proxy_pass http://127.0.0.1:4317;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+}
+```
+
+Run the service with the public origin and an optional one-time setup token:
+
+```powershell
+$env:RENOVEL_DATA_DIR = "D:\data\renovel"
+$env:RENOVEL_ALLOWED_ORIGIN = "https://renovel.example.test"
+$env:RENOVEL_SETUP_TOKEN = "<choose-a-one-time-value>"
+cargo run --release -p renovel-server
+```
+
+For a container or a private network listener, set
+`RENOVEL_ALLOW_REMOTE_BIND=true` explicitly and bind a specific interface. Do
+not expose the service without HTTPS and authentication. Provider URL checks
+use the administrator-owned `RENOVEL_PROVIDER_HOSTS` comma-separated allow-list
+and reject HTTPS redirects, IPv4/IPv6 loopback/private/link-local/metadata
+addresses, and DNS answers that resolve into those ranges. A local model can
+be enabled only with the explicit server setting
+`RENOVEL_ALLOW_PRIVATE_DESTINATIONS=true`.
+
+## Runtime behavior and rollback
+
+Pipeline runs and events are durable in SQLite. Closing the browser only ends
+the session's event stream; the server worker continues and a later
+`/api/runs/{id}` or SSE connection replays events after the supplied sequence.
+On startup the runtime fences in-flight leases, marks runs interrupted, and
+resumes them from the durable queue.
+
+Before a rollback, stop new requests, keep the data directory mounted, and
+check the target binary's supported schema version. Restore the previous
+service version only after that check; never delete `renovel.db` or `blobs` as
+part of an application rollback. Back up both together before upgrades.

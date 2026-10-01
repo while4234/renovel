@@ -95,11 +95,19 @@ const rowHeight = 62;
 const newId = () => globalThis.crypto?.randomUUID?.() ?? `workbench-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  headers.set("content-type", "application/json");
+  if (init?.method && !["GET", "HEAD", "OPTIONS"].includes(init.method.toUpperCase())) {
+    const csrf = window.__RENOVEL_CSRF_TOKEN__;
+    if (csrf) headers.set("x-csrf-token", csrf);
+  }
   const response = await fetch(url, {
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
     ...init,
+    headers,
+    credentials: "include",
   });
   const payload = await response.json().catch(() => ({}));
+  if (typeof payload.csrfToken === "string") window.__RENOVEL_CSRF_TOKEN__ = payload.csrfToken;
   if (!response.ok) throw new Error(typeof payload.error === "string" ? payload.error : `请求失败（${response.status}）`);
   return payload as T;
 }

@@ -9,6 +9,7 @@ use runtime_contracts::{
 
 mod export;
 mod pipeline;
+mod remote;
 mod rewrite;
 mod rewrite_plan;
 mod rewrite_quality;
@@ -27,6 +28,7 @@ pub use export::{
 pub use pipeline::{
     MockTask, PipelineError, PipelineRunRequest, PipelineRunSummary, PipelineService,
 };
+pub use remote::{DestinationError, DestinationPolicy, ValidatedDestination};
 pub use renovel_domain::{
     PatchSet, RewriteByteRange, RewriteCategoryRule, RewriteChapter, RewritePatch, RewritePlan,
     RewritePlanRequest, RewriteRevision, RewriteWindow, RewriteWindowCacheEntry,

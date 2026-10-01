@@ -10,9 +10,9 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest commit: PR-18 scoped local commit; see `git rev-parse HEAD` for the immutable hash.
-- Working tree: PR-18 changes are prepared as one scoped local commit; parent pipeline owns review and push.
-- Validation: Rust fmt/clippy/workspace tests, focused export checks, npm lint/typecheck/contracts/build/unit, and configured E2E pass. Default E2E still needs the installed Cargo override because the script points at an unavailable `C:\Users\Hi` path.
+- Latest commit: PR-19 scoped local commit; see `git rev-parse HEAD` for the immutable hash.
+- Working tree: clean after the PR-19 scoped local commit; parent pipeline owns review and push.
+- Validation: PR-19 Rust fmt/clippy/workspace tests, focused auth/SSRF checks, npm lint/typecheck/contracts/build/unit, configured E2E, and diff check pass. Default E2E still needs the installed Cargo override because the script points at an unavailable `C:\Users\Hi` path; direct cargo fmt likewise needs the installed toolchain override.
 
 ## Change Log
 
@@ -51,3 +51,5 @@ Schema migration 12 is additive and adds append-only export snapshots bound to i
 
 - PR-17 local implementation: additive migration 11 for project Basic/AI/strategy/config copies and revisions, one shared project operation lock, derived invalidations, and reference-only global config; settings impact/CAS HTTP and Tauri boundaries; field dependency matrix; source replacement/re-split confirmations; active pipeline/summary/regeneration/rewrite lock lifecycle; stale quality outputs excluded from current reads; synchronized Rust/JSON/TypeScript contracts. Focused storage 28/28, runtime-core 52/52, server 11/11, workspace Rust, clippy, npm lint/typecheck/contracts/build/unit, configured E2E, and diff check pass. Default E2E exits 1 on the repository's unavailable C:\Users\Hi path; configured Cargo override passes. No push or deployment performed.
 - PR-18 local implementation: additive migration 12 for source/split-bound immutable export snapshots; full original fallback and selected scope export; merged TXT, chapter ZIP, partial summary Markdown/JSON; same-scope statistics and hash checks; safe native-directory writes, conflict handling, browser destination wording, HTTP/Tauri/UI boundaries, and contract parity. Focused export tests 7/7, workspace Rust, clippy, npm lint/typecheck/contracts/build/unit, configured E2E, and diff check pass. Default E2E exits 1 on the repository's unavailable C:\Users\Hi path; configured Cargo override passes. No push or deployment performed.
+
+- PR-19 local implementation: secure production Axum router with persistent Web storage and durable worker recovery; single-user Argon2id setup/login/session with CSRF and exact-origin checks; authenticated SSE replay and snapshot downloads; administrator-owned HTTPS/IPv4/IPv6/DNS/redirect SSRF policy; browser auth/CSRF request gate; deployment and rollback documentation. No push or deployment performed.

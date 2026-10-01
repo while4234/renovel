@@ -11,6 +11,8 @@ renovel-domain = { path = "../domain" }
 renovel-storage = { path = "../storage" }
 renovel-text = { path = "../text" }
 tokio-util.workspace = true
+tokio.workspace = true
+url.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

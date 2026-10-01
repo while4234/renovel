@@ -32,3 +32,4 @@ apps/native/src-tauri/gen/
 .codex/pr-pipeline/
 .codex/tmp/
 artifacts/private/
+.renovel-data/

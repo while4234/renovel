@@ -1,11 +1,12 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response, Sse, sse::Event, sse::KeepAlive},
     routing::{get, post},
 };
 use renovel_domain::{EntityId, ProjectWizardDraft};
@@ -15,30 +16,84 @@ use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind};
 use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
 use runtime_core::{
-    InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort, RewritePlanRequest,
-    RuntimeService, SceneReviewQuery, SceneReviewRequest, SummaryRunRequest,
+    DestinationPolicy, InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort,
+    RewritePlanRequest, RuntimeService, SceneReviewQuery, SceneReviewRequest, SummaryRunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
+
+mod auth;
+use auth::AuthError;
+pub use auth::WebAuth;
 
 #[derive(Clone)]
 pub struct AppState {
     service: Arc<RuntimeService>,
+    auth: WebAuth,
+    destination_policy: DestinationPolicy,
 }
 
 impl AppState {
     pub fn new(service: RuntimeService) -> Self {
         Self {
             service: Arc::new(service),
+            auth: WebAuth::in_memory("http://localhost:5173"),
+            destination_policy: DestinationPolicy::new(std::iter::empty::<&str>(), false),
         }
     }
+
+    fn with_auth(service: RuntimeService, auth: WebAuth) -> Self {
+        Self {
+            service: Arc::new(service),
+            auth,
+            destination_policy: configured_destination_policy(),
+        }
+    }
+}
+
+fn configured_destination_policy() -> DestinationPolicy {
+    let host_value = std::env::var("RENOVEL_PROVIDER_HOSTS").unwrap_or_default();
+    let hosts = host_value
+        .split(',')
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .collect::<Vec<_>>();
+    let allow_private = std::env::var("RENOVEL_ALLOW_PRIVATE_DESTINATIONS")
+        .map(|value| value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    DestinationPolicy::new(hosts, allow_private)
 }
 
 pub fn router(service: RuntimeService) -> Router {
     let state = AppState::new(service);
 
+    base_router().with_state(state)
+}
+
+/// Build the production Web router.  The health endpoint and authentication
+/// bootstrap/login routes remain public; all project, upload, download, and
+/// event routes require a valid session and same-origin CSRF token.
+pub fn secure_router(service: RuntimeService, auth: WebAuth) -> Router {
+    let state = AppState::with_auth(service, auth);
+    let middleware_state = state.clone();
+    base_router()
+        .layer(middleware::from_fn_with_state(
+            middleware_state,
+            security_middleware,
+        ))
+        .with_state(state)
+}
+
+fn base_router() -> Router<AppState> {
     Router::new()
+        .route("/api/auth/status", get(auth_status))
+        .route("/api/auth/initialize", post(auth_initialize))
+        .route(
+            "/api/auth/session",
+            get(auth_session).post(auth_login).delete(auth_logout),
+        )
         .route("/api/health", get(health))
         .route("/api/runtime", get(runtime))
         .route("/api/projects", get(list_projects))
@@ -76,6 +131,11 @@ pub fn router(service: RuntimeService) -> Router {
         .route("/api/runs/{run_id}/continue", post(continue_pipeline_run))
         .route("/api/runs/{run_id}/mock-worker", post(run_mock_worker))
         .route("/api/runs/{run_id}/events", get(list_pipeline_events))
+        .route(
+            "/api/runs/{run_id}/events/stream",
+            get(stream_pipeline_events),
+        )
+        .route("/api/runs/{run_id}/events/sse", get(stream_pipeline_events))
         .route(
             "/api/projects/{project_id}/summary-runs",
             get(list_summary_runs).post(start_summary_run),
@@ -155,6 +215,14 @@ pub fn router(service: RuntimeService) -> Router {
         .route("/api/wizard/create", post(create_wizard))
         .route("/api/sources/{source_id}/revisions", post(ingest_source))
         .route(
+            "/api/exports/{snapshot_id}/files/{filename}",
+            get(download_export_file),
+        )
+        .route(
+            "/api/remote/validate-destination",
+            post(validate_remote_destination),
+        )
+        .route(
             "/api/sources/{source_id}/split/preview",
             post(preview_split),
         )
@@ -165,11 +233,26 @@ pub fn router(service: RuntimeService) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(
             DEFAULT_MAX_INPUT_BYTES,
         ))
-        .with_state(state)
 }
 
 pub fn router_with_storage(service: RuntimeService, storage: Arc<Storage>) -> Router {
     router(RuntimeService::with_storage(service.host(), storage))
+}
+
+pub fn secure_router_with_storage(
+    service: RuntimeService,
+    storage: Arc<Storage>,
+    auth: WebAuth,
+) -> Router {
+    secure_router(RuntimeService::with_storage(service.host(), storage), auth)
+}
+
+pub fn file_auth(
+    path: impl Into<std::path::PathBuf>,
+    allowed_origin: impl Into<String>,
+    setup_token: Option<String>,
+) -> Result<WebAuth, std::io::Error> {
+    WebAuth::from_file(path, allowed_origin, setup_token)
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,6 +309,224 @@ fn default_model_config() -> String {
     "{}".to_owned()
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthInitializeRequest {
+    password: String,
+    setup_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthLoginRequest {
+    password: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteDestinationRequest {
+    url: String,
+    #[serde(default)]
+    allowed_hosts: Vec<String>,
+    #[serde(default)]
+    allow_private: bool,
+}
+
+async fn auth_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let status = state.auth.status(&headers);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "initialized": status.initialized,
+            "authenticated": status.authenticated,
+            "csrfToken": status.csrf_token,
+            "allowedOrigin": state.auth.allowed_origin(),
+        })),
+    )
+}
+
+async fn auth_initialize(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<AuthInitializeRequest>,
+) -> impl IntoResponse {
+    match state.auth.initialize(
+        &request.password,
+        request.setup_token.as_deref().or_else(|| {
+            headers
+                .get("x-setup-token")
+                .and_then(|value| value.to_str().ok())
+        }),
+    ) {
+        Ok(()) => (StatusCode::CREATED, Json(json!({ "initialized": true }))),
+        Err(error) => auth_error_response(error),
+    }
+}
+
+async fn auth_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<AuthLoginRequest>,
+) -> impl IntoResponse {
+    match state.auth.login(&request.password) {
+        Ok(session) => {
+            let mut response = Json(json!({
+                "authenticated": true,
+                "csrfToken": session.csrf_token,
+                "expiresAt": session.expires_at,
+            }))
+            .into_response();
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                HeaderValue::from_str(&WebAuth::session_cookie(&session, secure_cookie(&headers)))
+                    .expect("session cookie is a valid header"),
+            );
+            response
+        }
+        Err(error) => auth_error_response(error).into_response(),
+    }
+}
+
+async fn auth_session(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let status = state.auth.status(&headers);
+    if !status.authenticated {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "authenticated": false, "initialized": status.initialized })),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "authenticated": true,
+            "initialized": status.initialized,
+            "csrfToken": status.csrf_token,
+        })),
+    )
+}
+
+async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    state.auth.logout(&headers);
+    let mut response = Json(json!({ "authenticated": false })).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&WebAuth::clear_cookie(secure_cookie(&headers)))
+            .expect("clear cookie is valid"),
+    );
+    response
+}
+
+fn secure_cookie(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .next()
+                .is_some_and(|scheme| scheme.trim() == "https")
+        })
+}
+
+fn auth_error_response(error: AuthError) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match error {
+        AuthError::WeakPassword | AuthError::SetupTokenRequired => StatusCode::BAD_REQUEST,
+        AuthError::AlreadyInitialized => StatusCode::CONFLICT,
+        AuthError::NotInitialized | AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+        AuthError::PasswordHash | AuthError::Persistence(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(json!({ "error": error.to_string() })))
+}
+
+async fn security_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_owned();
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let same_origin = origin
+        .as_deref()
+        .map(|value| value == state.auth.allowed_origin())
+        .unwrap_or(true);
+    if !same_origin {
+        return security_error(StatusCode::FORBIDDEN, "cross-origin request rejected");
+    }
+    if request.method() == Method::OPTIONS {
+        if same_origin {
+            return cors_preflight(state.auth.allowed_origin());
+        }
+        return security_error(StatusCode::FORBIDDEN, "cross-origin request rejected");
+    }
+    let public = path == "/api/health"
+        || path == "/api/auth/status"
+        || path == "/api/auth/initialize"
+        || path == "/api/auth/session" && matches!(*request.method(), Method::POST | Method::GET);
+    if !public {
+        if !state.auth.is_initialized() {
+            return security_error(StatusCode::UNAUTHORIZED, "account initialization required");
+        }
+        let Some(session) = state.auth.session(request.headers()) else {
+            return security_error(StatusCode::UNAUTHORIZED, "authenticated session required");
+        };
+        if !matches!(*request.method(), Method::GET | Method::HEAD)
+            && !request
+                .headers()
+                .get("x-csrf-token")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value == session.csrf_token)
+        {
+            return security_error(StatusCode::FORBIDDEN, "csrf token is missing or invalid");
+        }
+    }
+    let mut response = next.run(request).await;
+    add_security_headers(
+        &mut response,
+        same_origin.then_some(state.auth.allowed_origin()),
+    );
+    response
+}
+
+fn add_security_headers(response: &mut Response, allowed_origin: Option<&str>) {
+    let headers = response.headers_mut();
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    headers.insert("vary", HeaderValue::from_static("Origin"));
+    if let Some(origin) = allowed_origin.and_then(|value| HeaderValue::from_str(value).ok()) {
+        headers.insert("access-control-allow-origin", origin);
+        headers.insert(
+            "access-control-allow-credentials",
+            HeaderValue::from_static("true"),
+        );
+    }
+}
+
+fn cors_preflight(origin: &str) -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    add_security_headers(&mut response, Some(origin));
+    let headers = response.headers_mut();
+    headers.insert(
+        "access-control-allow-methods",
+        HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
+    );
+    headers.insert(
+        "access-control-allow-headers",
+        HeaderValue::from_static("content-type,authorization,x-csrf-token,x-setup-token"),
+    );
+    response
+}
+
+fn security_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectPayload {
@@ -245,6 +546,27 @@ pub async fn serve(bind: SocketAddr, service: RuntimeService) -> Result<(), std:
     ensure_loopback(bind)?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     axum::serve(listener, router(service))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+}
+
+pub async fn serve_secure(
+    bind: SocketAddr,
+    service: RuntimeService,
+    auth: WebAuth,
+) -> Result<(), std::io::Error> {
+    if !bind.ip().is_loopback()
+        && !std::env::var("RENOVEL_ALLOW_REMOTE_BIND")
+            .map(|value| value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("remote bind requires RENOVEL_ALLOW_REMOTE_BIND=true; got {bind}"),
+        ));
+    }
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    axum::serve(listener, secure_router(service, auth))
         .with_graceful_shutdown(shutdown_signal())
         .await
 }
@@ -747,6 +1069,171 @@ async fn list_pipeline_events(
     {
         Ok(events) => (StatusCode::OK, Json(json!({"events": events}))),
         Err(error) => pipeline_error_response(error.into()),
+    }
+}
+
+async fn stream_pipeline_events(
+    State(state): State<AppState>,
+    Path(run_id): Path<EntityId>,
+    Query(query): Query<PipelineEventQuery>,
+) -> Response {
+    let Some(pipeline) = state.service.pipeline() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "pipeline storage is not configured"})),
+        )
+            .into_response();
+    };
+    if let Err(error) = pipeline.storage().get_pipeline_run(run_id) {
+        return pipeline_error_response(error.into()).into_response();
+    }
+    let storage = Arc::clone(pipeline.storage());
+    let (sender, receiver) = tokio::sync::mpsc::channel(32);
+    let mut sequence = query.after_seq.max(0);
+    tokio::spawn(async move {
+        for _ in 0..480 {
+            let events = match storage.list_pipeline_events(run_id, sequence, query.limit) {
+                Ok(events) => events,
+                Err(_) => break,
+            };
+            for event in events {
+                sequence = event.sequence;
+                let payload = serde_json::from_str::<serde_json::Value>(&event.payload_json)
+                    .unwrap_or_else(|_| json!({"raw": event.payload_json}));
+                let data = json!({
+                    "runId": event.run_id,
+                    "sequence": event.sequence,
+                    "eventType": event.event_type,
+                    "payload": payload,
+                    "createdAt": event.created_at,
+                });
+                if sender
+                    .send(Ok::<Event, Infallible>(
+                        Event::default()
+                            .id(event.sequence.to_string())
+                            .event(event.event_type)
+                            .data(data.to_string()),
+                    ))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let terminal = storage
+                .get_pipeline_run(run_id)
+                .map(|run| {
+                    matches!(
+                        run.status.as_str(),
+                        "completed" | "completed_with_issues" | "cancelled"
+                    )
+                })
+                .unwrap_or(true);
+            if terminal {
+                let _ = sender
+                    .send(Ok(Event::default().event("close").data("{}")))
+                    .await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+    Sse::new(ReceiverStream::new(receiver))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+async fn download_export_file(
+    State(state): State<AppState>,
+    Path((snapshot_id, filename)): Path<(EntityId, String)>,
+) -> Response {
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename == "."
+        || filename == ".."
+    {
+        return security_error(StatusCode::BAD_REQUEST, "invalid export filename");
+    }
+    let Some(export) = state.service.export() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "export storage is not configured"})),
+        )
+            .into_response();
+    };
+    let snapshot = match export.get_snapshot(snapshot_id) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return export_error_response(error).into_response(),
+    };
+    let extension = filename.rsplit_once('.').map(|(_, extension)| extension);
+    let request = runtime_core::ExportRequest {
+        project_id: snapshot.project_id,
+        source_id: snapshot.source_id,
+        source_revision: snapshot.source_revision,
+        split_revision: snapshot.split_revision,
+        mode: if snapshot.mode == "selected" {
+            runtime_core::ExportMode::Selected
+        } else {
+            runtime_core::ExportMode::FullWithOriginalFallback
+        },
+        chapter_ids: snapshot.selected_chapter_ids.clone(),
+        include_short_candidates: snapshot.include_short_candidates,
+        merged_txt: extension == Some("txt"),
+        chapters_zip: extension == Some("zip"),
+        summary_markdown: extension == Some("md"),
+        summary_json: extension == Some("json"),
+        filename_stem: "renovel-export".to_owned(),
+        destination: runtime_core::ExportDestination::BrowserDownload,
+        conflict_policy: runtime_core::ExportConflictPolicy::Fail,
+    };
+    let result = match export.export_snapshot(snapshot_id, &request) {
+        Ok(result) => result,
+        Err(error) => return export_error_response(error).into_response(),
+    };
+    let Some(artifact) = result
+        .artifacts
+        .into_iter()
+        .find(|artifact| artifact.filename == filename)
+    else {
+        return security_error(StatusCode::NOT_FOUND, "export file was not found");
+    };
+    let mut response = artifact.content.unwrap_or_default().into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{}\"", filename))
+            .expect("validated export filename is a valid header"),
+    );
+    response
+}
+
+async fn validate_remote_destination(
+    State(state): State<AppState>,
+    Json(request): Json<RemoteDestinationRequest>,
+) -> Response {
+    // The request's host list/private flag are intentionally ignored.  They
+    // are configuration owned by the server administrator, never browser
+    // input, so a normal page cannot widen the SSRF boundary.
+    let _requested_configuration = (request.allowed_hosts, request.allow_private);
+    match state.destination_policy.validate(&request.url).await {
+        Ok(destination) => (
+            StatusCode::OK,
+            Json(json!({
+                "url": destination.url.as_str(),
+                "addresses": destination.addresses,
+                "privateAllowed": state.destination_policy.allows_private(),
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": error.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -2462,5 +2949,138 @@ mod tests {
             .await
             .expect("stale response");
         assert_eq!(stale.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn secure_router_requires_session_csrf_and_same_origin() {
+        let auth = file_auth(
+            tempfile::tempdir()
+                .expect("directory")
+                .path()
+                .join("auth.json"),
+            "http://localhost:5173",
+            None,
+        )
+        .expect("auth");
+        let app = secure_router(RuntimeService::new(HostKind::Web), auth);
+
+        let unauthorized = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/runtime")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        for uri in [
+            "/api/runs/00000000-0000-0000-0000-000000000000/events/stream",
+            "/api/exports/00000000-0000-0000-0000-000000000000/files/export.txt",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .expect("protected request"),
+                )
+                .await
+                .expect("protected response");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+
+        let cross_origin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .header("origin", "https://attacker.example")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN);
+
+        let initialized = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/initialize")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"password":"correct horse battery staple"}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(initialized.status(), StatusCode::CREATED);
+
+        let login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/session")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"password":"correct horse battery staple"}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(login.status(), StatusCode::OK);
+        let cookie = login
+            .headers()
+            .get("set-cookie")
+            .expect("session cookie")
+            .to_str()
+            .expect("cookie header")
+            .split(';')
+            .next()
+            .expect("cookie value")
+            .to_owned();
+        let login_body = to_bytes(login.into_body(), usize::MAX)
+            .await
+            .expect("login body");
+        let csrf = serde_json::from_slice::<serde_json::Value>(&login_body)
+            .expect("login JSON")["csrfToken"]
+            .as_str()
+            .expect("csrf token")
+            .to_owned();
+
+        let missing_csrf = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/models")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"provider":"mock","modelId":"m","displayName":"M"}"#,
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(missing_csrf.status(), StatusCode::FORBIDDEN);
+
+        let authenticated = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/runtime")
+                    .header("cookie", cookie)
+                    .header("origin", "http://localhost:5173")
+                    .header("x-csrf-token", csrf)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(authenticated.status(), StatusCode::OK);
     }
 }

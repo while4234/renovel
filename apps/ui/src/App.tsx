@@ -3,6 +3,10 @@ import type { RuntimeResponse, SceneCandidateResponse, SummaryChapterResponse, S
 import { Button, Card, EmptyState, ErrorState, LoadingState, Modal, SegmentedControl, StatusBadge, TextField, Tooltip } from "./components/ui";
 import { Workbench } from "./workbench";
 
+declare global {
+  interface Window { __RENOVEL_CSRF_TOKEN__?: string | null }
+}
+
 type ConnectionState = "connecting" | "connected" | "unavailable";
 type Theme = "light" | "dark" | "system";
 type Page = "overview" | "projects" | "templates" | "settings";
@@ -27,6 +31,21 @@ const navigation = [
 const wizardSteps = ["导入原文", "拆分预览", "解析信息", "模型与目标", "模板", "最终确认"];
 const newId = () => globalThis.crypto?.randomUUID?.() ?? `draft-${Date.now()}`;
 
+let csrfToken: string | null = null;
+type AuthStatus = { initialized: boolean; authenticated: boolean; csrfToken?: string | null };
+
+function setCsrfToken(value: string | null) {
+  csrfToken = value;
+  window.__RENOVEL_CSRF_TOKEN__ = value;
+}
+
+async function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("content-type") && !(init.body instanceof ArrayBuffer)) headers.set("content-type", "application/json");
+  if (init.method && !["GET", "HEAD", "OPTIONS"].includes(init.method.toUpperCase()) && csrfToken) headers.set("x-csrf-token", csrfToken);
+  return fetch(url, { ...init, headers, credentials: "include" });
+}
+
 function readTheme(): Theme {
   if (typeof window === "undefined") return "system";
   const stored = window.localStorage.getItem("renovel-theme");
@@ -36,15 +55,16 @@ function defaultDraft(id = newId()): WizardDraft {
   return { id, step: 1, projectName: "", parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 4, targetCharacters: 5000, idempotencyKey: "", createdAt: 0, updatedAt: 0, revision: 0 };
 }
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { headers: { "content-type": "application/json", ...(init?.headers ?? {}) }, ...init });
+  const response = await authFetch(url, init);
   const payload = await response.json().catch(() => ({}));
+  if (typeof payload.csrfToken === "string") setCsrfToken(payload.csrfToken);
   if (!response.ok) throw new Error(payload.error ?? `请求失败 (${response.status})`);
   return payload as T;
 }
 
 function useRuntime(): { state: ConnectionState; runtime: RuntimeResponse | null; retry: () => void } {
   const [runtime, setRuntime] = useState<RuntimeResponse | null>(null); const [state, setState] = useState<ConnectionState>("connecting"); const [attempt, setAttempt] = useState(0);
-  useEffect(() => { const controller = new AbortController(); setState("connecting"); fetch("/api/runtime", { signal: controller.signal }).then(async (response) => { if (!response.ok) throw new Error(`${response.status}`); return (await response.json()) as RuntimeResponse; }).then((payload) => { setRuntime(payload); setState("connected"); }).catch((error: unknown) => { if ((error as { name?: string }).name !== "AbortError") setState("unavailable"); }); return () => controller.abort(); }, [attempt]);
+  useEffect(() => { const controller = new AbortController(); setState("connecting"); authFetch("/api/runtime", { signal: controller.signal }).then(async (response) => { if (!response.ok) throw new Error(`${response.status}`); return (await response.json()) as RuntimeResponse; }).then((payload) => { setRuntime(payload); setState("connected"); }).catch((error: unknown) => { if ((error as { name?: string }).name !== "AbortError") setState("unavailable"); }); return () => controller.abort(); }, [attempt]);
   return { state, runtime, retry: () => setAttempt((value) => value + 1) };
 }
 function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (theme: Theme) => void }) { return <SegmentedControl label="外观" options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" }, { value: "dark", label: "深色" }]} value={theme} onChange={onChange} />; }
@@ -57,6 +77,40 @@ function ConnectionCard({ state, runtime, onRetry }: { state: ConnectionState; r
   if (state === "unavailable") return <Card className="connection-card"><ErrorState title="运行时暂不可用" description="请确认本地 Web 服务已启动。连接恢复后可以继续使用工作台。" action={<Button variant="secondary" size="sm" onClick={onRetry}>重新连接</Button>} /></Card>;
   if (!runtime) return null;
   return <Card className="connection-card"><div className="card-heading"><div><p className="eyebrow">运行时状态</p><h2>本地服务已连接</h2></div><StatusBadge tone="success">在线</StatusBadge></div><dl className="runtime-details"><div><dt>宿主</dt><dd>{runtime.host === "web" ? "Web" : "桌面应用"}</dd></div><div><dt>契约版本</dt><dd>{runtime.contractVersion}</dd></div><div><dt>能力</dt><dd>{runtime.capabilities.length ? runtime.capabilities.join("、") : "基础运行时"}</dd></div></dl></Card>;
+}
+
+function AuthForm({ mode, onComplete }: { mode: "initialize" | "login"; onComplete: () => void }) {
+  const [password, setPassword] = useState("");
+  const [setupToken, setSetupToken] = useState("");
+  const [error, setError] = useState("");
+  const submit = async () => {
+    try {
+      setError("");
+      const response = await authFetch(`/api/auth/${mode === "initialize" ? "initialize" : "session"}`, {
+        method: "POST",
+        body: JSON.stringify(mode === "initialize" ? { password, setupToken: setupToken || undefined } : { password }),
+      });
+      const payload = await response.json() as AuthStatus & { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? `请求失败 (${response.status})`);
+      setCsrfToken(payload.csrfToken ?? null);
+      onComplete();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "认证失败");
+    }
+  };
+  return <div className="auth-shell"><Card className="auth-card"><p className="eyebrow">RENovel Web</p><h1>{mode === "initialize" ? "初始化单用户服务" : "登录远端工作台"}</h1><p className="page-description">{mode === "initialize" ? "首次部署需要设置管理口令。凭据只保存在服务端。" : "输入服务端管理口令以继续。"}</p><TextField label="管理口令" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus /><p className="field-hint">至少 8 个字符。</p>{mode === "initialize" ? <TextField label="初始化令牌（如服务端要求）" type="password" value={setupToken} onChange={(event) => setSetupToken(event.target.value)} /> : null}{error ? <p className="field-error" role="alert">{error}</p> : null}<Button onClick={() => void submit()} disabled={password.length < 8}>{mode === "initialize" ? "初始化并登录" : "登录"}</Button></Card></div>;
+}
+
+function AuthGate({ children }: { children: ReactNode }) {
+  const [status, setStatus] = useState<AuthStatus | null>(null);
+  const [error, setError] = useState("");
+  const refresh = () => { void authFetch("/api/auth/status").then(async (response) => { const payload = await response.json() as AuthStatus & { error?: string }; if (!response.ok) throw new Error(payload.error ?? `认证状态读取失败 (${response.status})`); setCsrfToken(payload.csrfToken ?? null); setStatus(payload); }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "认证服务不可用")); };
+  useEffect(refresh, []);
+  if (error) return <div className="auth-shell"><Card className="auth-card"><ErrorState title="认证服务不可用" description={error} action={<Button variant="secondary" onClick={() => { setError(""); refresh(); }}>重新连接</Button>} /></Card></div>;
+  if (!status) return <div className="auth-shell"><Card className="auth-card"><LoadingState label="正在读取服务认证状态" /></Card></div>;
+  if (!status.initialized) return <AuthForm mode="initialize" onComplete={refresh} />;
+  if (!status.authenticated) return <AuthForm mode="login" onComplete={refresh} />;
+  return <>{children}</>;
 }
 function Overview({ state, runtime, onRetry, onCreateProject }: { state: ConnectionState; runtime: RuntimeResponse | null; onRetry: () => void; onCreateProject: () => void }) { return <><div className="page-heading"><div><p className="eyebrow">工作空间 / 概览</p><h1>准备开始创作</h1><p className="page-description">从一本新小说开始，导入原文并逐步建立可追溯的处理流程。</p></div><Button onClick={onCreateProject}>新建项目</Button></div><ConnectionCard state={state} runtime={runtime} onRetry={onRetry} /><div className="section-heading"><div><h2>你的项目</h2><p>项目和每次处理都会保存在本地。</p></div><Tooltip label="项目数据默认只保存在当前设备。">?</Tooltip></div><Card className="projects-card"><EmptyState icon="＋" title="还没有项目" description="创建一个项目，开始导入你的第一份原文。" action={<Button variant="secondary" onClick={onCreateProject}>创建第一个项目</Button>} /></Card></>; }
 
@@ -75,7 +129,7 @@ function ProjectWizard({ onClose, onWorkspace }: { onClose: () => void; onWorksp
   useEffect(() => { const timer = window.setTimeout(() => { void requestJson<{ draft: WizardDraft }>(`/api/project-wizard/drafts/${draft.id}`, { method: "PUT", body: JSON.stringify(draft) }).then((payload) => setDraft(payload.draft)).catch(() => undefined); }, 250); return () => window.clearTimeout(timer); }, [draft]);
   const next = () => { if (draft.step === 2 && draft.splitRevision && !window.confirm("确认保存这次拆分修订吗？旧拆分、总结、场景和改写结果会保留在历史中，新修订只对当前项目生效。")) return; update({ step: Math.min(6, draft.step + 1) }); }; const back = () => update({ step: Math.max(1, draft.step - 1) });
   const validate = async () => { try { setError(""); setValidation(null); const payload = await requestJson<{ valid: boolean; errors: string[]; warnings: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify(draft) }); setValidation(payload); if (payload.valid) next(); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法验证向导"); } };
-  const uploadSource = async (file: File) => { try { if (draft.sourceRevision && !window.confirm("替换原文会创建新的 SourceRevision，并使旧拆分、总结、场景和改写结果失效；历史版本仍会保留。继续吗？")) return; setError(""); const response = await fetch(`/api/project-wizard/drafts/${draft.id}/source`, { method: "POST", headers: { "x-file-name": file.name }, body: await file.arrayBuffer() }); const payload = await response.json() as { sourceRevision?: { sourceId: string; revision: number }; source_revision?: { source_id: string; revision: number }; error?: string }; const sourceRevision = payload.sourceRevision ?? (payload.source_revision ? { sourceId: payload.source_revision.source_id, revision: payload.source_revision.revision } : undefined); if (!response.ok || !sourceRevision) throw new Error(payload.error ?? "原文导入失败"); update({ sourceId: sourceRevision.sourceId, sourceRevision: sourceRevision.revision, splitRevision: null }); } catch (cause) { setError(cause instanceof Error ? cause.message : "原文导入失败"); } };
+  const uploadSource = async (file: File) => { try { if (draft.sourceRevision && !window.confirm("替换原文会创建新的 SourceRevision，并使旧拆分、总结、场景和改写结果失效；历史版本仍会保留。继续吗？")) return; setError(""); const response = await authFetch(`/api/project-wizard/drafts/${draft.id}/source`, { method: "POST", headers: { "x-file-name": file.name }, body: await file.arrayBuffer() }); const payload = await response.json() as { sourceRevision?: { sourceId: string; revision: number }; source_revision?: { source_id: string; revision: number }; error?: string }; const sourceRevision = payload.sourceRevision ?? (payload.source_revision ? { sourceId: payload.source_revision.source_id, revision: payload.source_revision.revision } : undefined); if (!response.ok || !sourceRevision) throw new Error(payload.error ?? "原文导入失败"); update({ sourceId: sourceRevision.sourceId, sourceRevision: sourceRevision.revision, splitRevision: null }); } catch (cause) { setError(cause instanceof Error ? cause.message : "原文导入失败"); } };
   const create = async () => { try { setLoading(true); setError(""); const payload = await requestJson<{ project: { id: string } }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify(draft) }); window.localStorage.removeItem("renovel-project-wizard"); onWorkspace(payload.project.id); } catch (cause) { setError(cause instanceof Error ? cause.message : "创建失败，请检查输入"); } finally { setLoading(false); } };
   const selectedModel = models.find((model) => model.id === draft.modelId); const selectedTemplate = templates.find((template) => template.id === draft.templateId);
   return <section className="wizard-shell" aria-label="六步工程创建向导"><div className="wizard-header"><div><p className="eyebrow">工程创建</p><h1>建立可追溯的项目快照</h1><p className="page-description">每一步都会保存草稿。创建后模型、模板、原文和拆分版本可以独立复现。</p></div><Button variant="quiet" onClick={onClose}>退出向导</Button></div><ol className="wizard-progress" aria-label="创建步骤">{wizardSteps.map((label, index) => <li className={draft.step === index + 1 ? "wizard-step-active" : draft.step > index + 1 ? "wizard-step-complete" : ""} key={label}><span>{index + 1}</span><small>{label}</small></li>)}</ol><Card className="wizard-card">
@@ -210,10 +264,14 @@ function SummaryWorkspace({ projectId }: { projectId: string }) {
   return <div className="workspace-page"><div className="page-heading"><div><p className="eyebrow">工作空间 / 内容总结</p><h1>章节总结与场景证据</h1><p className="page-description">总结和原文识别分别记录。每章绑定源文 hash、快照和历史版本。</p></div><div className="wizard-actions"><Button onClick={() => void start()} loading={busy} disabled={!snapshot}>开始总结</Button>{result && (canStop || canContinue) ? <Button variant="secondary" onClick={() => void control(canContinue ? "continue" : "stop")} disabled={busy}>{canContinue ? "继续" : "停止"}</Button> : null}<Button variant="quiet" onClick={() => void control("")} disabled={!result || busy}>检查状态</Button></div></div>{error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="field-hint" role="status">{notice}</p> : null}{result?.warnings.length ? <Card><strong>上下文预算提示</strong>{result.warnings.map((warning) => <p className="field-hint" key={`${warning.chapterId}-${warning.warning}`}>{warning.chapterId}：{warning.warning}（{warning.estimatedChars}/{warning.budgetChars}）</p>)}</Card> : null}<Card><div className="card-heading"><div><p className="eyebrow">运行状态</p><h2>{result?.run.status ?? "尚未开始"}</h2></div>{result ? <StatusBadge tone={result.run.status === "completed" ? "success" : result.run.status === "completed_with_issues" ? "warning" : "neutral"}>{result.run.status}</StatusBadge> : null}</div>{result?.chapters.length ? <><div className="field-hint">待审核章节：{reviewChapterIds.length ? `${reviewChapterIds.length} 章` : "尚未选择"}<label><input type="checkbox" checked={reviewChapterIds.length === result.chapters.length && result.chapters.length > 0} onChange={(event) => { const next = event.target.checked ? result.chapters.map((chapter) => chapter.chapterId) : []; setReviewChapterIds(next); if (selected) void loadCandidates(next).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "无法读取场景候选")); }} /> 全选</label></div><ol className="summary-chapter-list">{result.chapters.map((chapter) => <li key={chapter.id}><label><input type="checkbox" aria-label={`选择${chapter.chapterId}审核`} checked={reviewChapterIds.includes(chapter.chapterId)} onChange={(event) => toggleReviewChapter(chapter.chapterId, event.target.checked)} /><strong>{chapter.chapterId}</strong></label><div><span>源文 {chapter.sourceHash.slice(0, 12)} · 快照 {chapter.snapshotHash.slice(0, 12)}</span><span className="field-hint">总结：{chapter.summaryStatus}；识别：{chapter.identificationStatus}</span></div><StatusBadge tone={chapter.status === "succeeded" ? "success" : chapter.status === "failed" ? "danger" : "neutral"}>{chapter.status}</StatusBadge><Button variant="quiet" size="sm" onClick={() => void inspect(chapter.id, chapter.chapterId)} disabled={!chapter.currentRevisionId}>查看摘要与证据</Button></li>)}</ol></> : <EmptyState title="等待章节任务" description="开始后按章节顺序查看总结和原文证据状态。" />}</Card>{selected ? <><Card><div className="card-heading"><h2>{selected.chapterId} 当前版本（已选 {reviewChapterIds.length} 章；历史 {selected.historyCount}）</h2><Button variant="quiet" size="sm" onClick={() => setSelected(null)}>关闭</Button></div><p className="field-hint">人物、关键事件、剧情</p><pre className="summary-output">{selected.summary}</pre><p className="field-hint">原文场景证据与定位</p><pre className="summary-output">{selected.identification}</pre></Card><Card><div className="card-heading"><div><h2>场景审核</h2><p className="field-hint">证据范围由段落锚点解析；需要复核的候选不能直接进入改写计划。</p></div><Button onClick={() => void submitReview()} disabled={busy || !reviewChapterIds.length || !candidates.length}>保存审核结果</Button></div>{candidates.length ? candidates.map((candidate) => { const source = candidate.source as { categoryId?: unknown; startParagraphId?: unknown; endParagraphId?: unknown; startQuote?: unknown; endQuote?: unknown }; const override = overrides[candidate.id] ?? { categoryId: "default", startParagraphId: "", endParagraphId: "", startQuote: "", endQuote: "" }; const update = (field: keyof SceneAnchorOverride, value: string) => setOverrides((current) => ({ ...current, [candidate.id]: { ...override, [field]: value } })); return <div className="summary-scene-review" key={candidate.id}><div><strong>{String(source.categoryId ?? "未分类")}</strong><span className="field-hint">{candidate.chapterId} · {String(source.startParagraphId ?? "?")} → {String(source.endParagraphId ?? "?")}</span>{candidate.highlight ? <p><mark>{candidate.highlight.text}</mark></p> : <p className="field-error">找不到唯一原文证据，需要调整范围</p>}<div className="scene-anchor-fields"><label>类别<input className="text-input" value={override.categoryId} onChange={(event) => update("categoryId", event.target.value)} /></label><label>起始段落<input className="text-input" value={override.startParagraphId} onChange={(event) => update("startParagraphId", event.target.value)} /></label><label>结束段落<input className="text-input" value={override.endParagraphId} onChange={(event) => update("endParagraphId", event.target.value)} /></label><label>起始引用<input className="text-input" value={override.startQuote} onChange={(event) => update("startQuote", event.target.value)} /></label><label>结束引用<input className="text-input" value={override.endQuote} onChange={(event) => update("endQuote", event.target.value)} /></label></div></div><div className="wizard-actions"><Button variant={decisions[candidate.id] === "approve" ? "secondary" : "quiet"} size="sm" onClick={() => setDecisions((current) => ({ ...current, [candidate.id]: "approve" }))}>确认</Button><Button variant={decisions[candidate.id] === "reject" ? "secondary" : "quiet"} size="sm" onClick={() => setDecisions((current) => ({ ...current, [candidate.id]: "reject" }))}>驳回</Button></div></div>; }) : <EmptyState title="没有待审核场景" description="当前章节没有可供用户确认的原文候选。" />}</Card></> : null}</div>;
 }
 
-export default function App() {
+function AuthenticatedApp() {
   const { state, runtime, retry } = useRuntime(); const [theme, setTheme] = useState<Theme>(readTheme); const [active, setActive] = useState<Page>("overview"); const [wizardOpen, setWizardOpen] = useState(false); const [workspaceProject, setWorkspaceProject] = useState<string | null>(null);
   useEffect(() => { document.documentElement.dataset.theme = theme; window.localStorage.setItem("renovel-theme", theme); }, [theme]);
   const openWizard = () => { setWizardOpen(true); setActive("projects"); };
   if (wizardOpen) return <div className="wizard-app-shell"><div className="app-main"><main className="content" tabIndex={-1}><ProjectWizard onClose={() => setWizardOpen(false)} onWorkspace={(projectId) => { setWizardOpen(false); setWorkspaceProject(projectId); setActive("projects"); }} /></main></div></div>;
   return <div className="app-shell"><AppSidebar active={active} onNavigate={setActive} theme={theme} onThemeChange={setTheme} /><div className="app-main"><header className="mobile-header"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><strong>RENovel</strong></div><button className="icon-button" type="button" aria-label="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button></header><main className="content" tabIndex={-1}>{active === "overview" ? <Overview state={state} runtime={runtime} onRetry={retry} onCreateProject={openWizard} /> : null}{active === "projects" ? (workspaceProject ? <Workbench projectId={workspaceProject} /> : <PlaceholderPage title="项目" description="集中查看和管理你的小说项目。" action={<Button onClick={openWizard}>新建项目</Button>} />) : null}{active === "templates" ? <PlaceholderPage title="模板" description="管理摘要、识别和改写所使用的提示词模板。" /> : null}{active === "settings" ? (workspaceProject ? <ProjectSettingsPanel projectId={workspaceProject} /> : <><div className="page-heading"><div><p className="eyebrow">工作空间 / 设置</p><h1>设置</h1><p className="page-description">选择一个项目后查看其独立副本、锁定原因与失效影响。</p></div></div><Card className="settings-card"><ThemePicker theme={theme} onChange={setTheme} /><p className="field-hint">尚未打开项目工作台。</p></Card></>) : null}</main><MobileNavigation active={active} onNavigate={setActive} /></div></div>;
+}
+
+export default function App() {
+  return <AuthGate><AuthenticatedApp /></AuthGate>;
 }

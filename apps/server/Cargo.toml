@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 axum.workspace = true
+argon2.workspace = true
+rand_core.workspace = true
 runtime-contracts = { path = "../../crates/contracts" }
 runtime-core = { path = "../../crates/application" }
 renovel-domain = { path = "../../crates/domain" }
@@ -15,8 +17,10 @@ renovel-text = { path = "../../crates/text" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tokio-stream.workspace = true
 tower.workspace = true
 uuid.workspace = true
 
