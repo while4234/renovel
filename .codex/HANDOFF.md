@@ -3,69 +3,56 @@
 Last updated: 2026-10-01 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: ready_for_review
+Status: native startup fix ready; next UI/model/template acceptance work is pending
 
 ## Current Goal
 
-Fix the GitHub Actions `CI / validate` failure that occurs after pushes to
-`main`, so the repository's cross-platform Rust and Node validation can run on
-the GitHub-hosted Linux runner.
+Provide the next development window with a complete, parallel implementation and validation brief for model management, template import, project wizard reliability, FleshOut-inspired UI, and real desktop/Android acceptance.
 
 ## Current Position
 
-The failure was traced to the Ubuntu job compiling the Tauri native workspace
-crate without its WebKitGTK/GTK/glib development packages. The workflow now
-installs those packages on a pinned `ubuntu-24.04` runner and uses current
-Node 24-compatible checkout/setup actions. Local validation passes; the remote
-workflow still needs one post-push run for confirmation.
+The native desktop and Android hosts previously showed a Web login/initialization gate or failed to reach the loopback UI API. Commit `fb8d2cc` embeds the Vite UI in Tauri release builds, bypasses the Web auth gate only for native runtimes, fails explicitly when the native API base is unavailable, and documents the portable desktop build. Web authentication remains enabled.
 
 ## Recent Actions
 
-- Inspected the CI workflow and repository history; prior PR reports recorded
-  the same missing `glib-2.0` dependency failure.
-- Updated `.github/workflows/ci.yml` with Tauri Linux packages, `ubuntu-24.04`,
-  `actions/checkout@v7`, and `actions/setup-node@v7`.
-- Parsed the workflow YAML, checked required dependency entries, and ran
-  `git diff --check` successfully.
-- Ran the CI command sequence locally: lint, typecheck, contracts, workspace
-  unit tests, and build all passed.
-- Recreated npm dependencies with `npm ci --ignore-scripts` using the project
-  local cache and temp directories under `.codex/toolchains`.
+- Ran UI typecheck, lint, unit tests, contract tests, desktop build, and native launch smoke successfully.
+- Launched `target/release/renovel-native.exe` with Windows computer use and verified the main workspace loaded with local service connected, without the remote login screen.
+- Rebuilt the Android arm64 debug APK directly with Gradle after copying the existing native library around the Windows symlink limitation.
+- Confirmed the local model test configuration file exists at `D:\workspace\reNovel\test.txt`; it is ignored by Git and contains only `base_url`, `key`, and `model` labels. Never print or commit its values.
+- Confirmed the ten-chapter novel and legacy template fixtures are external user files; future acceptance must validate their format/metadata without echoing their contents.
 
 ## Changed / Relevant Files
 
-- `.github/workflows/ci.yml`: GitHub Actions runner, action versions, and Linux
-  system dependencies.
-- `.codex/toolchains/env.ps1`: project-local cache/toolchain routing used for
-  local validation.
-- `package.json`, `.nvmrc`: Node/npm versions consumed by CI and local checks.
+- `apps/ui/src/App.tsx`: native hosts bypass `AuthGate`; Web still uses it.
+- `apps/ui/src/native.ts`: native API-base lookup now errors instead of silently falling back to relative fetches.
+- `apps/native/src-tauri/tauri.conf.json`, `package.json`: embedded UI and desktop build commands.
+- `apps/ui/test/ui-baseline.test.mjs`: native auth-gate regression assertion.
+- `README.md`, `docs/release/README.md`, `docs/release/SUPPORT_MATRIX.md`: build/release evidence.
+- `D:\workspace\reNovel\test.txt`: ignored local model test config; never stage.
 
 ## Validation
 
-- `python -c "import yaml; ..."` -> PASS; workflow YAML parses.
-- Workflow dependency assertions -> PASS.
-- `npm.cmd run lint`, `typecheck`, `test:contracts`, `test:unit`, `build` -> PASS.
-- `npm.cmd ci --ignore-scripts` -> PASS; npm cache and temp paths resolved under
-  `D:\workspace\reNovel\.codex\toolchains`.
-- `git diff --check` -> PASS.
+- `npm.cmd --prefix apps/ui run typecheck` -> PASS.
+- `npm.cmd --prefix apps/ui run lint` -> PASS.
+- `npm.cmd --prefix apps/ui run test:unit` -> PASS.
+- `node scripts/contract-test.mjs` -> PASS.
+- `npm.cmd run build:desktop` -> PASS; portable EXE at `target/release/renovel-native.exe`.
+- Direct Gradle `:app:assembleArm64Debug --rerun-tasks -x :app:rustBuildArm64Debug` -> PASS; APK at `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`.
 
 ## Blockers / Risks
 
-- `gh` CLI has no valid login session and an invalid `GITHUB_TOKEN` is present;
-  Git authentication remains configured through Git Credential Manager.
-- GitHub-hosted `apt` packages are installed on the ephemeral Ubuntu runner,
-  not vendored into the Windows checkout.
+- The optional signed/WiX/NSIS installer depends on Windows packaging tools and is not claimed as verified.
+- Android direct APK packaging is verified for arm64 debug only; real-device install and UI acceptance remain for the user/new window.
+- The next feature window must fix model management, template import, project wizard `Failed to fetch`, and layout issues before claiming full feature completion.
 
 ## Next Steps
 
-1. Commit the workflow and required repository notes.
-2. Push the commit to `origin/main` and confirm the new CI run.
-3. If the remote log reports another platform-specific package, add it to the
-   same Linux dependency step and rerun the local workflow checks.
+1. Use the provided development prompt to delegate server/model, UI/reference, and wizard/template work with explicit file ownership.
+2. Read `D:\workspace\reNovel\test.txt` into process memory for the real provider test only after model configuration is implemented; do not expose the key in logs, screenshots, prompts, commits, or reports.
+3. Validate `D:\ainovel\novel\test.txt` as the ten-chapter acceptance novel and `D:\ainovel\novel\通用NSFW-GPT.json` as a format-compatible template without analyzing or reproducing its prompt text.
+4. Re-run desktop computer-use acceptance and direct Gradle APK packaging after the feature window changes.
 
 ## Notes For Next Session
 
-- Dot-source `D:\workspace\reNovel\.codex\toolchains\env.ps1` before Rust,
-  Android, or npm commands so caches and toolchains stay under the project.
-- Do not stage `node_modules`, `target`, artifacts, credentials, or user novel
-  content.
+- Dot-source `D:\workspace\reNovel\.codex\toolchains\env.ps1` before Rust, Android, or npm commands.
+- Keep build outputs, `node_modules`, `target`, artifacts, credentials, the root `test.txt`, and user novel/template content out of Git.

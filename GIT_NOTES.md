@@ -10,11 +10,12 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest completed PR-24 release baseline: `063deb40adcbf8ac719d362b98a5569f3a4de5d3` (`docs: package PR-24 release evidence`), present on both `HEAD` and `origin/main` before this CI workflow fix.
-- Working tree: GitHub Actions CI dependency fix is ready for commit; no generated artifacts, credentials, or user content are staged.
-- Validation: workflow YAML/dependency assertions, `npm ci --ignore-scripts`, npm lint/typecheck/contracts/unit/build, and `git diff --check` pass. The remote workflow needs one post-push confirmation.
+- Native host startup fix committed as `fb8d2cc` (`fix: embed native UI and bypass web auth`). Tauri desktop builds run the UI build automatically and embed the Vite output; native desktop/Android hosts bypass the Web cookie authentication gate while Web remains authenticated.
+- Windows portable desktop build verified at `target/release/renovel-native.exe`; direct Gradle Android arm64 debug APK was rebuilt after the UI build. Local model test configuration is kept in ignored root `test.txt` and must never be committed or printed.
+- Validation for this change: UI typecheck, lint, unit tests, contract test, desktop Tauri build, native launch smoke, Android direct Gradle packaging, and `git diff --check` pass. The optional WiX/NSIS installer remains tool-dependent.
 
 ## Change Log
+- 2026-10-01: Native startup/package fix `fb8d2cc` adds embedded UI desktop build wiring, native auth-gate bypass, explicit native API-base errors, a regression test, and release documentation. Direct APK rebuild produced `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`; no credentials or novel content were staged.
 
 - 2026-10-01: `.github/workflows/ci.yml` now pins `ubuntu-24.04`, uses Node 24-compatible checkout/setup actions, and installs the Tauri WebKitGTK/GTK/glib development dependencies missing from the Ubuntu CI runner.
 
