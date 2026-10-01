@@ -43,6 +43,8 @@ Schema migration 12 is additive and adds append-only export snapshots bound to i
 
 ## Validation Notes
 
+- Template import follow-up `200400e`: legacy V1 exports may omit `summaryTemplate`; the parser now treats it as an empty optional field, rejects explicit unsupported schema versions, and includes metadata-only external fixture/route contract checks. `RENOVEL_TEMPLATE_FIXTURE=D:\ainovel\novel\通用NSFW-GPT.json cargo test -p renovel-templates` passes 10/10. The contract script intentionally remains red until server CORS allows `x-file-name` for both native and Web preflight.
+
 - PR-11 focused application/storage/server tests pass (19/23/9) and the full workspace Rust plus UI unit suite passes.
 - `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run test:contracts`, `npm.cmd run build`, and configured `CARGO` E2E pass.
 - Required workspace clippy now passes with `-D warnings`; inherited text/storage/summary findings were repaired with behavior-preserving lint fixes needed for the PR-13 gate.
