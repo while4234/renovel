@@ -3,7 +3,7 @@
 Last updated: 2026-10-03 07:39 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: ready_for_review; committed locally as 49690b6; no push.
+Status: ready_for_review; feature commit 0e32ba2 is local; no push.
 
 ## Current Goal
 修复 Windows 桌面端非全屏窗口无法通过自定义标题栏移动的问题。

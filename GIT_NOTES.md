@@ -10,7 +10,7 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest local baseline is commit `49690b6` (`fix: restore desktop window dragging`). No push performed.
+- Latest feature baseline is commit `0e32ba2` (`fix: restore desktop window dragging`). No push performed.
 - Validation for the current window-drag fix: UI typecheck/build/unit/contracts, project-local Rust fmt/check for desktop and Android, Tauri desktop release build, and `git diff --check` pass.
 
 - Native host startup fix committed as `fb8d2cc` (`fix: embed native UI and bypass web auth`). Tauri desktop builds run the UI build automatically and embed the Vite output; native desktop/Android hosts bypass the Web cookie authentication gate while Web remains authenticated.
