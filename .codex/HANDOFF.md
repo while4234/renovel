@@ -1,19 +1,20 @@
 # Project Handoff
 
-Last updated: 2026-10-03 07:44 Asia/Shanghai
+Last updated: 2026-10-03 07:45 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: done (local source commit and ignore policy); no push.
+Status: done; source baseline d6ef89e is pushed to origin/main.
 
 ## Current Goal
-将当前项目的应提交代码全部保存在本地 Git；按用户明确要求，将根目录 `模板/` 排除并记录到 `.gitignore`。
+将当前项目的应提交代码推送到配置的远端；按用户明确要求，将根目录 `模板/` 排除并记录到 `.gitignore`。
 
 ## Current Position
-应用源码已在本地提交，窗口拖拽修复为 `0e32ba2`，其交接记录提交为 `3e6bef8`。本次收口将 `/模板/` 写入 `.gitignore`，保留目录文件，提交忽略规则及必要文档。截图中九千多行是分支累计差异，并非未提交代码。
+应用源码及忽略规则已提交并推送到 `origin/main`，推送前远端从 `8ac4cc4` 更新到 `d6ef89e`。窗口拖拽修复提交为 `0e32ba2`；根目录 `/模板/` 已写入 `.gitignore`，本机模板文件保留且未提交。截图中九千多行是分支累计差异，并非未提交代码。
 
 ## Recent Actions
 - 确认应提交源码均已提交，唯一原有未跟踪文件位于 `模板/`。
 - 将根目录 `/模板/` 加入 `.gitignore`，`git check-ignore -v` 已确认规则生效。
+- `git push origin main` -> pushed `main` from `8ac4cc4` to `d6ef89e`.
 - 在 `RecoveredFleshOut` 宿主层加入桌面专用拖拽区域，仅覆盖标题栏左侧空白区域。
 - 在 Tauri Rust 命令边界加入 `native_window_start_dragging`，Android 返回明确的不支持结果。
 - 保留 iframe 内最小化、最大化、关闭按钮的点击区域；Android 不注入桌面拖拽层。
@@ -46,7 +47,7 @@ Status: done (local source commit and ignore policy); no push.
 - 此前窗口拖拽修复已构建通过，真实鼠标拖拽验收仍未执行。
 
 ## Next Steps
-1. 无剩余源码提交工作；仅在用户明确要求时推送远端。
+1. 无剩余源码提交或推送工作。
 2. 后续 Windows 验收可启动最新 EXE，确认标题栏拖拽和三个窗口按钮。
 
 ## Notes For Next Session
