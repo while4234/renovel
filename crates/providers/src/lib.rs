@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+const MIN_ANTHROPIC_THINKING_BUDGET: u32 = 1_024;
 const MAX_MODEL_PAGES: usize = 128;
 
 /// The three wire protocols supported by V1.
@@ -816,6 +817,14 @@ fn responses_body(request: &ProviderRequest) -> Value {
 }
 
 fn anthropic_body(request: &ProviderRequest) -> Result<Value, ProviderError> {
+    if request
+        .temperature
+        .is_some_and(|value| !(0.0..=1.0).contains(&value))
+    {
+        return Err(ProviderError::InvalidRequest(
+            "Anthropic temperature must be between 0 and 1".to_owned(),
+        ));
+    }
     // Anthropic keeps system instructions at the top level.  Preserve any
     // system messages supplied by callers instead of silently dropping them;
     // the rewrite path supplies the project template here and the chapter,
@@ -864,15 +873,13 @@ fn anthropic_body(request: &ProviderRequest) -> Result<Value, ProviderError> {
         // that opt into reasoning while leaving ordinary Anthropic requests
         // identical to the documented Messages API shape.
         let max_tokens = request.max_tokens.unwrap_or(1024);
-        if max_tokens <= 1 {
+        if max_tokens <= MIN_ANTHROPIC_THINKING_BUDGET {
             return Err(ProviderError::InvalidRequest(
-                "max_tokens must be greater than one when Anthropic thinking is enabled"
-                    .to_owned(),
+                "max_tokens must exceed 1024 when Anthropic thinking is enabled".to_owned(),
             ));
         }
         let budget_tokens = anthropic_thinking_budget(max_tokens);
-        body["thinking"] =
-            json!({ "type": "enabled", "budget_tokens": budget_tokens });
+        body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget_tokens });
     } else {
         insert_optional(
             &mut body,
@@ -884,7 +891,9 @@ fn anthropic_body(request: &ProviderRequest) -> Result<Value, ProviderError> {
 }
 
 fn anthropic_thinking_budget(max_tokens: u32) -> u32 {
-    (max_tokens / 2).max(1_024).min(max_tokens - 1)
+    (max_tokens / 2)
+        .max(MIN_ANTHROPIC_THINKING_BUDGET)
+        .min(max_tokens - 1)
 }
 
 fn insert_optional(body: &mut Value, key: &str, value: Option<Value>) {
@@ -1308,7 +1317,10 @@ mod tests {
                 assert_eq!(headers.get("anthropic-version").and_then(|v| v.to_str().ok()), Some(DEFAULT_ANTHROPIC_VERSION));
                 let value: Value = serde_json::from_slice(&body).expect("json");
                 assert_eq!(value["system"], "system");
+                assert_eq!(value["messages"][0]["role"], "user");
+                assert_eq!(value["messages"][0]["content"], "hello");
                 assert!(value.get("thinking").is_some());
+                assert!(value.get("temperature").is_none());
                 axum::Json(json!({"id":"msg-1","model":"demo","content":[{"type":"text","text":"anthropic"}],"stop_reason":"end_turn","usage":{"input_tokens":6,"output_tokens":7}}))
             }));
         let (base, handle) = test_server(app).await;
@@ -1331,9 +1343,11 @@ mod tests {
         let anthropic_client =
             ProviderClient::new(config(Protocol::AnthropicMessages, &base), secrets)
                 .expect("client");
+        let mut anthropic_request = request();
+        anthropic_request.max_tokens = Some(4_096);
         assert_eq!(
             anthropic_client
-                .complete(request(), &CancellationToken::new())
+                .complete(anthropic_request, &CancellationToken::new())
                 .await
                 .expect("response")
                 .text,

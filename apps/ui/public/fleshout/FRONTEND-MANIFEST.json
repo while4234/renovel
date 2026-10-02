@@ -53,8 +53,8 @@
     },
     {
       "path": "assets/ModelManagement-CGJkAAxC.js",
-      "size": 19011,
-      "sha256": "F63F0B1F6CBFE38377288D5BD196CC0B07D496CAB95721E25281919F31134A8A",
+      "size": 19037,
+      "sha256": "075A449060DC7407BAC983776E4F70A27E1C6625D19424939650EB5295B4F49C",
       "postprocessed": "Anthropic Messages provider option and protocol-aware model editor"
     },
     {

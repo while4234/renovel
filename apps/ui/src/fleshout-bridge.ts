@@ -490,8 +490,8 @@ export function createFleshOutBridge(options: BridgeOptions) {
       apiKey: stringValue(raw.apiKeyMasked ?? raw.api_key_masked, raw.credentialRef ? "••••••••" : ""),
       baseUrl: stringValue(raw.baseUrl ?? raw.base_url, stringValue(config.baseUrl ?? config.base_url)),
       model: stringValue(raw.modelId ?? raw.model_id),
-      temperature: numberValue(config.temperature, 0.7),
-      maxTokens: numberValue(config.maxTokens ?? config.max_tokens, 128_000),
+      temperature: numberValue(raw.temperature ?? config.temperature, 0.7),
+      maxTokens: numberValue(raw.maxTokens ?? raw.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
       timeout: timeoutSeconds > 0 ? timeoutSeconds : 300,
       credentialRef: stringValue(raw.credentialRef ?? raw.credential_ref),
       revision: numberValue(raw.revision, 1),
@@ -505,7 +505,9 @@ export function createFleshOutBridge(options: BridgeOptions) {
     const apiKey = stringValue(data.apiKey).trim();
     const provider = stringValue(data.provider, "custom");
     const existingConfig = parseJson(existingModel.configJson ?? existingModel.config_json);
-    const protocol = normalizeModelProtocol(data.protocol ?? existingModel.protocol ?? existingConfig.protocol, provider);
+    const unchangedProvider = provider === stringValue(existingModel.provider);
+    const savedProtocol = unchangedProvider ? existingModel.protocol ?? existingConfig.protocol : undefined;
+    const protocol = normalizeModelProtocol(data.protocol ?? savedProtocol, provider);
     const body: Record<string, unknown> = {
       provider,
       modelId: stringValue(data.model, ""),
@@ -519,6 +521,15 @@ export function createFleshOutBridge(options: BridgeOptions) {
     if (apiKey && !apiKey.includes("•")) body.apiKey = apiKey;
     const payload = await options.requestJson<{ model?: unknown }>(modelId ? `/api/models/${encodeURIComponent(modelId)}` : "/api/models", { method: modelId ? "PUT" : "POST", body: JSON.stringify(body) });
     return modelData(record(payload.model));
+  };
+
+  const matchesModelConnection = (raw: unknown, config: Record<string, unknown>): boolean => {
+    const model = modelData(record(raw));
+    const selectedId = stringValue(config.id);
+    const selectedBaseUrl = stringValue(config.baseUrl).trim().replace(/\/+$/, "");
+    return (!selectedId || model.id === selectedId)
+      && model.protocol === normalizeModelProtocol(config.protocol, config.provider)
+      && (!selectedBaseUrl || stringValue(model.baseUrl).trim().replace(/\/+$/, "") === selectedBaseUrl);
   };
 
   const createTemplateFromData = async (name: string, data?: Record<string, unknown>): Promise<LegacyTemplate> => {
@@ -571,8 +582,9 @@ export function createFleshOutBridge(options: BridgeOptions) {
           const config = record(value.config);
           const modelId = stringValue(config.model);
           const models = await options.requestJson<{ models?: unknown[] }>("/api/models");
-          const saved = (models.models ?? []).find((model) => stringValue(record(model).modelId ?? record(model).model_id) === modelId);
-          if (!saved) return result({ success: false, message: "请先保存模型，再进行连接测试" });
+          const savedModels = (models.models ?? []).filter((model) => stringValue(record(model).modelId ?? record(model).model_id) === modelId && matchesModelConnection(model, config));
+          if (savedModels.length !== 1) return result({ success: false, message: "请先保存当前配置，并选择唯一的模型后再进行连接测试" });
+          const saved = savedModels[0];
           const startedAt = performance.now();
           const payload = await options.requestJson<Record<string, unknown>>(`/api/models/${encodeURIComponent(stringValue(record(saved).id))}/test`, { method: "POST", body: JSON.stringify({ mode: "completion" }) });
           // A successful local request can complete in under one millisecond on
@@ -585,8 +597,8 @@ export function createFleshOutBridge(options: BridgeOptions) {
         case "get_ai_models": {
           const config = record(value.config);
           const models = await options.requestJson<{ models?: unknown[] }>("/api/models");
-          const sameBase = (models.models ?? []).find((model) => stringValue(record(model).baseUrl) === stringValue(config.baseUrl));
-          if (!sameBase) return result([]);
+          const sameBase = (models.models ?? []).find((model) => matchesModelConnection(model, config));
+          if (!sameBase) return failure("请先保存当前协议和地址，再获取模型列表");
           const info = await options.requestJson<{ models?: unknown[] }>(`/api/models/${encodeURIComponent(stringValue(record(sameBase).id))}/info`);
           return result((info.models ?? []).map((model) => ({ id: stringValue(record(model).id), group: record(model).ownedBy ?? record(model).owned_by ?? "" })));
         }

@@ -23,6 +23,6 @@ export function RecoveredFleshOut({ requestJson, authFetch }: { requestJson: Req
     window.__RENOVEL_FLESHOUT__ = bridgeRef.current;
   }
   return (
-    <iframe ref={frameRef} title="FleshOut 小说工作台" src="/fleshout/index.html?v=20261002k" className="recovered-fleshout-frame" allow="clipboard-read; clipboard-write" />
+    <iframe ref={frameRef} title="FleshOut 小说工作台" src="/fleshout/index.html?v=20261002l" className="recovered-fleshout-frame" allow="clipboard-read; clipboard-write" />
   );
 }

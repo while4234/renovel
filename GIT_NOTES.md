@@ -10,14 +10,14 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest local baseline is the local `feat: support anthropic messages models` commit, with explicit Anthropic Messages protocol support layered onto the prior scene/rewrite cancellation baseline. No push performed.
+- Latest local baseline is the local Anthropic Messages protocol work, with endpoint validation and snapshot-bound model configuration hardening staged for the next local commit. No push performed.
 
 - Native host startup fix committed as `fb8d2cc` (`fix: embed native UI and bypass web auth`). Tauri desktop builds run the UI build automatically and embed the Vite output; native desktop/Android hosts bypass the Web cookie authentication gate while Web remains authenticated.
 - Windows portable desktop build verified at `target/release/renovel-native.exe`; direct Gradle Android arm64 debug APK was rebuilt after the UI build. Local model test configuration is kept in ignored root `test.txt` and must never be committed or printed.
 - Validation for this change: UI typecheck, lint, unit tests, contract test, desktop Tauri build, native launch smoke, Android direct Gradle packaging, and `git diff --check` pass. The optional WiX/NSIS installer remains tool-dependent.
 
 ## Change Log
-- 2026-10-02: Added explicit Anthropic Messages protocol support across the provider adapter, server model configuration, recovered FleshOut model editor, and browser bridge. Anthropic requests now preserve the template system channel and chapter/scene context message layout, while summary/rewrite clients bind to the immutable project model snapshot. No tests, builds, or live provider calls were run for this change at the user's request.
+- 2026-10-02: Added explicit Anthropic Messages protocol support across the provider adapter, server model configuration, recovered FleshOut model editor, and browser bridge. Anthropic requests preserve the template system channel and chapter/scene context message layout, while summary/rewrite clients bind to the immutable project model snapshot. Follow-up hardening validates Anthropic temperature/thinking limits, preserves protocol on edits, disambiguates bridge connection tests, refreshes the asset cache, and rebuilds desktop/Android artifacts. Live provider/UI calls remain for user acceptance.
 
 - 2026-10-02: Scene review now merges overlapping half-open source ranges (unioning categories and evidence) while keeping adjacent/disjoint plot ranges independent; rewrite planning uses the same rule. Rewrite provider calls are awaitable and cancellable, with Stop cleanup and native Windows file-dialog verification. Workspace Rust/UI/Android validation passed; live provider completion and completed-rewrite export remain unverified.
 

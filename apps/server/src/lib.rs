@@ -2783,6 +2783,19 @@ fn prepare_model_config(
         "protocol".to_owned(),
         serde_json::to_value(protocol).map_err(|error| error.to_string())?,
     );
+    if let Some(temperature) = object.get("temperature") {
+        let upper_bound = if protocol == Protocol::AnthropicMessages {
+            1.0
+        } else {
+            2.0
+        };
+        if !temperature
+            .as_f64()
+            .is_some_and(|value| (0.0..=upper_bound).contains(&value))
+        {
+            return Err(format!("temperature must be between 0 and {upper_bound}"));
+        }
+    }
     let timeout_seconds = input
         .timeout_seconds
         .or_else(|| json_u64(object, &["timeoutSeconds", "timeout_seconds"]))
@@ -2958,6 +2971,8 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "displayName": record.model.display_name,
         "baseUrl": base_url,
         "protocol": protocol,
+        "temperature": config.get("temperature"),
+        "maxTokens": config.get("maxTokens").or_else(|| config.get("max_tokens")),
         "timeoutSeconds": config.get("timeoutSeconds").or_else(|| config.get("timeout_seconds")).and_then(serde_json::Value::as_u64).unwrap_or(300),
         "allowInsecureHttp": config.get("allowInsecureHttp").or_else(|| config.get("allow_insecure_http")).and_then(serde_json::Value::as_bool).unwrap_or(false),
         "completionRoute": config.get("completionRoute").or_else(|| config.get("completion_route")),
