@@ -11,7 +11,7 @@ Finish the FleshOut-compatible desktop flow and Android parity: native file dial
 
 ## Current Position
 
-The latest release desktop build launches the embedded FleshOut UI. Real Windows Computer Use verified the new-project screen and a real Windows file chooser, and earlier in this acceptance run verified uploaded TXT split preview, model/template configuration, project creation, incremental summary worker-pool progress, scene identification counts, rewrite active chapter titles, and stop/restart behavior. A live provider rewrite request did not return a revision during the short acceptance window and was stopped; no live rewrite result is claimed. Local commit `e43f8ac` adds explicit Anthropic Messages support and binds summary/rewrite clients to the immutable project model configuration snapshot.
+The latest release desktop build launches the embedded FleshOut UI. Real Windows Computer Use verified the new-project screen and a real Windows file chooser, and earlier in this acceptance run verified uploaded TXT split preview, model/template configuration, project creation, incremental summary worker-pool progress, scene identification counts, rewrite active chapter titles, and stop/restart behavior. A live provider rewrite request did not return a revision during the short acceptance window and was stopped; no live rewrite result is claimed. The latest local feature commit adds explicit Anthropic Messages support and binds summary/rewrite clients to the immutable project model configuration snapshot.
 
 ## Recent Actions
 
