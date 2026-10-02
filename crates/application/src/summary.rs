@@ -129,6 +129,10 @@ pub struct SummaryModelInput {
     pub chunk_count: usize,
     pub source_hash: String,
     pub source_text: String,
+    /// The same chunk annotated with chapter-wide paragraph IDs. Titles and
+    /// non-empty lines keep the IDs used by the evidence locator, even in
+    /// later chunks; annotation labels are not part of the source quotes.
+    pub numbered_source_text: String,
     pub summary_json: Option<String>,
     pub candidate_json: Option<String>,
     pub validation_error: Option<String>,
@@ -233,6 +237,7 @@ struct ChapterData {
 struct Chunk {
     index: usize,
     text: String,
+    numbered_text: String,
 }
 
 #[derive(Clone)]
@@ -766,6 +771,7 @@ impl SummaryService {
                 chunk_count: chunks.len(),
                 source_hash: chapter.source_hash.clone(),
                 source_text: chunk.text.clone(),
+                numbered_source_text: chunk.numbered_text.clone(),
                 summary_json: None,
                 candidate_json: None,
                 validation_error: None,
@@ -857,6 +863,7 @@ impl SummaryService {
                 chunk_count: chunks.len(),
                 source_hash: chapter.source_hash.clone(),
                 source_text: chunk.text.clone(),
+                numbered_source_text: chunk.numbered_text.clone(),
                 summary_json: summary_json.map(str::to_owned),
                 candidate_json: None,
                 validation_error: None,
@@ -939,7 +946,11 @@ impl SummaryService {
         input: &SummaryModelInput,
         options: &SummaryOptions,
     ) -> Result<SummaryModelOutput, SummaryError> {
-        let estimated = input.source_text.chars().count()
+        let estimated = input
+            .source_text
+            .chars()
+            .count()
+            .max(input.numbered_source_text.chars().count())
             + input
                 .summary_json
                 .as_deref()
@@ -1188,6 +1199,7 @@ fn chunk_text(text: &str, options: &SummaryOptions) -> Vec<Chunk> {
         return vec![Chunk {
             index: 0,
             text: String::new(),
+            numbered_text: String::new(),
         }];
     }
     let boundaries = text
@@ -1206,6 +1218,7 @@ fn chunk_text(text: &str, options: &SummaryOptions) -> Vec<Chunk> {
         chunks.push(Chunk {
             index: chunks.len(),
             text: text[start..end].to_owned(),
+            numbered_text: numbered_chunk_text(text, start, end),
         });
         if end_char == boundaries.len() - 1 {
             break;
@@ -1213,6 +1226,19 @@ fn chunk_text(text: &str, options: &SummaryOptions) -> Vec<Chunk> {
         start_char = end_char.saturating_sub(overlap).max(start_char + 1);
     }
     chunks
+}
+
+fn numbered_chunk_text(text: &str, start: usize, end: usize) -> String {
+    paragraphs(text)
+        .into_iter()
+        .filter_map(|(id, paragraph_start, paragraph_end)| {
+            let fragment_start = start.max(paragraph_start);
+            let fragment_end = end.min(paragraph_end);
+            (fragment_start < fragment_end)
+                .then(|| format!("[{id}]\n{}", &text[fragment_start..fragment_end]))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn plan_chapters(chapters: &[ChapterData], options: &SummaryOptions) -> SummaryPlan {
@@ -1223,7 +1249,7 @@ fn plan_chapters(chapters: &[ChapterData], options: &SummaryOptions) -> SummaryP
         chunk_count += chunks.len();
         let largest = chunks
             .iter()
-            .map(|chunk| chunk.text.chars().count() + 512)
+            .map(|chunk| chunk.numbered_text.chars().count() + 512)
             .max()
             .unwrap_or(0);
         if largest > options.max_context_chars {

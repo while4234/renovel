@@ -230,22 +230,54 @@ fn native_open_directory(path: String) -> Result<(), String> {
 // contract for the same UI.
 #[tauri::command]
 fn native_window_minimize(window: Window) -> Result<(), String> {
-    window.minimize().map_err(|error| error.to_string())
+    #[cfg(not(mobile))]
+    {
+        return window.minimize().map_err(|error| error.to_string());
+    }
+    #[cfg(mobile)]
+    {
+        let _ = window;
+        Err("窗口最小化在 Android 上不可用".to_owned())
+    }
 }
 
 #[tauri::command]
 fn native_window_maximize(window: Window) -> Result<(), String> {
-    window.maximize().map_err(|error| error.to_string())
+    #[cfg(not(mobile))]
+    {
+        return window.maximize().map_err(|error| error.to_string());
+    }
+    #[cfg(mobile)]
+    {
+        let _ = window;
+        Err("窗口最大化在 Android 上不可用".to_owned())
+    }
 }
 
 #[tauri::command]
 fn native_window_unmaximize(window: Window) -> Result<(), String> {
-    window.unmaximize().map_err(|error| error.to_string())
+    #[cfg(not(mobile))]
+    {
+        return window.unmaximize().map_err(|error| error.to_string());
+    }
+    #[cfg(mobile)]
+    {
+        let _ = window;
+        Err("窗口还原在 Android 上不可用".to_owned())
+    }
 }
 
 #[tauri::command]
 fn native_window_is_maximized(window: Window) -> Result<bool, String> {
-    window.is_maximized().map_err(|error| error.to_string())
+    #[cfg(not(mobile))]
+    {
+        return window.is_maximized().map_err(|error| error.to_string());
+    }
+    #[cfg(mobile)]
+    {
+        let _ = window;
+        Ok(false)
+    }
 }
 
 #[tauri::command]

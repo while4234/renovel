@@ -25,6 +25,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 const MIN_ANTHROPIC_THINKING_BUDGET: u32 = 1_024;
 const MAX_MODEL_PAGES: usize = 128;
+const MAX_EMPTY_COMPLETION_RETRIES: usize = 2;
+const EMPTY_COMPLETION_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// The three wire protocols supported by V1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +273,12 @@ pub enum ProviderError {
     Transport,
     #[error("provider response was not valid JSON")]
     Decode,
+    #[error("provider returned an empty response (finish reason: {finish_reason:?})")]
+    EmptyResponse { finish_reason: Option<String> },
+    #[error("provider returned an incomplete response ({reason})")]
+    IncompleteResponse { reason: String },
+    #[error("provider refused to return content")]
+    Refused,
     #[error("provider model pagination cursor repeated")]
     PaginationLoop,
     #[error("provider model pagination indicated more data without a cursor")]
@@ -600,10 +608,33 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
             .map_err(|_| ProviderError::SecretStore)?
             .ok_or(ProviderError::MissingCredential)?;
         let url = self.completion_url()?;
-        let request_builder = self.build_completion_request(url, &request, secret.expose())?;
-        let response =
-            execute_with_deadline(request_builder, self.config.timeout(), cancellation).await?;
-        parse_completion_response(self.config.protocol, response).await
+        for attempt in 0..=MAX_EMPTY_COMPLETION_RETRIES {
+            let request_builder =
+                self.build_completion_request(url.clone(), &request, secret.expose())?;
+            let response =
+                execute_with_deadline(request_builder, self.config.timeout(), cancellation).await?;
+            match parse_completion_response(self.config.protocol, response).await {
+                Ok(response) => return Ok(response),
+                Err(error)
+                    if attempt < MAX_EMPTY_COMPLETION_RETRIES
+                        && matches!(
+                            error,
+                            ProviderError::EmptyResponse { .. }
+                                | ProviderError::IncompleteResponse { .. }
+                                | ProviderError::Decode
+                        ) =>
+                {
+                    tokio::select! {
+                        _ = cancellation.cancelled() => return Err(ProviderError::Cancelled),
+                        _ = tokio::time::sleep(EMPTY_COMPLETION_RETRY_DELAY) => {}
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ProviderError::EmptyResponse {
+            finish_reason: None,
+        })
     }
 
     pub async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
@@ -966,28 +997,77 @@ fn parse_chat_response(payload: Value) -> Result<UnifiedResponse, ProviderError>
         .as_array()
         .and_then(|choices| choices.first())
         .ok_or(ProviderError::Decode)?;
+    if choice["message"]["refusal"]
+        .as_str()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Err(ProviderError::Refused);
+    }
     let text = content_text(&choice["message"]["content"]);
+    let finish_reason = choice["finish_reason"].as_str().map(str::to_owned);
+    if text.trim().is_empty() {
+        if finish_reason
+            .as_deref()
+            .is_some_and(|reason| matches!(reason, "length" | "content_filter" | "incomplete"))
+        {
+            return Err(ProviderError::IncompleteResponse {
+                reason: finish_reason
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned()),
+            });
+        }
+        return Err(ProviderError::EmptyResponse { finish_reason });
+    }
     Ok(UnifiedResponse {
         id: payload["id"].as_str().map(str::to_owned),
         model: payload["model"].as_str().map(str::to_owned),
         text,
-        finish_reason: choice["finish_reason"].as_str().map(str::to_owned),
+        finish_reason,
         usage: usage_from_openai(&payload["usage"]),
     })
 }
 
 fn parse_responses_response(payload: Value) -> Result<UnifiedResponse, ProviderError> {
     let output = payload["output"].as_array().ok_or(ProviderError::Decode)?;
-    let text = output
-        .iter()
-        .map(|item| content_text(&item["content"]))
-        .collect::<Vec<_>>()
-        .join("");
+    let mut text = payload["output_text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if text.is_empty() {
+        text = output
+            .iter()
+            .map(|item| content_text(&item["content"]))
+            .collect::<Vec<_>>()
+            .join("");
+    }
     let finish_reason = payload["status"].as_str().map(str::to_owned).or_else(|| {
         payload["incomplete_details"]["reason"]
             .as_str()
             .map(str::to_owned)
     });
+    if output.iter().any(|item| {
+        item["content"].as_array().is_some_and(|content| {
+            content.iter().any(|part| {
+                part["type"].as_str() == Some("refusal")
+                    || part["refusal"]
+                        .as_str()
+                        .is_some_and(|value| !value.trim().is_empty())
+            })
+        })
+    }) {
+        return Err(ProviderError::Refused);
+    }
+    if text.trim().is_empty() {
+        if let Some(reason) = payload["incomplete_details"]["reason"]
+            .as_str()
+            .filter(|reason| !reason.trim().is_empty())
+        {
+            return Err(ProviderError::IncompleteResponse {
+                reason: reason.to_owned(),
+            });
+        }
+        return Err(ProviderError::EmptyResponse { finish_reason });
+    }
     Ok(UnifiedResponse {
         id: payload["id"].as_str().map(str::to_owned),
         model: payload["model"].as_str().map(str::to_owned),
@@ -999,11 +1079,31 @@ fn parse_responses_response(payload: Value) -> Result<UnifiedResponse, ProviderE
 
 fn parse_anthropic_response(payload: Value) -> Result<UnifiedResponse, ProviderError> {
     let content = payload["content"].as_array().ok_or(ProviderError::Decode)?;
+    if content
+        .iter()
+        .any(|item| item["type"].as_str() == Some("refusal"))
+    {
+        return Err(ProviderError::Refused);
+    }
     let text = content
         .iter()
         .map(|item| content_text(&item["text"]))
         .collect::<Vec<_>>()
         .join("");
+    let finish_reason = payload["stop_reason"].as_str().map(str::to_owned);
+    if text.trim().is_empty() {
+        if finish_reason
+            .as_deref()
+            .is_some_and(|reason| matches!(reason, "max_tokens" | "content_filter"))
+        {
+            return Err(ProviderError::IncompleteResponse {
+                reason: finish_reason
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned()),
+            });
+        }
+        return Err(ProviderError::EmptyResponse { finish_reason });
+    }
     let usage = Usage {
         input_tokens: payload["usage"]["input_tokens"].as_u64(),
         output_tokens: payload["usage"]["output_tokens"].as_u64(),
@@ -1013,7 +1113,7 @@ fn parse_anthropic_response(payload: Value) -> Result<UnifiedResponse, ProviderE
         id: payload["id"].as_str().map(str::to_owned),
         model: payload["model"].as_str().map(str::to_owned),
         text,
-        finish_reason: payload["stop_reason"].as_str().map(str::to_owned),
+        finish_reason,
         usage,
     })
 }
@@ -1234,7 +1334,10 @@ mod tests {
         response::Response,
         routing::{get, post},
     };
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     fn config(protocol: Protocol, base_url: &str) -> ProviderConfig {
         ProviderConfig {
@@ -1353,6 +1456,40 @@ mod tests {
                 .text,
             "anthropic"
         );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn responses_empty_completion_retries_and_reads_output_text() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let route_attempts = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/responses",
+            post(move || {
+                let attempt = route_attempts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if attempt == 0 {
+                        axum::Json(json!({"id":"empty-1","status":"completed","output":[]}))
+                    } else {
+                        axum::Json(json!({"id":"text-1","status":"completed","output":[],"output_text":"ok"}))
+                    }
+                }
+            }),
+        );
+        let (base, handle) = test_server(app).await;
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/test", SecretValue::new("secret-value"))
+            .await
+            .expect("secret");
+        let client =
+            ProviderClient::new(config(Protocol::OpenAiResponses, &base), secrets).expect("client");
+        let response = client
+            .complete(request(), &CancellationToken::new())
+            .await
+            .expect("response");
+        assert_eq!(response.text, "ok");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
         handle.abort();
     }
 

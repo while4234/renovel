@@ -78,7 +78,7 @@ function readTheme(): Theme {
   return stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
 }
 function defaultDraft(id = newId()): WizardDraft {
-  return { id, step: 1, projectName: "", parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 4, targetCharacters: 5000, idempotencyKey: "", createdAt: 0, updatedAt: 0, revision: 0 };
+  return { id, step: 1, projectName: "", parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 4, targetCharacters: 1000, idempotencyKey: "", createdAt: 0, updatedAt: 0, revision: 0 };
 }
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(url, init);

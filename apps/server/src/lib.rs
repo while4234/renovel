@@ -931,18 +931,47 @@ async fn generate_rewrite(
     };
     // Never join a provider thread from an async HTTP handler. Parallel
     // chapters must leave runtime threads available for progress and stop.
-    let response = match client.complete(provider_request, &generation.token).await {
-        Ok(response) => response,
-        Err(error) => return provider_error_response(error).into_response(),
-    };
-    let parsed = match parse_model_response(&response.text) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error": format!("provider rewrite response was invalid: {error}"), "kind": "format_error"})),
-            )
-                .into_response();
+    let parsed = {
+        let mut last_error = None;
+        let mut parsed = None;
+        for attempt in 0..=1 {
+            let response = match client
+                .complete(provider_request.clone(), &generation.token)
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => return provider_error_response(error).into_response(),
+            };
+            match parse_model_response(&response.text) {
+                Ok(value) => {
+                    parsed = Some(value);
+                    break;
+                }
+                Err(error @ runtime_core::RewriteError::InvalidResponse(_)) if attempt == 0 => {
+                    last_error = Some(error);
+                    tokio::select! {
+                        _ = generation.token.cancelled() => {
+                            return provider_error_response(ProviderError::Cancelled).into_response();
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    }
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    break;
+                }
+            }
+        }
+        match parsed {
+            Some(value) => value,
+            None => {
+                let error = last_error.expect("rewrite response parse error");
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("provider rewrite response was invalid: {error}"), "kind": "format_error"})),
+                )
+                    .into_response();
+            }
         }
     };
     (
@@ -1924,6 +1953,13 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
         .or(input.candidate_json.as_deref())
         .map(|value| format!("\n上一次候选：{value}"))
         .unwrap_or_default();
+    let source = match input.task {
+        SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => format!(
+            "段落编号以原文中的 [pN] 标签为准，章节标题也占一段。使用给定编号，不要自行重新计数。startQuote 和 endQuote 必须逐字引用对应段落，不能包含编号标签。\n{}",
+            input.numbered_source_text
+        ),
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => input.source_text.clone(),
+    };
     (
         template.system_prompt.clone(),
         format!(
@@ -1931,7 +1967,7 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
             input.chapter_id,
             input.chunk_index + 1,
             input.chunk_count,
-            input.source_text
+            source
         ),
     )
 }
@@ -3089,8 +3125,11 @@ fn provider_error_kind(error: &ProviderError) -> &'static str {
         ProviderError::ModelNotFound => "model_not_found",
         ProviderError::Timeout => "timeout",
         ProviderError::Decode
+        | ProviderError::EmptyResponse { .. }
+        | ProviderError::IncompleteResponse { .. }
         | ProviderError::PaginationLoop
         | ProviderError::PaginationIncomplete => "format_error",
+        ProviderError::Refused => "refused",
         ProviderError::InvalidUrl(_) | ProviderError::InvalidRequest(_) => "format_error",
         ProviderError::Transport => "connection",
         ProviderError::SecretStore | ProviderError::Cancelled => "provider_error",
@@ -3108,8 +3147,11 @@ fn provider_http_status(error: &ProviderError) -> StatusCode {
         ProviderError::Timeout => StatusCode::GATEWAY_TIMEOUT,
         ProviderError::Transport => StatusCode::BAD_GATEWAY,
         ProviderError::Decode
+        | ProviderError::EmptyResponse { .. }
+        | ProviderError::IncompleteResponse { .. }
         | ProviderError::PaginationLoop
         | ProviderError::PaginationIncomplete => StatusCode::BAD_GATEWAY,
+        ProviderError::Refused => StatusCode::UNPROCESSABLE_ENTITY,
         ProviderError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
         ProviderError::Server { .. } | ProviderError::SecretStore | ProviderError::Cancelled => {
             StatusCode::BAD_GATEWAY

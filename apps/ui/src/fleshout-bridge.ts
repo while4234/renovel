@@ -183,13 +183,11 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
   const rawNeedsRewrite = chapter.needsRewrite;
   const rewriteReason = record(chapter.rewriteReason ?? chapter.rewrite_reason);
   const hasRewriteReason = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes.length > 0 : Object.keys(rewriteReason).length > 0;
-  // Before the summary stage runs, every chapter still needs a rewrite
-  // decision.  The workbench uses this badge as the actionable state for a
-  // newly-created project, while completed summaries replace it with the
-  // model's scene-identification decision.
+  // A fresh chapter has no rewrite decision yet. Keep the badge clear until
+  // summary and scene identification have supplied an explicit decision.
   const needsRewrite = hasSummary
     ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
-    : true;
+    : false;
   const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status);
   const rewriteStatus = stringValue(rewrite.status).toLowerCase();
   const rewriteError = stringValue(rewrite.error ?? rewrite.errorInfo ?? rewrite.error_info);
@@ -331,6 +329,10 @@ export function createFleshOutBridge(options: BridgeOptions) {
     draftId: id(),
     projectSources: new Map(),
   };
+  // A wizard draft is an idempotency scope for one project creation. The
+  // recovered bundle keeps this bridge alive while navigating back to the
+  // project list, so a later wizard must not reuse the completed draft key.
+  const completedDraftIds = new Set<string>();
   // Chapter status events from the recovered FleshOut bundle only carry a
   // chapter id.  Keep the project association learned while loading the
   // workspace so the incremental refresh command can resolve that id without
@@ -435,7 +437,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
         templateRevision: draft.templateRevision ?? null,
         mode: "automatic",
         concurrency: Math.max(1, numberValue(draft.concurrency, 3)),
-        targetCharacters: Math.max(500, numberValue(draft.expandWordCount, 4000)),
+        targetCharacters: Math.max(500, numberValue(draft.expandWordCount, 1000)),
         idempotencyKey: stringValue(draft.idempotencyKey, `flesh-${state.draftId}`),
         createdAt: 0,
         updatedAt: 0,
@@ -451,7 +453,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
     if (!file) throw new Error("所选文件已失效，请重新选择原文文件");
     await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
       method: "PUT",
-      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 3, targetCharacters: 4000, idempotencyKey: `flesh-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
+      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 3, targetCharacters: 1000, idempotencyKey: `flesh-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
     });
     const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source`, {
       method: "POST",
@@ -527,8 +529,15 @@ export function createFleshOutBridge(options: BridgeOptions) {
     const model = modelData(record(raw));
     const selectedId = stringValue(config.id);
     const selectedBaseUrl = stringValue(config.baseUrl).trim().replace(/\/+$/, "");
+    const selectedProtocol = stringValue(config.protocol).trim();
+    // The recovered model page predates the protocol field and sends only
+    // provider, model, and base URL. In that case the saved model's protocol
+    // is authoritative (for example, AI2API's Responses endpoint). Only
+    // compare protocols when the caller supplied one explicitly.
+    const protocolMatches = !selectedProtocol
+      || model.protocol === normalizeModelProtocol(selectedProtocol, config.provider);
     return (!selectedId || model.id === selectedId)
-      && model.protocol === normalizeModelProtocol(config.protocol, config.provider)
+      && protocolMatches
       && (!selectedBaseUrl || stringValue(model.baseUrl).trim().replace(/\/+$/, "") === selectedBaseUrl);
   };
 
@@ -848,6 +857,10 @@ export function createFleshOutBridge(options: BridgeOptions) {
           return result({ title: source.displayName.replace(/\.[^.]+$/, ""), language: "zh", totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(chapter.wordCount), 0), chapters });
         }
         case "create_project": {
+          if (completedDraftIds.has(state.draftId)) {
+            state.draftId = id();
+            sources.clear();
+          }
           const data = record(value.data);
           const source = await ensureSplit(stringValue(data.bookPath), data.txtSplitRules);
           const modelId = stringValue(data.modelId) || state.defaultModelId;
@@ -863,7 +876,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
               rewriteTemplate: custom.rewritePrompt,
             });
           }
-          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId, templateId: template.id, templateRevision: template.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 4000), idempotencyKey: `flesh-${state.draftId}` };
+          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId, templateId: template.id, templateRevision: template.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `flesh-${state.draftId}` };
           await saveDraft(draft);
           const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           if (!validation.valid) throw new Error((validation.errors ?? []).join("; ") || "项目配置校验失败");
@@ -872,6 +885,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
           projectStageOverrides.set(stringValue(project.id), 2);
           projectStatusOverrides.set(stringValue(project.id), "pending");
           state.projectSources.set(stringValue(project.id), source);
+          completedDraftIds.add(state.draftId);
           return result(withProjectOverrides(project));
         }
         case "update_project":
@@ -1303,6 +1317,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
       ensureActive();
       const categoryIds = new Set(categories.map((category) => stringValue(category.id)));
       const categoryEnabled = new Map(categories.map((category) => [stringValue(category.id), category.enabled !== false]));
+      let unresolvedScenes = 0;
       const decisions = (candidates.candidates ?? []).map((candidate) => {
         const item = record(candidate);
         const candidateSource = record(item.source);
@@ -1313,12 +1328,16 @@ export function createFleshOutBridge(options: BridgeOptions) {
           categoryEnabled.set(categoryId, true);
         }
         const reviewRequired = Boolean(item.reviewRequired ?? item.review_required);
+        if (reviewRequired && categoryEnabled.get(categoryId) !== false) unresolvedScenes += 1;
         return {
           candidateId: stringValue(item.id),
           action: reviewRequired || categoryEnabled.get(categoryId) === false ? "reject" : "approve",
           ...(categoryId ? { categoryId } : {}),
         };
       });
+      if (unresolvedScenes > 0) {
+        throw new Error(`${unresolvedScenes} 个场景标记无法定位到原文，请重新生成对应章节总结后重试改写`);
+      }
       const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record);
       if (decisions.length || chapters.length) {
         await request(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`, {
@@ -1330,7 +1349,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
       emit("pipeline-stage-start", { projectId, stage: 4 });
       const approved = await request<{ set?: unknown }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`);
       const approvedSet = record(approved.set);
-      const targetCharacters = Math.max(500, Math.min(20_000, numberValue(snapshot.targetCharacters ?? snapshot.target_characters, 4000)));
+      const targetCharacters = Math.max(500, Math.min(20_000, numberValue(snapshot.targetCharacters ?? snapshot.target_characters, 1000)));
       // The deterministic planner returns the same id for the same source and
       // scenes. Add a run nonce before publication so a cancelled run's
       // server-side fence cannot poison the next retry of the same chapter.
