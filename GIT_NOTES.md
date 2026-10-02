@@ -8,6 +8,8 @@ RENovel is a shared Rust core with Web and Tauri hosts for traceable novel text 
 
 Credentials, .env files, private keys, node_modules, Rust target, and generated build output stay untracked. Neutral fixtures only; no user novels or runtime credentials belong in Git.
 
+The root `模板/` directory contains local user templates and is excluded by `/模板/` in `.gitignore`. Keep these files on disk; do not force-add them.
+
 ## Current Baseline
 
 - Latest feature baseline is commit `0e32ba2` (`fix: restore desktop window dragging`). No push performed.
@@ -19,6 +21,7 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Change Log
 
+- 2026-10-03: Recorded the user's explicit exclusion of the root `模板/` directory in `.gitignore`; application source changes are already committed locally. No template contents were staged and no push was performed.
 - 2026-10-03: Fixed desktop window movement when the recovered FleshOut title bar is hosted in an iframe. Added a host-side drag strip and `native_window_start_dragging` command while keeping Android mobile-safe and preserving the three window controls. No push performed.
 - 2026-10-02: Added explicit Anthropic Messages protocol support across the provider adapter, server model configuration, recovered FleshOut model editor, and browser bridge. Anthropic requests preserve the template system channel and chapter/scene context message layout, while summary/rewrite clients bind to the immutable project model snapshot. Follow-up hardening validates Anthropic temperature/thinking limits, preserves protocol on edits, disambiguates bridge connection tests, refreshes the asset cache, and rebuilds desktop/Android artifacts. Live provider/UI calls remain for user acceptance.
 

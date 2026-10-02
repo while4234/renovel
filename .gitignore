@@ -17,6 +17,7 @@ credentials.json
 secrets.json
 secrets.*
 /test.txt
+/模板/
 
 # Local noise and build output
 .DS_Store
