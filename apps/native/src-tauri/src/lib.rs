@@ -229,6 +229,19 @@ fn native_open_directory(path: String) -> Result<(), String> {
 // plugin directly; this also gives the Android host a stable no-op/error
 // contract for the same UI.
 #[tauri::command]
+fn native_window_start_dragging(window: Window) -> Result<(), String> {
+    #[cfg(not(mobile))]
+    {
+        return window.start_dragging().map_err(|error| error.to_string());
+    }
+    #[cfg(mobile)]
+    {
+        let _ = window;
+        Err("窗口拖拽在 Android 上不可用".to_owned())
+    }
+}
+
+#[tauri::command]
 fn native_window_minimize(window: Window) -> Result<(), String> {
     #[cfg(not(mobile))]
     {
@@ -387,6 +400,7 @@ pub fn run() {
             native_write_file,
             native_validate_directory,
             native_open_directory,
+            native_window_start_dragging,
             native_window_minimize,
             native_window_maximize,
             native_window_unmaximize,

@@ -1,5 +1,6 @@
-import { useRef } from "react";
+import { useRef, type MouseEvent } from "react";
 import { createFleshOutBridge, type FleshOutBridge } from "./fleshout-bridge";
+import { isAndroidRuntime, isNativeRuntime, nativeInvoke } from "./native";
 
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
 type AuthFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -22,7 +23,15 @@ export function RecoveredFleshOut({ requestJson, authFetch }: { requestJson: Req
     });
     window.__RENOVEL_FLESHOUT__ = bridgeRef.current;
   }
+  const supportsWindowDrag = isNativeRuntime() && !isAndroidRuntime();
+  const startWindowDrag = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    void nativeInvoke<void>("native_window_start_dragging").catch(() => undefined);
+  };
   return (
-    <iframe ref={frameRef} title="FleshOut 小说工作台" src="/fleshout/index.html?v=20261002l" className="recovered-fleshout-frame" allow="clipboard-read; clipboard-write" />
+    <div className="recovered-fleshout-host">
+      <iframe ref={frameRef} title="FleshOut 小说工作台" src="/fleshout/index.html?v=20261002l" className="recovered-fleshout-frame" allow="clipboard-read; clipboard-write" />
+      {supportsWindowDrag ? <div className="native-window-drag-region" data-tauri-drag-region aria-hidden="true" onMouseDown={startWindowDrag} /> : null}
+    </div>
   );
 }

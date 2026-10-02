@@ -10,13 +10,16 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest local baseline is commit `b848c3f` (`feat: harden anthropic model integration`). No push performed.
+- Latest local baseline is commit `49690b6` (`fix: restore desktop window dragging`). No push performed.
+- Validation for the current window-drag fix: UI typecheck/build/unit/contracts, project-local Rust fmt/check for desktop and Android, Tauri desktop release build, and `git diff --check` pass.
 
 - Native host startup fix committed as `fb8d2cc` (`fix: embed native UI and bypass web auth`). Tauri desktop builds run the UI build automatically and embed the Vite output; native desktop/Android hosts bypass the Web cookie authentication gate while Web remains authenticated.
 - Windows portable desktop build verified at `target/release/renovel-native.exe`; direct Gradle Android arm64 debug APK was rebuilt after the UI build. Local model test configuration is kept in ignored root `test.txt` and must never be committed or printed.
 - Validation for this change: UI typecheck, lint, unit tests, contract test, desktop Tauri build, native launch smoke, Android direct Gradle packaging, and `git diff --check` pass. The optional WiX/NSIS installer remains tool-dependent.
 
 ## Change Log
+
+- 2026-10-03: Fixed desktop window movement when the recovered FleshOut title bar is hosted in an iframe. Added a host-side drag strip and `native_window_start_dragging` command while keeping Android mobile-safe and preserving the three window controls. No push performed.
 - 2026-10-02: Added explicit Anthropic Messages protocol support across the provider adapter, server model configuration, recovered FleshOut model editor, and browser bridge. Anthropic requests preserve the template system channel and chapter/scene context message layout, while summary/rewrite clients bind to the immutable project model snapshot. Follow-up hardening validates Anthropic temperature/thinking limits, preserves protocol on edits, disambiguates bridge connection tests, refreshes the asset cache, and rebuilds desktop/Android artifacts. Live provider/UI calls remain for user acceptance.
 
 - 2026-10-02: Scene review now merges overlapping half-open source ranges (unioning categories and evidence) while keeping adjacent/disjoint plot ranges independent; rewrite planning uses the same rule. Rewrite provider calls are awaitable and cancellable, with Stop cleanup and native Windows file-dialog verification. Workspace Rust/UI/Android validation passed; live provider completion and completed-rewrite export remain unverified.

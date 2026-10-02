@@ -1,48 +1,48 @@
 # Project Handoff
 
-Last updated: 2026-10-03 01:40 Asia/Shanghai
+Last updated: 2026-10-03 07:39 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: source fixes validated; latest Windows build running; Android arm64 APK rebuilt and smoke-tested; committed locally as d13bce2; no push.
+Status: ready_for_review; committed locally as 49690b6; no push.
 
-## Current goal
+## Current Goal
+修复 Windows 桌面端非全屏窗口无法通过自定义标题栏移动的问题。
 
-Resolve the rewrite failure classification, keep same-TXT projects independent, make the default rewrite target 1,000 characters, and finish the requested Windows and Android acceptance evidence.
+## Current Position
+根因是 FleshOut 标题栏位于 iframe 内；iframe 内的 `-webkit-app-region: drag` 无法被 Tauri 外层 webview 识别。宿主 React 页面现在在桌面原生运行时覆盖一个避开右侧三个窗口按钮的拖拽条，并通过原生 `native_window_start_dragging` 命令启动窗口移动。
 
-## Root cause and fixes
+## Recent Actions
+- 在 `RecoveredFleshOut` 宿主层加入桌面专用拖拽区域，仅覆盖标题栏左侧空白区域。
+- 在 Tauri Rust 命令边界加入 `native_window_start_dragging`，Android 返回明确的不支持结果。
+- 保留 iframe 内最小化、最大化、关闭按钮的点击区域；Android 不注入桌面拖拽层。
+- 用项目本地 stable 工具链完成桌面与 Android 条件编译检查。
+- 生成新的 Windows release EXE，输出到 `target/release/renovel-native.exe`。
 
-- The observed failure was not a model refusal. Sanitized AI2API logs show HTTP 200 followed by stream has been aborted; the gateway recorded POST /v1/responses 499 with an empty body. The UI then reported an invalid JSON response because it tried to parse that empty/incomplete completion as rewrite JSON.
-- crates/providers/src/lib.rs now distinguishes empty, incomplete, refused, and decode failures; retries transient empty/incomplete/decode responses twice with cancellation support; and reads Responses API output_text plus refusal/incomplete fields.
-- apps/server/src/lib.rs maps those provider outcomes to explicit API kinds and retries one malformed rewrite JSON response before surfacing a format error.
-- apps/ui/src/fleshout-bridge.ts keeps a recovered model protocol when the old page omits it, scopes completed wizard drafts so the same TXT under a new name gets a new source/project, rejects unresolved scene candidates instead of silently creating zero rewrite jobs, and uses 1000 as the default target everywhere.
-- crates/application/src/summary.rs sends stable [pN] paragraph labels to identification prompts so scene locations remain source-bound.
-- apps/native/src-tauri/src/lib.rs gates desktop-only window commands for Android and returns explicit mobile-safe results.
-
-## Latest Windows build
-
-- EXE: D:\workspace\reNovel\target\release\renovel-native.exe
-- Built: 2026-10-03 01:33:11 +08:00; size 20,987,904 bytes.
-- SHA-256: F20F47C819857ED5DAB109875A38F43E9661EBE7B7B05803C133E1571016E4B8.
-- Running process was verified at the same full path (PID 5680).
-
-## Computer Use evidence
-
-- Native @oai/sky was used for the real Windows file picker, wizard, deletion, restart, and process/window checks. The latest rebuild selected acceptance-safe-unique-10chapters.txt, previewed 10 ordered chapters, and showed 加料字数 1000 in the model page.
-- Evidence: artifacts/private/ui-evidence-20261002/final-rebuild-split-10.png, final-rebuild-default-1000.png, unique-fix-deleted-immediate.png, unique-fix-deleted-restart.png.
-- Existing A/B evidence remains valid for the original D:\ainovel\novel\test.txt: both projects had independent identifiers, 10 chapters, and 0/10 summaries at creation. Files: final-testtxt-A-split-10.jpg, final-testtxt-A-created-10ch-0of10.jpg, final-testtxt-B-split-10.jpg, final-testtxt-B-created-10ch-0of10.jpg.
-- Existing full-flow evidence includes summary completion, scene recognition, rewrite progress, native Save dialog, and exported rewritten TXT artifacts/private/final-ui-unique-fix-20261003.txt (87,681 bytes; SHA-256 71E1628288FE19E550292ED0B236DF4D3DC23A5AB676F38B4493AB1F8C0472E1). The user also confirmed a successful end-to-end export.
-- Model connection success was observed at 16,587 ms in model-test-success-final-build.png. No Anthropic call was made.
-- The temporary acceptance project ui-final-safe-unique-fix-20261002-2345 was deleted through the UI (9 to 8 projects) and remained absent after restart; existing user projects were preserved.
-
-## Android package
-
-- Rust check passed with the project NDK overrides: cargo check -p renovel-native --target aarch64-linux-android.
-- Direct generated-project Gradle package (the standard Tauri Windows symlink step remains privilege-limited): D:\workspace\reNovel\apps\native\src-tauri\gen\android\app\build\outputs\apk\arm64\debug\app-arm64-debug.apk.
-- Built: 2026-10-03 01:29:16 +08:00; size 254,826,607 bytes; SHA-256 CBF7D94D5B25C87B8B14B4309AEB22023F24CECBE2B1B78B3C0C3DB750739D3D.
-- Installed on emulator-5554, launched, force-stopped/relaunched, sent RUNNING_LOW, and retained a live com.while4234.renovel/.MainActivity with no FATAL EXCEPTION/AndroidRuntime lines. Evidence: artifacts/private/android-arm64-smoke-20261003.json.
+## Changed / Relevant Files
+- `apps/ui/src/recovered-frontend.tsx`: 宿主 iframe 和桌面拖拽事件接线。
+- `apps/ui/src/styles.css`: 宿主拖拽条的定位、尺寸和层级。
+- `apps/native/src-tauri/src/lib.rs`: 原生窗口拖拽命令及 invoke 注册。
+- `apps/native/src-tauri/tauri.conf.json`: 无边框窗口配置，说明为何需要自定义拖拽区。
 
 ## Validation
+- `npm.cmd --prefix apps/ui run typecheck` -> passed.
+- `npm.cmd --prefix apps/ui run build` -> passed.
+- `npm.cmd --prefix apps/ui run test:unit` -> 10/10 passed.
+- `npm.cmd run test:contracts` -> passed.
+- `. .\\.codex\\toolchains\\env.ps1; cargo fmt --all -- --check` -> passed.
+- `. .\\.codex\\toolchains\\env.ps1; cargo check -p renovel-native` -> passed.
+- `. .\\.codex\\toolchains\\env.ps1; cargo check -p renovel-native --target aarch64-linux-android` with the resolved local NDK clang -> passed.
+- `. .\\.codex\\toolchains\\env.ps1; npm.cmd run build:desktop` -> passed; EXE rebuilt at `target/release/renovel-native.exe`.
+- `git diff --check` -> passed.
 
-- Passed: cargo fmt --all -- --check; provider tests 7/7; summary tests 12/12; runtime/server check; UI production build; desktop Tauri release build; git diff --check; Android cross-target check; Gradle APK; emulator install/launch/trim smoke.
-- Original D:\ainovel\novel\test.txt was never modified. Private evidence remains ignored. No credentials, cookies, full prompts, or novel text were written here.
-- Commit d13bce295df64e03eb4f50dd75915d857ba1ebaf contains the intentional source/docs changes. Leave the latest build running; do not push.
+## Blockers / Risks
+- 未使用原生桌面自动化工具做鼠标拖拽实测；当前环境没有可用的 `mcp__node_repl__js`。构建产物已确认包含 `native_window_start_dragging`、`native-window-drag-region` 和 `data-tauri-drag-region`。
+- 工作区原有未跟踪目录 `模板/` 未触碰、未提交。
+
+## Next Steps
+1. 在 Windows 桌面端启动最新 EXE，拖动标题栏左侧空白区域确认窗口位置改变。
+2. 确认右侧三个窗口按钮仍可点击，再进行用户验收。
+
+## Notes For Next Session
+- Rust 命令和 UI 构建需要先 dot-source `.codex/toolchains/env.ps1`；仓库声明的 1.97.1 工具链在当前机器缺少可用 cargo 组件。
+- 不要提交 `模板/` 或 `artifacts/private/` 等用户/运行时文件。

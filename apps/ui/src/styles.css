@@ -608,3 +608,25 @@ p { line-height: 1.55; }
   border: 0;
   background: #111214;
 }
+
+.recovered-fleshout-host {
+  position: relative;
+  width: 100vw;
+  height: 100dvh;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+/* The recovered UI is inside an iframe, so its drag CSS cannot reach Tauri's
+   outer webview. Keep the host-side strip above the iframe and leave the
+   three native-style buttons on the right available to the iframe. */
+.native-window-drag-region {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 132px;
+  left: 0;
+  height: 26px;
+  cursor: default;
+  -webkit-app-region: drag;
+}
