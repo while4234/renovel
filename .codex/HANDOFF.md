@@ -3,7 +3,7 @@
 Last updated: 2026-10-03 01:40 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: source fixes validated; latest Windows build running; Android arm64 APK rebuilt and smoke-tested; local commit pending; no push.
+Status: source fixes validated; latest Windows build running; Android arm64 APK rebuilt and smoke-tested; committed locally as d13bce2; no push.
 
 ## Current goal
 
@@ -45,4 +45,4 @@ Resolve the rewrite failure classification, keep same-TXT projects independent, 
 
 - Passed: cargo fmt --all -- --check; provider tests 7/7; summary tests 12/12; runtime/server check; UI production build; desktop Tauri release build; git diff --check; Android cross-target check; Gradle APK; emulator install/launch/trim smoke.
 - Original D:\ainovel\novel\test.txt was never modified. Private evidence remains ignored. No credentials, cookies, full prompts, or novel text were written here.
-- Remaining action: update Git notes, commit intentional source/docs changes locally, and leave the latest build running. Do not push.
+- Commit d13bce295df64e03eb4f50dd75915d857ba1ebaf contains the intentional source/docs changes. Leave the latest build running; do not push.
