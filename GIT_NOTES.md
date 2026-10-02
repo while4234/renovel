@@ -10,7 +10,7 @@ Credentials, .env files, private keys, node_modules, Rust target, and generated 
 
 ## Current Baseline
 
-- Latest local baseline is the local Anthropic Messages protocol work, with endpoint validation and snapshot-bound model configuration hardening staged for the next local commit. No push performed.
+- Latest local baseline is commit `b848c3f` (`feat: harden anthropic model integration`). No push performed.
 
 - Native host startup fix committed as `fb8d2cc` (`fix: embed native UI and bypass web auth`). Tauri desktop builds run the UI build automatically and embed the Vite output; native desktop/Android hosts bypass the Web cookie authentication gate while Web remains authenticated.
 - Windows portable desktop build verified at `target/release/renovel-native.exe`; direct Gradle Android arm64 debug APK was rebuilt after the UI build. Local model test configuration is kept in ignored root `test.txt` and must never be committed or printed.
