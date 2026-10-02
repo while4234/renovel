@@ -767,6 +767,11 @@ fn hash_text(text: &str) -> String {
 }
 
 fn merge_approved_scenes(mut scenes: Vec<SceneReviewRecord>) -> Vec<SceneReviewRecord> {
+    // Scene recognition can emit more than one category for the same plot
+    // range. Once the ranges overlap, they describe one editable
+    // span, so keep one record and union every category/evidence item.
+    // Disjoint ranges stay independent even inside one paragraph or
+    // when their half-open byte boundaries touch.
     scenes.sort_by_key(|scene| {
         (
             scene.chapter_id.clone(),
@@ -781,11 +786,11 @@ fn merge_approved_scenes(mut scenes: Vec<SceneReviewRecord>) -> Vec<SceneReviewR
             merged.push(scene);
             continue;
         };
-        let touching = previous.chapter_id == scene.chapter_id
+        let overlapping = previous.chapter_id == scene.chapter_id
             && previous.start_byte.zip(previous.end_byte).is_some()
             && scene.start_byte.zip(scene.end_byte).is_some()
-            && scene.start_byte.unwrap_or(usize::MAX) <= previous.end_byte.unwrap_or(0);
-        if !touching {
+            && scene.start_byte.unwrap_or(usize::MAX) < previous.end_byte.unwrap_or(0);
+        if !overlapping {
             merged.push(scene);
             continue;
         }
@@ -840,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn touching_ranges_merge_without_swallowing_a_gap() {
+    fn touching_ranges_remain_independent_without_swallowing_a_gap() {
         let record = |id: &str, start: usize, end: usize| SceneReviewRecord {
             candidate_id: id.to_owned(),
             chapter_id: "chapter-0".to_owned(),
@@ -859,12 +864,49 @@ mod tests {
         };
         assert_eq!(
             merge_approved_scenes(vec![record("a", 0, 2), record("b", 2, 4)]).len(),
-            1
+            2
         );
         assert_eq!(
             merge_approved_scenes(vec![record("a", 0, 2), record("b", 3, 4)]).len(),
             2
         );
+    }
+
+    #[test]
+    fn overlapping_same_paragraph_scenes_union_categories_and_keep_disjoint_plot_ranges() {
+        let record = |id: &str, category: &str, start: usize, end: usize| SceneReviewRecord {
+            candidate_id: id.to_owned(),
+            chapter_id: "chapter-0".to_owned(),
+            category_id: category.to_owned(),
+            category_ids: vec![category.to_owned()],
+            start_paragraph_id: "p7".to_owned(),
+            end_paragraph_id: "p7".to_owned(),
+            start_quote: format!("{id}-start"),
+            end_quote: format!("{id}-end"),
+            start_byte: Some(start),
+            end_byte: Some(end),
+            source_hash: "hash".to_owned(),
+            evidence: format!("evidence-{id}"),
+            decision: "approved".to_owned(),
+            review_required: false,
+        };
+
+        let merged = merge_approved_scenes(vec![
+            record("scene-a", "action", 10, 30),
+            record("scene-b", "style", 20, 40),
+        ]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].start_byte, Some(10));
+        assert_eq!(merged[0].end_byte, Some(40));
+        assert_eq!(merged[0].category_ids, vec!["action", "style"]);
+        assert!(merged[0].evidence.contains("evidence-scene-a"));
+        assert!(merged[0].evidence.contains("evidence-scene-b"));
+
+        let disjoint = merge_approved_scenes(vec![
+            record("scene-c", "action", 10, 20),
+            record("scene-d", "style", 25, 40),
+        ]);
+        assert_eq!(disjoint.len(), 2);
     }
 
     fn hash(text: &str) -> String {

@@ -483,7 +483,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     if (!payload) return;
     try {
       setBusy(true); setError("");
-      const created = await requestJson<{ run: SummaryRunResponse }>(`/api/projects/${projectId}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, snapshotJson: payload.snapshot.configJson ?? JSON.stringify(payload.snapshot), idempotencyKey: newId(), options: {} }) });
+      const created = await requestJson<{ run: SummaryRunResponse }>(`/api/projects/${projectId}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, snapshotJson: JSON.stringify(payload.snapshot), idempotencyKey: newId(), options: {} }) });
       const result = await requestJson<SummaryResult>(`/api/summary-runs/${created.run.id}/process`, { method: "POST" });
       setSummaryResult(result); setStage("review"); await load();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "无法开始总结"); } finally { setBusy(false); }
@@ -513,9 +513,14 @@ export function Workbench({ projectId }: { projectId: string }) {
       setBusy(true); setError("");
       const approved = { ...payload.approvedSceneSet, scenes: payload.approvedSceneSet.scenes.filter((scene) => scene.chapterId === chapter.id) };
       const response = await requestJson<{ plan: RewritePlan }>("/api/rewrite/plan", { method: "POST", body: JSON.stringify({ sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, sourceHash: payload.source.hash, targetDelta: payload.snapshot.targetCharacters, approvedSceneSet: approved, chapters: [{ chapterId: chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }], rules: approved.categoryRules.map((rule) => ({ id: rule.id, name: rule.name, rule: rule.rule, enabled: rule.enabled })), fixedFacts: {}, contextChars: 200, maxInputTokens: 12000, maxOutputTokens: 16000, tokenLimit: 16000 }) });
+      const generated = new Map<string, string>();
+      if (!response.plan.skipped && response.plan.windows.length) {
+        const generatedResponse = await requestJson<{ replacements: Array<{ windowId: string; replacement: string }> }>("/api/rewrite/generate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: response.plan, chapters: [{ chapterId: chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
+        for (const replacement of generatedResponse.replacements) generated.set(replacement.windowId, replacement.replacement);
+      }
       setPlans((current) => ({ ...current, [chapter.id]: response.plan }));
-      setDrafts((current) => ({ ...current, [chapter.id]: Object.fromEntries(response.plan.windows.map((window) => [window.windowId, window.originalText])) }));
-      setNotice(response.plan.skipped ? "当前章节没有可执行场景。" : `已冻结 ${response.plan.windows.length} 个改写窗口。`);
+      setDrafts((current) => ({ ...current, [chapter.id]: Object.fromEntries(response.plan.windows.map((window) => [window.windowId, generated.get(window.windowId) ?? window.originalText])) }));
+      setNotice(response.plan.skipped ? "当前章节没有可执行场景。" : `已冻结 ${response.plan.windows.length} 个改写窗口，并生成了模型候选。`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "无法建立改写计划"); } finally { setBusy(false); }
   };
   const publish = async (lane: "initial" | "technical_failure" | "quality_repair") => {

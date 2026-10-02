@@ -251,6 +251,8 @@ pub enum ProviderError {
     Unauthorized,
     #[error("provider returned HTTP 403")]
     Forbidden,
+    #[error("provider model was not found")]
+    ModelNotFound,
     #[error("provider rate limited (retry after {retry_after_seconds:?} seconds)")]
     RateLimited { retry_after_seconds: Option<u64> },
     #[error("provider returned HTTP {status}")]
@@ -875,6 +877,9 @@ async fn ensure_status(response: reqwest::Response) -> Result<reqwest::Response,
     }
     if status == StatusCode::FORBIDDEN {
         return Err(ProviderError::Forbidden);
+    }
+    if status == StatusCode::NOT_FOUND {
+        return Err(ProviderError::ModelNotFound);
     }
     if status == StatusCode::TOO_MANY_REQUESTS {
         let retry_after_seconds = response

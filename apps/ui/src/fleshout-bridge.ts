@@ -1,0 +1,1659 @@
+import { mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
+
+/**
+ * Compatibility boundary for the recovered FleshOut web bundle.
+ *
+ * The bundle is intentionally kept byte-for-byte in `public/fleshout`.  This
+ * adapter only translates its old Tauri command DTOs to reNovel's HTTP
+ * contracts; it never evaluates imported prompt text and never returns a
+ * credential value to the bundle.
+ */
+
+type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
+type AuthFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+type LegacyResult = { success: boolean; data?: unknown; error?: { message: string; code?: string } };
+type VirtualFile = { name: string; bytes: Uint8Array };
+type StoredSource = { draftId: string; sourceId: string; sourceRevision: number; displayName: string; splitRevision?: number; preview?: Record<string, unknown> };
+type LegacyTemplate = {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  identifyTemplate: string;
+  breakthroughTemplate: string;
+  rewriteTemplate: string;
+  summaryTemplate: string;
+  currentRevision: number;
+};
+
+const SAFE_COMMON_PROMPT = `请在不改变事实、人物关系、时间线和叙事视角的前提下润色章节。只补充与上下文一致的细节、动作、环境和情绪，保持原文语言风格。只输出改写后的正文，不要解释过程。`;
+const SAFE_SYSTEM_PROMPT = `你是中文小说编辑。依据输入的原文和规则完成可追溯的摘要、场景识别或文学性润色。不得编造原文没有的事实，不得输出分析过程或 Markdown。`;
+
+function id(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `flesh-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function stringValue(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function numberValue(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function jsonString(value: unknown, fallback: unknown): string {
+  try { return JSON.stringify(value ?? fallback); } catch { return JSON.stringify(fallback); }
+}
+
+function parseJson(value: unknown): Record<string, unknown> {
+  if (typeof value !== "string") return record(value);
+  try { return record(JSON.parse(value)); } catch { return {}; }
+}
+
+function result(data: unknown): LegacyResult {
+  return { success: true, data };
+}
+
+function failure(error: unknown, code?: string): LegacyResult {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "操作失败";
+  return { success: false, error: { message, ...(code ? { code } : {}) } };
+}
+
+function baseTemplate(name: string, templateId = id()): Record<string, unknown> {
+  return {
+    schemaVersion: 2,
+    id: templateId,
+    name,
+    revision: 1,
+    systemPrompt: SAFE_SYSTEM_PROMPT,
+    summaryPrompt: "请用事实性、可核对的 JSON 总结章节中的人物、事件和情节，不要补写原文没有的信息。",
+    identification: {
+      categories: [{
+        id: "literary_scene",
+        name: "叙事场景",
+        conditions: "出现完整动作、环境或人物互动段落时标记；只引用原文连续范围。",
+        enabled: true,
+        order: 0,
+      }],
+    },
+    rewriting: { commonPrompt: SAFE_COMMON_PROMPT, categoryPrompts: { literary_scene: SAFE_COMMON_PROMPT } },
+  };
+}
+
+function legacyTemplate(document: Record<string, unknown>, metadata?: Record<string, unknown>): LegacyTemplate {
+  const identification = record(document.identification);
+  const rewriting = record(document.rewriting);
+  const categories = Array.isArray(identification.categories) ? identification.categories : [];
+  const categoryPrompts = record(rewriting.categoryPrompts ?? rewriting.category_prompts);
+  return {
+    id: stringValue(metadata?.id, stringValue(document.id, id())),
+    name: stringValue(document.name, stringValue(metadata?.name, "未命名模板")),
+    isDefault: Boolean(metadata?.isDefault ?? metadata?.is_default),
+    identifyTemplate: jsonString({ categories }, { categories: [] }),
+    breakthroughTemplate: stringValue(document.systemPrompt, ""),
+    rewriteTemplate: jsonString({ commonPrompt: stringValue(rewriting.commonPrompt, ""), categoryPrompts }, { commonPrompt: "", categoryPrompts: {} }),
+    summaryTemplate: stringValue(document.summaryPrompt, ""),
+    currentRevision: numberValue(document.revision, numberValue(metadata?.currentRevision ?? metadata?.current_revision, 1)),
+  };
+}
+
+function templateDocument(template: LegacyTemplate, data?: Record<string, unknown>): Record<string, unknown> {
+  const identify = parseJson(data?.identifyTemplate ?? template.identifyTemplate);
+  const rewrite = parseJson(data?.rewriteTemplate ?? template.rewriteTemplate);
+  return {
+    schemaVersion: 2,
+    id: template.id,
+    name: stringValue(data?.name, template.name),
+    revision: template.currentRevision,
+    systemPrompt: stringValue(data?.breakthroughTemplate, template.breakthroughTemplate),
+    summaryPrompt: stringValue(data?.summaryTemplate, template.summaryTemplate),
+    identification: { categories: Array.isArray(identify.categories) ? identify.categories : [] },
+    rewriting: {
+      commonPrompt: stringValue(rewrite.commonPrompt, SAFE_COMMON_PROMPT),
+      categoryPrompts: record(rewrite.categoryPrompts ?? rewrite.category_prompts),
+    },
+  };
+}
+
+function sourceRevisionOf(payload: unknown): { sourceId: string; revision: number; displayName: string } {
+  const outer = record(payload);
+  const revision = record(outer.sourceRevision ?? outer.source_revision);
+  return {
+    sourceId: stringValue(revision.sourceId ?? revision.source_id ?? outer.sourceId ?? outer.source_id),
+    revision: numberValue(revision.revision ?? outer.revision, 1),
+    displayName: stringValue(outer.displayName ?? outer.display_name, "uploaded.txt"),
+  };
+}
+
+function legacyProject(project: Record<string, unknown>, snapshot?: Record<string, unknown>, metadata?: Record<string, unknown>): Record<string, unknown> {
+  const createdAt = numberValue(project.createdAt ?? project.created_at, Date.now());
+  const updatedAt = numberValue(project.updatedAt ?? project.updated_at, createdAt);
+  const frozenSnapshot = snapshot ?? {};
+  const targetCharacters = numberValue(frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters, 1000);
+  const concurrency = numberValue(frozenSnapshot.concurrency, 1);
+  return {
+    ...project,
+    id: stringValue(project.id),
+    name: stringValue(project.name, "未命名项目"),
+    createdAt: new Date(createdAt > 10_000_000_000 ? createdAt : createdAt * 1000).toISOString(),
+    updatedAt: new Date(updatedAt > 10_000_000_000 ? updatedAt : updatedAt * 1000).toISOString(),
+    status: "pending",
+    // The wizard already confirms the source split before creating a project.
+    // FleshOut therefore opens on the first actionable stage, content summary.
+    currentStage: 2,
+    defaultMode: "auto",
+    // The recovered FleshOut UI reads these legacy names directly. Keep the
+    // frozen project values visible so its quality badge and progress panel
+    // use the same target that the rewrite bridge sends to the server.
+    expandWordCount: targetCharacters,
+    concurrency,
+    bookMetadata: metadata ?? { title: stringValue(project.name), totalChapters: 0, totalWords: 0 },
+    snapshot: snapshot ?? null,
+  };
+}
+
+function legacyChapter(chapter: Record<string, unknown>, categories: Record<string, unknown>[] = []): Record<string, unknown> {
+  const original = stringValue(chapter.text);
+  const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+  const text = stringValue(rewrite.text, original);
+  const summary = record(chapter.summary);
+  const summaryJson = parseJson(summary.summaryJson ?? summary.summary_json);
+  const identificationJson = parseJson(summary.identificationJson ?? summary.identification_json);
+  const summaryStatus = stringValue(summary.status ?? summary.summaryStatus, "pending");
+  const identificationStatus = stringValue(summary.identificationStatus ?? summary.identification_status, "pending");
+  const stageCompleted = (status: string): boolean => status === "completed" || status === "succeeded" || status === "succeeded_with_review";
+  const hasSummary = Object.keys(summaryJson).length > 0;
+  const rawNeedsRewrite = chapter.needsRewrite;
+  const rewriteReason = record(chapter.rewriteReason ?? chapter.rewrite_reason);
+  const hasRewriteReason = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes.length > 0 : Object.keys(rewriteReason).length > 0;
+  // Before the summary stage runs, every chapter still needs a rewrite
+  // decision.  The workbench uses this badge as the actionable state for a
+  // newly-created project, while completed summaries replace it with the
+  // model's scene-identification decision.
+  const needsRewrite = hasSummary
+    ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
+    : true;
+  const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status);
+  const rewriteStatus = stringValue(rewrite.status).toLowerCase();
+  const rewriteError = stringValue(rewrite.error ?? rewrite.errorInfo ?? rewrite.error_info);
+  const categoryById = new Map(categories.map((category) => [stringValue(category.id), category]));
+  const scenes = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes : [];
+  const markers = scenes.map((scene) => {
+    const source = record(record(scene).source);
+    const categoryId = stringValue(source.categoryId ?? source.category_id);
+    const category = categoryById.get(categoryId) ?? {};
+    const categoryName = stringValue(category.name, categoryId || "场景识别");
+    const evidence = stringValue(source.evidence ?? record(scene).expandDescription ?? record(scene).description, stringValue(category.conditions, "检测到需要改写的场景"));
+    return { categoryId, categoryName, expandDescription: evidence, source };
+  });
+  const legacyRewriteReason = markers.length > 0 ? {
+    type: "scene_identification",
+    categories: [...new Set(markers.map((marker) => marker.categoryId).filter(Boolean))],
+    categoryMap: Object.fromEntries(markers.filter((marker) => marker.categoryId).map((marker) => [marker.categoryId, marker.categoryName])),
+    markers,
+  } : rewriteReason;
+  const stageStatus = {
+    1: { status: "completed" },
+    2: { status: stageCompleted(summaryStatus) ? "completed" : ["running", "processing"].includes(summaryStatus) ? "running" : ["failed", "provider_error", "timeout", "cancelled"].includes(summaryStatus) ? "failed" : "pending" },
+    3: { status: stageCompleted(identificationStatus) ? "completed" : ["running", "processing"].includes(identificationStatus) ? "running" : ["failed", "provider_error", "timeout", "cancelled"].includes(identificationStatus) ? "failed" : "pending" },
+    4: {
+      status: text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
+      ...(qualityStatus ? { qualityStatus } : {}),
+      ...(rewriteError ? { errorInfo: rewriteError } : {}),
+    },
+    5: { status: text !== original ? "completed" : "pending", ...(qualityStatus ? { qualityStatus } : {}) },
+  };
+  return {
+    ...chapter,
+    id: stringValue(chapter.id),
+    index: numberValue(chapter.order ?? chapter.index, 0) + 1,
+    title: stringValue(chapter.title, `第 ${numberValue(chapter.order, 0) + 1} 章`),
+    wordCount: original.length,
+    content: original,
+    originalContent: original,
+    rewrittenContent: text !== original ? text : null,
+    qualityStatus: qualityStatus || null,
+    rewriteStatus: rewriteStatus || null,
+    // Keep the pending decision visible on a fresh project.  Once a summary
+    // exists, this is replaced by the scene-identification decision above.
+    needsRewrite,
+    // StageDetailSummary in the recovered bundle treats this field as the
+    // legacy JSON string and parses it before rendering plot/characters/events.
+    // Keep the compatibility shape even when the server read model already
+    // decoded summaryJson into an object.
+    summary: Object.keys(summaryJson).length > 0 ? JSON.stringify(summaryJson) : null,
+    identification: Object.keys(identificationJson).length > 0 ? identificationJson : null,
+    rewriteReason: legacyRewriteReason,
+    stageStatus,
+  };
+}
+
+function toSplitOptions(rules: unknown): Record<string, unknown> {
+  const value = record(rules);
+  const mode = stringValue(value.mode, "simple");
+  // `additionalPattern` is the simple-mode hint for appendix/prologue labels.
+  // The server's `custom_pattern` field means a complete custom matcher; if we
+  // send the hint there, ordinary `第一章` headings are treated as one whole
+  // document. Only the explicit custom-pattern field belongs in that DTO.
+  const custom = mode === "custom" ? stringValue(value.customPattern, "").trim() : "";
+  return {
+    preset: mode === "custom" ? "custom" : "auto",
+    custom_pattern: custom || null,
+    max_input_bytes: 50 * 1024 * 1024,
+    max_chapters: 20_000,
+    max_nodes: 50_000,
+    allow_short_numeric: false,
+  };
+}
+
+function splitPreviewRecord(value: unknown): Record<string, unknown> {
+  let current = record(value);
+  for (let depth = 0; depth < 3; depth += 1) {
+    const nested = current.data ?? current.preview ?? current.result;
+    if (!nested || typeof nested !== "object" || Array.isArray(nested) || nested === current) break;
+    current = record(nested);
+  }
+  return current;
+}
+
+function splitNodeKind(node: Record<string, unknown>): string {
+  const raw = node.kind;
+  if (typeof raw === "string") return raw.toLowerCase();
+  const kindRecord = record(raw);
+  const key = Object.keys(kindRecord)[0];
+  return stringValue(kindRecord.type ?? kindRecord.name, key).toLowerCase();
+}
+
+function legacySplitChapters(preview: Record<string, unknown>): Record<string, unknown>[] {
+  const normalized = splitPreviewRecord(preview);
+  const nodes = Array.isArray(normalized.nodes) ? normalized.nodes : [];
+  const chapterNodes = nodes.filter((node) => splitNodeKind(record(node)) === "chapter");
+  // Older server builds serialized the enum as an object (for example
+  // {kind:{Chapter:{}}}) or omitted kind for an otherwise valid chapter node.
+  // Preserve the server order and still expose those nodes to the recovered UI.
+  const selectedNodes = chapterNodes.length > 0 ? chapterNodes : nodes.filter((node) => {
+    const item = record(node);
+    return item.chapterIndex !== undefined || item.chapter_index !== undefined || typeof item.title === "string";
+  });
+  return selectedNodes.map((node, index) => {
+    const n = record(node);
+    return { index: index + 1, title: stringValue(n.title, `第 ${index + 1} 章`), lineNumber: index + 1, wordCount: stringValue(n.text).length };
+  });
+}
+
+function localChapterFallback(bytes: Uint8Array): Record<string, unknown>[] {
+  const text = new TextDecoder("utf-8").decode(bytes);
+  const lines = text.split(/\r?\n/);
+  const heading = /^\s*(?:第\s*[0-9０-９一二三四五六七八九十百千万零〇两廿卅]+\s*章(?:\s|[：:—\-_.、·]|$).*|Chapter\s+\d+(?:\s|[：:—\-_.、·]|$).*)$/i;
+  const matches: Array<{ line: number; title: string; offset: number }> = [];
+  let offset = 0;
+  lines.forEach((line, lineIndex) => {
+    if (heading.test(line)) matches.push({ line: lineIndex + 1, title: line.trim(), offset });
+    offset += line.length + 1;
+  });
+  return matches.map((match, index) => ({
+    index: index + 1,
+    title: match.title || `第 ${index + 1} 章`,
+    lineNumber: match.line,
+    wordCount: Math.max(0, (matches[index + 1]?.offset ?? text.length) - match.offset),
+  }));
+}
+
+type BridgeOptions = {
+  requestJson: RequestJson;
+  authFetch: AuthFetch;
+  iframe?: () => HTMLIFrameElement | null;
+};
+
+export function createFleshOutBridge(options: BridgeOptions) {
+  const files = new Map<string, VirtualFile>();
+  const pendingFiles = new Map<string, Promise<VirtualFile>>();
+  const sources = new Map<string, StoredSource>();
+  const templates = new Map<string, LegacyTemplate>();
+  const state: { draftId: string; defaultModelId?: string; selectedTemplateId?: string; projectSources: Map<string, StoredSource> } = {
+    draftId: id(),
+    projectSources: new Map(),
+  };
+  // Chapter status events from the recovered FleshOut bundle only carry a
+  // chapter id.  Keep the project association learned while loading the
+  // workspace so the incremental refresh command can resolve that id without
+  // making the bundle guess which project is open.
+  const chapterProjectIds = new Map<string, string>();
+  const projectStageOverrides = new Map<string, number>();
+  const projectStatusOverrides = new Map<string, string>();
+  type RewriteExecution = {
+    projectId: string;
+    chapterIds?: Set<string>;
+    controller: AbortController;
+    cancelRequested: boolean;
+    cancelledEventSent: boolean;
+    planIds: Set<string>;
+  };
+  // The recovered FleshOut bundle invokes commands concurrently (the stop
+  // button is a second invoke while start_rewrite_stage is still awaiting the
+  // provider).  Keep the run controller outside the command stack so cancel
+  // can abort the in-flight HTTP request and fence any response that races
+  // with the cancellation request.
+  const rewriteExecutions = new Map<string, RewriteExecution>();
+  // Provider failures do not create a rewrite revision, so retain the
+  // chapter-level outcome for the current desktop session. This lets the
+  // recovered UI keep the red failure dot and retry affordance after its
+  // normal workspace refresh.
+  const rewriteChapterOutcomes = new Map<string, Map<string, Record<string, unknown>>>();
+  const applyRewriteOutcome = (projectId: string, chapter: Record<string, unknown>): Record<string, unknown> => {
+    const outcome = rewriteChapterOutcomes.get(projectId)?.get(stringValue(chapter.id));
+    if (!outcome) return chapter;
+    const stageStatus = { ...record(chapter.stageStatus), 4: { ...record(record(chapter.stageStatus)[4]), ...outcome } };
+    return { ...chapter, stageStatus };
+  };
+  const resetRunningRewriteChapters = (projectId: string): void => {
+    const outcomes = rewriteChapterOutcomes.get(projectId);
+    if (!outcomes) return;
+    for (const [chapterId, outcome] of outcomes) {
+      if (outcome.status !== "running") continue;
+      outcomes.set(chapterId, { ...outcome, status: "pending" });
+      emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "pending" });
+    }
+  };
+  const inferProjectProgress = (workspace: Record<string, unknown>): { stage: number; status: string } => {
+    const summaryRun = record(workspace.summaryRun ?? workspace.summary_run);
+    const runStatus = stringValue(summaryRun.status).toLowerCase();
+    const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+    const hasRewrite = chapters.some((chapter) => {
+      const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+      const original = stringValue(chapter.text);
+      const rewritten = stringValue(rewrite.text);
+      return Boolean(rewritten && rewritten !== original);
+    });
+    if (hasRewrite) return { stage: 5, status: "pending" };
+    if (["queued", "running", "processing", "paused", "stopping"].includes(runStatus)) {
+      return { stage: 2, status: runStatus === "processing" ? "running" : runStatus };
+    }
+    if (["completed", "completed_with_issues", "succeeded", "succeeded_with_review"].includes(runStatus)) {
+      return { stage: 4, status: "pending" };
+    }
+    return { stage: 2, status: "pending" };
+  };
+  const applyInferredProjectProgress = (project: Record<string, unknown>, workspace: Record<string, unknown>): void => {
+    const projectId = stringValue(project.id);
+    if (!projectId || projectStageOverrides.has(projectId)) return;
+    const progress = inferProjectProgress(workspace);
+    projectStageOverrides.set(projectId, progress.stage);
+    projectStatusOverrides.set(projectId, progress.status);
+  };
+  const withProjectOverrides = (project: Record<string, unknown>): Record<string, unknown> => {
+    const projectId = stringValue(project.id);
+    const stage = projectStageOverrides.get(projectId);
+    const status = projectStatusOverrides.get(projectId);
+    return {
+      ...project,
+      ...(stage === undefined ? {} : { currentStage: stage }),
+      ...(status === undefined ? {} : { status }),
+    };
+  };
+  let lastCommand = "";
+  let lastError = "";
+  const commandHistory: string[] = [];
+
+  const fetchDocument = async (templateId: string, init?: RequestInit): Promise<Record<string, unknown>> => {
+    const payload = await options.requestJson<{ document?: unknown }>(`/api/templates/${encodeURIComponent(templateId)}/document`, init);
+    return record(payload.document);
+  };
+
+  const saveDraft = async (draft: Record<string, unknown>): Promise<void> => {
+    await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        id: state.draftId,
+        step: 6,
+        projectName: stringValue(draft.projectName, "FleshOut project"),
+        parsedTitle: draft.parsedTitle ?? null,
+        parsedAuthor: draft.parsedAuthor ?? null,
+        detectedEncoding: draft.detectedEncoding ?? null,
+        sourceId: draft.sourceId ?? null,
+        sourceRevision: draft.sourceRevision ?? null,
+        splitRevision: draft.splitRevision ?? null,
+        modelId: draft.modelId ?? null,
+        templateId: draft.templateId ?? null,
+        templateRevision: draft.templateRevision ?? null,
+        mode: "automatic",
+        concurrency: Math.max(1, numberValue(draft.concurrency, 3)),
+        targetCharacters: Math.max(500, numberValue(draft.expandWordCount, 4000)),
+        idempotencyKey: stringValue(draft.idempotencyKey, `flesh-${state.draftId}`),
+        createdAt: 0,
+        updatedAt: 0,
+        revision: 0,
+      }),
+    });
+  };
+
+  const ensureSource = async (path: string): Promise<StoredSource> => {
+    const existing = sources.get(path);
+    if (existing) return existing;
+    const file = await fileForPath(path);
+    if (!file) throw new Error("所选文件已失效，请重新选择原文文件");
+    await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 3, targetCharacters: 4000, idempotencyKey: `flesh-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
+    });
+    const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream", "x-file-name": file.name },
+      body: file.bytes.buffer.slice(file.bytes.byteOffset, file.bytes.byteOffset + file.bytes.byteLength),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(stringValue(record(payload).error, `原文上传失败 (${response.status})`));
+    const normalized = sourceRevisionOf(payload);
+    const stored: StoredSource = { draftId: state.draftId, sourceId: normalized.sourceId, sourceRevision: normalized.revision, displayName: normalized.displayName || file.name };
+    sources.set(path, stored);
+    return stored;
+  };
+
+  const ensureSplit = async (path: string, rules: unknown): Promise<StoredSource> => {
+    const source = await ensureSource(path);
+    if (source.splitRevision && source.preview) return source;
+    const splitOptions = toSplitOptions(rules);
+    const preview = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify(splitOptions) });
+    const saved = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/confirm?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify({ options: splitOptions, preview }) });
+    const split = record(saved.splitRevision ?? saved.split_revision ?? saved);
+    source.splitRevision = numberValue(split.revision ?? saved.revision, 1);
+    source.preview = preview;
+    return source;
+  };
+
+  const modelData = (raw: Record<string, unknown>): Record<string, unknown> => {
+    const config = parseJson(raw.configJson ?? raw.config_json);
+    const timeoutSeconds = numberValue(raw.timeoutSeconds ?? raw.timeout_seconds ?? raw.timeout ?? config.timeoutSeconds ?? config.timeout_seconds, 300);
+    return {
+      id: stringValue(raw.id),
+      name: stringValue(raw.displayName ?? raw.display_name, stringValue(raw.modelId ?? raw.model_id, "模型")),
+      provider: stringValue(raw.provider, "custom"),
+      apiKey: stringValue(raw.apiKeyMasked ?? raw.api_key_masked, raw.credentialRef ? "••••••••" : ""),
+      baseUrl: stringValue(raw.baseUrl ?? raw.base_url, stringValue(config.baseUrl ?? config.base_url)),
+      model: stringValue(raw.modelId ?? raw.model_id),
+      temperature: numberValue(config.temperature, 0.7),
+      maxTokens: numberValue(config.maxTokens ?? config.max_tokens, 128_000),
+      timeout: timeoutSeconds > 0 ? timeoutSeconds : 300,
+      credentialRef: stringValue(raw.credentialRef ?? raw.credential_ref),
+      revision: numberValue(raw.revision, 1),
+      isDefault: Boolean(raw.isDefault ?? raw.is_default),
+    };
+  };
+
+  const modelCreate = async (data: Record<string, unknown>, modelId?: string): Promise<Record<string, unknown>> => {
+    const existing = modelId ? await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`) : null;
+    const existingModel = record(existing?.model);
+    const apiKey = stringValue(data.apiKey).trim();
+    const body: Record<string, unknown> = {
+      provider: stringValue(data.provider, "custom"),
+      modelId: stringValue(data.model, ""),
+      displayName: stringValue(data.name, stringValue(data.model, "模型")),
+      baseUrl: stringValue(data.baseUrl) || undefined,
+      credentialRef: stringValue(existingModel.credentialRef ?? existingModel.credential_ref) || undefined,
+      expectedRevision: modelId ? numberValue(existingModel.revision, 1) : undefined,
+      configJson: JSON.stringify({ temperature: numberValue(data.temperature, 0.7), maxTokens: numberValue(data.maxTokens, 128_000), timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)) }),
+    };
+    if (apiKey && !apiKey.includes("•")) body.apiKey = apiKey;
+    const payload = await options.requestJson<{ model?: unknown }>(modelId ? `/api/models/${encodeURIComponent(modelId)}` : "/api/models", { method: modelId ? "PUT" : "POST", body: JSON.stringify(body) });
+    return modelData(record(payload.model));
+  };
+
+  const createTemplateFromData = async (name: string, data?: Record<string, unknown>): Promise<LegacyTemplate> => {
+    const document = templateDocument({ id: id(), name, isDefault: false, identifyTemplate: "", breakthroughTemplate: SAFE_SYSTEM_PROMPT, rewriteTemplate: "", summaryTemplate: "", currentRevision: 1 }, data);
+    const payload = await options.requestJson<{ template?: unknown }>("/api/templates", { method: "POST", body: JSON.stringify({ name, document, conflictStrategy: "rename" }) });
+    const metadata = record(payload.template);
+    const templateId = stringValue(metadata.id, stringValue(document.id));
+    const template = legacyTemplate({ ...document, id: templateId }, metadata);
+    templates.set(template.id, template);
+    return template;
+  };
+
+  // Legacy FleshOut commands return {success,data}; the native window plugin
+  // is called directly by Tauri's generated wrapper and must return its raw
+  // boolean/null payload. Keep the small union explicit at this boundary.
+  const invoke = async (command: string, args: unknown = {}, transportOptions?: Record<string, unknown>): Promise<LegacyResult | boolean | null> => {
+    lastCommand = command;
+    commandHistory.push(command);
+    if (commandHistory.length > 24) commandHistory.shift();
+    try {
+      const value = record(args);
+      switch (command) {
+        case "list_ai_models": {
+          const payload = await options.requestJson<{ models?: unknown[] }>("/api/models");
+          const models = (payload.models ?? []).map((model) => modelData(record(model)));
+          state.defaultModelId = models.find((model) => Boolean(model.isDefault))?.id as string | undefined;
+          return result({ models });
+        }
+        case "get_config": {
+          const payload = await options.requestJson<{ models?: unknown[] }>("/api/models");
+          const models = (payload.models ?? []).map((model) => modelData(record(model)));
+          return result({ config: { ai: { defaultModelId: state.defaultModelId ?? models.find((model) => Boolean(model.isDefault))?.id ?? models[0]?.id ?? null } } });
+        }
+        case "create_ai_model":
+          return result({ model: await modelCreate(record(value.data)) });
+        case "update_ai_model":
+          return result({ model: await modelCreate(record(value.data), stringValue(value.id)) });
+        case "delete_ai_model": {
+          const modelId = stringValue(value.id);
+          const current = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`);
+          await options.requestJson(`/api/models/${encodeURIComponent(modelId)}?expectedRevision=${numberValue(record(current.model).revision, 1)}`, { method: "DELETE" });
+          return result(true);
+        }
+        case "set_default_ai_model": {
+          const payload = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(stringValue(value.id))}/default`, { method: "POST" });
+          state.defaultModelId = stringValue(record(payload.model).id, stringValue(value.id));
+          return result(true);
+        }
+        case "test_ai_connection": {
+          const config = record(value.config);
+          const modelId = stringValue(config.model);
+          const models = await options.requestJson<{ models?: unknown[] }>("/api/models");
+          const saved = (models.models ?? []).find((model) => stringValue(record(model).modelId ?? record(model).model_id) === modelId);
+          if (!saved) return result({ success: false, message: "请先保存模型，再进行连接测试" });
+          const startedAt = performance.now();
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/models/${encodeURIComponent(stringValue(record(saved).id))}/test`, { method: "POST", body: JSON.stringify({ mode: "completion" }) });
+          // A successful local request can complete in under one millisecond on
+          // a warm connection, but exposing `0ms` makes the test result look
+          // broken. Keep the measured round-trip duration and clamp it to one
+          // millisecond for a meaningful UI value.
+          const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+          return result({ success: Boolean(payload.ok), latencyMs, message: stringValue(payload.message, payload.ok ? "连接成功" : "连接失败") });
+        }
+        case "get_ai_models": {
+          const config = record(value.config);
+          const models = await options.requestJson<{ models?: unknown[] }>("/api/models");
+          const sameBase = (models.models ?? []).find((model) => stringValue(record(model).baseUrl) === stringValue(config.baseUrl));
+          if (!sameBase) return result([]);
+          const info = await options.requestJson<{ models?: unknown[] }>(`/api/models/${encodeURIComponent(stringValue(record(sameBase).id))}/info`);
+          return result((info.models ?? []).map((model) => ({ id: stringValue(record(model).id), group: record(model).ownedBy ?? record(model).owned_by ?? "" })));
+        }
+        case "list_prompt_templates": {
+          const payload = await options.requestJson<{ templates?: unknown[] }>("/api/templates");
+          const list: LegacyTemplate[] = [];
+          for (const raw of payload.templates ?? []) {
+            const meta = record(raw);
+            const templateId = stringValue(meta.id);
+            const document = await fetchDocument(templateId);
+            const template = legacyTemplate(document, meta);
+            templates.set(template.id, template);
+            list.push(template);
+          }
+          return result({ templates: list });
+        }
+        case "get_prompt_template": {
+          const templateId = stringValue(value.id);
+          const document = await fetchDocument(templateId);
+          const template = legacyTemplate(document, templates.get(templateId));
+          templates.set(template.id, template);
+          state.selectedTemplateId = template.id;
+          return result({ template });
+        }
+        case "create_prompt_template": {
+          const data = record(value.data);
+          const template = await createTemplateFromData(stringValue(data.name, "新模板"));
+          return result({ template });
+        }
+        case "update_prompt_template": {
+          const templateId = stringValue(value.id);
+          const template = templates.get(templateId) ?? legacyTemplate(await fetchDocument(templateId));
+          const data = record(value.data);
+          const document = templateDocument(template, data);
+          const payload = await options.requestJson<{ document?: unknown; template?: unknown }>(`/api/templates/${encodeURIComponent(templateId)}/document?expected_revision=${template.currentRevision}`, { method: "PUT", body: JSON.stringify({ expectedRevision: template.currentRevision, document }) });
+          const updated = legacyTemplate(record(payload.document ?? document), record(payload.template));
+          templates.set(templateId, updated);
+          return result({ template: updated });
+        }
+        case "delete_prompt_template": {
+          const templateId = stringValue(value.id);
+          const template = templates.get(templateId) ?? legacyTemplate(await fetchDocument(templateId));
+          await options.requestJson(`/api/templates/${encodeURIComponent(templateId)}?expectedRevision=${template.currentRevision}`, { method: "DELETE" });
+          templates.delete(templateId);
+          return result(true);
+        }
+        case "export_prompt_template": {
+          const templateId = stringValue(value.id);
+          const response = await options.authFetch(`/api/templates/${encodeURIComponent(templateId)}/export?format=v1`);
+          if (!response.ok) throw new Error(`模板导出失败 (${response.status})`);
+          return result({ json: await response.text() });
+        }
+        case "import_prompt_template": {
+          const path = stringValue(value.filePath);
+          const file = await fileForPath(path);
+          const content = new TextDecoder().decode(file.bytes);
+          const parsed = parseJson(content);
+          if (!stringValue(parsed.name).trim()) throw new Error("模板名称不能为空");
+          const payload = await options.requestJson<{ template?: unknown }>("/api/templates", { method: "POST", body: JSON.stringify({ content, conflictStrategy: stringValue(value.strategy, "rename") }) });
+          const meta = record(payload.template);
+          const document = await fetchDocument(stringValue(meta.id));
+          const template = legacyTemplate(document, meta);
+          templates.set(template.id, template);
+          return result({ template });
+        }
+        case "list_projects": {
+          const payload = await options.requestJson<{ projects?: unknown[] }>("/api/projects");
+          const projects = await Promise.all((payload.projects ?? []).map(async (rawProject) => {
+            const project = record(rawProject);
+            const projectId = stringValue(project.id);
+            if (!projectId) return withProjectOverrides(legacyProject(project));
+            try {
+              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+              const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+              for (const chapter of chapters) {
+                const chapterId = stringValue(chapter.id);
+                if (chapterId) chapterProjectIds.set(chapterId, projectId);
+              }
+              applyInferredProjectProgress(project, workspace);
+              return withProjectOverrides(legacyProject(
+                project,
+                record(workspace.snapshot),
+                {
+                  title: stringValue(project.name),
+                  totalChapters: chapters.length,
+                  totalWords: chapters.reduce((sum, chapter) => sum + stringValue(chapter.text).length, 0),
+                },
+              ));
+            } catch {
+              return withProjectOverrides(legacyProject(project));
+            }
+          }));
+          return result({ projects });
+        }
+        case "get_project": {
+          const projectId = stringValue(value.id);
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const snapshot = record(payload.snapshot);
+          let categories: Record<string, unknown>[] = [];
+          const templateId = stringValue(snapshot.templateId ?? snapshot.template_id);
+          if (templateId) {
+            try {
+              const document = await fetchDocument(templateId);
+              const identification = record(document.identification);
+              categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
+            } catch {
+              categories = [];
+            }
+          }
+          const chapters = Array.isArray(payload.chapters) ? payload.chapters.map((chapter) => applyRewriteOutcome(projectId, legacyChapter(record(chapter), categories))) : [];
+          for (const chapter of chapters) {
+            const chapterId = stringValue(chapter.id);
+            if (chapterId) chapterProjectIds.set(chapterId, projectId);
+          }
+          applyInferredProjectProgress(record(payload.project), payload);
+          const project = withProjectOverrides(legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + stringValue(record(chapter).text).length, 0) }));
+          return result({ project, chapters });
+        }
+        case "list_chapters": {
+          const projectId = stringValue(value.projectId);
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          let categories: Record<string, unknown>[] = [];
+          const templateId = stringValue(record(payload.snapshot).templateId ?? record(payload.snapshot).template_id);
+          if (templateId) {
+            try {
+              const document = await fetchDocument(templateId);
+              const identification = record(document.identification);
+              categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
+            } catch {
+              categories = [];
+            }
+          }
+          const chapters = (Array.isArray(payload.chapters) ? payload.chapters : []).map((chapter) => applyRewriteOutcome(projectId, legacyChapter(record(chapter), categories)));
+          for (const chapter of chapters) {
+            const chapterId = stringValue(chapter.id);
+            if (chapterId) chapterProjectIds.set(chapterId, projectId);
+          }
+          return result({ chapters });
+        }
+        case "get_chapter": {
+          const chapterId = stringValue(value.id ?? value.chapterId);
+          if (!chapterId) throw new Error("章节 ID 不能为空");
+          let projectId = stringValue(value.projectId) || chapterProjectIds.get(chapterId) || "";
+          let payload: Record<string, unknown> | null = null;
+          let rawChapter: Record<string, unknown> | null = null;
+
+          if (projectId) {
+            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+            rawChapter = chapters.find((chapter) => stringValue(chapter.id) === chapterId) ?? null;
+            payload = workspace;
+          } else {
+            // A status event can arrive before the navigation list has
+            // finished hydrating.  Resolve the chapter once as a fallback and
+            // cache the association for subsequent events.
+            const projects = await options.requestJson<{ projects?: unknown[] }>("/api/projects");
+            for (const rawProject of projects.projects ?? []) {
+              const candidateId = stringValue(record(rawProject).id);
+              if (!candidateId) continue;
+              try {
+                const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(candidateId)}/workspace`);
+                const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+                const candidate = chapters.find((chapter) => stringValue(chapter.id) === chapterId);
+                if (candidate) {
+                  projectId = candidateId;
+                  payload = workspace;
+                  rawChapter = candidate;
+                  break;
+                }
+              } catch {
+                // Ignore projects that disappear while the list is refreshed.
+              }
+            }
+          }
+          if (!payload || !rawChapter || !projectId) throw new Error("章节不存在");
+          chapterProjectIds.set(chapterId, projectId);
+          let categories: Record<string, unknown>[] = [];
+          const snapshot = record(payload.snapshot);
+          const templateId = stringValue(snapshot.templateId ?? snapshot.template_id);
+          if (templateId) {
+            try {
+              const document = await fetchDocument(templateId);
+              const identification = record(document.identification);
+              categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
+            } catch {
+              categories = [];
+            }
+          }
+          return result(applyRewriteOutcome(projectId, legacyChapter(rawChapter, categories)));
+        }
+        case "get_chapter_original_content": {
+          const chapterId = stringValue(value.id ?? value.chapterId);
+          if (!chapterId) throw new Error("章节 ID 不能为空");
+          // Reuse the same project-aware lookup as the incremental chapter
+          // refresh.  The recovered chapter panel calls this command whenever
+          // a chapter is selected, even though the workspace list already
+          // contains the original text.
+          const loaded = await invoke("get_chapter", { id: chapterId, projectId: value.projectId });
+          if (!loaded || typeof loaded !== "object" || !("success" in loaded)) throw new Error("读取章节响应无效");
+          if (!loaded.success) return loaded;
+          const chapter = record(loaded.data);
+          const content = stringValue(chapter.originalContent ?? chapter.content);
+          return result({ id: chapterId, chapterId, content, wordCount: content.length });
+        }
+        case "get_chapter_context": {
+          const chapterId = stringValue(value.id ?? value.chapterId);
+          const loaded = await invoke("get_chapter", { id: chapterId, projectId: value.projectId });
+          if (!loaded || typeof loaded !== "object" || !("success" in loaded)) throw new Error("读取章节响应无效");
+          if (!loaded.success) return loaded;
+          return loaded;
+        }
+        case "get_chapter_stage_status": {
+          const chapterId = stringValue(value.id ?? value.chapterId);
+          const loaded = await invoke("get_chapter", { id: chapterId, projectId: value.projectId });
+          if (!loaded || typeof loaded !== "object" || !("success" in loaded)) throw new Error("读取章节响应无效");
+          if (!loaded.success) return loaded;
+          const chapter = record(loaded.data);
+          const stage = String(numberValue(value.stage, 0));
+          return result(record(record(chapter.stageStatus)[stage]));
+        }
+        case "get_txt_split_rules":
+          return result({ id: "default", mode: "simple", useLinePrefix: true, linePrefix: "第", numberFormat: "mixed", chapterSuffix: "章" });
+        case "save_txt_split_rules":
+          return result(value.rules ?? {});
+        case "preview_txt_chapters": {
+          const path = stringValue(value.filePath);
+          try {
+            const source = await ensureSource(path);
+            const splitOptions = toSplitOptions(value.rules);
+            const preview = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify(splitOptions) });
+            source.preview = preview;
+            const chapters = legacySplitChapters(preview);
+            if (chapters.length > 0) return result({ chapters });
+            throw new Error("未识别到章节，请检查拆分规则");
+          } catch (error) {
+            throw error;
+          }
+        }
+        case "parse_book": {
+          const path = stringValue(value.filePath);
+          const source = await ensureSource(path);
+          const preview = source.preview ?? await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify(toSplitOptions({})) });
+          const file = await fileForPath(path);
+          const parsed = legacySplitChapters(preview);
+          const chapters = parsed.length > 0 ? parsed : localChapterFallback(file.bytes);
+          if (chapters.length === 0) throw new Error("未识别到章节，请检查拆分规则");
+          return result({ title: source.displayName.replace(/\.[^.]+$/, ""), language: "zh", totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(chapter.wordCount), 0), chapters });
+        }
+        case "create_project": {
+          const data = record(value.data);
+          const source = await ensureSplit(stringValue(data.bookPath), data.txtSplitRules);
+          const modelId = stringValue(data.modelId) || state.defaultModelId;
+          if (!modelId) throw new Error("请选择 AI 模型");
+          let template: LegacyTemplate;
+          const custom = record(data.customPrompts);
+          if (state.selectedTemplateId && !Object.keys(custom).length) {
+            template = templates.get(state.selectedTemplateId) ?? legacyTemplate(await fetchDocument(state.selectedTemplateId));
+          } else {
+            template = await createTemplateFromData(`${stringValue(data.name, "项目")} · FleshOut 规则`, {
+              identifyTemplate: custom.identifyPrompt,
+              breakthroughTemplate: custom.breakthroughPrompt,
+              rewriteTemplate: custom.rewritePrompt,
+            });
+          }
+          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId, templateId: template.id, templateRevision: template.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 4000), idempotencyKey: `flesh-${state.draftId}` };
+          await saveDraft(draft);
+          const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
+          if (!validation.valid) throw new Error((validation.errors ?? []).join("; ") || "项目配置校验失败");
+          const created = await options.requestJson<{ project?: unknown; snapshot?: unknown }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
+          const project = legacyProject(record(created.project), record(created.snapshot), record(data.metadata));
+          projectStageOverrides.set(stringValue(project.id), 2);
+          projectStatusOverrides.set(stringValue(project.id), "pending");
+          state.projectSources.set(stringValue(project.id), source);
+          return result(withProjectOverrides(project));
+        }
+        case "update_project":
+          return result(value.data ?? {});
+        case "delete_project": {
+          const projectId = stringValue(value.id);
+          if (!projectId) throw new Error("项目 ID 不能为空");
+          await options.requestJson(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
+          return result(true);
+        }
+        case "cancel_wizard": {
+          // FleshOut's recovered wizard navigates away without owning the
+          // Rust draft lifecycle.  Delete the current draft explicitly so a
+          // cancelled import cannot leave a hidden __wizard project behind.
+          if (state.draftId) {
+            await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, { method: "DELETE" });
+          }
+          state.draftId = id();
+          sources.clear();
+          return result(true);
+        }
+        case "regenerate_summary": {
+          const projectId = stringValue(value.projectId);
+          const chapterIds = Array.isArray(value.chapterIds) ? value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean) : [];
+          if (!projectId || chapterIds.length === 0) throw new Error("缺少要重新生成的章节");
+          const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+          const run = record((runs.runs ?? []).at(-1));
+          const runId = stringValue(run.id);
+          if (!runId) throw new Error("请先启动内容总结");
+          for (const chapterId of chapterIds) {
+            await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, { method: "POST" });
+          }
+          emit("pipeline-chapter-status", { projectId, chapterId: chapterIds[0], stage: 2, status: "running" });
+          return result(true);
+        }
+        case "export_manual_project":
+          return result(await exportProject(stringValue(value.projectId), false));
+        case "export_chapter_summary":
+          return result(await exportProject(stringValue(value.projectId), true));
+        case "get_project_category_config":
+        case "get_category_config": {
+          const projectId = stringValue(value.projectId);
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const snapshot = record(payload.snapshot);
+          const templateId = stringValue(snapshot.templateId ?? snapshot.template_id);
+          const document = templateId ? await fetchDocument(templateId) : baseTemplate("项目规则");
+          return result(record(document.identification));
+        }
+        case "start_pipeline": {
+          const projectId = stringValue(record(value.request).projectId ?? value.projectId);
+          if (!projectId) throw new Error("项目 ID 不能为空");
+          if (!projectStageOverrides.has(projectId)) {
+            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            applyInferredProjectProgress(record(workspace.project), workspace);
+          }
+          const currentStage = projectStageOverrides.get(projectId) ?? 2;
+          projectStatusOverrides.set(projectId, "running");
+          emit("pipeline-project-status", { projectId, status: "running", currentStage });
+          if (currentStage >= 5) {
+            await exportProject(projectId, false);
+            projectStageOverrides.set(projectId, 0);
+            projectStatusOverrides.set(projectId, "completed");
+            emit("pipeline-project-status", { projectId, status: "completed", currentStage: 0 });
+            emit("pipeline-complete", { projectId });
+            return result(true);
+          }
+          if (currentStage >= 4) {
+            if (rewriteExecutions.has(projectId)) return result(true);
+            const rewriteReady = await executeRewrite(projectId);
+            projectStageOverrides.set(projectId, rewriteReady ? 5 : 4);
+            projectStatusOverrides.set(projectId, "pending");
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: rewriteReady ? 5 : 4 });
+            return result(true);
+          }
+          await runSummary(projectId);
+          projectStageOverrides.set(projectId, 4);
+          projectStatusOverrides.set(projectId, "pending");
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+          return result(true);
+        }
+        case "start_rewrite_stage": {
+          const projectId = stringValue(value.projectId);
+          if (!projectId) throw new Error("项目 ID 不能为空");
+          if (rewriteExecutions.has(projectId)) return result(true);
+          projectStatusOverrides.set(projectId, "running");
+          emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
+          const rewriteReady = await executeRewrite(projectId);
+          projectStageOverrides.set(projectId, rewriteReady ? 5 : 4);
+          projectStatusOverrides.set(projectId, "pending");
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: rewriteReady ? 5 : 4 });
+          return result(true);
+        }
+        case "retry_failed":
+        case "regenerate_rewrite": {
+          const projectId = stringValue(value.projectId);
+          if (!projectId) throw new Error("项目 ID 不能为空");
+          if (rewriteExecutions.has(projectId)) return result(true);
+          const requestedIds = Array.isArray(value.chapterIds)
+            ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean))
+            : new Set<string>();
+          // The recovered UI sends only the currently failed quality IDs for
+          // the right-panel retry button. A retry also continues the rewrite
+          // stage, so chapters with no usable candidate must join this pool.
+          // Chapters that already passed quality remain excluded by the
+          // `usable` check below and by runRewrite's final guard.
+          try {
+            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+            for (const chapter of chapters) {
+              const chapterId = stringValue(chapter.id);
+              if (!chapterId) continue;
+              const original = stringValue(chapter.text);
+              const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+              const rewritten = stringValue(rewrite.text);
+              const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
+              const usable = Boolean(rewritten && rewritten !== original)
+                && ["passed", "no_scene_skipped", "skipped_no_scene"].includes(qualityStatus);
+              if (!usable) requestedIds.add(chapterId);
+            }
+          } catch {
+            // runRewrite will surface a later workspace error; preserve any
+            // explicit IDs when a refresh races this read.
+          }
+          projectStatusOverrides.set(projectId, "running");
+          projectStageOverrides.set(projectId, 4);
+          emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
+          await executeRewrite(projectId, requestedIds.size ? requestedIds : undefined);
+          projectStageOverrides.set(projectId, 4);
+          projectStatusOverrides.set(projectId, "pending");
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+          return result(true);
+        }
+        case "cancel_pipeline": {
+          const projectId = stringValue(value.projectId ?? record(value.request).projectId);
+          if (!projectId) throw new Error("项目 ID 不能为空");
+          const execution = rewriteExecutions.get(projectId);
+          if (execution) {
+            execution.cancelRequested = true;
+            execution.controller.abort();
+            // Cancel both the provider transport and any late publication.
+            // Dispatch independently so the stop button responds immediately.
+            const planIds = [...execution.planIds];
+            void Promise.allSettled(planIds.map((planId) => options.requestJson(`/api/rewrite/plans/${encodeURIComponent(planId)}/cancel`, { method: "POST" })));
+            resetRunningRewriteChapters(projectId);
+            projectStatusOverrides.set(projectId, "pending");
+            projectStageOverrides.set(projectId, 4);
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+            if (!execution.cancelledEventSent) {
+              execution.cancelledEventSent = true;
+              emit("pipeline-cancelled", { projectId, stage: 4 });
+            }
+            return result(true);
+          }
+          // Summary runs use a durable server-side worker.  Keep stop useful
+          // even when the bridge has no local rewrite controller (for example
+          // after a native restart or while the summary stage is active).
+          projectStatusOverrides.set(projectId, "pending");
+          projectStageOverrides.set(projectId, 2);
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: 2 });
+          emit("pipeline-cancelled", { projectId, stage: 2 });
+          void options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`)
+            .then((workspace) => {
+              const run = record(workspace.summaryRun ?? workspace.summary_run);
+              const runId = stringValue(run.id);
+              const status = stringValue(run.status).toLowerCase();
+              if (!runId || ["completed", "completed_with_issues", "succeeded", "succeeded_with_review", "failed", "cancelled"].includes(status)) return;
+              return options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
+            })
+            .catch(() => undefined);
+          return result(true);
+        }
+        case "goto_stage": {
+          const projectId = stringValue(value.projectId ?? record(value.request).projectId);
+          const stage = numberValue(value.stage ?? value.targetStage ?? record(value.request).stage, 0);
+          if (projectId && stage > 0) {
+            projectStageOverrides.set(projectId, stage);
+            projectStatusOverrides.set(projectId, "pending");
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
+          }
+          return result({ success: true });
+        }
+        case "cleanup_after_stage":
+        case "cleanup_current_stage":
+          return result({ success: true });
+        // The recovered FleshOut bundle calls the Tauri window plugin for its
+        // custom title-bar buttons. The iframe is intentionally isolated from
+        // the host IPC object, so route these calls through explicit native
+        // commands instead of treating them as unsupported.
+        case "plugin:window|minimize":
+          if (isNativeRuntime()) await nativeInvoke<void>("native_window_minimize");
+          return null;
+        case "plugin:window|maximize":
+          if (isNativeRuntime()) await nativeInvoke<void>("native_window_maximize");
+          return null;
+        case "plugin:window|unmaximize":
+          if (isNativeRuntime()) await nativeInvoke<void>("native_window_unmaximize");
+          return null;
+        case "plugin:window|is_maximized":
+          return isNativeRuntime() ? await nativeInvoke<boolean>("native_window_is_maximized") : false;
+        case "plugin:window|close":
+          if (isNativeRuntime()) await nativeInvoke<void>("native_window_close");
+          return null;
+        case "open_path":
+        case "show_in_folder":
+          return result(true);
+        default:
+          return failure(`当前 reNovel 适配层尚未支持 FleshOut 命令：${command}`, "UNSUPPORTED_COMMAND");
+      }
+    } catch (error) {
+      lastError = `${command}: ${error instanceof Error ? error.message : String(error)}`;
+      if (["start_pipeline", "start_rewrite_stage", "retry_failed", "regenerate_rewrite"].includes(command)) {
+        const errorValue = record(args);
+        const projectId = stringValue(errorValue.projectId ?? record(errorValue.request).projectId);
+        if (projectId) {
+          projectStatusOverrides.set(projectId, "pending");
+          projectStageOverrides.set(projectId, command === "start_rewrite_stage" ? 4 : (projectStageOverrides.get(projectId) ?? 2));
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
+        }
+        emit("pipeline-error", { projectId, message: error instanceof Error ? error.message : String(error), code: "PIPELINE_ERROR" });
+      }
+      return failure(error);
+    }
+  };
+
+  const exportProject = async (projectId: string, summaryOnly: boolean): Promise<string> => {
+    if (!projectId) throw new Error("请选择项目");
+    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    const source = record(workspace.source);
+    const split = record(workspace.split);
+    const project = record(workspace.project);
+    const name = stringValue(project.name, summaryOnly ? "renovel-summary" : "renovel-export").replace(/[<>:"/\\|?*]+/g, "_").trim() || "renovel-export";
+    const payload = await options.requestJson<{ result?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/exports`, {
+      method: "POST",
+      body: JSON.stringify({
+        projectId,
+        sourceId: stringValue(source.id),
+        sourceRevision: numberValue(source.revision),
+        splitRevision: numberValue(split.revision),
+        mode: "full_with_original_fallback",
+        includeShortCandidates: true,
+        mergedTxt: !summaryOnly,
+        chaptersZip: false,
+        summaryMarkdown: summaryOnly,
+        summaryJson: false,
+        filenameStem: name,
+        conflictPolicy: "increment",
+      }),
+    });
+    const resultValue = record(payload.result);
+    const artifacts = Array.isArray(resultValue.artifacts) ? resultValue.artifacts : [];
+    const artifact = artifacts.map(record).find((item) => summaryOnly ? stringValue(item.format) === "markdown" || stringValue(item.filename).endsWith(".md") : stringValue(item.format) === "txt" || stringValue(item.filename).endsWith(".txt"));
+    if (!artifact) throw new Error(summaryOnly ? "没有可导出的章节总结" : "没有可导出的完整小说");
+    const content = artifact.content;
+    const bytes = content instanceof Uint8Array
+      ? content
+      : typeof content === "string"
+        ? new TextEncoder().encode(content)
+        : Array.isArray(content)
+          ? Uint8Array.from(content.filter((item): item is number => typeof item === "number"))
+          : new Uint8Array();
+    if (!bytes.length) throw new Error("导出文件内容为空");
+    const filename = stringValue(artifact.filename, summaryOnly ? `${name}.md` : `${name}.txt`);
+    const selectedPath = await openFile(true, {
+      title: summaryOnly ? "保存章节总结" : "导出完整小说",
+      defaultPath: filename,
+      filters: [{ name: summaryOnly ? "Markdown" : "TXT", extensions: [summaryOnly ? "md" : "txt"] }],
+    });
+    if (typeof selectedPath !== "string" || !selectedPath) throw new Error("已取消导出");
+    await fsWrite(bytes, { headers: { path: encodeURIComponent(selectedPath) } });
+    return selectedPath;
+  };
+  const runSummary = async (projectId: string): Promise<void> => {
+    const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    const snapshot = record(payload.snapshot);
+    const source = record(payload.source);
+    const split = record(payload.split);
+    const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+    let run = record((runs.runs ?? []).at(-1));
+    if (!stringValue(run.id)) {
+      const started = await options.requestJson<{ run?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: source.id, sourceRevision: numberValue(source.revision), splitRevision: numberValue(split.revision), snapshotJson: JSON.stringify(snapshot), idempotencyKey: `flesh-summary-${projectId}`, options: {} }) });
+      run = record(started.run);
+    }
+    emit("pipeline-stage-start", { projectId, stage: 2 });
+    let runStatus = stringValue(run.status).toLowerCase();
+    // A native restart deliberately recovers an interrupted run as paused.
+    // Starting from the workbench must resume that run before invoking the
+    // worker endpoint; otherwise the worker sees the paused guard and leaves
+    // every queued chapter untouched while the UI claims it is processing.
+    if (["paused", "stopping"].includes(runStatus)) {
+      const resumed = await options.requestJson<{ run?: unknown }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/continue`, { method: "POST" });
+      run = record(resumed.run ?? run);
+      runStatus = stringValue(run.status).toLowerCase();
+    }
+    const terminalStatuses = new Set(["completed", "completed_with_issues", "succeeded", "succeeded_with_review", "failed", "cancelled"]);
+    let processSettled = terminalStatuses.has(runStatus);
+    let processError: unknown;
+    if (!processSettled) {
+      // The server processes the parallel pool in the request handler and
+      // returns only after all work is done.  Keep that request in flight, but
+      // poll the read model independently so each queued/running/completed
+      // chapter is reflected in the workbench immediately.
+      void options.requestJson(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/process`, { method: "POST" })
+        .then(() => { processSettled = true; })
+        .catch((error) => { processError = error; processSettled = true; });
+    }
+
+    const toStageStatus = (value: unknown): string => {
+      const status = stringValue(value).toLowerCase();
+      if (["completed", "succeeded", "succeeded_with_review"].includes(status)) return "completed";
+      if (["failed", "provider_error", "timeout", "cancelled"].includes(status)) return "failed";
+      if (["running", "processing"].includes(status)) return "running";
+      return "pending";
+    };
+    const refreshProgress = async (): Promise<string> => {
+      const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+      const refreshedChapters = Array.isArray(refreshed.chapters) ? refreshed.chapters : [];
+      const activeTitles: string[] = [];
+      for (const rawChapter of refreshedChapters) {
+        const chapter = record(rawChapter);
+        const summary = record(chapter.summary);
+        const chapterId = stringValue(chapter.id);
+        const chapterTitle = stringValue(chapter.title, chapterId);
+        const summaryStage = toStageStatus(summary.summaryStatus ?? summary.summary_status ?? summary.status);
+        const identificationStage = toStageStatus(summary.identificationStatus ?? summary.identification_status);
+        if (summaryStage === "running" || identificationStage === "running") activeTitles.push(chapterTitle);
+        emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, status: summaryStage, chapterTitle });
+        emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, status: identificationStage, chapterTitle });
+      }
+      if (activeTitles.length) {
+        const firstActive = refreshedChapters.map(record).find((chapter) => stringValue(chapter.title) === activeTitles[0]);
+        emit("pipeline-progress", {
+          projectId,
+          stage: activeTitles.some((title) => {
+            const chapter = refreshedChapters.map(record).find((item) => stringValue(item.title) === title);
+            const summary = record(chapter?.summary);
+            return toStageStatus(summary.summaryStatus ?? summary.summary_status ?? summary.status) === "running";
+          }) ? 2 : 3,
+          status: "running",
+          chapterId: stringValue(firstActive?.id),
+          chapterTitle: `正在总结：${activeTitles.join("、")}`,
+          activeChapterTitles: activeTitles,
+        });
+      }
+      const latestRuns = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+      return stringValue(record((latestRuns.runs ?? []).at(-1)).status).toLowerCase();
+    };
+
+    let latestStatus = runStatus;
+    for (let attempt = 0; attempt < 3600; attempt += 1) {
+      latestStatus = await refreshProgress();
+      if (terminalStatuses.has(latestStatus) && processSettled) break;
+      if (processError) break;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    if (processError && !terminalStatuses.has(latestStatus)) throw processError;
+    // Ensure the final read model is visible before the stage advances.  This
+    // also leaves failed chapters marked individually for retry.
+    await refreshProgress();
+    emit("pipeline-stage-complete", { projectId, stage: 2 });
+    emit("pipeline-stage-complete", { projectId, stage: 3 });
+  };
+
+  const runRewrite = async (projectId: string, execution: RewriteExecution): Promise<boolean> => {
+    const signal = execution.controller.signal;
+    const request = <T>(url: string, init?: RequestInit): Promise<T> => options.requestJson<T>(url, { ...init, signal });
+    const cancelled = (): boolean => execution.cancelRequested || signal.aborted;
+    const isAbort = (error: unknown): boolean => cancelled() || (error instanceof DOMException && error.name === "AbortError") || record(error).name === "AbortError";
+    const ensureActive = (): void => { if (cancelled()) throw new DOMException("改写已停止", "AbortError"); };
+    const chapterPayload = (chapter: Record<string, unknown>, protectedRanges: unknown[] = []) => {
+      // Generation needs the same chapter-level context that the original
+      // FleshOut pipeline sent to its one-call-per-chapter request. Keep these
+      // values read-only; coordinates and source text remain owned by the plan.
+      const summary = chapter.summary ?? chapter.summaryJson ?? chapter.summary_json ?? null;
+      const rewriteReason = chapter.rewriteReason ?? chapter.rewrite_reason ?? null;
+      return {
+        chapterId: stringValue(chapter.id),
+        title: stringValue(chapter.title, stringValue(chapter.id)),
+        text: stringValue(chapter.text),
+        summary,
+        rewriteReason,
+        protectedRanges,
+      };
+    };
+    const publishCancellation = (): void => {
+      resetRunningRewriteChapters(projectId);
+      projectStatusOverrides.set(projectId, "pending");
+      projectStageOverrides.set(projectId, 4);
+      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+      if (!execution.cancelledEventSent) {
+        execution.cancelledEventSent = true;
+        emit("pipeline-cancelled", { projectId, stage: 4 });
+      }
+    };
+
+    try {
+      ensureActive();
+      const workspace = await request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+      const snapshot = record(workspace.snapshot);
+      const source = record(workspace.source);
+      const split = record(workspace.split);
+      const runs = await request<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+      const run = record((runs.runs ?? []).at(-1));
+      if (!stringValue(run.id)) throw new Error("请先完成内容总结");
+      const candidates = await request<{ candidates?: unknown[] }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/scene-candidates`);
+      // The scene review contract is deliberately strict: every candidate must
+      // carry an explicit decision and every approved category must be present
+      // in the project template.  The recovered UI starts the automatic
+      // rewrite lane without a separate review screen, so build a conservative
+      // review request here.
+      let categories: Record<string, unknown>[] = [];
+      const templateId = stringValue(snapshot.templateId ?? snapshot.template_id);
+      if (templateId) {
+        try {
+          const document = await fetchDocument(templateId, { signal });
+          const identification = record(document.identification);
+          categories = (Array.isArray(identification.categories) ? identification.categories : [])
+            .map((category) => {
+              const item = record(category);
+              const categoryId = stringValue(item.id).trim();
+              const categoryName = stringValue(item.name, categoryId || "场景识别").trim();
+              const rule = stringValue(item.rule ?? item.conditions, "按原文证据范围进行安全改写").trim();
+              return { id: categoryId, name: categoryName, rule: rule || "按原文证据范围进行安全改写", enabled: item.enabled !== false };
+            })
+            .filter((category) => stringValue(category.id));
+        } catch {
+          categories = [];
+        }
+      }
+      ensureActive();
+      const categoryIds = new Set(categories.map((category) => stringValue(category.id)));
+      const categoryEnabled = new Map(categories.map((category) => [stringValue(category.id), category.enabled !== false]));
+      const decisions = (candidates.candidates ?? []).map((candidate) => {
+        const item = record(candidate);
+        const candidateSource = record(item.source);
+        const categoryId = stringValue(candidateSource.categoryId ?? candidateSource.category_id).trim() || "default";
+        if (categoryId && !categoryIds.has(categoryId)) {
+          categories.push({ id: categoryId, name: categoryId, rule: "按原文证据范围进行安全改写", enabled: true });
+          categoryIds.add(categoryId);
+          categoryEnabled.set(categoryId, true);
+        }
+        const reviewRequired = Boolean(item.reviewRequired ?? item.review_required);
+        return {
+          candidateId: stringValue(item.id),
+          action: reviewRequired || categoryEnabled.get(categoryId) === false ? "reject" : "approve",
+          ...(categoryId ? { categoryId } : {}),
+        };
+      });
+      const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record);
+      if (decisions.length || chapters.length) {
+        await request(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`, {
+          method: "POST",
+          body: JSON.stringify({ sourceRevision: numberValue(source.revision), splitRevision: numberValue(split.revision), chapterIds: chapters.map((chapter) => stringValue(chapter.id)), categories, decisions }),
+        });
+      }
+      ensureActive();
+      emit("pipeline-stage-start", { projectId, stage: 4 });
+      const approved = await request<{ set?: unknown }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`);
+      const approvedSet = record(approved.set);
+      const targetCharacters = Math.max(500, Math.min(20_000, numberValue(snapshot.targetCharacters ?? snapshot.target_characters, 4000)));
+      // The deterministic planner returns the same id for the same source and
+      // scenes. Add a run nonce before publication so a cancelled run's
+      // server-side fence cannot poison the next retry of the same chapter.
+      const rewriteRunNonce = id();
+      const approvedScenes = (Array.isArray(approvedSet.scenes) ? approvedSet.scenes : []).map(record);
+      const jobs: Array<{ chapterId: string; title: string; chapter: Record<string, unknown>; plan: Record<string, unknown>; windows: Record<string, unknown>[] }> = [];
+      // Planning is deliberately per chapter.  `targetCharacters` is the
+      // chapter net-growth budget (for example 1,000), so a single global
+      // plan would incorrectly divide that budget between all chapters.
+      for (const chapter of chapters) {
+        ensureActive();
+        const chapterId = stringValue(chapter.id);
+        const currentRewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+        const original = stringValue(chapter.text);
+        const rewritten = stringValue(currentRewrite.text);
+        const qualityStatus = stringValue(currentRewrite.qualityStatus ?? currentRewrite.quality_status).toLowerCase();
+        const rewriteIsUsable = qualityStatus === "passed" || qualityStatus === "no_scene_skipped";
+        if (!chapterId || (rewritten && rewritten !== original && rewriteIsUsable && !execution.chapterIds?.has(chapterId))) continue;
+        if (execution.chapterIds && !execution.chapterIds.has(chapterId)) continue;
+        const chapterScenes = approvedScenes.filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId);
+        if (!chapterScenes.length) continue;
+        const chapterApprovedSet = { ...approvedSet, scenes: chapterScenes };
+        const planEnvelope = await request<{ plan?: unknown }>("/api/rewrite/plan", {
+          method: "POST",
+          body: JSON.stringify({
+            sourceRevision: numberValue(source.revision),
+            splitRevision: numberValue(split.revision),
+            sourceHash: stringValue(source.hash),
+            targetDelta: targetCharacters,
+            approvedSceneSet: chapterApprovedSet,
+            chapters: [chapterPayload(chapter)],
+            rules: Array.isArray(approvedSet.categoryRules) ? approvedSet.categoryRules : [],
+            fixedFacts: {},
+            contextChars: 1200,
+            maxInputTokens: 12000,
+            maxOutputTokens: 12000,
+          }),
+        });
+        const plan = record(planEnvelope.plan);
+        const windows = (Array.isArray(plan.windows) ? plan.windows : []).map(record);
+        if (Boolean(plan.skipped) || windows.length === 0) continue;
+        jobs.push({ chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows });
+      }
+      const total = jobs.length;
+      if (total === 0) {
+        emit("pipeline-stage-complete", { projectId, stage: 4 });
+        return true;
+      }
+      const concurrency = Math.max(1, Math.min(6, numberValue(snapshot.concurrency, 3)));
+      let cursor = 0;
+      let completedCount = 0;
+      const active = new Map<string, string>();
+      const failures: Array<{ title: string; error: string }> = [];
+      let qualityFailures = 0;
+      // Model generations may run in parallel, but publication acquires a
+      // project-wide storage lock.  Serialize only the short publication
+      // section so the provider calls retain the configured concurrency while
+      // avoiding avoidable 409 conflicts between chapters.
+      let publishTail: Promise<void> = Promise.resolve();
+      const publishSerial = async <T>(operation: () => Promise<T>): Promise<T> => {
+        const previous = publishTail;
+        let release!: () => void;
+        publishTail = new Promise<void>((resolve) => { release = resolve; });
+        await previous;
+        try {
+          return await operation();
+        } finally {
+          release();
+        }
+      };
+      const emitProgress = (status = "running"): void => {
+        const activeTitles = [...active.values()];
+        emit("pipeline-progress", {
+          projectId,
+          stage: 4,
+          status,
+          chapterId: active.keys().next().value ?? "",
+          chapterTitle: activeTitles.length ? `正在改写：${activeTitles.join("、")}` : `已完成改写 ${completedCount}/${total} 章`,
+          activeChapterTitles: activeTitles,
+          completedChapterCount: completedCount,
+          totalChapterCount: total,
+        });
+      };
+      const runJob = async (): Promise<void> => {
+        while (true) {
+          ensureActive();
+          const job = jobs[cursor++];
+          if (!job) return;
+          const childPlanId = `${stringValue(job.plan.planId)}:${rewriteRunNonce}:${job.chapterId}`;
+          const childPlan: Record<string, unknown> = {
+            ...job.plan,
+            planId: childPlanId,
+          };
+          const chapterTarget = numberValue(childPlan.targetDelta);
+          const windowCount = job.windows.length;
+          execution.planIds.add(childPlanId);
+          active.set(job.chapterId, job.title);
+          const projectOutcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
+          rewriteChapterOutcomes.set(projectId, projectOutcomes);
+          projectOutcomes.set(job.chapterId, { status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount });
+          emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
+          emitProgress();
+          try {
+            const generated = await request<Record<string, unknown>>("/api/rewrite/generate", {
+              method: "POST",
+              body: JSON.stringify({
+                projectId,
+                sourceId: source.id,
+                sourceRevision: numberValue(source.revision),
+                splitRevision: numberValue(split.revision),
+                plan: childPlan,
+                chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+              }),
+            });
+            ensureActive();
+            const replacements = (Array.isArray(generated.replacements) ? generated.replacements : []).map(record);
+            const expectedWindowIds = new Set(job.windows.map((window) => stringValue(window.windowId)));
+            const returnedWindowIds = new Set(replacements.map((replacement) => stringValue(replacement.windowId)).filter(Boolean));
+            const missingWindowCount = [...expectedWindowIds].filter((windowId) => !returnedWindowIds.has(windowId)).length;
+            const emptyReplacementCount = replacements.filter((replacement) => !stringValue(replacement.replacement).trim()).length;
+            if (replacements.length !== expectedWindowIds.size || missingWindowCount > 0 || emptyReplacementCount > 0) {
+              throw new Error(`模型响应校验失败：应返回${expectedWindowIds.size}个场景片段，实际${replacements.length}个，缺失${missingWindowCount}个，空响应${emptyReplacementCount}个`);
+            }
+            const responseJson = JSON.stringify(generated);
+            const published = await publishSerial(() => request<{ result?: unknown }>("/api/rewrite/publish", {
+              method: "POST",
+              body: JSON.stringify({
+                projectId,
+                sourceId: source.id,
+                sourceRevision: numberValue(source.revision),
+                splitRevision: numberValue(split.revision),
+                plan: childPlan,
+                chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+                responseJson,
+                responseId: `${childPlanId}:response`,
+                generation: 1,
+                retryKind: "initial",
+                qualityRepairRound: 0,
+              }),
+            }));
+            const publication = record(published.result);
+            const quality = (Array.isArray(publication.quality) ? publication.quality : [])
+              .map(record)
+              .find((item) => stringValue(item.chapterId ?? item.chapter_id) === job.chapterId);
+            const evaluation = record(quality?.evaluation);
+            const qualityStatus = stringValue(evaluation.status ?? quality?.status).toLowerCase();
+            if (qualityStatus && !["passed", "no_scene_skipped"].includes(qualityStatus)) qualityFailures += 1;
+            completedCount += 1;
+            projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
+            emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });
+          } catch (error) {
+            if (isAbort(error)) throw error;
+            const message = error instanceof Error ? error.message : String(error);
+            failures.push({ title: job.title, error: message });
+            projectOutcomes.set(job.chapterId, { status: "error", chapterTitle: job.title, message, errorInfo: message, targetCharacters: chapterTarget, windowCount });
+            emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "error", chapterTitle: job.title, message, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
+          } finally {
+            active.delete(job.chapterId);
+            execution.planIds.delete(childPlanId);
+            emitProgress(active.size > 0 ? "running" : "pending");
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => runJob()));
+      ensureActive();
+      if (failures.length > 0) {
+        emit("pipeline-error", { projectId, stage: 4, message: `改写完成 ${completedCount}/${total} 章：${failures.map((failure) => `${failure.title}（${failure.error}）`).join("；")}`, code: "REWRITE_INCOMPLETE" });
+      }
+      emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: completedCount, totalChapterCount: total, qualityFailures });
+      // A technically complete run with a too-short response must remain on
+      // the rewrite stage so the right panel can show the quality failure and
+      // the user can retry it.  Only a fully passing run may advance to merge.
+      return failures.length === 0 && qualityFailures === 0;
+    } catch (error) {
+      if (isAbort(error)) {
+        publishCancellation();
+        return false;
+      }
+      throw error;
+    }
+  };
+
+  const executeRewrite = async (projectId: string, chapterIds?: Set<string>): Promise<boolean> => {
+    const existing = rewriteExecutions.get(projectId);
+    if (existing) return false;
+    const execution: RewriteExecution = {
+      projectId,
+      chapterIds,
+      controller: new AbortController(),
+      cancelRequested: false,
+      cancelledEventSent: false,
+      planIds: new Set(),
+    };
+    rewriteExecutions.set(projectId, execution);
+    try {
+      return await runRewrite(projectId, execution);
+    } finally {
+      rewriteExecutions.delete(projectId);
+    }
+  };
+
+  const emit = (event: string, payload: unknown) => {
+    const frame = options.iframe?.();
+    frame?.contentWindow?.postMessage({ type: "renovel:fleshout:event", event, payload }, window.location.origin);
+  };
+
+  const registerFile = (name: string, bytes: Uint8Array): string => {
+    const virtualPath = `renovel-upload://${id()}/${encodeURIComponent(name)}`;
+    files.set(virtualPath, { name, bytes });
+    return virtualPath;
+  };
+  const registerPendingFile = (name: string, bytes: Promise<ArrayBuffer>): string => {
+    const virtualPath = `renovel-upload://${id()}/${encodeURIComponent(name)}`;
+    files.set(virtualPath, { name, bytes: new Uint8Array() });
+    pendingFiles.set(virtualPath, bytes.then((value) => {
+      const stored = { name, bytes: new Uint8Array(value) };
+      files.set(virtualPath, stored);
+      pendingFiles.delete(virtualPath);
+      return stored;
+    }));
+    return virtualPath;
+  };
+
+  const openFile = (save: boolean, optionsValue: Record<string, unknown>): Promise<string | string[] | null> => new Promise((resolve) => {
+    if (save) {
+      const defaultPath = stringValue(optionsValue.defaultPath, "renovel-export.txt");
+      if (isNativeRuntime() && !isAndroidRuntime()) {
+        void nativeInvoke<{ path?: string } | null>("native_choose_save_file", {
+          title: stringValue(optionsValue.title, "另存为"),
+          defaultPath,
+          fileName: defaultPath,
+          filters: Array.isArray(optionsValue.filters) ? optionsValue.filters : undefined,
+        })
+          .then((selection) => resolve(selection?.path ?? null))
+          .catch((error) => { console.error(error); resolve(null); });
+      } else if (isAndroidRuntime()) {
+        const extension = defaultPath.split(".").pop()?.toLowerCase() ?? "txt";
+        const mimeType = extension === "json" ? "application/json" : extension === "zip" ? "application/zip" : extension === "md" ? "text/markdown" : "text/plain";
+        void mobileCreateDocument(defaultPath.split(/[\\/]/).pop() || defaultPath, mimeType)
+          .then((selection) => resolve(selection.uri))
+          .catch((error) => { console.error(error); resolve(null); });
+      } else {
+        resolve(`browser-download://${defaultPath}`);
+      }
+      return;
+    }
+    if (Boolean(optionsValue.directory)) {
+      if (isNativeRuntime()) {
+        void nativeInvoke<{ path?: string } | null>("native_choose_directory", {}).then((value) => resolve(value?.path ?? null)).catch(() => resolve(null));
+      } else resolve("browser-download://");
+      return;
+    }
+    const browserSelect = () => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.multiple = Boolean(optionsValue.multiple);
+      input.accept = Array.isArray(optionsValue.filters) ? ".txt,.json,.epub,.mobi,.azw3" : "";
+      // WebView2 requires the input to be attached to the active document for
+      // a native picker to honor the originating click from the recovered
+      // iframe. The previous detached input silently ignored click().
+      input.style.position = "fixed";
+      input.style.left = "50%";
+      input.style.top = "50%";
+      input.style.width = "1px";
+      input.style.height = "1px";
+      input.style.opacity = "0.01";
+      document.body.appendChild(input);
+      const cleanup = () => input.remove();
+      input.oncancel = () => { cleanup(); resolve(null); };
+      input.onchange = () => {
+        const selected = Array.from(input.files ?? []);
+        cleanup();
+        if (!selected.length) { resolve(null); return; }
+        const paths = selected.map((file) => {
+          const virtualPath = `renovel-upload://${id()}/${encodeURIComponent(file.name)}`;
+          const ready = file.arrayBuffer().then((bytes) => {
+            const stored = { name: file.name, bytes: new Uint8Array(bytes) };
+            files.set(virtualPath, stored);
+            pendingFiles.delete(virtualPath);
+            return stored;
+          });
+          pendingFiles.set(virtualPath, ready);
+          files.set(virtualPath, { name: file.name, bytes: new Uint8Array() });
+          return virtualPath;
+        });
+        resolve(input.multiple ? paths : paths[0]);
+      };
+      input.click();
+    };
+    if (isAndroidRuntime()) {
+      void mobilePickDocument().then(async (file) => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        resolve(registerFile(file.name || "uploaded.txt", bytes));
+      }).catch(() => resolve(null));
+      return;
+    }
+    if (isNativeRuntime()) {
+      void nativeInvoke<{ path?: string; name?: string } | null>("native_choose_file", {}).then(async (selection) => {
+        if (!selection?.path) { resolve(null); return; }
+        const bytes = await nativeInvoke<number[]>("native_read_file", { path: selection.path });
+        resolve(registerFile(selection.name || selection.path.split(/[\\/]/).pop() || "uploaded.txt", Uint8Array.from(bytes)));
+      }).catch((error) => { console.error(error); resolve(null); });
+      return;
+    }
+    browserSelect();
+  });
+
+  const fsWrite = async (bytes: unknown, transportOptions?: Record<string, unknown>): Promise<LegacyResult> => {
+    const headers = record(transportOptions?.headers);
+    const encodedPath = stringValue(headers.path);
+    const path = encodedPath ? decodeURIComponent(encodedPath) : "renovel-export.txt";
+    const data = bytes instanceof Uint8Array ? bytes : ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : Uint8Array.from(Array.isArray(bytes) ? bytes as number[] : []);
+    if (isAndroidRuntime() && path.startsWith("content://")) {
+      await mobileWriteDocument(path, data);
+      return result(true);
+    }
+    if (isNativeRuntime() && !isAndroidRuntime() && !path.startsWith("renovel-download://") && !path.startsWith("browser-download://")) {
+      await nativeInvoke<void>("native_write_file", { path, bytes: Array.from(data) });
+      return result(true);
+    }
+    if (path.startsWith("renovel-download://") || path.startsWith("browser-download://")) {
+      const filename = path.replace(/^\w[\w-]*:\/\//, "") || "renovel-export.txt";
+      const blob = new Blob([data], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url; link.download = filename.split(/[\\/]/).pop() || "renovel-export.txt"; link.click();
+      URL.revokeObjectURL(url);
+    }
+    return result(true);
+  };
+
+  return {
+    invoke,
+    get lastCommand() { return lastCommand; },
+    get lastError() { return lastError; },
+    get commandHistory() { return [...commandHistory]; },
+    readVirtualFile: async (path: string): Promise<number[]> => {
+      const file = await fileForPath(path);
+      return Array.from(file.bytes);
+    },
+    registerFile,
+    registerPendingFile,
+    openFile,
+    fsWrite,
+    emit,
+  };
+
+  async function fileForPath(path: string): Promise<VirtualFile> {
+    const pending = pendingFiles.get(path);
+    if (pending) return pending;
+    const file = files.get(path);
+    if (!file) throw new Error("文件句柄已失效，请重新选择文件");
+    return file;
+  }
+}
+
+export type FleshOutBridge = ReturnType<typeof createFleshOutBridge>;

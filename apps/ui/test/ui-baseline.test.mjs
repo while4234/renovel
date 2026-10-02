@@ -40,3 +40,26 @@ test("native hosts bypass the Web authentication gate", async () => {
   const app = await read("apps/ui/src/App.tsx");
   assert.match(app, /isNativeRuntime\(\)\s*\?\s*<AuthenticatedApp \/>\s*:\s*<AuthGate>/);
 });
+
+test("template editor exposes FleshOut's concrete rule tabs and save fields", async () => {
+  const editor = await read("apps/ui/src/template-editor.tsx");
+  assert.match(editor, /role="tablist"/);
+  assert.match(editor, /系统破甲/);
+  assert.match(editor, /场景识别/);
+  assert.match(editor, /改写规则/);
+  assert.match(editor, /触发条件/);
+  assert.match(editor, /categoryPrompts/);
+  assert.match(editor, /保存全部/);
+  assert.match(editor, /aria-selected=/);
+});
+
+test("project workflow exposes reviewable split metadata without rendering source text", async () => {
+  const catalog = await read("apps/ui/src/project-catalog.tsx");
+  const split = await read("apps/ui/src/wizard-split.tsx");
+  assert.match(catalog, /新建项目/);
+  assert.match(catalog, /导入原文/);
+  assert.match(split, /拆分预览/);
+  assert.match(split, /确认拆分/);
+  assert.match(split, /chapterCount/);
+  assert.doesNotMatch(split, />\s*\{node\.text\}\s*</);
+});

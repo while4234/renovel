@@ -20,11 +20,12 @@ use std::{
 
 use fs2::FileExt;
 use keyring::Entry;
+use renovel_providers::{PlatformSecretStore, SecretStore, SecretValue};
 use renovel_storage::Storage;
 use runtime_contracts::HostKind;
 use runtime_core::RuntimeService;
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{Manager, Window};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
@@ -58,6 +59,20 @@ pub enum NativeHostError {
 pub struct DirectoryInfo {
     pub path: String,
     pub writable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSelection {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveFileDialogFilter {
+    pub name: Option<String>,
+    pub extensions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -298,7 +313,25 @@ impl NativeAppState {
             Storage::open(data_dir.join("renovel.db"), data_dir.join("blobs"))
                 .map_err(|error| NativeHostError::Storage(error.to_string()))?,
         );
+        if recovered_from_crash {
+            storage
+                .recover_interrupted_summary_runs()
+                .map_err(|error| NativeHostError::Storage(error.to_string()))?;
+        }
         let service = RuntimeService::with_storage(HostKind::Native, Arc::clone(&storage));
+        let secrets = Arc::new(PlatformSecretStore::default());
+        if let Ok(records) = storage.list_model_records() {
+            for record in records {
+                let Some(reference) = record.credential_ref.as_deref() else {
+                    continue;
+                };
+                if let Ok(Some(secret)) = get_credential(reference) {
+                    let _ = tauri::async_runtime::block_on(
+                        secrets.put(reference, SecretValue::new(secret)),
+                    );
+                }
+            }
+        }
         let listener = tauri::async_runtime::block_on(bind_local_api())
             .map_err(|error| NativeHostError::Storage(error.to_string()))?;
         let address = listener
@@ -306,7 +339,8 @@ impl NativeAppState {
             .map_err(|error| NativeHostError::Storage(error.to_string()))?;
         let shutdown = CancellationToken::new();
         let shutdown_signal = shutdown.clone();
-        let api_router = renovel_server::router_with_storage(service.clone(), storage);
+        let api_router =
+            renovel_server::router_with_storage_and_secrets(service.clone(), storage, secrets);
         tauri::async_runtime::spawn(async move {
             let _ = axum::serve(listener, api_router)
                 .with_graceful_shutdown(shutdown_signal.cancelled_owned())
@@ -337,8 +371,10 @@ async fn bind_local_api() -> io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await
 }
 
-pub fn choose_directory(initial: Option<String>) -> Option<DirectoryInfo> {
-    let mut dialog = rfd::FileDialog::new().set_title("选择 Renovel 文件夹");
+pub async fn choose_directory(window: &Window, initial: Option<String>) -> Option<DirectoryInfo> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("选择 Renovel 文件夹")
+        .set_parent(window);
     if let Some(path) = initial.filter(|value| !value.trim().is_empty()) {
         let candidate = PathBuf::from(path);
         if candidate.is_dir() {
@@ -347,7 +383,132 @@ pub fn choose_directory(initial: Option<String>) -> Option<DirectoryInfo> {
     }
     dialog
         .pick_folder()
-        .and_then(|path| validate_directory(&path).ok())
+        .await
+        .and_then(|file| validate_directory(file.path()).ok())
+}
+
+pub async fn choose_file(window: &Window) -> Option<FileSelection> {
+    rfd::AsyncFileDialog::new()
+        .set_title("选择 Renovel 电子书")
+        .set_parent(window)
+        .add_filter("电子书", &["txt", "json", "epub", "mobi", "azw3"])
+        .pick_file()
+        .await
+        .map(|path| FileSelection {
+            name: path.file_name(),
+            path: path.path().to_string_lossy().into_owned(),
+        })
+}
+
+/// Show the native Save As dialog and return the user-selected destination.
+///
+/// The recovered FleshOut UI uses Tauri's `plugin:dialog|save` command for
+/// template and novel exports. Returning the actual path here lets the
+/// follow-up `plugin:fs|write_text_file` call write to the location chosen by
+/// the user instead of falling back to a browser download.
+pub async fn choose_save_file(
+    window: &Window,
+    title: Option<String>,
+    default_path: Option<String>,
+    file_name: Option<String>,
+    filters: Option<Vec<SaveFileDialogFilter>>,
+) -> Option<FileSelection> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(
+            title
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "另存为".to_owned()),
+        )
+        .set_parent(window);
+
+    let mut valid_filters = false;
+    for filter in filters.unwrap_or_default() {
+        let extensions = filter
+            .extensions
+            .into_iter()
+            .map(|extension| {
+                extension
+                    .trim()
+                    .trim_start_matches("*.")
+                    .trim_start_matches('.')
+                    .to_owned()
+            })
+            .filter(|extension| !extension.is_empty())
+            .collect::<Vec<_>>();
+        if extensions.is_empty() {
+            continue;
+        }
+        let name = filter
+            .name
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "文件".to_owned());
+        dialog = dialog.add_filter(name, &extensions);
+        valid_filters = true;
+    }
+    if !valid_filters {
+        // Keep the historical template-export behavior when callers only pass
+        // the old `fileName` field and omit filter metadata.
+        dialog = dialog.add_filter("JSON", &["json"]);
+    }
+
+    let requested_name = default_path.or(file_name);
+    if let Some(requested_name) = requested_name.filter(|value| !value.trim().is_empty()) {
+        let requested_path = PathBuf::from(&requested_name);
+        if requested_path.is_absolute() {
+            if let Some(parent) = requested_path.parent().filter(|path| path.is_dir()) {
+                dialog = dialog.set_directory(parent);
+            }
+            if let Some(name) = requested_path.file_name() {
+                dialog = dialog.set_file_name(name.to_string_lossy());
+            }
+        } else {
+            dialog = dialog.set_file_name(requested_name);
+        }
+    }
+    dialog.save_file().await.map(|file| FileSelection {
+        name: file.file_name(),
+        path: file.path().to_string_lossy().into_owned(),
+    })
+}
+
+pub fn read_file(path: &Path) -> Result<Vec<u8>, NativeHostError> {
+    const MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
+    let metadata = fs::metadata(path).map_err(|error| {
+        NativeHostError::Storage(format!("selected file is unavailable: {error}"))
+    })?;
+    if !metadata.is_file() {
+        return Err(NativeHostError::Storage(
+            "selected path is not a file".to_owned(),
+        ));
+    }
+    if metadata.len() > MAX_UPLOAD_BYTES {
+        return Err(NativeHostError::Storage(
+            "selected file exceeds the 50MB upload limit".to_owned(),
+        ));
+    }
+    fs::read(path).map_err(|error| {
+        NativeHostError::Storage(format!("selected file could not be read: {error}"))
+    })
+}
+
+pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), NativeHostError> {
+    const MAX_EXPORT_BYTES: usize = 50 * 1024 * 1024;
+    if bytes.len() > MAX_EXPORT_BYTES {
+        return Err(NativeHostError::Storage(
+            "export file exceeds the 50MB limit".to_owned(),
+        ));
+    }
+    let parent = path.parent().ok_or_else(|| {
+        NativeHostError::Storage("export destination has no parent directory".to_owned())
+    })?;
+    if !parent.is_dir() {
+        return Err(NativeHostError::Storage(
+            "export destination directory is unavailable".to_owned(),
+        ));
+    }
+    fs::write(path, bytes).map_err(|error| {
+        NativeHostError::Storage(format!("export file could not be written: {error}"))
+    })
 }
 
 pub fn validate_directory(path: &Path) -> Result<DirectoryInfo, NativeHostError> {

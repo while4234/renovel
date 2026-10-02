@@ -61,6 +61,24 @@ export function nativeInvoke<T>(command: string, args?: Record<string, unknown>)
   return invoke<T>(command, args);
 }
 
+export async function persistNativeCredential(credentialRef: string, secret: string): Promise<void> {
+  if (!isNativeRuntime() || !credentialRef || !secret) return;
+  const command = isAndroidRuntime() ? "mobile_set_credential" : "native_set_credential";
+  await nativeInvoke<void>(command, { credentialRef, secret });
+}
+
+export async function loadNativeCredential(credentialRef: string): Promise<string | null> {
+  if (!isNativeRuntime() || !credentialRef) return null;
+  const command = isAndroidRuntime() ? "mobile_get_credential" : "native_get_credential";
+  return nativeInvoke<string | null>(command, { credentialRef });
+}
+
+export async function removeNativeCredential(credentialRef: string): Promise<void> {
+  if (!isNativeRuntime() || !credentialRef) return;
+  const command = isAndroidRuntime() ? "mobile_delete_credential" : "native_delete_credential";
+  await nativeInvoke<void>(command, { credentialRef });
+}
+
 function decodeBase64(value: string): Uint8Array {
   const binary = globalThis.atob(value);
   const bytes = new Uint8Array(binary.length);

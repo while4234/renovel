@@ -6,8 +6,9 @@
 //! text.  No reasoning field is inspected or persisted.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
+    thread,
 };
 
 use renovel_domain::{
@@ -16,7 +17,7 @@ use renovel_domain::{
 };
 use renovel_storage::{Storage, StorageError, SummaryChapterSpec};
 use renovel_text::SplitDocument;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -286,6 +287,17 @@ impl SummaryService {
         }
     }
 
+    /// Reuse the service's durable run/options registry with a host-selected
+    /// model.  Native and Web hosts can therefore choose a provider from the
+    /// immutable project snapshot without changing the storage contract.
+    pub fn using_model(&self, model: Arc<dyn SummaryModel>) -> Self {
+        Self {
+            storage: Arc::clone(&self.storage),
+            model,
+            options: Arc::clone(&self.options),
+        }
+    }
+
     pub fn storage(&self) -> &Arc<Storage> {
         &self.storage
     }
@@ -360,13 +372,64 @@ impl SummaryService {
             "summary and scene identification are running",
             tasks.len() as i64,
         )?;
-        for task in tasks {
-            let current = self.storage.get_summary_run(run_id)?;
-            if current.stop_requested || current.status == "stopping" || current.status == "paused"
-            {
-                break;
+        let configured_concurrency = serde_json::from_str::<Value>(&run.snapshot_json)
+            .ok()
+            .and_then(|snapshot| {
+                snapshot
+                    .get("concurrency")
+                    .or_else(|| snapshot.get("maxConcurrency"))
+                    .and_then(Value::as_u64)
+            })
+            .unwrap_or(1)
+            .clamp(1, 64) as usize;
+        let chapter_ids = tasks
+            .into_iter()
+            .map(|task| task.chapter_id)
+            .collect::<VecDeque<_>>();
+        let queue = Arc::new(Mutex::new(chapter_ids));
+        let first_error = Arc::new(Mutex::new(None));
+        let worker_count = queue.lock().map(|items| items.len()).unwrap_or(0);
+        let worker_count = configured_concurrency.min(worker_count.max(1));
+
+        // Each worker takes the next chapter as soon as it finishes its
+        // current one.  This keeps the configured parallel pool full instead
+        // of waiting for a whole batch before scheduling replacements.
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let queue = Arc::clone(&queue);
+                let first_error = Arc::clone(&first_error);
+                scope.spawn(move || {
+                    loop {
+                        let chapter_id = queue.lock().ok().and_then(|mut items| items.pop_front());
+                        let Some(chapter_id) = chapter_id else {
+                            break;
+                        };
+                        let should_stop = self
+                            .storage
+                            .get_summary_run(run_id)
+                            .map(|current| {
+                                current.stop_requested
+                                    || matches!(current.status.as_str(), "stopping" | "paused")
+                            })
+                            .unwrap_or(false);
+                        if should_stop {
+                            break;
+                        }
+                        if let Err(error) =
+                            self.process_chapter_with_mode(run_id, &chapter_id, false)
+                            && let Ok(mut first) = first_error.lock()
+                            && first.is_none()
+                        {
+                            *first = Some(error);
+                        }
+                    }
+                });
             }
-            self.process_chapter_with_mode(run_id, &task.chapter_id, false)?;
+        });
+        if let Ok(mut error) = first_error.lock()
+            && let Some(error) = error.take()
+        {
+            return Err(error);
         }
         let run = self.storage.reconcile_summary_run(run.id)?;
         self.result(run)
@@ -409,12 +472,21 @@ impl SummaryService {
         let options = self.options_for(run_id);
         let chunks = chunk_text(&chapter.text, &options);
         let history = self.storage.list_summary_revisions(task.id)?;
-        let latest = history.last();
+        // `created_at` is second-resolution, so two revisions published in
+        // one request can sort unpredictably by UUID.  The task's current
+        // revision pointer is the authoritative read model; only fall back
+        // to history for legacy rows that have no current pointer.
+        let current_revision = self.storage.current_summary_revision(task.id)?;
+        let latest = current_revision.as_ref().or_else(|| history.last());
         let mut summary_json = latest.and_then(|revision| revision.summary_json.clone());
-        let mut summary_status = task.summary_status.clone();
+        let mut summary_status = latest
+            .map(|revision| revision.summary_status.clone())
+            .unwrap_or_else(|| task.summary_status.clone());
         let mut identification_json =
             latest.and_then(|revision| revision.identification_json.clone());
-        let mut identification_status = task.identification_status.clone();
+        let mut identification_status = latest
+            .map(|revision| revision.identification_status.clone())
+            .unwrap_or_else(|| task.identification_status.clone());
         if force_regenerate {
             summary_json = None;
             summary_status = "queued".to_owned();
@@ -434,6 +506,7 @@ impl SummaryService {
             return Ok(task);
         }
         let mut failure: Option<(SummaryFailureKind, String)> = None;
+        let mut summary_generated = false;
 
         if summary_json.is_none()
             || !matches!(
@@ -441,11 +514,17 @@ impl SummaryService {
                 "succeeded" | "succeeded_with_review"
             )
         {
+            self.storage
+                .mark_summary_chapter_processing(task.id, "summary")?;
+            let _ = self
+                .storage
+                .record_summary_attempt(task.id, "summary", "started", None)?;
             let (summary, status, error) =
                 self.generate_summary(&run, &task, &chapter, &chunks, &options)?;
             summary_status = status;
             if let Some(summary) = summary {
                 summary_json = Some(summary);
+                summary_generated = true;
             }
             failure = error;
             let _ = self.storage.record_summary_attempt(
@@ -467,6 +546,38 @@ impl SummaryService {
                     "succeeded" | "succeeded_with_review"
                 ))
         {
+            self.storage
+                .mark_summary_chapter_processing(task.id, "identification")?;
+            // Publish the summary as soon as its own model work succeeds.
+            // Identification can take considerably longer (or fail on its
+            // provider) and must not hide a usable chapter summary from
+            // workspace readers during that interval.  A retry also creates
+            // a fresh processing revision so stale error metadata is cleared
+            // while the previous summary remains active.
+            if summary_generated
+                || latest.is_some_and(|revision| {
+                    revision.summary_json.is_some()
+                        && !matches!(
+                            revision.identification_status.as_str(),
+                            "succeeded" | "succeeded_with_review"
+                        )
+                })
+            {
+                self.storage.append_summary_revision(
+                    task.id,
+                    &summary_status,
+                    "processing",
+                    "processing",
+                    summary_json.as_deref(),
+                    None,
+                    None,
+                    None,
+                    true,
+                )?;
+            }
+            let _ =
+                self.storage
+                    .record_summary_attempt(task.id, "identification", "started", None)?;
             let (identification, status, error) = self.generate_identification(
                 &run,
                 &task,
@@ -874,7 +985,7 @@ fn parse_summary_output(
     max_output_chars: usize,
 ) -> Result<ChapterSummary, OutputFailure> {
     classify_response(output, max_output_chars)?;
-    let value: Value = serde_json::from_str(&output.text).map_err(|error| OutputFailure {
+    let value: Value = parse_json_document(&output.text).map_err(|error| OutputFailure {
         kind: SummaryFailureKind::JsonError,
         message: error.to_string(),
     })?;
@@ -889,7 +1000,7 @@ fn parse_identification_output(
     max_output_chars: usize,
 ) -> Result<SceneAssessment, OutputFailure> {
     classify_response(output, max_output_chars)?;
-    let value: Value = serde_json::from_str(&output.text).map_err(|error| OutputFailure {
+    let value: Value = parse_json_document(&output.text).map_err(|error| OutputFailure {
         kind: SummaryFailureKind::JsonError,
         message: error.to_string(),
     })?;
@@ -1190,9 +1301,61 @@ fn hash_text(text: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// Reasoning compatible gateways can prepend a short planning trace even when
+/// the requested response format is JSON.  Parse the first complete JSON
+/// value while keeping the downstream schema validation unchanged.
+fn parse_json_document<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    let trimmed = text.trim();
+    if let Ok(value) = serde_json::from_str(trimmed) {
+        return Ok(value);
+    }
+    let bytes = trimmed.as_bytes();
+    for start in 0..bytes.len() {
+        if !matches!(bytes[start], b'{' | b'[') {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for end in start..bytes.len() {
+            let byte = bytes[end];
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => in_string = true,
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Ok(value) = serde_json::from_slice(&bytes[start..=end]) {
+                            return Ok(value);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    serde_json::from_str(trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::time::Duration;
 
     use tempfile::TempDir;
 
@@ -1293,6 +1456,37 @@ mod tests {
     }
 
     #[derive(Debug, Default)]
+    struct ParallelSummaryModel {
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+    }
+
+    impl SummaryModel for ParallelSummaryModel {
+        fn generate(
+            &self,
+            input: &SummaryModelInput,
+        ) -> Result<SummaryModelOutput, SummaryModelError> {
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(active, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            let text = match input.task {
+                SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
+                    r#"{"characters":[],"keyEvents":["事件"],"plot":"剧情"}"#
+                }
+                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
+                    r#"{"scenes":[]}"#
+                }
+            };
+            Ok(SummaryModelOutput {
+                text: text.to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                refusal: None,
+            })
+        }
+    }
+
+    #[derive(Debug, Default)]
     struct RegenerationFailureModel {
         calls: AtomicUsize,
     }
@@ -1313,6 +1507,80 @@ mod tests {
             let text = match input.task {
                 SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
                     r#"{"characters":[],"keyEvents":["事件"],"plot":"剧情"}"#
+                }
+                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
+                    r#"{"scenes":[]}"#
+                }
+            };
+            Ok(SummaryModelOutput {
+                text: text.to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                refusal: None,
+            })
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct BatchFailureModel;
+
+    impl SummaryModel for BatchFailureModel {
+        fn generate(
+            &self,
+            input: &SummaryModelInput,
+        ) -> Result<SummaryModelOutput, SummaryModelError> {
+            if input.chapter_id == "chapter-0"
+                && matches!(
+                    input.task,
+                    SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification
+                )
+            {
+                return Err(SummaryModelError::Transport(
+                    "mock identification timeout".to_owned(),
+                ));
+            }
+            let text = match input.task {
+                SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
+                    r#"{"characters":[],"keyEvents":["事件"],"plot":"剧情"}"#
+                }
+                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
+                    r#"{"scenes":[]}"#
+                }
+            };
+            Ok(SummaryModelOutput {
+                text: text.to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                refusal: None,
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct StagedSummaryModel {
+        identification_started: Sender<()>,
+        release_identification: Mutex<Receiver<()>>,
+    }
+
+    impl SummaryModel for StagedSummaryModel {
+        fn generate(
+            &self,
+            input: &SummaryModelInput,
+        ) -> Result<SummaryModelOutput, SummaryModelError> {
+            if matches!(
+                input.task,
+                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification
+            ) {
+                self.identification_started
+                    .send(())
+                    .expect("identification observer");
+                self.release_identification
+                    .lock()
+                    .expect("release lock")
+                    .recv()
+                    .expect("release identification");
+            }
+            let text = match input.task {
+                SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
+                    r#"{"characters":["林舟"],"keyEvents":["整理地图"],"plot":"剧情"}"#
                 }
                 SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
                     r#"{"scenes":[]}"#
@@ -1376,6 +1644,36 @@ mod tests {
     }
 
     #[test]
+    fn summary_run_refills_a_parallel_worker_pool() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let model = Arc::new(ParallelSummaryModel::default());
+        let service = SummaryService::with_model(storage, model.clone());
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"concurrency":2}"#.to_owned(),
+                    idempotency_key: "summary-parallel".to_owned(),
+                    options: SummaryOptions::default(),
+                },
+            )
+            .expect("run");
+
+        let result = service.run(run.id).expect("parallel run");
+        assert_eq!(result.chapters.len(), 2);
+        assert!(
+            result
+                .chapters
+                .iter()
+                .all(|chapter| chapter.status == "succeeded")
+        );
+        assert!(model.max_active.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
     fn response_classification_distinguishes_empty_truncated_and_refused() {
         let empty = SummaryModelOutput {
             text: String::new(),
@@ -1413,6 +1711,18 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn reasoning_prefix_before_json_is_accepted_after_schema_validation() {
+        let output = SummaryModelOutput {
+            text: "**planning**\n{\"characters\":[],\"keyEvents\":[\"事件\"],\"plot\":\"剧情\"}"
+                .to_owned(),
+            finish_reason: Some("completed".to_owned()),
+            refusal: None,
+        };
+        let parsed = parse_summary_output(&output, 500).expect("embedded JSON");
+        assert_eq!(parsed.key_events, vec!["事件"]);
     }
 
     #[test]
@@ -1463,6 +1773,110 @@ mod tests {
                 .iter()
                 .any(|attempt| attempt.stage == "repair_summary" && attempt.status == "started")
         );
+    }
+
+    #[test]
+    fn batch_continues_after_provider_failure_and_reconciles_terminal_statuses() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let service = SummaryService::with_model(storage.clone(), Arc::new(BatchFailureModel));
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"model":"batch-failure"}"#.to_owned(),
+                    idempotency_key: "summary-batch-failure".to_owned(),
+                    options: SummaryOptions {
+                        max_chunk_chars: 10_000,
+                        overlap_chars: 10,
+                        max_context_chars: 12_000,
+                        max_output_chars: 10_000,
+                    },
+                },
+            )
+            .expect("run");
+
+        let result = service.run(run.id).expect("batch run");
+        assert_eq!(result.run.status, "completed_with_issues");
+        assert_eq!(result.chapters.len(), 2);
+        let first = result
+            .chapters
+            .iter()
+            .find(|task| task.chapter_id == "chapter-0")
+            .expect("failed chapter");
+        assert_eq!(first.status, "failed");
+        assert_eq!(first.error_kind.as_deref(), Some("provider_error"));
+        let second = result
+            .chapters
+            .iter()
+            .find(|task| task.chapter_id == "chapter-1")
+            .expect("remaining chapter");
+        assert_eq!(second.status, "succeeded");
+        assert!(result.chapters.iter().all(|task| task.status != "queued"));
+    }
+
+    #[test]
+    fn summary_revision_is_visible_while_identification_is_in_flight() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let (identification_started_tx, identification_started_rx) = std::sync::mpsc::channel();
+        let (release_identification_tx, release_identification_rx) = std::sync::mpsc::channel();
+        let model = Arc::new(StagedSummaryModel {
+            identification_started: identification_started_tx,
+            release_identification: Mutex::new(release_identification_rx),
+        });
+        let service = SummaryService::with_model(storage.clone(), model);
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"concurrency":1}"#.to_owned(),
+                    idempotency_key: "summary-visible-before-identification".to_owned(),
+                    options: SummaryOptions {
+                        max_chunk_chars: 10_000,
+                        overlap_chars: 10,
+                        max_context_chars: 12_000,
+                        max_output_chars: 10_000,
+                    },
+                },
+            )
+            .expect("run");
+        let worker_service = service.clone();
+        let worker = std::thread::spawn(move || {
+            worker_service
+                .process_chapter(run.id, "chapter-0")
+                .expect("staged chapter")
+        });
+
+        identification_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("identification started");
+        let task = storage
+            .get_summary_chapter_by_id(run.id, "chapter-0")
+            .expect("task");
+        assert_eq!(task.summary_status, "succeeded");
+        assert_eq!(task.identification_status, "processing");
+        assert_eq!(task.status, "processing");
+        let revision = storage
+            .current_summary_revision(task.id)
+            .expect("current revision")
+            .expect("summary revision");
+        assert_eq!(revision.status, "processing");
+        assert_eq!(revision.summary_status, "succeeded");
+        assert_eq!(revision.identification_status, "processing");
+        assert!(revision.summary_json.is_some());
+        assert!(revision.identification_json.is_none());
+
+        release_identification_tx
+            .send(())
+            .expect("release identification");
+        let completed = worker.join().expect("worker join");
+        assert_eq!(completed.status, "succeeded");
+        assert_eq!(completed.identification_status, "succeeded");
     }
 
     #[test]
@@ -1527,7 +1941,7 @@ mod tests {
                 .list_summary_revisions(first.id)
                 .expect("history")
                 .len(),
-            2
+            3
         );
     }
 
@@ -1612,7 +2026,7 @@ mod tests {
                 .list_summary_revisions(first.id)
                 .expect("history")
                 .len(),
-            2
+            4
         );
     }
 
@@ -1646,7 +2060,7 @@ mod tests {
                 .list_summary_revisions(first.id)
                 .expect("history")
                 .len(),
-            1
+            2
         );
         let result = service.check(run.id).expect("check");
         assert_eq!(

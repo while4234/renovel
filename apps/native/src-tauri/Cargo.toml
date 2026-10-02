@@ -19,6 +19,7 @@ runtime-contracts = { path = "../../../crates/contracts" }
 runtime-core = { path = "../../../crates/application" }
 renovel-storage = { path = "../../../crates/storage" }
 renovel-domain = { path = "../../../crates/domain" }
+renovel-providers = { path = "../../../crates/providers" }
 renovel-text = { path = "../../../crates/text" }
 serde.workspace = true
 serde_json.workspace = true

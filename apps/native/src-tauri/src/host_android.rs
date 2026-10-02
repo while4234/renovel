@@ -13,11 +13,12 @@ use std::{
     },
 };
 
+use renovel_providers::{PlatformSecretStore, SecretStore, SecretValue};
 use renovel_storage::Storage;
 use runtime_contracts::HostKind;
 use runtime_core::RuntimeService;
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{Manager, Window};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +35,20 @@ pub enum NativeHostError {
 pub struct DirectoryInfo {
     pub path: String,
     pub writable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSelection {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveFileDialogFilter {
+    pub name: Option<String>,
+    pub extensions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -179,7 +194,25 @@ impl NativeAppState {
             Storage::open(data_dir.join("renovel.db"), data_dir.join("blobs"))
                 .map_err(|error| NativeHostError::Storage(error.to_string()))?,
         );
+        if recovered_from_crash {
+            storage
+                .recover_interrupted_summary_runs()
+                .map_err(|error| NativeHostError::Storage(error.to_string()))?;
+        }
         let service = RuntimeService::with_storage(HostKind::Native, Arc::clone(&storage));
+        let secrets = Arc::new(PlatformSecretStore::default());
+        if let Ok(records) = storage.list_model_records() {
+            for record in records {
+                let Some(reference) = record.credential_ref.as_deref() else {
+                    continue;
+                };
+                if let Ok(Some(secret)) = get_credential(reference) {
+                    let _ = tauri::async_runtime::block_on(
+                        secrets.put(reference, SecretValue::new(secret)),
+                    );
+                }
+            }
+        }
         let listener = tauri::async_runtime::block_on(bind_local_api())
             .map_err(|error| NativeHostError::Storage(error.to_string()))?;
         let address = listener
@@ -187,7 +220,8 @@ impl NativeAppState {
             .map_err(|error| NativeHostError::Storage(error.to_string()))?;
         let shutdown = CancellationToken::new();
         let shutdown_signal = shutdown.clone();
-        let api_router = renovel_server::router_with_storage(service.clone(), storage);
+        let api_router =
+            renovel_server::router_with_storage_and_secrets(service.clone(), storage, secrets);
         tauri::async_runtime::spawn(async move {
             let _ = axum::serve(listener, api_router)
                 .with_graceful_shutdown(shutdown_signal.cancelled_owned())
@@ -217,8 +251,34 @@ async fn bind_local_api() -> std::io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).await
 }
 
-pub fn choose_directory(_initial: Option<String>) -> Option<DirectoryInfo> {
+pub async fn choose_directory(_window: &Window, _initial: Option<String>) -> Option<DirectoryInfo> {
     None
+}
+
+pub async fn choose_file(_window: &Window) -> Option<FileSelection> {
+    None
+}
+
+pub async fn choose_save_file(
+    _window: &Window,
+    _title: Option<String>,
+    _default_path: Option<String>,
+    _file_name: Option<String>,
+    _filters: Option<Vec<SaveFileDialogFilter>>,
+) -> Option<FileSelection> {
+    None
+}
+
+pub fn read_file(_path: &std::path::Path) -> Result<Vec<u8>, NativeHostError> {
+    Err(NativeHostError::Storage(
+        "Android uses the system Documents provider".to_owned(),
+    ))
+}
+
+pub fn write_file(_path: &std::path::Path, _bytes: &[u8]) -> Result<(), NativeHostError> {
+    Err(NativeHostError::Storage(
+        "Android uses the system Documents provider".to_owned(),
+    ))
 }
 
 pub fn validate_directory(_path: &std::path::Path) -> Result<DirectoryInfo, NativeHostError> {

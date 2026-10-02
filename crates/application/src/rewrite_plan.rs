@@ -452,7 +452,7 @@ fn merge_candidates(candidates: Vec<Candidate>) -> Vec<MergedCandidate> {
             });
             continue;
         };
-        if last.chapter_id == candidate.chapter_id && candidate.start <= last.end {
+        if last.chapter_id == candidate.chapter_id && candidate.start < last.end {
             last.end = last.end.max(candidate.end);
             last.category_ids.extend(candidate.category_ids);
             last.category_ids.sort();
@@ -842,16 +842,45 @@ mod tests {
     }
 
     #[test]
-    fn merges_only_touching_approved_ranges_and_allocates_exact_target() {
+    fn adjacent_plot_ranges_stay_separate_and_allocate_exact_chapter_target() {
         let (request, _) = setup();
         let plan = build_rewrite_plan(request).expect("plan");
-        assert_eq!(plan.windows.len(), 1);
+        assert_eq!(plan.windows.len(), 2);
         assert_eq!(plan.total_target_delta, 7);
-        assert_eq!(plan.windows[0].target_delta, 7);
+        assert_eq!(
+            plan.windows
+                .iter()
+                .map(|window| window.target_delta)
+                .sum::<usize>(),
+            7
+        );
         assert_eq!(plan.windows[0].category_ids, vec!["plot"]);
         assert_eq!(plan.windows[0].category_rules[0].rule, "keep facts");
         assert!(!plan.windows[0].expected_original_hash.is_empty());
         assert!(!plan.windows[0].input_hash.is_empty());
+    }
+
+    #[test]
+    fn overlapping_scene_categories_share_one_window_with_union_rules() {
+        let (mut request, _) = setup();
+        let first_start = request.chapters[0].text.find('甲').expect("first");
+        request
+            .approved_scene_set
+            .category_rules
+            .push(SceneCategoryRuleSnapshot {
+                id: "style".to_owned(),
+                name: "Style".to_owned(),
+                rule: "preserve voice".to_owned(),
+                enabled: true,
+            });
+        request.approved_scene_set.scenes[0].category_ids = vec!["plot".to_owned()];
+        request.approved_scene_set.scenes[1].category_id = "style".to_owned();
+        request.approved_scene_set.scenes[1].category_ids = vec!["style".to_owned()];
+        request.approved_scene_set.scenes[1].start_byte = Some(first_start + "甲".len());
+        let plan = build_rewrite_plan(request).expect("plan");
+        assert_eq!(plan.windows.len(), 1);
+        assert_eq!(plan.windows[0].category_ids, vec!["plot", "style"]);
+        assert_eq!(plan.windows[0].category_rules.len(), 2);
     }
 
     #[test]
@@ -940,7 +969,7 @@ mod tests {
         request.context_chars = 2;
         let plan = build_rewrite_plan(request).expect("plan");
         assert_eq!(plan.windows[0].preceding_context, "题\n");
-        assert_eq!(plan.windows[0].following_context, "结尾");
-        assert_eq!(plan.windows[0].original_text, "甲乙丙丁\n戊己庚辛\n");
+        assert_eq!(plan.windows[0].following_context, "戊己");
+        assert_eq!(plan.windows[0].original_text, "甲乙丙丁\n");
     }
 }

@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -579,6 +579,17 @@ CREATE INDEX IF NOT EXISTS idx_export_snapshots_project
     ON export_snapshots(project_id, created_at, id);
 "#;
 
+const MIGRATION_13: &str = r#"
+-- Model connection metadata is kept separate from the immutable model
+-- parameters.  The credential reference is opaque and never contains the
+-- credential value; the provider adapter owns the secret itself.
+ALTER TABLE models ADD COLUMN credential_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1));
+ALTER TABLE models ADD COLUMN config_hash TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_models_single_default
+    ON models(is_default) WHERE is_default = 1;
+"#;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -650,6 +661,18 @@ pub enum StorageError {
 pub struct BlobRef {
     pub hash: String,
     pub byte_len: i64,
+}
+
+/// A model plus the non-secret connection metadata needed by the provider
+/// adapter.  The credential value is intentionally absent; only an opaque
+/// reference is persisted so project snapshots remain auditable without
+/// copying secrets into SQLite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRecord {
+    pub model: Model,
+    pub credential_ref: Option<String>,
+    pub is_default: bool,
+    pub config_hash: String,
 }
 
 /// A source-bound chapter prepared by the application summary planner.
@@ -887,6 +910,78 @@ impl Storage {
     /// Return the current mutable settings, creating an isolated copy from the
     /// immutable wizard snapshot on first access. Projects created by older
     /// migrations receive empty JSON groups and can be edited normally.
+    /// Delete a project and all rows owned by it. Foreign-key cascades remove
+    /// source revisions, runs, summaries, and export snapshots atomically.
+    pub fn delete_project(&self, project_id: EntityId) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let project_key = project_id.to_string();
+        ensure_exists(&transaction, "projects", project_id)?;
+        let wizard_draft_id: Option<String> = transaction
+            .query_row(
+                "SELECT draft_id FROM wizard_sources WHERE project_id = ?1",
+                [&project_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        // Several append-only tables deliberately use RESTRICT references to
+        // preserve source-bound history.  Remove only the rows owned by this
+        // project in dependency order, then let the project/source cascades
+        // remove the remaining project-owned rows atomically.
+        transaction.execute(
+            "DELETE FROM approved_scene_set_chapters WHERE set_id IN (SELECT id FROM approved_scene_sets WHERE project_id = ?1)",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM approved_scene_sets WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM rewrite_current WHERE source_id IN (SELECT id FROM sources WHERE project_id = ?1)",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM rewrite_window_cache WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM rewrite_revisions WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM pipeline_results WHERE run_id IN (SELECT id FROM pipeline_runs WHERE project_id = ?1)",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM pipeline_runs WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM summary_runs WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM export_snapshots WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM project_snapshots WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute("DELETE FROM projects WHERE id = ?1", [&project_key])?;
+        if let Some(draft_id) = wizard_draft_id {
+            // The staging project is hidden from the workbench, but a
+            // cancelled wizard can still leave its draft row behind.  A
+            // direct project deletion must remove that draft in the same
+            // transaction so the database does not accumulate ghost rows.
+            transaction.execute("DELETE FROM wizard_drafts WHERE id = ?1", [draft_id])?;
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.collect_unreferenced_blobs()?;
+        Ok(())
+    }
     pub fn get_or_create_project_settings(
         &self,
         project_id: EntityId,
@@ -2193,6 +2288,41 @@ impl Storage {
             params![attempt.id.to_string(), task_id.to_string(), stage, attempt_no, status, error_kind, attempt.created_at],
         )?;
         Ok(attempt)
+    }
+
+    /// Mark the currently executing summary stage before calling the model.
+    /// The durable status is intentionally written ahead of the provider
+    /// request so readers can show active chapters while the request is in
+    /// flight and the worker pool can refill itself as tasks finish.
+    pub fn mark_summary_chapter_processing(
+        &self,
+        task_id: EntityId,
+        stage: &str,
+    ) -> Result<(), StorageError> {
+        if !matches!(stage, "summary" | "identification") {
+            return Err(StorageError::InvalidPipelineConfig(
+                "summary stage must be summary or identification".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        connection.execute(
+            "UPDATE summary_chapters SET
+                summary_status = CASE
+                    WHEN ?1 = 'summary' AND summary_status NOT IN ('succeeded', 'succeeded_with_review') THEN 'processing'
+                    ELSE summary_status
+                END,
+                identification_status = CASE
+                    WHEN ?1 = 'identification' AND identification_status NOT IN ('succeeded', 'succeeded_with_review') THEN 'processing'
+                    ELSE identification_status
+                END,
+                status = 'processing',
+                error_kind = NULL,
+                error_message = NULL,
+                updated_at = ?2
+             WHERE id = ?3",
+            params![stage, now(), task_id.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn list_summary_attempts(
@@ -3727,9 +3857,20 @@ impl Storage {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?;
+        let promoted_draft_id = staging_source
+            .as_ref()
+            .map(|(draft_id, _)| draft_id.clone());
         if let Some((draft_id, staging_project_id)) = staging_source {
             transaction.execute(
                 "UPDATE sources SET project_id = ?1 WHERE id = ?2",
+                params![project_id.to_string(), request.source_id.to_string()],
+            )?;
+            // Source revisions carry the staging project as their own foreign
+            // key. Move them before deleting the hidden draft project or the
+            // project's ON DELETE CASCADE would erase the imported source
+            // immediately after a successful wizard create.
+            transaction.execute(
+                "UPDATE source_revisions SET project_id = ?1 WHERE source_id = ?2",
                 params![project_id.to_string(), request.source_id.to_string()],
             )?;
             transaction.execute("DELETE FROM wizard_sources WHERE draft_id = ?1", [draft_id])?;
@@ -3743,6 +3884,9 @@ impl Storage {
             "INSERT INTO project_snapshots(id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![snapshot_id.to_string(), project_id.to_string(), request.source_id.to_string(), request.source_revision, request.split_revision, request.model_id.to_string(), model_revision, model_config_json, request.template_id.to_string(), request.template_revision, template_snapshot_id.to_string(), request.mode, request.concurrency, request.target_characters, request.config_json, request.idempotency_key, timestamp],
         )?;
+        if let Some(draft_id) = promoted_draft_id {
+            transaction.execute("DELETE FROM wizard_drafts WHERE id = ?1", [draft_id])?;
+        }
         transaction.commit()?;
         Ok(ProjectSnapshot {
             id: snapshot_id,
@@ -3787,20 +3931,206 @@ impl Storage {
         display_name: &str,
         config_json: &str,
     ) -> Result<Model, StorageError> {
+        Ok(self
+            .create_model_with_connection(provider, model_id, display_name, config_json, None)?
+            .model)
+    }
+
+    /// Create a model while keeping its credential reference outside the
+    /// model configuration JSON.  `config_json` must be a JSON object without
+    /// secret-looking fields; callers store the actual credential in their
+    /// platform secret store before invoking the provider.
+    pub fn create_model_with_connection(
+        &self,
+        provider: &str,
+        model_id: &str,
+        display_name: &str,
+        config_json: &str,
+        credential_ref: Option<&str>,
+    ) -> Result<ModelRecord, StorageError> {
+        validate_model_fields(provider, model_id, display_name)?;
+        validate_model_config(config_json)?;
         let id = Uuid::new_v4();
+        let config_hash = digest(config_json.as_bytes());
+        let credential_ref = credential_ref.unwrap_or_default();
         let connection = self.lock()?;
         connection.execute(
-            "INSERT INTO models(id, provider, model_id, display_name, config_json, revision) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
-            params![id.to_string(), provider, model_id, display_name, config_json],
+            "INSERT INTO models(id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, 0, ?7)",
+            params![id.to_string(), provider.trim(), model_id.trim(), display_name.trim(), config_json, credential_ref, config_hash],
         )?;
-        Ok(Model {
-            id,
-            provider: provider.to_owned(),
-            model_id: model_id.to_owned(),
-            display_name: display_name.to_owned(),
-            config_json: config_json.to_owned(),
-            revision: 1,
+        Ok(ModelRecord {
+            model: Model {
+                id,
+                provider: provider.trim().to_owned(),
+                model_id: model_id.trim().to_owned(),
+                display_name: display_name.trim().to_owned(),
+                config_json: config_json.to_owned(),
+                revision: 1,
+            },
+            credential_ref: (!credential_ref.is_empty()).then(|| credential_ref.to_owned()),
+            is_default: false,
+            config_hash,
         })
+    }
+
+    /// Update a model with compare-and-swap semantics.  The credential
+    /// reference may be retained by passing `None`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_model_with_connection(
+        &self,
+        model_id: EntityId,
+        expected_revision: i64,
+        provider: &str,
+        model_name: &str,
+        display_name: &str,
+        config_json: &str,
+        credential_ref: Option<&str>,
+    ) -> Result<ModelRecord, StorageError> {
+        validate_model_fields(provider, model_name, display_name)?;
+        validate_model_config(config_json)?;
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current = transaction
+            .query_row(
+                "SELECT revision, credential_ref, is_default FROM models WHERE id = ?1",
+                [model_id.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "model",
+                id: model_id.to_string(),
+            })?;
+        if current.0 != expected_revision {
+            return Err(StorageError::CasConflict {
+                entity: "model",
+                expected: expected_revision,
+                current: current.0,
+            });
+        }
+        let next_revision = expected_revision + 1;
+        let credential_ref = credential_ref.unwrap_or(current.1.as_str());
+        let config_hash = digest(config_json.as_bytes());
+        transaction.execute(
+            "UPDATE models SET provider = ?1, model_id = ?2, display_name = ?3, config_json = ?4, revision = ?5, credential_ref = ?6, config_hash = ?7 WHERE id = ?8 AND revision = ?9",
+            params![provider.trim(), model_name.trim(), display_name.trim(), config_json, next_revision, credential_ref, config_hash, model_id.to_string(), expected_revision],
+        )?;
+        transaction.commit()?;
+        Ok(ModelRecord {
+            model: Model {
+                id: model_id,
+                provider: provider.trim().to_owned(),
+                model_id: model_name.trim().to_owned(),
+                display_name: display_name.trim().to_owned(),
+                config_json: config_json.to_owned(),
+                revision: next_revision,
+            },
+            credential_ref: (!credential_ref.is_empty()).then(|| credential_ref.to_owned()),
+            is_default: current.2 != 0,
+            config_hash,
+        })
+    }
+
+    /// Delete a model after checking the caller's revision.  SQLite's foreign
+    /// key keeps snapshots from losing their model provenance.
+    pub fn delete_model(
+        &self,
+        model_id: EntityId,
+        expected_revision: i64,
+    ) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current: i64 = transaction
+            .query_row(
+                "SELECT revision FROM models WHERE id = ?1",
+                [model_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "model",
+                id: model_id.to_string(),
+            })?;
+        if current != expected_revision {
+            return Err(StorageError::CasConflict {
+                entity: "model",
+                expected: expected_revision,
+                current,
+            });
+        }
+        transaction.execute(
+            "DELETE FROM models WHERE id = ?1 AND revision = ?2",
+            params![model_id.to_string(), expected_revision],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Make one model the default.  The default marker is metadata and does
+    /// not mutate the model's configuration revision, so snapshots retain the
+    /// exact config revision they were created with.
+    pub fn set_default_model(&self, model_id: EntityId) -> Result<ModelRecord, StorageError> {
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let exists = transaction
+            .query_row(
+                "SELECT 1 FROM models WHERE id = ?1",
+                [model_id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(StorageError::NotFound {
+                entity: "model",
+                id: model_id.to_string(),
+            });
+        }
+        transaction.execute("UPDATE models SET is_default = 0", [])?;
+        transaction.execute(
+            "UPDATE models SET is_default = 1 WHERE id = ?1",
+            [model_id.to_string()],
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        self.get_model_record(model_id)
+    }
+
+    pub fn get_model_record(&self, model_id: EntityId) -> Result<ModelRecord, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash FROM models WHERE id = ?1",
+                [model_id.to_string()],
+                model_record_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "model",
+                id: model_id.to_string(),
+            })
+    }
+
+    pub fn list_model_records(&self) -> Result<Vec<ModelRecord>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash FROM models ORDER BY is_default DESC, display_name, id",
+        )?;
+        let rows = statement.query_map([], model_record_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|mut record| {
+                if record.config_hash.is_empty() {
+                    record.config_hash = digest(record.model.config_json.as_bytes());
+                }
+                Ok(record)
+            })
+            .collect()
     }
 
     pub fn get_model(&self, model_id: EntityId) -> Result<Model, StorageError> {
@@ -4411,6 +4741,54 @@ impl Storage {
                 "run_interrupted",
                 "{\"reason\":\"process_restart\"}",
                 timestamp,
+            )?;
+        }
+        transaction.commit()?;
+        Ok(run_ids.len())
+    }
+
+    /// Recover summary work left behind by a crashed desktop process. Summary
+    /// requests do not use the pipeline job lease table, so their operation
+    /// lock and in-flight chapter statuses must be fenced explicitly before a
+    /// later UI session can resume the run.
+    pub fn recover_interrupted_summary_runs(&self) -> Result<usize, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let mut statement = transaction.prepare(
+            "SELECT id, project_id FROM summary_runs WHERE status IN ('running', 'stopping')",
+        )?;
+        let run_ids = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        let timestamp = now();
+        for (run_id, project_id) in &run_ids {
+            transaction.execute(
+                "UPDATE summary_chapters SET
+                    summary_status = CASE WHEN summary_status IN ('processing', 'running') THEN 'queued' ELSE summary_status END,
+                    identification_status = CASE WHEN identification_status IN ('processing', 'running') THEN 'queued' ELSE identification_status END,
+                    status = CASE WHEN status IN ('processing', 'running', 'queued') THEN 'queued' ELSE status END,
+                    error_kind = NULL,
+                    error_message = NULL,
+                    updated_at = ?1
+                 WHERE run_id = ?2",
+                params![timestamp, run_id],
+            )?;
+            // `paused` is part of the summary-run contract on existing
+            // databases as well as fresh installs.  Treat a process restart
+            // like a resumable pause so older databases do not fail their
+            // CHECK constraint while still releasing the stale operation
+            // lock and putting in-flight chapters back in the queue.
+            transaction.execute(
+                "UPDATE summary_runs SET status = 'paused', stop_requested = 0, updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+                params![timestamp, run_id],
+            )?;
+            transaction.execute(
+                "DELETE FROM project_operation_locks WHERE project_id = ?1 AND kind = 'summary'",
+                [project_id],
             )?;
         }
         transaction.commit()?;
@@ -5183,6 +5561,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![12_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 13 {
+                transaction.execute_batch(MIGRATION_13)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![13_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -5638,6 +6028,54 @@ fn model_from_row(row: &Row<'_>) -> rusqlite::Result<Model> {
     })
 }
 
+fn model_record_from_row(row: &Row<'_>) -> rusqlite::Result<ModelRecord> {
+    let credential_ref: String = row.get(6)?;
+    Ok(ModelRecord {
+        model: Model {
+            id: parse_id_value(row.get::<_, String>(0)?)?,
+            provider: row.get(1)?,
+            model_id: row.get(2)?,
+            display_name: row.get(3)?,
+            config_json: row.get(4)?,
+            revision: row.get(5)?,
+        },
+        credential_ref: (!credential_ref.trim().is_empty()).then_some(credential_ref),
+        is_default: row.get::<_, i64>(7)? != 0,
+        config_hash: row.get(8)?,
+    })
+}
+
+fn validate_model_fields(
+    provider: &str,
+    model_id: &str,
+    display_name: &str,
+) -> Result<(), StorageError> {
+    if provider.trim().is_empty() || model_id.trim().is_empty() || display_name.trim().is_empty() {
+        return Err(StorageError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "provider, model id, and display name are required",
+        )));
+    }
+    Ok(())
+}
+
+fn validate_model_config(config_json: &str) -> Result<(), StorageError> {
+    let value = serde_json::from_str::<serde_json::Value>(config_json).map_err(|error| {
+        StorageError::InvalidPipelineConfig(format!("model config JSON is invalid: {error}"))
+    })?;
+    if !value.is_object() {
+        return Err(StorageError::InvalidPipelineConfig(
+            "model config must be a JSON object".to_owned(),
+        ));
+    }
+    if contains_secret_key_value(&value) {
+        return Err(StorageError::InvalidPipelineConfig(
+            "model config accepts credential references, never raw credentials".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn project_snapshot_from_row(row: &Row<'_>) -> rusqlite::Result<ProjectSnapshot> {
     Ok(ProjectSnapshot {
         id: parse_id_value(row.get::<_, String>(0)?)?,
@@ -5785,7 +6223,10 @@ fn contains_secret_key_value(value: &serde_json::Value) -> bool {
                 let key = key.to_ascii_lowercase();
                 key.contains("apikey")
                     || key.contains("api_key")
+                    || key == "key"
                     || key == "token"
+                    || key.contains("access_token")
+                    || key.contains("authorization")
                     || key.contains("secret")
                     || key.contains("password")
                     || visit(value)
@@ -5854,10 +6295,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 12);
+            assert_eq!(storage.schema_version().expect("schema version"), 13);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 12);
+        assert_eq!(storage.schema_version().expect("schema version"), 13);
     }
 
     #[test]
@@ -6091,6 +6532,78 @@ mod tests {
     }
 
     #[test]
+    fn summary_restart_pauses_inflight_work_and_releases_the_lock() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("summary-recovery").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let revision = storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("revision");
+        storage
+            .append_split_revision(
+                source.id,
+                revision.revision,
+                "input",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"}]}"#,
+                1,
+                1,
+            )
+            .expect("split");
+        let run = storage
+            .start_summary_run(
+                project.id,
+                source.id,
+                revision.revision,
+                1,
+                "source-hash",
+                "snapshot-hash",
+                "{}",
+                "summary-recovery-run",
+                &[SummaryChapterSpec {
+                    chapter_id: "chapter-0".to_owned(),
+                    chapter_order: 0,
+                    source_hash: "chapter-hash".to_owned(),
+                }],
+            )
+            .expect("run");
+        let task = storage
+            .get_summary_chapter_by_id(run.id, "chapter-0")
+            .expect("task");
+        storage
+            .mark_summary_chapter_processing(task.id, "summary")
+            .expect("processing");
+        assert_eq!(
+            storage.recover_interrupted_summary_runs().expect("recover"),
+            1
+        );
+        assert_eq!(
+            storage.get_summary_run(run.id).expect("paused run").status,
+            "paused"
+        );
+        assert_eq!(
+            storage
+                .get_summary_chapter_by_id(run.id, "chapter-0")
+                .expect("queued task")
+                .summary_status,
+            "queued"
+        );
+        assert!(
+            storage
+                .project_operation_lock(project.id)
+                .expect("lock")
+                .is_none()
+        );
+        assert_eq!(
+            storage
+                .continue_summary_run(run.id)
+                .expect("continue")
+                .status,
+            "running"
+        );
+    }
+
+    #[test]
     fn source_revision_keeps_raw_and_working_blobs_and_invalidates_dependents() {
         let (_directory, storage) = storage();
         let project = storage.create_project("book").expect("project");
@@ -6259,7 +6772,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 12);
+        assert_eq!(restored.schema_version().expect("schema"), 13);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)
@@ -6387,6 +6900,180 @@ mod tests {
                 &[pipeline_job("two", Some("mock"))],
             ),
             Err(StorageError::InvalidPipelineConfig(_))
+        ));
+    }
+
+    #[test]
+    fn wizard_project_promotion_preserves_source_revision_after_staging_cleanup() {
+        let (_directory, storage) = storage();
+        let draft_id = Uuid::new_v4();
+        let source = storage
+            .ensure_wizard_source(draft_id)
+            .expect("wizard source");
+        let revision = storage
+            .append_source_revision(source.id, 0, b"chapter one", "utf-8")
+            .expect("source revision");
+        let split = storage
+            .append_split_revision(
+                source.id,
+                revision.revision,
+                "split-hash",
+                "{}",
+                br#"{"chapter_count":1}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = storage
+            .create_model("mock", "wizard-model", "Wizard model", "{}")
+            .expect("model");
+        let (template, template_revision) = storage
+            .create_template_with_revision("Wizard template", None, br#"{"schemaVersion":2}"#)
+            .expect("template");
+        let snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "promoted wizard project".to_owned(),
+                source_id: source.id,
+                source_revision: revision.revision,
+                split_revision: split.revision,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: template_revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "wizard-promotion-regression".to_owned(),
+            })
+            .expect("project snapshot");
+
+        assert_eq!(
+            storage
+                .read_source_revision_text(source.id, revision.revision)
+                .expect("promoted source revision"),
+            "chapter one"
+        );
+        assert_eq!(
+            storage
+                .get_source_revision(source.id, revision.revision)
+                .expect("source metadata")
+                .project_id,
+            snapshot.project_id
+        );
+        assert_eq!(storage.list_projects().expect("projects").len(), 1);
+        assert!(storage.get_wizard_draft(draft_id).expect("draft").is_none());
+        storage
+            .delete_project(snapshot.project_id)
+            .expect("delete project");
+        assert!(
+            storage
+                .list_projects()
+                .expect("projects after delete")
+                .is_empty()
+        );
+        assert!(matches!(
+            storage.get_source(source.id),
+            Err(StorageError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn deleting_a_staging_project_also_deletes_its_wizard_draft() {
+        let (_directory, storage) = storage();
+        let draft_id = Uuid::new_v4();
+        let source = storage
+            .ensure_wizard_source(draft_id)
+            .expect("wizard source");
+        storage
+            .delete_project(source.project_id)
+            .expect("delete staging project");
+        assert!(storage.get_wizard_draft(draft_id).expect("draft").is_none());
+        assert!(storage.list_projects().expect("projects").is_empty());
+        assert!(matches!(
+            storage.get_source(source.id),
+            Err(StorageError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn deleting_project_with_summary_and_snapshot_dependencies_is_atomic() {
+        let (_directory, storage) = storage();
+        let source = storage
+            .ensure_wizard_source(Uuid::new_v4())
+            .expect("staging source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"Chapter 1\nbody", "UTF-8")
+            .expect("source revision");
+        storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "split-hash",
+                "{}",
+                br#"{"chapter_count":1}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = storage
+            .create_model("mock", "delete-model", "Delete model", "{}")
+            .expect("model");
+        let (template, template_revision) = storage
+            .create_template_with_revision("Delete template", None, br#"{"schemaVersion":2}"#)
+            .expect("template");
+        storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "依赖清理".to_owned(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: 1,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: template_revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "delete-dependency-snapshot".to_owned(),
+            })
+            .expect("snapshot");
+        let project = storage
+            .list_projects()
+            .expect("projects")
+            .into_iter()
+            .next()
+            .expect("promoted project");
+        let run = storage
+            .start_summary_run(
+                project.id,
+                source.id,
+                source_revision.revision,
+                1,
+                "source-hash",
+                "snapshot-hash",
+                "{}",
+                "delete-dependency-summary",
+                &[SummaryChapterSpec {
+                    chapter_id: "chapter-0".to_owned(),
+                    chapter_order: 0,
+                    source_hash: "chapter-hash".to_owned(),
+                }],
+            )
+            .expect("summary run");
+
+        storage.delete_project(project.id).expect("delete project");
+        assert!(storage.list_projects().expect("projects").is_empty());
+        assert!(matches!(
+            storage.get_source(source.id),
+            Err(StorageError::NotFound { .. })
+        ));
+        assert!(matches!(
+            storage.get_summary_run(run.id),
+            Err(StorageError::NotFound { .. })
+        ));
+        assert!(matches!(
+            storage.get_project_snapshot(project.id),
+            Err(StorageError::NotFound { .. })
         ));
     }
 

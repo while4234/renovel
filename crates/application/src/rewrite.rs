@@ -143,10 +143,57 @@ pub fn parse_model_response(response: &str) -> Result<ModelWindowReplacements, R
             "rewrite response exceeds the {MAX_RESPONSE_BYTES}-byte limit"
         )));
     }
-    let parsed: ModelWindowReplacements = serde_json::from_str(response)
+    let parsed = parse_embedded_response(response)
         .map_err(|error| RewriteError::InvalidResponse(error.to_string()))?;
     validate_response_shape(&parsed)?;
     Ok(parsed)
+}
+
+fn parse_embedded_response(response: &str) -> Result<ModelWindowReplacements, serde_json::Error> {
+    let trimmed = response.trim();
+    if let Ok(value) = serde_json::from_str(trimmed) {
+        return Ok(value);
+    }
+    let bytes = trimmed.as_bytes();
+    for start in 0..bytes.len() {
+        if bytes[start] != b'{' {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for end in start..bytes.len() {
+            let byte = bytes[end];
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Ok(value) = serde_json::from_slice(&bytes[start..=end]) {
+                            return Ok(value);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    serde_json::from_str(trimmed)
 }
 
 fn validate_response_shape(response: &ModelWindowReplacements) -> Result<(), RewriteError> {
@@ -1217,6 +1264,15 @@ mod tests {
             "{\"replacements\":[{\"windowId\":\"w\",\"replacement\":\"a\"}],\"chapterId\":\"other\"}"
         )
         .is_err());
+    }
+
+    #[test]
+    fn response_contract_accepts_reasoning_prefix_before_json() {
+        let parsed = parse_model_response(
+            "**planning replacement**\n{\"replacements\":[{\"windowId\":\"w\",\"replacement\":\"a\"}]}",
+        )
+        .expect("embedded response");
+        assert_eq!(parsed.replacements[0].window_id, "w");
     }
 
     #[test]

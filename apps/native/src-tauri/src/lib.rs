@@ -9,9 +9,10 @@ use host_android as host;
 use renovel_mobile_bridge::init as init_mobile_bridge;
 
 use host::{
-    CloseRequestNotice, DirectoryInfo, LifecycleStatus, NativeAppState, choose_directory,
-    credential_store_available, delete_credential, get_credential, open_directory, set_credential,
-    validate_directory,
+    CloseRequestNotice, DirectoryInfo, FileSelection, LifecycleStatus, NativeAppState,
+    SaveFileDialogFilter, choose_directory, choose_file, choose_save_file,
+    credential_store_available, delete_credential, get_credential, open_directory, read_file,
+    set_credential, validate_directory, write_file,
 };
 use renovel_domain::{EntityId, ProjectSettings};
 use renovel_text::EncodingKind;
@@ -182,8 +183,34 @@ fn native_api_base(state: State<'_, NativeAppState>) -> String {
 }
 
 #[tauri::command]
-fn native_choose_directory(initial: Option<String>) -> Option<DirectoryInfo> {
-    choose_directory(initial)
+async fn native_choose_directory(window: Window, initial: Option<String>) -> Option<DirectoryInfo> {
+    choose_directory(&window, initial).await
+}
+
+#[tauri::command]
+async fn native_choose_file(window: Window) -> Option<FileSelection> {
+    choose_file(&window).await
+}
+
+#[tauri::command]
+async fn native_choose_save_file(
+    window: Window,
+    title: Option<String>,
+    default_path: Option<String>,
+    file_name: Option<String>,
+    filters: Option<Vec<SaveFileDialogFilter>>,
+) -> Option<FileSelection> {
+    choose_save_file(&window, title, default_path, file_name, filters).await
+}
+
+#[tauri::command]
+fn native_read_file(path: String) -> Result<Vec<u8>, String> {
+    read_file(std::path::Path::new(&path)).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_write_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
+    write_file(std::path::Path::new(&path), &bytes).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -194,6 +221,36 @@ fn native_validate_directory(path: String) -> Result<DirectoryInfo, String> {
 #[tauri::command]
 fn native_open_directory(path: String) -> Result<(), String> {
     open_directory(std::path::Path::new(&path)).map_err(|error| error.to_string())
+}
+
+// The recovered FleshOut shell owns a small custom title bar because the
+// desktop window is intentionally undecorated.  Keep these commands behind
+// the native boundary instead of letting the iframe call the Tauri window
+// plugin directly; this also gives the Android host a stable no-op/error
+// contract for the same UI.
+#[tauri::command]
+fn native_window_minimize(window: Window) -> Result<(), String> {
+    window.minimize().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_window_maximize(window: Window) -> Result<(), String> {
+    window.maximize().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_window_unmaximize(window: Window) -> Result<(), String> {
+    window.unmaximize().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_window_is_maximized(window: Window) -> Result<bool, String> {
+    window.is_maximized().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn native_window_close(window: Window) -> Result<(), String> {
+    window.close().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -292,8 +349,17 @@ pub fn run() {
             create_export,
             native_api_base,
             native_choose_directory,
+            native_choose_file,
+            native_choose_save_file,
+            native_read_file,
+            native_write_file,
             native_validate_directory,
             native_open_directory,
+            native_window_minimize,
+            native_window_maximize,
+            native_window_unmaximize,
+            native_window_is_maximized,
+            native_window_close,
             native_lifecycle_status,
             native_set_task_activity,
             native_mobile_lifecycle,

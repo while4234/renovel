@@ -1,4 +1,11 @@
-use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    convert::Infallible,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -9,15 +16,25 @@ use axum::{
     response::{IntoResponse, Response, Sse, sse::Event, sse::KeepAlive},
     routing::{get, post},
 };
-use renovel_domain::{EntityId, ProjectWizardDraft};
+use renovel_domain::{EntityId, ProjectWizardDraft, RewriteChapter, RewritePlan};
+use renovel_providers::{
+    Message, MessageRole, PlatformSecretStore, Protocol, ProviderClient, ProviderConfig,
+    ProviderError, ProviderRequest, ReasoningEffort, SecretStore, SecretValue,
+};
 use renovel_storage::Storage;
+use renovel_templates::{
+    ConflictStrategy, TemplateDocument, TemplateError, TemplateFormat, TemplateManager,
+    parse_template,
+};
 use renovel_text::split::{DocumentNodeKind, SplitDocument, SplitOptions, SplitPreview};
 use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind};
 use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
 use runtime_core::{
-    DestinationPolicy, InputFilePort, InputFileRequest, InputOrigin, OwnedBytesInputFilePort,
-    RewritePlanRequest, RuntimeService, SceneReviewQuery, SceneReviewRequest, SummaryRunRequest,
+    DestinationPolicy, DeterministicSummaryModel, InputFilePort, InputFileRequest, InputOrigin,
+    OwnedBytesInputFilePort, RewritePlanRequest, RuntimeService, SceneReviewQuery,
+    SceneReviewRequest, SummaryError, SummaryModel, SummaryModelError, SummaryModelInput,
+    SummaryModelOutput, SummaryRunRequest, SummaryTaskKind, parse_model_response,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -33,6 +50,64 @@ pub struct AppState {
     service: Arc<RuntimeService>,
     auth: WebAuth,
     destination_policy: DestinationPolicy,
+    secrets: Arc<PlatformSecretStore>,
+    rewrite_requests: Arc<RewriteRequests>,
+}
+
+/// Connect the stop route to the provider transport, including cancellation
+/// arriving before generation starts. Cancelled entries live as long as the
+/// application's publication fences; completed requests are removed.
+#[derive(Default)]
+struct RewriteRequests {
+    tokens: Mutex<HashMap<String, CancellationToken>>,
+}
+
+impl RewriteRequests {
+    fn begin(self: &Arc<Self>, plan_id: &str) -> Result<RewriteRequestGuard, &'static str> {
+        let mut tokens = self
+            .tokens
+            .lock()
+            .map_err(|_| "rewrite request state unavailable")?;
+        let token = match tokens.entry(plan_id.to_owned()) {
+            Entry::Vacant(entry) => entry.insert(CancellationToken::new()).clone(),
+            Entry::Occupied(entry) if entry.get().is_cancelled() => {
+                return Err("rewrite cancelled");
+            }
+            Entry::Occupied(_) => return Err("rewrite generation already running"),
+        };
+        Ok(RewriteRequestGuard {
+            requests: Arc::clone(self),
+            plan_id: plan_id.to_owned(),
+            token,
+        })
+    }
+
+    fn cancel(&self, plan_id: &str) -> Result<(), &'static str> {
+        self.tokens
+            .lock()
+            .map_err(|_| "rewrite request state unavailable")?
+            .entry(plan_id.to_owned())
+            .or_default()
+            .cancel();
+        Ok(())
+    }
+}
+
+struct RewriteRequestGuard {
+    requests: Arc<RewriteRequests>,
+    plan_id: String,
+    token: CancellationToken,
+}
+
+impl Drop for RewriteRequestGuard {
+    fn drop(&mut self) {
+        if let Ok(mut tokens) = self.requests.tokens.lock() {
+            if !self.token.is_cancelled() {
+                tokens.remove(&self.plan_id);
+            }
+            self.token.cancel();
+        }
+    }
 }
 
 impl AppState {
@@ -41,6 +116,8 @@ impl AppState {
             service: Arc::new(service),
             auth: WebAuth::in_memory("http://localhost:5173"),
             destination_policy: DestinationPolicy::new(std::iter::empty::<&str>(), false),
+            secrets: Arc::new(PlatformSecretStore::default()),
+            rewrite_requests: Arc::new(RewriteRequests::default()),
         }
     }
 
@@ -49,6 +126,8 @@ impl AppState {
             service: Arc::new(service),
             auth,
             destination_policy: configured_destination_policy(),
+            secrets: Arc::new(PlatformSecretStore::default()),
+            rewrite_requests: Arc::new(RewriteRequests::default()),
         }
     }
 }
@@ -97,7 +176,10 @@ fn base_router() -> Router<AppState> {
         .route("/api/health", get(health))
         .route("/api/runtime", get(runtime))
         .route("/api/projects", get(list_projects))
-        .route("/api/projects/{project_id}", get(get_project))
+        .route(
+            "/api/projects/{project_id}",
+            get(get_project).delete(delete_project),
+        )
         .route(
             "/api/projects/{project_id}/settings",
             get(get_project_settings).put(save_project_settings),
@@ -167,6 +249,7 @@ fn base_router() -> Router<AppState> {
             get(approved_scene_set_history),
         )
         .route("/api/rewrite/plan", post(build_rewrite_plan))
+        .route("/api/rewrite/generate", post(generate_rewrite))
         .route("/api/rewrite/publish", post(publish_rewrite))
         .route(
             "/api/rewrite/technical-retry",
@@ -188,7 +271,32 @@ fn base_router() -> Router<AppState> {
             get(current_summary_chapter),
         )
         .route("/api/models", get(list_models).post(create_model))
+        .route(
+            "/api/models/{model_id}",
+            get(get_model)
+                .put(update_model)
+                .patch(update_model)
+                .delete(delete_model),
+        )
+        .route(
+            "/api/models/{model_id}/default",
+            post(set_default_model).put(set_default_model),
+        )
+        .route("/api/models/{model_id}/test", post(test_model_connection))
+        .route("/api/models/{model_id}/info", get(model_info))
         .route("/api/templates", get(list_templates).post(create_template))
+        .route(
+            "/api/templates/{template_id}",
+            get(get_template)
+                .patch(update_template)
+                .put(update_template)
+                .delete(delete_template),
+        )
+        .route(
+            "/api/templates/{template_id}/document",
+            get(get_template_document).put(update_template_document),
+        )
+        .route("/api/templates/{template_id}/export", get(export_template))
         .route(
             "/api/global-config",
             get(get_global_config).put(save_global_config),
@@ -236,7 +344,20 @@ fn base_router() -> Router<AppState> {
 }
 
 pub fn router_with_storage(service: RuntimeService, storage: Arc<Storage>) -> Router {
-    router(RuntimeService::with_storage(service.host(), storage))
+    router_with_storage_and_secrets(service, storage, Arc::new(PlatformSecretStore::default()))
+}
+
+/// Build the native-compatible router with an explicit process secret store.
+/// Production hosts can replace the store with an adapter backed by their
+/// OS keyring while tests keep a deterministic in-memory implementation.
+pub fn router_with_storage_and_secrets(
+    service: RuntimeService,
+    storage: Arc<Storage>,
+    secrets: Arc<PlatformSecretStore>,
+) -> Router {
+    let state = AppState::new(RuntimeService::with_storage(service.host(), storage));
+    base_router()
+        .with_state(AppState { secrets, ..state })
         .layer(middleware::from_fn(native_cors_middleware))
 }
 
@@ -287,7 +408,7 @@ fn add_native_cors_headers(response: &mut Response, origin: &str) {
     );
     headers.insert(
         "access-control-allow-headers",
-        HeaderValue::from_static("content-type,authorization,x-csrf-token"),
+        HeaderValue::from_static("content-type,authorization,x-csrf-token,x-file-name"),
     );
     headers.insert("vary", HeaderValue::from_static("Origin"));
 }
@@ -331,8 +452,26 @@ struct ModelCreation {
     provider: String,
     model_id: String,
     display_name: String,
-    #[serde(default = "default_model_config")]
-    config_json: String,
+    #[serde(default)]
+    config_json: Option<String>,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default, alias = "key")]
+    api_key: Option<String>,
+    #[serde(default)]
+    protocol: Option<Protocol>,
+    #[serde(default)]
+    completion_route: Option<String>,
+    #[serde(default)]
+    models_route: Option<String>,
+    #[serde(default)]
+    allow_insecure_http: Option<bool>,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+    #[serde(default)]
+    credential_ref: Option<String>,
+    #[serde(default)]
+    expected_revision: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -356,10 +495,6 @@ struct PipelineEventQuery {
 
 fn default_event_limit() -> i64 {
     200
-}
-
-fn default_model_config() -> String {
-    "{}".to_owned()
 }
 
 #[derive(Debug, Deserialize)]
@@ -571,7 +706,9 @@ fn cors_preflight(origin: &str) -> Response {
     );
     headers.insert(
         "access-control-allow-headers",
-        HeaderValue::from_static("content-type,authorization,x-csrf-token,x-setup-token"),
+        HeaderValue::from_static(
+            "content-type,authorization,x-csrf-token,x-setup-token,x-file-name",
+        ),
     );
     response
 }
@@ -660,6 +797,260 @@ async fn build_rewrite_plan(
             Json(json!({ "error": error.to_string() })),
         ),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RewriteGenerationRequest {
+    project_id: EntityId,
+    source_id: EntityId,
+    source_revision: i64,
+    split_revision: i64,
+    plan: RewritePlan,
+    chapters: Vec<RewriteGenerationChapter>,
+}
+
+/// Generation carries the immutable chapter contract plus the read-only
+/// summary/identification context that the model needs to understand how the
+/// individual windows fit into the chapter.  The planner and publisher keep
+/// using `RewriteChapter`; these fields are prompt context only and are never
+/// trusted for coordinates or publication.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RewriteGenerationChapter {
+    #[serde(flatten)]
+    chapter: RewriteChapter,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    summary: serde_json::Value,
+    #[serde(default)]
+    rewrite_reason: serde_json::Value,
+}
+
+/// Generate strict replacement text for a source-bound plan with the model
+/// frozen in the project snapshot.  Coordinates remain owned by the plan and
+/// are never accepted from the provider response.
+async fn generate_rewrite(
+    State(state): State<AppState>,
+    Json(request): Json<RewriteGenerationRequest>,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "rewrite storage is not configured"})),
+        )
+            .into_response();
+    };
+    let storage = wizard.storage();
+    let snapshot = match storage.get_project_snapshot(request.project_id) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    if snapshot.source_id != request.source_id
+        || snapshot.source_revision != request.source_revision
+        || snapshot.split_revision != request.split_revision
+        || request.plan.source_revision != request.source_revision
+        || request.plan.split_revision != request.split_revision
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "rewrite request does not match the project snapshot"})),
+        )
+            .into_response();
+    }
+    let record = match storage.get_model_record(snapshot.model_id) {
+        Ok(record) => record,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    let client = match provider_client_for_record(&record, &state.secrets) {
+        Ok(client) => Arc::new(client),
+        Err(error) => return provider_error_response(error).into_response(),
+    };
+    let snapshot_value = match serde_json::to_value(&snapshot) {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("snapshot serialization failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    let template = match load_snapshot_template(storage, &snapshot_value) {
+        Ok(template) => template,
+        Err(error) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": error})),
+            )
+                .into_response();
+        }
+    };
+    let model_config = serde_json::from_str::<serde_json::Value>(&snapshot.model_config_json)
+        .unwrap_or_else(|_| json!({}));
+    let protocol = model_config
+        .get("protocol")
+        .or_else(|| model_config.get("Protocol"))
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_else(|| protocol_for_model(&record.model.provider, &record.model.model_id));
+    let configured_max_tokens = model_config
+        .get("maxTokens")
+        .or_else(|| model_config.get("max_tokens"))
+        .and_then(serde_json::Value::as_u64)
+        .map(|value| value.clamp(1, 128_000) as u32)
+        .unwrap_or(12_000);
+    let configured_temperature = model_config
+        .get("temperature")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|value| (0.0..=2.0).contains(value))
+        .map(|value| value as f32);
+    let system_prompt = rewrite_system_prompt(&template, &request.plan);
+    let prompt = rewrite_prompt(&request.plan, &request.chapters);
+    let provider_request = ProviderRequest {
+        model: record.model.model_id,
+        system: Some(system_prompt),
+        messages: vec![Message {
+            role: MessageRole::User,
+            content: prompt,
+        }],
+        max_tokens: Some(configured_max_tokens),
+        // The original FleshOut call preserved the configured temperature on
+        // chat-completions requests.  AI2API's Responses gateway rejects an
+        // explicit temperature for reasoning models, so only send it on the
+        // compatible wire protocols.
+        temperature: (protocol != Protocol::OpenAiResponses)
+            .then_some(configured_temperature)
+            .flatten(),
+        reasoning_effort: (protocol == Protocol::OpenAiResponses).then_some(ReasoningEffort::High),
+        response_format: None,
+    };
+    let generation = match state.rewrite_requests.begin(&request.plan.plan_id) {
+        Ok(generation) => generation,
+        Err(error) => return (StatusCode::CONFLICT, Json(json!({"error": error}))).into_response(),
+    };
+    // Never join a provider thread from an async HTTP handler. Parallel
+    // chapters must leave runtime threads available for progress and stop.
+    let response = match client.complete(provider_request, &generation.token).await {
+        Ok(response) => response,
+        Err(error) => return provider_error_response(error).into_response(),
+    };
+    let parsed = match parse_model_response(&response.text) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": format!("provider rewrite response was invalid: {error}"), "kind": "format_error"})),
+            )
+                .into_response();
+        }
+    };
+    (
+        StatusCode::OK,
+        Json(json!({"replacements": parsed.replacements})),
+    )
+        .into_response()
+}
+
+fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> String {
+    let target_delta = plan.total_target_delta.max(plan.target_delta);
+    let chapter_context = chapters
+        .iter()
+        .map(|chapter| {
+            let title = if chapter.title.trim().is_empty() {
+                chapter.chapter.chapter_id.as_str()
+            } else {
+                chapter.title.trim()
+            };
+            let summary = if chapter.summary.is_null() {
+                "（无章节总结）".to_owned()
+            } else {
+                serde_json::to_string_pretty(&chapter.summary)
+                    .unwrap_or_else(|_| chapter.summary.to_string())
+            };
+            let reasons = if chapter.rewrite_reason.is_null() {
+                "（无场景识别结果）".to_owned()
+            } else {
+                serde_json::to_string_pretty(&chapter.rewrite_reason)
+                    .unwrap_or_else(|_| chapter.rewrite_reason.to_string())
+            };
+            format!(
+                "章节标题：{title}\n章节总结（只读）：\n{summary}\n场景识别结果（只读）：\n{reasons}\n章节完整原文（只读全局上下文，窗口外必须原样保留）：\n{}",
+                chapter.chapter.text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n=== CHAPTER CONTEXT ===\n\n");
+    let windows = plan
+        .windows
+        .iter()
+        .map(|window| {
+            let categories = window
+                .category_rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .map(|rule| format!("{}: {}", rule.name, rule.rule))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let fixed_facts = window
+                .fixed_facts
+                .iter()
+                .map(|(key, value)| format!("{key}: {value}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "窗口 ID：{}\n本窗口建议净增字符：{}\n场景分类 ID（对应系统规则）：{}\n场景规则：{}\n前文上下文（只用于保持连贯，不要改写）：\n{}\n后文上下文（只用于保持连贯，不要改写）：\n{}\n固定事实：\n{}\n原文窗口（只改写这一段，窗口外正文由程序逐字保留）：\n{}",
+                window.window_id,
+                window.target_delta,
+                window.category_ids.join(", "),
+                categories,
+                window.preceding_context,
+                window.following_context,
+                fixed_facts,
+                window.original_text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n--- WINDOW ---\n\n");
+    format!(
+        "这是一次针对一个章节的单次改写调用，不要把不同窗口拆成额外请求。请按照系统中的项目模板规则完成小说改写。\n\n## 字数要求\n所有 replacement 合并并替换回本章原文后，本章相对原文的净增字符必须至少达到 {target_delta} 个；这是本章合计目标，不是每个窗口各自的上限。请在不删减窗口事实的前提下，围绕已识别场景自然扩写，确保合计达到目标。\n\n## 输出协议\n只输出合法 JSON，格式必须是 {{\"replacements\":[{{\"windowId\":\"窗口 ID\",\"replacement\":\"完整替换文本\"}}]}}，不得输出 Markdown、解释、坐标或其它字段。每个窗口都必须返回且只能返回一个非空 replacement。replacement 是该窗口的完整替换正文；窗口外正文由程序逐字保留。保留事实、人物、叙事顺序和场景边界。\n\n## 章节级只读上下文\n{chapter_context}\n\n## 待改写场景窗口\n{windows}",
+        target_delta = target_delta,
+        chapter_context = chapter_context,
+        windows = windows,
+    )
+}
+
+/// Keep the project template's system instructions at the highest-priority
+/// model channel, and append the selected common/category rewrite guidance in
+/// the same order used by the legacy FleshOut pipeline.  The user message then
+/// carries only chapter data, scene windows, and the output contract.
+fn rewrite_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> String {
+    let mut sections = Vec::new();
+    if !template.system_prompt.trim().is_empty() {
+        sections.push(template.system_prompt.trim().to_owned());
+    }
+    if !template.rewriting.common_prompt.trim().is_empty() {
+        sections.push(format!(
+            "## 通用改写规则（项目模板）\n{}",
+            template.rewriting.common_prompt.trim()
+        ));
+    }
+    let mut category_ids = plan
+        .windows
+        .iter()
+        .flat_map(|window| window.category_ids.iter().cloned())
+        .collect::<Vec<_>>();
+    category_ids.sort();
+    category_ids.dedup();
+    for category_id in category_ids {
+        if let Some(prompt) = template.rewriting.category_prompts.get(&category_id)
+            && !prompt.trim().is_empty()
+        {
+            sections.push(format!("## 场景分类规则：{category_id}\n{}", prompt.trim()));
+        }
+    }
+    sections.join("\n\n")
 }
 
 async fn publish_rewrite(
@@ -782,7 +1173,13 @@ async fn cancel_rewrite(
         );
     };
     match rewrite.cancel_plan(&plan_id) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "cancelled": true }))),
+        Ok(()) => match state.rewrite_requests.cancel(&plan_id) {
+            Ok(()) => (StatusCode::OK, Json(json!({ "cancelled": true }))),
+            Err(error) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error })),
+            ),
+        },
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": error.to_string() })),
@@ -825,6 +1222,22 @@ async fn get_project(
     }
 }
 
+async fn delete_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        )
+            .into_response();
+    };
+    match wizard.storage().delete_project(project_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => storage_error_response(error).into_response(),
+    }
+}
 async fn get_project_settings(
     State(state): State<AppState>,
     Path(project_id): Path<EntityId>,
@@ -1349,10 +1762,186 @@ async fn process_summary_run(
             Json(json!({"error": "summary storage is not configured"})),
         );
     };
-    match summary.run(run_id) {
-        Ok(result) => (StatusCode::OK, Json(json!(result))),
-        Err(error) => summary_error_response(error),
+    let service = match summary_model_for_run(summary, &state.secrets, run_id) {
+        Ok(Some(model)) => summary.using_model(model),
+        Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
+        Err(error) => return summary_error_response(error),
+    };
+    let result = tokio::task::spawn_blocking(move || service.run(run_id)).await;
+    match result {
+        Ok(Ok(value)) => (StatusCode::OK, Json(json!(value))),
+        Ok(Err(error)) => summary_error_response(error),
+        Err(error) => summary_error_response(SummaryError::Model(SummaryModelError::Transport(
+            format!("summary worker failed: {error}"),
+        ))),
     }
+}
+
+fn summary_model_for_run(
+    summary: &runtime_core::SummaryService,
+    secrets: &Arc<PlatformSecretStore>,
+    run_id: EntityId,
+) -> Result<Option<Arc<dyn SummaryModel>>, SummaryError> {
+    let run = summary.storage().get_summary_run(run_id)?;
+    let snapshot =
+        serde_json::from_str::<serde_json::Value>(&run.snapshot_json).map_err(|error| {
+            SummaryError::Model(SummaryModelError::Transport(format!(
+                "summary snapshot is invalid: {error}"
+            )))
+        })?;
+    let Some(model_id) = snapshot
+        .get("modelId")
+        .or_else(|| snapshot.get("model_id"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.parse::<EntityId>().ok())
+    else {
+        return Ok(None);
+    };
+    let record = summary
+        .storage()
+        .get_model_record(model_id)
+        .map_err(|error| {
+            SummaryError::Model(SummaryModelError::Transport(format!(
+                "summary model is unavailable: {error}"
+            )))
+        })?;
+    let client = provider_client_for_record(&record, secrets)
+        .map_err(|error| SummaryError::Model(SummaryModelError::Transport(error.safe_summary())))?;
+    Ok(Some(Arc::new(ProviderSummaryModel {
+        storage: Arc::clone(summary.storage()),
+        client: Arc::new(client),
+        model_name: record.model.model_id,
+        snapshot,
+    })))
+}
+
+struct ProviderSummaryModel {
+    storage: Arc<Storage>,
+    client: Arc<ProviderClient<PlatformSecretStore>>,
+    model_name: String,
+    snapshot: serde_json::Value,
+}
+
+impl SummaryModel for ProviderSummaryModel {
+    fn generate(&self, input: &SummaryModelInput) -> Result<SummaryModelOutput, SummaryModelError> {
+        let template = load_snapshot_template(&self.storage, &self.snapshot).map_err(|error| {
+            SummaryModelError::Transport(format!("summary template is unavailable: {error}"))
+        })?;
+        let (system, user) = summary_prompt(&template, input);
+        let request = ProviderRequest {
+            model: self.model_name.clone(),
+            system: Some(system),
+            messages: vec![Message {
+                role: MessageRole::User,
+                content: user,
+            }],
+            max_tokens: Some(4096),
+            // AI2API and several reasoning-compatible gateways reject an
+            // explicit temperature field on their completion endpoint.
+            temperature: None,
+            reasoning_effort: Some(ReasoningEffort::High),
+            response_format: None,
+        };
+        let response = run_provider_sync(Arc::clone(&self.client), request)
+            .map_err(|error| SummaryModelError::Transport(error.safe_summary()))?;
+        Ok(SummaryModelOutput {
+            text: response.text,
+            finish_reason: response.finish_reason,
+            refusal: None,
+        })
+    }
+}
+
+fn load_snapshot_template(
+    storage: &Storage,
+    snapshot: &serde_json::Value,
+) -> Result<TemplateDocument, String> {
+    let template_id = snapshot
+        .get("templateId")
+        .or_else(|| snapshot.get("template_id"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "templateId is missing from project snapshot".to_owned())?
+        .parse::<EntityId>()
+        .map_err(|_| "templateId is invalid".to_owned())?;
+    let revision = snapshot
+        .get("templateRevision")
+        .or_else(|| snapshot.get("template_revision"))
+        .and_then(serde_json::Value::as_i64)
+        .ok_or("templateRevision is missing from project snapshot")?;
+    let bytes = storage
+        .read_template_revision(template_id, revision)
+        .map_err(|error| error.to_string())?;
+    parse_template(&bytes)
+        .map(|parsed| parsed.document)
+        .map_err(|error| error.to_string())
+}
+
+fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (String, String) {
+    let task = match input.task {
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => "章节总结",
+        SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => "原文场景识别",
+    };
+    let schema = match input.task {
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
+            r#"{"characters":["..."],"keyEvents":["..."],"plot":"..."}"#
+        }
+        SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
+            r#"{"scenes":[{"categoryId":"...","startParagraphId":"p...","endParagraphId":"p...","startQuote":"...","endQuote":"...","evidence":"..."}]}"#
+        }
+    };
+    let rule = match input.task {
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
+            template.summary_prompt.clone()
+        }
+        SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => template
+            .identification
+            .categories
+            .iter()
+            .filter(|category| category.enabled)
+            .map(|category| {
+                format!(
+                    "{} [{}]: {}",
+                    category.name, category.id, category.conditions
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    let repair = input
+        .validation_error
+        .as_deref()
+        .map(|error| format!("\n上一次输出校验失败，请修复：{error}"))
+        .unwrap_or_default();
+    let previous = input
+        .summary_json
+        .as_deref()
+        .or(input.candidate_json.as_deref())
+        .map(|value| format!("\n上一次候选：{value}"))
+        .unwrap_or_default();
+    (
+        template.system_prompt.clone(),
+        format!(
+            "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{repair}{previous}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
+            input.chapter_id,
+            input.chunk_index + 1,
+            input.chunk_count,
+            input.source_text
+        ),
+    )
+}
+
+fn run_provider_sync(
+    client: Arc<ProviderClient<PlatformSecretStore>>,
+    request: ProviderRequest,
+) -> Result<renovel_providers::UnifiedResponse, ProviderError> {
+    let handle = thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| ProviderError::Transport)?;
+        runtime.block_on(client.complete(request, &CancellationToken::new()))
+    });
+    handle.join().map_err(|_| ProviderError::Transport)?
 }
 
 async fn stop_summary_run(
@@ -1634,6 +2223,24 @@ async fn project_workspace(
                                 "text": storage.read_rewrite_revision_text(revision.id).unwrap_or_default(),
                             })
                         });
+                        let summary = summary_chapters
+                            .iter()
+                            .find(|chapter| {
+                                chapter.chapter_id
+                                    == format!("chapter-{}", node.chapter_index.unwrap_or(index))
+                            })
+                            .map(|chapter| summary_chapter_payload(storage, chapter));
+                        let summary_revision = summary.as_ref().and_then(|value| {
+                            value
+                                .get("summaryRevision")
+                                .cloned()
+                                .filter(|revision| !revision.is_null())
+                        });
+                        let identification_json = summary
+                            .as_ref()
+                            .and_then(|value| value.get("identificationJson"))
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
                         json!({
                             "id": chapter_id,
                             "order": node.chapter_index.unwrap_or(index),
@@ -1645,7 +2252,11 @@ async fn project_workspace(
                             "sourceHash": sha256_hex(node.text.as_bytes()),
                             "currentRewrite": current_json,
                             "rewriteHistory": revisions,
-                            "summary": summary_chapters.iter().find(|chapter| chapter.chapter_id == format!("chapter-{}", node.chapter_index.unwrap_or(index))),
+                            "summary": summary,
+                            // The recovered workbench consumes this alias as
+                            // the scene/marker input for stage 3.
+                            "rewriteReason": identification_json,
+                            "summaryRevision": summary_revision,
                         })
                     })
                     .collect::<Vec<_>>();
@@ -1688,6 +2299,72 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// Return the task metadata together with the active revision payload.
+///
+/// The summary run endpoints intentionally expose tasks and revisions as
+/// separate resources.  The workbench endpoint is the recovery/read model,
+/// though, so each chapter needs the revision JSON in the same object as its
+/// task status.  Keeping this projection at the HTTP boundary preserves the
+/// append-only storage model while allowing clients to reopen a completed
+/// project without issuing one request per chapter.
+fn summary_chapter_payload(
+    storage: &Storage,
+    task: &renovel_domain::SummaryChapterTask,
+) -> serde_json::Value {
+    let mut payload = serde_json::to_value(task).unwrap_or_else(|_| json!({}));
+    let Some(object) = payload.as_object_mut() else {
+        return payload;
+    };
+
+    // Keep the task-level statuses available even when the client only reads
+    // the nested summary object.  These aliases are harmless for newer
+    // clients and are required by the recovered FleshOut workbench.
+    object.insert("summaryStatus".to_owned(), json!(task.summary_status));
+    object.insert(
+        "identificationStatus".to_owned(),
+        json!(task.identification_status),
+    );
+
+    let Some(revision) = storage.current_summary_revision(task.id).ok().flatten() else {
+        object.insert("summaryJson".to_owned(), serde_json::Value::Null);
+        object.insert("identificationJson".to_owned(), serde_json::Value::Null);
+        return payload;
+    };
+
+    // These values are persisted as JSON text because revisions are append
+    // only blobs.  The workspace read model is consumed by the recovered
+    // FleshOut UI, which needs to address `plot`, `characters`, `keyEvents`
+    // and `scenes` directly.  Decode valid JSON at this boundary while
+    // retaining the original text in explicit `*Text` fields for clients
+    // that need the exact revision payload.
+    let summary_json = revision.summary_json.as_deref().map(parse_json_value);
+    let identification_json = revision
+        .identification_json
+        .as_deref()
+        .map(parse_json_value);
+    object.insert(
+        "summaryJson".to_owned(),
+        summary_json.clone().unwrap_or(serde_json::Value::Null),
+    );
+    object.insert(
+        "identificationJson".to_owned(),
+        identification_json
+            .clone()
+            .unwrap_or(serde_json::Value::Null),
+    );
+    object.insert("summaryJsonText".to_owned(), json!(revision.summary_json));
+    object.insert(
+        "identificationJsonText".to_owned(),
+        json!(revision.identification_json),
+    );
+    object.insert("summaryRevision".to_owned(), json!(revision));
+    payload
+}
+
+fn parse_json_value(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap_or_else(|_| serde_json::Value::String(text.to_owned()))
+}
+
 async fn list_models(State(state): State<AppState>) -> impl IntoResponse {
     let Some(wizard) = state.service.wizard() else {
         return (
@@ -1695,15 +2372,18 @@ async fn list_models(State(state): State<AppState>) -> impl IntoResponse {
             Json(json!({"error": "model storage is not configured"})),
         );
     };
-    match wizard.storage().list_models() {
-        Ok(models) => (StatusCode::OK, Json(json!({"models": models}))),
+    match wizard.storage().list_model_records() {
+        Ok(records) => {
+            let models = records.iter().map(model_dto).collect::<Vec<_>>();
+            (StatusCode::OK, Json(json!({"models": models})))
+        }
         Err(error) => storage_error_response(error),
     }
 }
 
-async fn create_model(
+async fn get_model(
     State(state): State<AppState>,
-    Json(input): Json<ModelCreation>,
+    Path(model_id): Path<EntityId>,
 ) -> impl IntoResponse {
     let Some(wizard) = state.service.wizard() else {
         return (
@@ -1711,23 +2391,740 @@ async fn create_model(
             Json(json!({"error": "model storage is not configured"})),
         );
     };
-    if input.provider.trim().is_empty()
-        || input.model_id.trim().is_empty()
-        || input.display_name.trim().is_empty()
-    {
+    match wizard.storage().get_model_record(model_id) {
+        Ok(record) => (StatusCode::OK, Json(json!({"model": model_dto(&record)}))),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn create_model(State(state): State<AppState>, Json(input): Json<ModelCreation>) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "model storage is not configured"})),
+        )
+            .into_response();
+    };
+    create_or_update_model(&state, wizard.storage(), None, input, None).await
+}
+
+async fn update_model(
+    State(state): State<AppState>,
+    Path(model_id): Path<EntityId>,
+    Query(query): Query<ModelRevisionQuery>,
+    Json(input): Json<ModelCreation>,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "model storage is not configured"})),
+        )
+            .into_response();
+    };
+    let expected_revision = input.expected_revision.or(query.expected_revision);
+    create_or_update_model(
+        &state,
+        wizard.storage(),
+        Some(model_id),
+        input,
+        expected_revision,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ModelRevisionQuery {
+    expected_revision: Option<i64>,
+}
+
+async fn delete_model(
+    State(state): State<AppState>,
+    Path(model_id): Path<EntityId>,
+    Query(query): Query<ModelRevisionQuery>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "model storage is not configured"})),
+        )
+            .into_response();
+    };
+    let Some(expected_revision) = query.expected_revision else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": "provider, modelId, and displayName are required"})),
+            Json(json!({"error": "expectedRevision is required"})),
+        )
+            .into_response();
+    };
+    let record = match wizard.storage().get_model_record(model_id) {
+        Ok(record) => record,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    match wizard.storage().delete_model(model_id, expected_revision) {
+        Ok(()) => {
+            if let Some(reference) = record.credential_ref.as_deref() {
+                let _ = state.secrets.delete(reference).await;
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(error) => storage_error_response(error).into_response(),
+    }
+}
+
+async fn set_default_model(
+    State(state): State<AppState>,
+    Path(model_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "model storage is not configured"})),
+        );
+    };
+    match wizard.storage().set_default_model(model_id) {
+        Ok(record) => (StatusCode::OK, Json(json!({"model": model_dto(&record)}))),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ModelTestRequest {
+    #[serde(default, alias = "key")]
+    api_key: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+async fn model_info(
+    State(state): State<AppState>,
+    Path(model_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "model storage is not configured"})),
+        );
+    };
+    let record = match wizard.storage().get_model_record(model_id) {
+        Ok(record) => record,
+        Err(error) => return storage_error_response(error),
+    };
+    let client = match provider_client_for_record(&record, &state.secrets) {
+        Ok(client) => client,
+        Err(error) => return provider_error_response(error),
+    };
+    match client.list_models().await {
+        Ok(models) => (
+            StatusCode::OK,
+            Json(json!({"models": models, "model": model_dto(&record)})),
+        ),
+        Err(error) => provider_error_response(error),
+    }
+}
+
+async fn test_model_connection(
+    State(state): State<AppState>,
+    Path(model_id): Path<EntityId>,
+    Json(request): Json<ModelTestRequest>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "model storage is not configured"})),
+        );
+    };
+    let record = match wizard.storage().get_model_record(model_id) {
+        Ok(record) => record,
+        Err(error) => return storage_error_response(error),
+    };
+    if let Some(api_key) = request.api_key.as_deref() {
+        if api_key.trim().is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "apiKey cannot be empty"})),
+            );
+        }
+        let Some(reference) = record.credential_ref.as_deref() else {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": "model credential reference is not configured"})),
+            );
+        };
+        if let Err(error) = state
+            .secrets
+            .put(reference, SecretValue::new(api_key.to_owned()))
+            .await
+        {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": safe_secret_store_error(error)})),
+            );
+        }
+    }
+    let client = match provider_client_for_record(&record, &state.secrets) {
+        Ok(client) => client,
+        Err(error) => return provider_test_response(error),
+    };
+    let requested_mode = request.mode.as_deref().unwrap_or("models");
+    if requested_mode.eq_ignore_ascii_case("hydrate") {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "kind": "ok",
+                "message": "credential loaded",
+                "model": model_dto(&record),
+            })),
         );
     }
-    match wizard.storage().create_model(
-        input.provider.trim(),
-        input.model_id.trim(),
-        input.display_name.trim(),
-        &input.config_json,
-    ) {
-        Ok(model) => (StatusCode::CREATED, Json(json!({"model": model}))),
-        Err(error) => storage_error_response(error),
+    let result = if requested_mode.eq_ignore_ascii_case("completion") {
+        probe_completion(&client, &record.model.model_id).await
+    } else {
+        match client.list_models().await {
+            Ok(models) if models.is_empty() => {
+                probe_completion(&client, &record.model.model_id).await
+            }
+            Ok(models) if !models.iter().any(|model| model.id == record.model.model_id) => {
+                Err(ProviderError::ModelNotFound)
+            }
+            Ok(models) => {
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "ok": true,
+                        "kind": "ok",
+                        "message": "provider connection succeeded",
+                        "models": models,
+                        "model": model_dto(&record),
+                    })),
+                );
+            }
+            Err(ProviderError::ModelNotFound | ProviderError::Decode) => {
+                probe_completion(&client, &record.model.model_id).await
+            }
+            Err(error) => Err(error),
+        }
+    };
+    match result {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "kind": "ok",
+                "message": "provider connection succeeded",
+                "model": model_dto(&record),
+            })),
+        ),
+        Err(error) => provider_test_response(error),
+    }
+}
+
+async fn create_or_update_model(
+    state: &AppState,
+    storage: &Storage,
+    model_id: Option<EntityId>,
+    input: ModelCreation,
+    expected_revision: Option<i64>,
+) -> Response {
+    let existing = match model_id {
+        Some(id) => match storage.get_model_record(id) {
+            Ok(record) => Some(record),
+            Err(error) => return storage_error_response(error).into_response(),
+        },
+        None => None,
+    };
+    if model_id.is_some() && expected_revision.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "expectedRevision is required for model updates"})),
+        )
+            .into_response();
+    }
+    let prepared = match prepare_model_config(&input, existing.as_ref()) {
+        Ok(prepared) => prepared,
+        Err(error) => return model_input_error(error),
+    };
+    let credential_ref = prepared
+        .credential_ref
+        .or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|record| record.credential_ref.clone())
+        })
+        .or_else(|| {
+            prepared
+                .api_key
+                .as_ref()
+                .map(|_| format!("model/{}", uuid::Uuid::new_v4()))
+        });
+    if let Some(reference) = credential_ref.as_deref()
+        && let Err(error) = validate_credential_ref(reference)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+    }
+
+    let secret_replacement = prepared.api_key.clone();
+    if let Some(value) = secret_replacement.as_deref() {
+        if value.trim().is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "apiKey cannot be empty"})),
+            )
+                .into_response();
+        }
+        if let Err(error) = state
+            .secrets
+            .put(
+                credential_ref.as_deref().unwrap_or_default(),
+                SecretValue::new(value.to_owned()),
+            )
+            .await
+        {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": safe_secret_store_error(error)})),
+            )
+                .into_response();
+        }
+    }
+
+    let saved = match model_id {
+        None => storage.create_model_with_connection(
+            &input.provider,
+            &input.model_id,
+            &input.display_name,
+            &prepared.config_json,
+            credential_ref.as_deref(),
+        ),
+        Some(id) => storage.update_model_with_connection(
+            id,
+            expected_revision.expect("checked above"),
+            &input.provider,
+            &input.model_id,
+            &input.display_name,
+            &prepared.config_json,
+            credential_ref.as_deref(),
+        ),
+    };
+    match saved {
+        Ok(record) => {
+            if let Some(old_reference) = existing
+                .as_ref()
+                .and_then(|record| record.credential_ref.as_deref())
+                .filter(|old| Some(*old) != credential_ref.as_deref())
+            {
+                let _ = state.secrets.delete(old_reference).await;
+            }
+            let status = if model_id.is_some() {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            (status, Json(json!({"model": model_dto(&record)}))).into_response()
+        }
+        Err(error) => {
+            if model_id.is_none()
+                && let Some(reference) = credential_ref.as_deref()
+            {
+                let _ = state.secrets.delete(reference).await;
+            }
+            storage_error_response(error).into_response()
+        }
+    }
+}
+
+struct PreparedModelConfig {
+    config_json: String,
+    api_key: Option<String>,
+    credential_ref: Option<String>,
+}
+
+fn prepare_model_config(
+    input: &ModelCreation,
+    existing: Option<&renovel_storage::ModelRecord>,
+) -> Result<PreparedModelConfig, String> {
+    let raw = input
+        .config_json
+        .as_deref()
+        .or_else(|| existing.map(|record| record.model.config_json.as_str()))
+        .unwrap_or("{}");
+    let mut value = serde_json::from_str::<serde_json::Value>(raw)
+        .map_err(|error| format!("model config JSON is invalid: {error}"))?;
+    if !value.is_object() {
+        return Err("model config must be a JSON object".to_owned());
+    }
+    let mut extracted_key = None;
+    remove_secret_fields(&mut value, &mut extracted_key);
+    let api_key = input.api_key.clone().or(extracted_key);
+    let object = value
+        .as_object_mut()
+        .expect("model config object checked above");
+    if let Some(base_url) = input
+        .base_url
+        .clone()
+        .or_else(|| json_string(object, &["baseUrl", "base_url"]))
+        .filter(|value| !value.trim().is_empty())
+    {
+        object.insert("baseUrl".to_owned(), serde_json::Value::String(base_url));
+    }
+    let protocol = input
+        .protocol
+        .or_else(|| json_protocol(object, "protocol"))
+        .unwrap_or_else(|| protocol_for_model(&input.provider, &input.model_id));
+    object.insert(
+        "protocol".to_owned(),
+        serde_json::to_value(protocol).map_err(|error| error.to_string())?,
+    );
+    let timeout_seconds = input
+        .timeout_seconds
+        .or_else(|| json_u64(object, &["timeoutSeconds", "timeout_seconds"]))
+        .unwrap_or(300)
+        .max(1);
+    object.insert(
+        "timeoutSeconds".to_owned(),
+        serde_json::Value::from(timeout_seconds),
+    );
+    let inferred_loopback_http = object
+        .get("baseUrl")
+        .or_else(|| object.get("base_url"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(is_loopback_http_url);
+    let allow_insecure_http = input
+        .allow_insecure_http
+        .or_else(|| json_bool(object, &["allowInsecureHttp", "allow_insecure_http"]))
+        .unwrap_or(inferred_loopback_http);
+    object.insert(
+        "allowInsecureHttp".to_owned(),
+        serde_json::Value::Bool(allow_insecure_http),
+    );
+    for (input_value, key, aliases) in [
+        (
+            input.completion_route.clone(),
+            "completionRoute",
+            ["completionRoute", "completion_route"],
+        ),
+        (
+            input.models_route.clone(),
+            "modelsRoute",
+            ["modelsRoute", "models_route"],
+        ),
+    ] {
+        if let Some(route) = input_value.or_else(|| json_string(object, &aliases)) {
+            object.insert(key.to_owned(), serde_json::Value::String(route));
+        }
+    }
+    let credential_ref = input.credential_ref.clone().or_else(|| {
+        object
+            .get("credentialRef")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    });
+    if let Some(reference) = credential_ref.as_deref() {
+        object.insert(
+            "credentialRef".to_owned(),
+            serde_json::Value::String(reference.to_owned()),
+        );
+    }
+    let config_json = serde_json::to_string(&value)
+        .map_err(|error| format!("model config JSON cannot be serialized: {error}"))?;
+    Ok(PreparedModelConfig {
+        config_json,
+        api_key,
+        credential_ref,
+    })
+}
+
+fn json_string(
+    object: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<String> {
+    keys.iter()
+        .find_map(|key| object.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+}
+
+fn json_u64(object: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| object.get(*key).and_then(serde_json::Value::as_u64))
+}
+
+fn json_bool(object: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<bool> {
+    keys.iter()
+        .find_map(|key| object.get(*key).and_then(serde_json::Value::as_bool))
+}
+
+fn json_protocol(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<Protocol> {
+    object
+        .get(key)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
+fn is_loopback_http_url(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority
+        .rsplit_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or(authority)
+        .trim_matches(['[', ']']);
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn protocol_for_provider(provider: &str) -> Protocol {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "openai-responses" | "openai_responses" | "responses" => Protocol::OpenAiResponses,
+        "anthropic" | "anthropic-messages" | "anthropic_messages" => Protocol::AnthropicMessages,
+        _ => Protocol::OpenAiChatCompletions,
+    }
+}
+
+fn protocol_for_model(provider: &str, model_id: &str) -> Protocol {
+    // Model identifiers are not wire-protocol declarations.  AI2API exposes
+    // the same Codex model through its OpenAI-compatible chat route, which is
+    // also the route used by the legacy FleshOut project.  Respect an
+    // explicit `protocol` in the model snapshot; only infer from the provider
+    // when the user did not choose one.
+    let _ = model_id;
+    protocol_for_provider(provider)
+}
+
+fn remove_secret_fields(value: &mut serde_json::Value, extracted: &mut Option<String>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            let keys = object.keys().cloned().collect::<Vec<_>>();
+            for key in keys {
+                let lower = key.to_ascii_lowercase();
+                let secret_key = lower.contains("apikey")
+                    || lower.contains("api_key")
+                    || lower == "key"
+                    || lower == "token"
+                    || lower.contains("access_token")
+                    || lower.contains("authorization")
+                    || lower.contains("secret")
+                    || lower.contains("password");
+                if secret_key {
+                    if extracted.is_none() {
+                        *extracted = object
+                            .get(&key)
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned);
+                    }
+                    object.remove(&key);
+                } else if let Some(child) = object.get_mut(&key) {
+                    remove_secret_fields(child, extracted);
+                }
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for value in values {
+                remove_secret_fields(value, extracted);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
+    let config = serde_json::from_str::<serde_json::Value>(&record.model.config_json)
+        .unwrap_or_else(|_| json!({}));
+    let base_url = config
+        .get("baseUrl")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| config.get("base_url").and_then(serde_json::Value::as_str));
+    let protocol = config
+        .get("protocol")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_else(|| protocol_for_model(&record.model.provider, &record.model.model_id));
+    let protocol =
+        serde_json::to_value(protocol).unwrap_or_else(|_| json!("openai_chat_completions"));
+    json!({
+        "id": record.model.id,
+        "provider": record.model.provider,
+        "modelId": record.model.model_id,
+        "displayName": record.model.display_name,
+        "baseUrl": base_url,
+        "protocol": protocol,
+        "timeoutSeconds": config.get("timeoutSeconds").or_else(|| config.get("timeout_seconds")).and_then(serde_json::Value::as_u64).unwrap_or(300),
+        "allowInsecureHttp": config.get("allowInsecureHttp").or_else(|| config.get("allow_insecure_http")).and_then(serde_json::Value::as_bool).unwrap_or(false),
+        "completionRoute": config.get("completionRoute").or_else(|| config.get("completion_route")),
+        "modelsRoute": config.get("modelsRoute").or_else(|| config.get("models_route")),
+        "credentialRefMasked": record.credential_ref.as_ref().map(|_| "••••••••"),
+        "apiKeyMasked": record.credential_ref.as_ref().map(|_| "••••••••"),
+        // This is an opaque lookup handle, never the credential value.  The
+        // native shell uses it to synchronize its OS keyring entry.
+        "credentialRef": record.credential_ref.as_deref(),
+        "isDefault": record.is_default,
+        "revision": record.model.revision,
+        "configHash": record.config_hash,
+    })
+}
+
+fn provider_client_for_record(
+    record: &renovel_storage::ModelRecord,
+    secrets: &Arc<PlatformSecretStore>,
+) -> Result<ProviderClient<PlatformSecretStore>, ProviderError> {
+    let config = serde_json::from_str::<serde_json::Value>(&record.model.config_json)
+        .map_err(|_| ProviderError::Decode)?;
+    let base_url = config
+        .get("baseUrl")
+        .or_else(|| config.get("base_url"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ProviderError::InvalidUrl("model base URL is not configured".to_owned()))?;
+    let protocol = config
+        .get("protocol")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_else(|| protocol_for_model(&record.model.provider, &record.model.model_id));
+    let credential_ref = record
+        .credential_ref
+        .clone()
+        .ok_or(ProviderError::MissingCredential)?;
+    let provider = ProviderConfig {
+        id: record.model.id,
+        display_name: record.model.display_name.clone(),
+        protocol,
+        base_url: base_url.to_owned(),
+        credential_ref,
+        completion_route: config
+            .get("completionRoute")
+            .or_else(|| config.get("completion_route"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        models_route: config
+            .get("modelsRoute")
+            .or_else(|| config.get("models_route"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        allow_insecure_http: config
+            .get("allowInsecureHttp")
+            .or_else(|| config.get("allow_insecure_http"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        timeout_seconds: config
+            .get("timeoutSeconds")
+            .or_else(|| config.get("timeout_seconds"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(300)
+            .max(1),
+        revision: record.model.revision,
+    };
+    ProviderClient::new(provider, Arc::clone(secrets))
+}
+
+async fn probe_completion(
+    client: &ProviderClient<PlatformSecretStore>,
+    model_id: &str,
+) -> Result<(), ProviderError> {
+    client
+        .complete(
+            ProviderRequest {
+                model: model_id.to_owned(),
+                system: None,
+                messages: vec![Message {
+                    role: MessageRole::User,
+                    content: "ping".to_owned(),
+                }],
+                // A one-token probe is rejected by AI2API's Codex gateway;
+                // use the same response budget as real completion requests.
+                max_tokens: Some(4096),
+                // AI2API rejects an explicit temperature for reasoning models.
+                temperature: None,
+                reasoning_effort: Some(ReasoningEffort::High),
+                response_format: None,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .map(|_| ())
+}
+
+fn provider_error_kind(error: &ProviderError) -> &'static str {
+    match error {
+        ProviderError::Unauthorized
+        | ProviderError::Forbidden
+        | ProviderError::MissingCredential => "authentication",
+        ProviderError::ModelNotFound => "model_not_found",
+        ProviderError::Timeout => "timeout",
+        ProviderError::Decode
+        | ProviderError::PaginationLoop
+        | ProviderError::PaginationIncomplete => "format_error",
+        ProviderError::InvalidUrl(_) | ProviderError::InvalidRequest(_) => "format_error",
+        ProviderError::Transport => "connection",
+        ProviderError::SecretStore | ProviderError::Cancelled => "provider_error",
+        ProviderError::RateLimited { .. } | ProviderError::Server { .. } => "provider_error",
+    }
+}
+
+fn provider_http_status(error: &ProviderError) -> StatusCode {
+    match error {
+        ProviderError::InvalidRequest(_) | ProviderError::InvalidUrl(_) => StatusCode::BAD_REQUEST,
+        ProviderError::MissingCredential
+        | ProviderError::Unauthorized
+        | ProviderError::Forbidden => StatusCode::UNAUTHORIZED,
+        ProviderError::ModelNotFound => StatusCode::NOT_FOUND,
+        ProviderError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+        ProviderError::Transport => StatusCode::BAD_GATEWAY,
+        ProviderError::Decode
+        | ProviderError::PaginationLoop
+        | ProviderError::PaginationIncomplete => StatusCode::BAD_GATEWAY,
+        ProviderError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+        ProviderError::Server { .. } | ProviderError::SecretStore | ProviderError::Cancelled => {
+            StatusCode::BAD_GATEWAY
+        }
+    }
+}
+
+fn provider_error_response(error: ProviderError) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        provider_http_status(&error),
+        Json(json!({
+            "error": error.safe_summary(),
+            "kind": provider_error_kind(&error),
+        })),
+    )
+}
+
+fn provider_test_response(error: ProviderError) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": false,
+            "kind": provider_error_kind(&error),
+            "message": error.safe_summary(),
+        })),
+    )
+}
+
+fn model_input_error(message: String) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": message, "kind": "format_error"})),
+    )
+        .into_response()
+}
+
+fn validate_credential_ref(reference: &str) -> Result<(), &'static str> {
+    if reference.trim().is_empty()
+        || reference.len() > 256
+        || reference.chars().any(char::is_whitespace)
+    {
+        return Err("credentialRef must be a non-empty opaque identifier");
+    }
+    Ok(())
+}
+
+fn safe_secret_store_error(error: renovel_providers::SecretStoreError) -> &'static str {
+    match error {
+        renovel_providers::SecretStoreError::InvalidReference => "credential reference is invalid",
+        renovel_providers::SecretStoreError::Unavailable => "credential store unavailable",
     }
 }
 
@@ -1738,45 +3135,461 @@ async fn list_templates(State(state): State<AppState>) -> impl IntoResponse {
             Json(json!({"error": "template storage is not configured"})),
         );
     };
-    match wizard.storage().list_templates(false) {
-        Ok(templates) => (StatusCode::OK, Json(json!({"templates": templates}))),
-        Err(error) => storage_error_response(error),
+    let templates = match wizard.storage().list_templates(false) {
+        Ok(templates) => templates,
+        Err(error) => return storage_error_response(error),
+    };
+    let manager = TemplateManager::new(wizard.storage());
+    let mut payload = Vec::with_capacity(templates.len());
+    for template in templates {
+        match template_metadata(&manager, wizard.storage(), &template) {
+            Ok(metadata) => payload.push(metadata),
+            Err(error) => return template_error_response(error),
+        }
     }
+    (StatusCode::OK, Json(json!({"templates": payload})))
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TemplateCreation {
-    name: String,
-    content: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    document: Option<TemplateDocument>,
+    #[serde(default)]
+    conflict_strategy: Option<String>,
+    #[serde(default)]
+    expected_revision: Option<i64>,
 }
 
 async fn create_template(
     State(state): State<AppState>,
     Json(input): Json<TemplateCreation>,
-) -> impl IntoResponse {
+) -> Response {
     let Some(wizard) = state.service.wizard() else {
         return (
             StatusCode::NOT_IMPLEMENTED,
             Json(json!({"error": "template storage is not configured"})),
-        );
+        )
+            .into_response();
     };
-    if input.name.trim().is_empty() || input.content.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "name and content are required"})),
-        );
+    let parsed = if let Some(document) = input.document {
+        renovel_templates::ParsedTemplate {
+            risk_flags: Vec::new(),
+            isolated_preview: false,
+            source_format: renovel_templates::TemplateFormat::V2,
+            document,
+        }
+    } else {
+        let Some(content) = input
+            .content
+            .as_deref()
+            .filter(|content| !content.trim().is_empty())
+        else {
+            return template_input_error("template content is required");
+        };
+        match parse_template(content.as_bytes()) {
+            Ok(parsed) => parsed,
+            Err(error) => return template_error_response(error).into_response(),
+        }
+    };
+    let requested_name = input
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(parsed.document.name.as_str())
+        .trim()
+        .to_owned();
+    if requested_name.is_empty() {
+        return template_input_error("template name is required");
     }
-    match wizard.storage().create_template_with_revision(
-        input.name.trim(),
-        None,
-        input.content.as_bytes(),
+    let strategy = match parse_conflict_strategy(input.conflict_strategy.as_deref()) {
+        Ok(strategy) => strategy,
+        Err(message) => return template_input_error(message),
+    };
+    let import_bytes = if requested_name != parsed.document.name {
+        let mut document = parsed.document.clone();
+        document.name = requested_name;
+        match renovel_templates::export_v2(&document) {
+            Ok(export) => export.bytes,
+            Err(error) => return template_error_response(error).into_response(),
+        }
+    } else {
+        match renovel_templates::export_v2(&parsed.document) {
+            Ok(export) => export.bytes,
+            Err(error) => return template_error_response(error).into_response(),
+        }
+    };
+    let result = match TemplateManager::new(wizard.storage()).import(&import_bytes, strategy) {
+        Ok(result) => result,
+        Err(error) => return template_error_response(error).into_response(),
+    };
+    let Some(template_id) = result.template_id else {
+        return template_input_error("template import did not produce a template");
+    };
+    let template = match wizard.storage().get_template(template_id) {
+        Ok(template) => template,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    // V1 documents identify the name inside the portable document.  A caller
+    // supplied display name is metadata only; never rewrite the parsed prompt
+    // document just to satisfy a UI label.
+    let manager = TemplateManager::new(wizard.storage());
+    let metadata = match template_metadata(&manager, wizard.storage(), &template) {
+        Ok(metadata) => metadata,
+        Err(error) => return template_error_response(error).into_response(),
+    };
+    let status = match result.status {
+        renovel_templates::ImportStatus::Created | renovel_templates::ImportStatus::Renamed => {
+            StatusCode::CREATED
+        }
+        renovel_templates::ImportStatus::Overwritten | renovel_templates::ImportStatus::Skipped => {
+            StatusCode::OK
+        }
+    };
+    (
+        status,
+        Json(json!({"template": metadata, "status": import_status_name(result.status)})),
+    )
+        .into_response()
+}
+
+async fn get_template(
+    State(state): State<AppState>,
+    Path(template_id): Path<EntityId>,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "template storage is not configured"})),
+        )
+            .into_response();
+    };
+    let template = match wizard.storage().get_template(template_id) {
+        Ok(template) => template,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    match template_metadata(
+        &TemplateManager::new(wizard.storage()),
+        wizard.storage(),
+        &template,
     ) {
-        Ok((template, revision)) => (
-            StatusCode::CREATED,
-            Json(json!({"template": template, "revision": revision})),
-        ),
-        Err(error) => storage_error_response(error),
+        Ok(metadata) => (StatusCode::OK, Json(json!({"template": metadata}))).into_response(),
+        Err(error) => template_error_response(error).into_response(),
+    }
+}
+
+/// Return the structured prompt document for the dedicated editor.  The
+/// catalog endpoint above remains metadata-only; callers must opt into this
+/// route when they intentionally open a template for editing.
+async fn get_template_document(
+    State(state): State<AppState>,
+    Path(template_id): Path<EntityId>,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "template storage is not configured"})),
+        )
+            .into_response();
+    };
+    match TemplateManager::new(wizard.storage()).get(template_id) {
+        Ok(document) => (StatusCode::OK, Json(json!({"document": document}))).into_response(),
+        Err(error) => template_error_response(error).into_response(),
+    }
+}
+
+async fn update_template_document(
+    State(state): State<AppState>,
+    Path(template_id): Path<EntityId>,
+    Query(query): Query<TemplateRevisionQuery>,
+    Json(input): Json<TemplateCreation>,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "template storage is not configured"})),
+        )
+            .into_response();
+    };
+    let template = match wizard.storage().get_template(template_id) {
+        Ok(template) => template,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    let expected_revision = input
+        .expected_revision
+        .or(query.expected_revision)
+        .unwrap_or(template.current_revision);
+    let mut document = if let Some(document) = input.document {
+        document
+    } else if let Some(content) = input
+        .content
+        .as_deref()
+        .filter(|content| !content.trim().is_empty())
+    {
+        match parse_template(content.as_bytes()) {
+            Ok(parsed) => parsed.document,
+            Err(error) => return template_error_response(error).into_response(),
+        }
+    } else {
+        return template_input_error("document or content is required");
+    };
+    if let Some(name) = input.name.as_deref().filter(|name| !name.trim().is_empty()) {
+        document.name = name.trim().to_owned();
+    }
+    let manager = TemplateManager::new(wizard.storage());
+    let revision = match manager.update(template_id, expected_revision, document) {
+        Ok(revision) => revision,
+        Err(error) => return template_error_response(error).into_response(),
+    };
+    let updated = match wizard.storage().get_template(template_id) {
+        Ok(template) => template,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    let metadata = match template_metadata(&manager, wizard.storage(), &updated) {
+        Ok(metadata) => metadata,
+        Err(error) => return template_error_response(error).into_response(),
+    };
+    let document = match manager.get(template_id) {
+        Ok(document) => document,
+        Err(error) => return template_error_response(error).into_response(),
+    };
+    (
+        StatusCode::OK,
+        Json(json!({"template": metadata, "document": document, "revision": revision})),
+    )
+        .into_response()
+}
+
+async fn update_template(
+    State(state): State<AppState>,
+    Path(template_id): Path<EntityId>,
+    Query(query): Query<TemplateRevisionQuery>,
+    Json(input): Json<TemplateCreation>,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "template storage is not configured"})),
+        )
+            .into_response();
+    };
+    let template = match wizard.storage().get_template(template_id) {
+        Ok(template) => template,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    let expected_revision = input.expected_revision.or(query.expected_revision);
+    let expected_revision = expected_revision.unwrap_or(template.current_revision);
+    let manager = TemplateManager::new(wizard.storage());
+    let revision_result = if let Some(content) = input
+        .content
+        .as_deref()
+        .filter(|content| !content.trim().is_empty())
+    {
+        let mut document = match parse_template(content.as_bytes()) {
+            Ok(parsed) => parsed.document,
+            Err(error) => return template_error_response(error).into_response(),
+        };
+        if let Some(name) = input.name.as_deref().filter(|name| !name.trim().is_empty()) {
+            document.name = name.trim().to_owned();
+        }
+        manager.update(template_id, expected_revision, document)
+    } else if let Some(name) = input.name.as_deref().filter(|name| !name.trim().is_empty()) {
+        let mut document = match manager.get(template_id) {
+            Ok(document) => document,
+            Err(error) => return template_error_response(error).into_response(),
+        };
+        document.name = name.trim().to_owned();
+        manager.update(template_id, expected_revision, document)
+    } else {
+        return template_input_error("template name or content is required");
+    };
+    let revision = match revision_result {
+        Ok(revision) => revision,
+        Err(error) => return template_error_response(error).into_response(),
+    };
+    let updated = match wizard.storage().get_template(template_id) {
+        Ok(template) => template,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    match template_metadata(&manager, wizard.storage(), &updated) {
+        Ok(metadata) => (
+            StatusCode::OK,
+            Json(json!({"template": metadata, "revision": revision})),
+        )
+            .into_response(),
+        Err(error) => template_error_response(error).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct TemplateRevisionQuery {
+    expected_revision: Option<i64>,
+}
+
+async fn delete_template(
+    State(state): State<AppState>,
+    Path(template_id): Path<EntityId>,
+    Query(query): Query<TemplateRevisionQuery>,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "template storage is not configured"})),
+        )
+            .into_response();
+    };
+    let expected_revision = match query.expected_revision {
+        Some(value) => value,
+        None => return template_input_error("expectedRevision is required"),
+    };
+    match TemplateManager::new(wizard.storage()).soft_delete(template_id, expected_revision) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => template_error_response(error).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct TemplateExportQuery {
+    format: Option<String>,
+}
+
+async fn export_template(
+    State(state): State<AppState>,
+    Path(template_id): Path<EntityId>,
+    Query(query): Query<TemplateExportQuery>,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "template storage is not configured"})),
+        )
+            .into_response();
+    };
+    let format = match query
+        .format
+        .as_deref()
+        .unwrap_or("v2")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "v1" => TemplateFormat::V1,
+        "v2" => TemplateFormat::V2,
+        _ => return template_input_error("format must be v1 or v2"),
+    };
+    match TemplateManager::new(wizard.storage()).export(template_id, format) {
+        Ok(export) => {
+            let mut response = Response::new(export.bytes.into());
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            );
+            response
+        }
+        Err(error) => template_error_response(error).into_response(),
+    }
+}
+
+fn template_metadata(
+    manager: &TemplateManager<'_>,
+    storage: &Storage,
+    template: &renovel_domain::Template,
+) -> Result<serde_json::Value, TemplateError> {
+    let document = manager.get(template.id)?;
+    let external_id = storage.template_external_id(template.id)?;
+    let metadata = document
+        .extensions
+        .get("metadata")
+        .and_then(serde_json::Value::as_object);
+    let version = document
+        .extensions
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            metadata
+                .and_then(|value| value.get("version"))
+                .and_then(serde_json::Value::as_str)
+        });
+    let summary = document
+        .extensions
+        .get("description")
+        .or_else(|| document.extensions.get("summary"))
+        .or_else(|| metadata.and_then(|value| value.get("description")))
+        .or_else(|| metadata.and_then(|value| value.get("summary")))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let field_status = [
+        ("systemPrompt", !document.system_prompt.trim().is_empty()),
+        ("summaryPrompt", !document.summary_prompt.trim().is_empty()),
+        ("identification.categories", !document.identification.categories.is_empty()),
+        ("rewriting.commonPrompt", !document.rewriting.common_prompt.trim().is_empty()),
+        ("rewriting.categoryPrompts", !document.rewriting.category_prompts.is_empty()),
+    ]
+    .into_iter()
+    .map(|(name, present)| json!({"name": name, "status": if present { "present" } else { "missing" }}))
+    .collect::<Vec<_>>();
+    Ok(json!({
+        "id": template.id,
+        "name": template.name,
+        "currentRevision": template.current_revision,
+        "version": version,
+        "summary": summary,
+        "externalId": external_id,
+        "schemaVersion": document.schema_version,
+        "categoryCount": document.identification.categories.len(),
+        "fieldStatus": field_status,
+    }))
+}
+
+fn parse_conflict_strategy(value: Option<&str>) -> Result<ConflictStrategy, &'static str> {
+    match value.unwrap_or("rename").to_ascii_lowercase().as_str() {
+        "skip" => Ok(ConflictStrategy::Skip),
+        "overwrite" => Ok(ConflictStrategy::Overwrite),
+        "rename" => Ok(ConflictStrategy::Rename),
+        _ => Err("conflictStrategy must be skip, overwrite, or rename"),
+    }
+}
+
+fn import_status_name(status: renovel_templates::ImportStatus) -> &'static str {
+    match status {
+        renovel_templates::ImportStatus::Created => "created",
+        renovel_templates::ImportStatus::Overwritten => "overwritten",
+        renovel_templates::ImportStatus::Renamed => "renamed",
+        renovel_templates::ImportStatus::Skipped => "skipped",
+    }
+}
+
+fn template_input_error(message: &'static str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({"error": message}))).into_response()
+}
+
+fn template_error_response(error: TemplateError) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &error {
+        TemplateError::NotFound(_) => StatusCode::NOT_FOUND,
+        TemplateError::Storage(storage_error) => storage_error_status(storage_error),
+        TemplateError::InputTooLarge
+        | TemplateError::InvalidUtf8
+        | TemplateError::InvalidJson(_)
+        | TemplateError::TooDeep
+        | TemplateError::ForbiddenKey(_)
+        | TemplateError::TextTooLarge { .. }
+        | TemplateError::MissingField(_)
+        | TemplateError::InvalidDocument(_)
+        | TemplateError::InvalidNestedJson { .. }
+        | TemplateError::Serialize(_) => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(json!({"error": error.to_string()})))
+}
+
+fn storage_error_status(error: &renovel_storage::StorageError) -> StatusCode {
+    match error {
+        renovel_storage::StorageError::NotFound { .. } => StatusCode::NOT_FOUND,
+        renovel_storage::StorageError::CasConflict { .. } => StatusCode::CONFLICT,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
     }
 }
 
@@ -2303,6 +4116,154 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn template_api_returns_metadata_without_prompt_contents() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+        let document = serde_json::json!({
+            "schemaVersion": 2,
+            "id": "template-test-id",
+            "name": "Template test",
+            "revision": 1,
+            "systemPrompt": "private system text",
+            "summaryPrompt": "",
+            "identification": {"categories": []},
+            "rewriting": {"commonPrompt": "private rewrite text", "categoryPrompts": {}}
+        });
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/templates")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "name": "Template test",
+                            "content": serde_json::to_string(&document).expect("document"),
+                            "conflictStrategy": "rename"
+                        }))
+                        .expect("request"),
+                    ))
+                    .expect("create request"),
+            )
+            .await
+            .expect("create response");
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(created.into_body(), usize::MAX)
+                .await
+                .expect("created body"),
+        )
+        .expect("created json");
+        let template_id = created_json["template"]["id"]
+            .as_str()
+            .expect("template id")
+            .to_owned();
+        assert!(created_json.get("systemPrompt").is_none());
+        assert!(!created_json.to_string().contains("private system text"));
+        assert!(!created_json.to_string().contains("private rewrite text"));
+
+        let document_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/templates/{template_id}/document"))
+                    .body(Body::empty())
+                    .expect("document request"),
+            )
+            .await
+            .expect("document response");
+        assert_eq!(document_response.status(), StatusCode::OK);
+        let document_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(document_response.into_body(), usize::MAX)
+                .await
+                .expect("document body"),
+        )
+        .expect("document JSON");
+        assert_eq!(
+            document_json["document"]["systemPrompt"],
+            "private system text"
+        );
+        assert_eq!(
+            document_json["document"]["rewriting"]["commonPrompt"],
+            "private rewrite text"
+        );
+
+        let mut edited_document = document.clone();
+        edited_document["systemPrompt"] =
+            serde_json::Value::String("edited system text".to_owned());
+        let updated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/templates/{template_id}/document"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "expectedRevision": 1,
+                            "document": edited_document
+                        }))
+                        .expect("update request"),
+                    ))
+                    .expect("update document request"),
+            )
+            .await
+            .expect("update document response");
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(updated.into_body(), usize::MAX)
+                .await
+                .expect("updated body"),
+        )
+        .expect("updated JSON");
+        assert_eq!(updated_json["revision"], 2);
+        assert_eq!(
+            updated_json["document"]["systemPrompt"],
+            "edited system text"
+        );
+
+        let exported = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/templates/{template_id}/export"))
+                    .body(Body::empty())
+                    .expect("export request"),
+            )
+            .await
+            .expect("export response");
+        assert_eq!(exported.status(), StatusCode::OK);
+        let export_bytes = to_bytes(exported.into_body(), usize::MAX)
+            .await
+            .expect("export body");
+        let export_json: serde_json::Value =
+            serde_json::from_slice(&export_bytes).expect("export json");
+        assert_eq!(export_json["schemaVersion"], 2);
+
+        let deleted = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/templates/{template_id}?expectedRevision=2"))
+                    .body(Body::empty())
+                    .expect("delete request"),
+            )
+            .await
+            .expect("delete response");
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
     async fn source_upload_route_uses_shared_ingestion_service() {
         let directory = TempDir::new().expect("directory");
         let storage = Arc::new(
@@ -2425,8 +4386,12 @@ mod tests {
             )
             .expect("storage"),
         );
-        let project = storage.create_project("workbench-source").expect("project");
-        let source = storage.create_source(project.id).expect("source");
+        // Use a wizard-owned source so the snapshot promotion moves its
+        // project ownership to the project queried by the workspace route.
+        let draft_id = uuid::Uuid::new_v4();
+        let source = storage
+            .ensure_wizard_source(draft_id)
+            .expect("wizard source");
         let source_revision = storage
             .append_source_revision(source.id, 0, b"Chapter 1\nold\nChapter 2\ntext", "UTF-8")
             .expect("source");
@@ -2502,6 +4467,51 @@ mod tests {
                 idempotency_key: "workbench-snapshot".to_owned(),
             })
             .expect("snapshot");
+        let summary_run = storage
+            .start_summary_run(
+                snapshot.project_id,
+                source.id,
+                source_revision.revision,
+                split_revision.revision,
+                &source_revision.working_blob_hash,
+                "workspace-summary-snapshot",
+                "{}",
+                "workspace-summary-run",
+                &[
+                    renovel_storage::SummaryChapterSpec {
+                        chapter_id: "chapter-0".to_owned(),
+                        chapter_order: 0,
+                        source_hash: sha256_hex(b"Chapter 1\nold\n"),
+                    },
+                    renovel_storage::SummaryChapterSpec {
+                        chapter_id: "chapter-1".to_owned(),
+                        chapter_order: 1,
+                        source_hash: sha256_hex(b"Chapter 2\ntext"),
+                    },
+                ],
+            )
+            .expect("summary run");
+        let summary_tasks = storage
+            .list_summary_chapters(summary_run.id)
+            .expect("summary tasks");
+        storage
+            .append_summary_revision(
+                summary_tasks[0].id,
+                "succeeded",
+                "succeeded",
+                "succeeded",
+                Some(
+                    r#"{"plot":"A verified plot","characters":["林舟"],"keyEvents":["发现地图"]}"#,
+                ),
+                Some(r#"{"scenes":[]}"#),
+                None,
+                None,
+                true,
+            )
+            .expect("summary revision");
+        storage
+            .reconcile_summary_run(summary_run.id)
+            .expect("summary run status");
         let response = router_with_storage(RuntimeService::new(HostKind::Web), storage)
             .oneshot(
                 Request::builder()
@@ -2524,6 +4534,34 @@ mod tests {
         assert_eq!(
             payload["chapters"][0]["currentRewrite"],
             serde_json::Value::Null
+        );
+        assert_eq!(
+            payload["chapters"][0]["summary"]["summaryStatus"],
+            "succeeded"
+        );
+        assert_eq!(
+            payload["chapters"][0]["summary"]["summaryJson"],
+            serde_json::json!({
+                "plot": "A verified plot",
+                "characters": ["林舟"],
+                "keyEvents": ["发现地图"]
+            })
+        );
+        assert_eq!(
+            payload["chapters"][0]["summary"]["identificationJson"],
+            serde_json::json!({"scenes": []})
+        );
+        assert_eq!(
+            payload["chapters"][0]["summary"]["summaryJsonText"],
+            r#"{"plot":"A verified plot","characters":["林舟"],"keyEvents":["发现地图"]}"#
+        );
+        assert_eq!(
+            payload["chapters"][0]["summary"]["identificationJsonText"],
+            r#"{"scenes":[]}"#
+        );
+        assert_eq!(
+            payload["chapters"][0]["rewriteReason"],
+            serde_json::json!({"scenes": []})
         );
     }
 
@@ -2865,7 +4903,17 @@ mod tests {
                 .as_array()
                 .expect("revisions")
                 .len(),
-            1
+            2
+        );
+        let revisions = history_json["revisions"].as_array().expect("revisions");
+        assert!(revisions.iter().any(|revision| {
+            revision["summaryStatus"] == "succeeded"
+                && revision["identificationStatus"] == "processing"
+        }));
+        assert!(
+            revisions
+                .iter()
+                .any(|revision| revision["status"] == "succeeded")
         );
 
         let current = app
@@ -3135,5 +5183,194 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(authenticated.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn model_api_keeps_credentials_out_of_dtos_and_supports_connection_test() {
+        use axum::{Router, body::Body, routing::get};
+        use std::net::SocketAddr;
+
+        let provider = Router::new().route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("Bearer not-real")
+                );
+                Json(json!({"data":[{"id":"demo-model","owned_by":"test"}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("provider listener");
+        let address = listener.local_addr().expect("provider address");
+        let provider_task = tokio::spawn(async move {
+            axum::serve(listener, provider)
+                .await
+                .expect("provider server");
+        });
+
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let secrets = Arc::new(PlatformSecretStore::default());
+        let app = router_with_storage_and_secrets(
+            RuntimeService::new(HostKind::Web),
+            Arc::clone(&storage),
+            Arc::clone(&secrets),
+        );
+        let create_body = serde_json::json!({
+            "provider": "openai-compatible",
+            "modelId": "demo-model",
+            "displayName": "Demo",
+            "baseUrl": format!("http://{address}"),
+            "apiKey": "not-real",
+            "allowInsecureHttp": true
+        });
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/models")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&create_body).expect("body")))
+                    .expect("create request"),
+            )
+            .await
+            .expect("create response");
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(created.into_body(), usize::MAX)
+                .await
+                .expect("created body"),
+        )
+        .expect("created json");
+        let model_id = created_json["model"]["id"]
+            .as_str()
+            .expect("model id")
+            .to_owned();
+        assert!(!created_json.to_string().contains("not-real"));
+        assert!(
+            created_json["model"]["apiKeyMasked"]
+                .as_str()
+                .is_some_and(|value| value.contains('•'))
+        );
+        assert_eq!(created_json["model"]["revision"], 1);
+
+        let tested = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/models/{model_id}/test"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"mode":"models"}"#))
+                    .expect("test request"),
+            )
+            .await
+            .expect("test response");
+        assert_eq!(tested.status(), StatusCode::OK);
+        let tested_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(tested.into_body(), usize::MAX)
+                .await
+                .expect("test body"),
+        )
+        .expect("test json");
+        assert_eq!(tested_json["ok"], true);
+        assert_eq!(tested_json["kind"], "ok");
+
+        let updated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/models/{model_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "openai-compatible",
+                            "modelId": "demo-model",
+                            "displayName": "Demo updated",
+                            "expectedRevision": 1,
+                            "baseUrl": format!("http://{address}"),
+                            "allowInsecureHttp": true
+                        }))
+                        .expect("update body"),
+                    ))
+                    .expect("update request"),
+            )
+            .await
+            .expect("update response");
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(updated.into_body(), usize::MAX)
+                .await
+                .expect("update body"),
+        )
+        .expect("update json");
+        assert_eq!(updated_json["model"]["revision"], 2);
+
+        let defaulted = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/models/{model_id}/default"))
+                    .body(Body::empty())
+                    .expect("default request"),
+            )
+            .await
+            .expect("default response");
+        assert_eq!(defaulted.status(), StatusCode::OK);
+        let defaulted_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(defaulted.into_body(), usize::MAX)
+                .await
+                .expect("default body"),
+        )
+        .expect("default json");
+        assert_eq!(defaulted_json["model"]["isDefault"], true);
+
+        let conflict = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/models/{model_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "openai-compatible",
+                            "modelId": "demo-model",
+                            "displayName": "conflict",
+                            "expectedRevision": 1
+                        }))
+                        .expect("conflict body"),
+                    ))
+                    .expect("conflict request"),
+            )
+            .await
+            .expect("conflict response");
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+        let deleted = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/models/{model_id}?expectedRevision=2"))
+                    .body(Body::empty())
+                    .expect("delete request"),
+            )
+            .await
+            .expect("delete response");
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        provider_task.abort();
     }
 }

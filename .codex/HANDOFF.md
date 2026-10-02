@@ -1,58 +1,61 @@
 # Project Handoff
 
-Last updated: 2026-10-01 Asia/Shanghai
+Last updated: 2026-10-02 17:20 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: native startup fix ready; next UI/model/template acceptance work is pending
+Status: in_progress
 
 ## Current Goal
 
-Provide the next development window with a complete, parallel implementation and validation brief for model management, template import, project wizard reliability, FleshOut-inspired UI, and real desktop/Android acceptance.
+Finish the FleshOut-compatible desktop flow and Android parity: native file dialogs, split preview, incremental summary/scene/rewrite progress, cancellation/retry, template/model UI, project deletion, and export. Keep scene ranges source-bound so duplicate labels over one plot are merged while independent plot ranges remain separate.
 
 ## Current Position
 
-The native desktop and Android hosts previously showed a Web login/initialization gate or failed to reach the loopback UI API. Commit `fb8d2cc` embeds the Vite UI in Tauri release builds, bypasses the Web auth gate only for native runtimes, fails explicitly when the native API base is unavailable, and documents the portable desktop build. Web authentication remains enabled.
+The latest release desktop build launches the embedded FleshOut UI. Real Windows Computer Use verified the new-project screen and a real Windows file chooser, and earlier in this acceptance run verified uploaded TXT split preview, model/template configuration, project creation, incremental summary worker-pool progress, scene identification counts, rewrite active chapter titles, and stop/restart behavior. A live provider rewrite request did not return a revision during the short acceptance window and was stopped; no live rewrite result is claimed.
 
 ## Recent Actions
 
-- Ran UI typecheck, lint, unit tests, contract tests, desktop build, and native launch smoke successfully.
-- Launched `target/release/renovel-native.exe` with Windows computer use and verified the main workspace loaded with local service connected, without the remote login screen.
-- Rebuilt the Android arm64 debug APK directly with Gradle after copying the existing native library around the Windows symlink limitation.
-- Confirmed the local model test configuration file exists at `D:\workspace\reNovel\test.txt`; it is ignored by Git and contains only `base_url`, `key`, and `model` labels. Never print or commit its values.
-- Confirmed the ten-chapter novel and legacy template fixtures are external user files; future acceptance must validate their format/metadata without echoing their contents.
+- Scene review and rewrite planning now merge only overlapping half-open byte ranges from the same chapter; category IDs and evidence are unioned. Disjoint ranges, including adjacent ranges, remain separate.
+- Added regression coverage for overlapping same-paragraph detections and disjoint plot ranges.
+- Rewrite generation now awaits provider I/O without blocking a server worker, registers per-plan cancellation tokens, and lets Stop cancel transport plus late publication fences.
+- Stopping clears running chapter outcomes; a second Start visibly re-enters the active pool.
+- Rebuilt the Windows executable and arm64 Android debug APK after the final Rust/UI changes.
+- Fixed current workspace clippy findings without weakening runtime behavior.
 
 ## Changed / Relevant Files
 
-- `apps/ui/src/App.tsx`: native hosts bypass `AuthGate`; Web still uses it.
-- `apps/ui/src/native.ts`: native API-base lookup now errors instead of silently falling back to relative fetches.
-- `apps/native/src-tauri/tauri.conf.json`, `package.json`: embedded UI and desktop build commands.
-- `apps/ui/test/ui-baseline.test.mjs`: native auth-gate regression assertion.
-- `README.md`, `docs/release/README.md`, `docs/release/SUPPORT_MATRIX.md`: build/release evidence.
-- `D:\workspace\reNovel\test.txt`: ignored local model test config; never stage.
+- `crates/application/src/scene_review.rs`: overlap-only scene merge and tests.
+- `crates/application/src/rewrite_plan.rs`: overlap-only rewrite window merge and target allocation test.
+- `crates/application/src/summary.rs`: worker-pool cleanup and clippy-safe flow.
+- `apps/server/src/lib.rs`: async rewrite generation and cancellation registry.
+- `apps/ui/src/fleshout-bridge.ts`: stop cleanup, chapter-level rewrite scheduling, native bridge.
+- `apps/ui/src/*`, `apps/native/src-tauri/src/*`, `crates/storage/src/lib.rs`: existing UI, native, and persistence fixes from this feature window.
+- `D:\workspace\reNovel\test.txt`: ignored local provider configuration; never print or stage.
 
 ## Validation
 
-- `npm.cmd --prefix apps/ui run typecheck` -> PASS.
-- `npm.cmd --prefix apps/ui run lint` -> PASS.
-- `npm.cmd --prefix apps/ui run test:unit` -> PASS.
-- `node scripts/contract-test.mjs` -> PASS.
-- `npm.cmd run build:desktop` -> PASS; portable EXE at `target/release/renovel-native.exe`.
-- Direct Gradle `:app:assembleArm64Debug --rerun-tasks -x :app:rustBuildArm64Debug` -> PASS; APK at `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`.
+- `cargo fmt --all -- --check` and `git diff --check` -> pass.
+- `cargo test --workspace` -> pass (all workspace tests, including 69 runtime-core, 15 server, 32 storage, and release-flow tests).
+- `cargo clippy --workspace --all-targets -- -D warnings` -> pass.
+- UI typecheck, lint, unit tests, and contract test -> pass (10 UI tests).
+- `npm.cmd run build:desktop` -> pass; executable at `target/release/renovel-native.exe`.
+- Direct Gradle `:app:assembleArm64Debug --rerun-tasks -x :app:rustBuildArm64Debug` -> pass; arm64 debug APK generated.
+- Native Computer Use -> real Windows file chooser observed from the latest executable; summary/rewrite active-pool and stop screenshots observed.
 
 ## Blockers / Risks
 
-- The optional signed/WiX/NSIS installer depends on Windows packaging tools and is not claimed as verified.
-- Android direct APK packaging is verified for arm64 debug only; real-device install and UI acceptance remain for the user/new window.
-- The next feature window must fix model management, template import, project wizard `Failed to fetch`, and layout issues before claiming full feature completion.
+- Live AI2API rewrite calls can exceed the short acceptance window; no rewritten chapter was claimed from this run. Provider timeout remains configured by the project model snapshot.
+- Full export Save As acceptance should be rerun after a completed rewrite or with the original-only fallback; the prior flow has source-bound export tests but this live run stopped before a completed rewrite.
+- Generated Android build output and the ignored local model config must stay out of Git.
 
 ## Next Steps
 
-1. Use the provided development prompt to delegate server/model, UI/reference, and wizard/template work with explicit file ownership.
-2. Read `D:\workspace\reNovel\test.txt` into process memory for the real provider test only after model configuration is implemented; do not expose the key in logs, screenshots, prompts, commits, or reports.
-3. Validate `D:\ainovel\novel\test.txt` as the ten-chapter acceptance novel and `D:\ainovel\novel\通用NSFW-GPT.json` as a format-compatible template without analyzing or reproducing its prompt text.
-4. Re-run desktop computer-use acceptance and direct Gradle APK packaging after the feature window changes.
+1. If live provider access is available, run one non-sensitive chapter through rewrite to completion and verify measured net delta plus export content.
+2. Recheck template export Save As and project deletion with fresh Windows UI observations.
+3. Stage intentional source/docs changes, update `GIT_NOTES.md`, and create a local commit; do not push.
 
 ## Notes For Next Session
 
-- Dot-source `D:\workspace\reNovel\.codex\toolchains\env.ps1` before Rust, Android, or npm commands.
-- Keep build outputs, `node_modules`, `target`, artifacts, credentials, the root `test.txt`, and user novel/template content out of Git.
+- Use `.codex\toolchains\env.ps1` before Rust/Android commands.
+- For native UI, use `@oai/sky`; refresh window state before every element action.
+- Do not expose raw prompts, novel text, credentials, or provider responses in reports.

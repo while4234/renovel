@@ -1,8 +1,12 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import type { RuntimeResponse, SceneCandidateResponse, SummaryChapterResponse, SummaryRunResponse } from "@renovel/contracts";
 import { Button, Card, EmptyState, ErrorState, LoadingState, Modal, SegmentedControl, StatusBadge, TextField, Tooltip } from "./components/ui";
 import { Workbench } from "./workbench";
-import { appFetch, isAndroidRuntime, isNativeRuntime, listenMobileLifecycle, listenNativeClose, mobilePickDocument, nativeInvoke } from "./native";
+import { ProjectCatalog } from "./project-catalog";
+import { WizardSplit } from "./wizard-split";
+import { TemplateDocumentEditor, type TemplateDocumentState } from "./template-editor";
+import { RecoveredFleshOut } from "./recovered-frontend";
+import { appFetch, isAndroidRuntime, isNativeRuntime, listenMobileLifecycle, listenNativeClose, loadNativeCredential, mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, persistNativeCredential, removeNativeCredential } from "./native";
 
 declare global {
   interface Window { __RENOVEL_CSRF_TOKEN__?: string | null }
@@ -10,9 +14,29 @@ declare global {
 
 type ConnectionState = "connecting" | "connected" | "unavailable";
 type Theme = "light" | "dark" | "system";
-type Page = "overview" | "projects" | "templates" | "settings";
-type Model = { id: string; displayName: string; provider: string; modelId: string; revision: number };
-type Template = { id: string; name: string; currentRevision: number };
+type Page = "overview" | "projects" | "models" | "templates" | "settings";
+type Model = {
+  id: string;
+  displayName: string;
+  provider: string;
+  modelId: string;
+  revision: number;
+  baseUrl: string;
+  apiKeyMasked: string;
+  hasApiKey: boolean;
+  credentialRef?: string;
+  isDefault: boolean;
+  status?: "untested" | "testing" | "online" | "offline";
+};
+type Template = {
+  id: string;
+  name: string;
+  currentRevision: number;
+  version?: string;
+  summary?: string;
+  fieldStatus?: Array<{ name: string; status: "present" | "missing" | "unknown" }>;
+  externalId?: string | null;
+};
 type WizardDraft = {
   id: string; step: number; projectName: string; parsedTitle: string | null; parsedAuthor: string | null; detectedEncoding: string | null; sourceId: string | null; sourceRevision: number | null;
   splitRevision: number | null; modelId: string | null; templateId: string | null; templateRevision: number | null;
@@ -27,7 +51,7 @@ type SceneAnchorOverride = { categoryId: string; startParagraphId: string; endPa
 
 const navigation = [
   { id: "overview", label: "概览", icon: "⌂" }, { id: "projects", label: "项目", icon: "▣" },
-  { id: "templates", label: "模板", icon: "◇" }, { id: "settings", label: "设置", icon: "⚙" },
+  { id: "models", label: "模型", icon: "◎" }, { id: "templates", label: "模板", icon: "◇" }, { id: "settings", label: "设置", icon: "⚙" },
 ] as const;
 const wizardSteps = ["导入原文", "拆分预览", "解析信息", "模型与目标", "模板", "最终确认"];
 const newId = () => globalThis.crypto?.randomUUID?.() ?? `draft-${Date.now()}`;
@@ -59,8 +83,123 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(url, init);
   const payload = await response.json().catch(() => ({}));
   if (typeof payload.csrfToken === "string") setCsrfToken(payload.csrfToken);
-  if (!response.ok) throw new Error(payload.error ?? `请求失败 (${response.status})`);
+  if (!response.ok) throw new Error(payload.error ?? payload.message ?? `请求失败 (${response.status})`);
   return payload as T;
+}
+
+type RawModel = Record<string, unknown>;
+type RawTemplate = Record<string, unknown>;
+
+function readRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function readString(record: Record<string, unknown>, ...keys: string[]): string {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
+}
+
+function readNumber(record: Record<string, unknown>, ...keys: string[]): number {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return 0;
+}
+
+function parseConfig(config: unknown): Record<string, unknown> {
+  if (typeof config !== "string") return readRecord(config);
+  try { return readRecord(JSON.parse(config)); } catch { return {}; }
+}
+
+function normalizeModel(raw: RawModel): Model {
+  const config = parseConfig(raw.configJson ?? raw.config_json);
+  const apiKeyMasked = readString(raw, "apiKeyMasked", "api_key_masked", "credentialRefMasked", "credential_ref_masked", "keyMasked", "key_masked") || readString(config, "apiKeyMasked", "api_key_masked", "credentialRefMasked", "credential_ref_masked", "keyMasked", "key_masked") || (readString(config, "apiKey", "api_key") ? "••••••••" : "");
+  return {
+    id: readString(raw, "id"),
+    provider: readString(raw, "provider") || "custom",
+    modelId: readString(raw, "modelId", "model_id"),
+    displayName: readString(raw, "displayName", "display_name") || readString(raw, "modelId", "model_id"),
+    revision: readNumber(raw, "revision") || 1,
+    baseUrl: readString(raw, "baseUrl", "base_url") || readString(config, "baseUrl", "base_url"),
+    apiKeyMasked,
+    hasApiKey: Boolean(raw.hasApiKey ?? raw.has_api_key ?? raw.credentialRefMasked ?? raw.credential_ref_masked ?? apiKeyMasked),
+    credentialRef: readString(raw, "credentialRef", "credential_ref") || undefined,
+    isDefault: Boolean(raw.isDefault ?? raw.is_default ?? raw.default),
+    status: "untested",
+  };
+}
+
+async function hydrateNativeModelCredentials(models: Model[]): Promise<void> {
+  if (!isNativeRuntime()) return;
+  await Promise.all(models.map(async (model) => {
+    if (!model.credentialRef) return;
+    try {
+      const secret = await loadNativeCredential(model.credentialRef);
+      if (secret) {
+        await requestJson(`/api/models/${encodeURIComponent(model.id)}/test`, {
+          method: "POST",
+          body: JSON.stringify({ apiKey: secret, mode: "hydrate" }),
+        });
+      }
+    } catch {
+      // A missing platform credential is shown by the normal connection test;
+      // catalog loading should remain usable for metadata-only work.
+    }
+  }));
+}
+
+function normalizeTemplate(raw: RawTemplate): Template {
+  const metadata = readRecord(raw.metadata);
+  const fields = raw.fieldStatus ?? raw.field_status ?? metadata.fieldStatus ?? metadata.field_status;
+  const fieldStatus = Array.isArray(fields) ? fields.flatMap((field) => {
+    const value = readRecord(field);
+    const name = readString(value, "name", "field");
+    const status = readString(value, "status");
+    return name && (status === "present" || status === "missing" || status === "unknown") ? [{ name, status: status as "present" | "missing" | "unknown" }] : [];
+  }) : undefined;
+  return {
+    id: readString(raw, "id"),
+    name: readString(raw, "name") || "未命名模板",
+    currentRevision: readNumber(raw, "currentRevision", "current_revision", "revision") || 1,
+    version: readString(raw, "version") || readString(metadata, "version") || undefined,
+    summary: readString(raw, "summary", "description") || readString(metadata, "summary", "description") || undefined,
+    fieldStatus,
+    externalId: typeof (raw.externalId ?? raw.external_id) === "string" ? String(raw.externalId ?? raw.external_id) : null,
+  };
+}
+
+function normalizeTemplateDocument(raw: unknown, fallback: Template): TemplateDocumentState {
+  const source = readRecord(raw);
+  const identification = readRecord(source.identification);
+  const rewriting = readRecord(source.rewriting);
+  const categories = Array.isArray(identification.categories) ? identification.categories.map((value, index) => {
+    const category = readRecord(value);
+    return {
+      ...category,
+      id: readString(category, "id") || `category-${index + 1}`,
+      name: readString(category, "name") || `场景规则 ${index + 1}`,
+      conditions: typeof category.conditions === "string" ? category.conditions : "",
+      enabled: category.enabled !== false,
+      order: readNumber(category, "order") || index,
+    };
+  }) : [];
+  const rawPrompts = readRecord(rewriting.categoryPrompts ?? rewriting.category_prompts);
+  const categoryPrompts = Object.fromEntries(Object.entries(rawPrompts).map(([key, value]) => [key, typeof value === "string" ? value : ""]));
+  return {
+    ...source,
+    schemaVersion: readNumber(source, "schemaVersion", "schema_version") || 2,
+    id: readString(source, "id") || fallback.externalId || fallback.id,
+    name: readString(source, "name") || fallback.name,
+    revision: readNumber(source, "revision") || fallback.currentRevision,
+    systemPrompt: typeof source.systemPrompt === "string" ? source.systemPrompt : "",
+    summaryPrompt: typeof source.summaryPrompt === "string" ? source.summaryPrompt : "",
+    identification: { ...identification, categories },
+    rewriting: { ...rewriting, commonPrompt: typeof rewriting.commonPrompt === "string" ? rewriting.commonPrompt : "", categoryPrompts },
+  };
 }
 
 function useRuntime(): { state: ConnectionState; runtime: RuntimeResponse | null; retry: () => void } {
@@ -116,35 +255,379 @@ function AuthGate({ children }: { children: ReactNode }) {
 }
 function Overview({ state, runtime, onRetry, onCreateProject }: { state: ConnectionState; runtime: RuntimeResponse | null; onRetry: () => void; onCreateProject: () => void }) { return <><div className="page-heading"><div><p className="eyebrow">工作空间 / 概览</p><h1>准备开始创作</h1><p className="page-description">从一本新小说开始，导入原文并逐步建立可追溯的处理流程。</p></div><Button onClick={onCreateProject}>新建项目</Button></div><ConnectionCard state={state} runtime={runtime} onRetry={onRetry} /><div className="section-heading"><div><h2>你的项目</h2><p>项目和每次处理都会保存在本地。</p></div><Tooltip label="项目数据默认只保存在当前设备。">?</Tooltip></div><Card className="projects-card"><EmptyState icon="＋" title="还没有项目" description="创建一个项目，开始导入你的第一份原文。" action={<Button variant="secondary" onClick={onCreateProject}>创建第一个项目</Button>} /></Card></>; }
 
+type ModelEditorProps = {
+  initial?: Model | null;
+  submitLabel?: string;
+  onSaved: (model: Model) => void;
+  onCancel: () => void;
+};
+
+function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved, onCancel }: ModelEditorProps) {
+  const [provider, setProvider] = useState(initial?.provider ?? "openai-compatible");
+  const [modelId, setModelId] = useState(initial?.modelId ?? "");
+  const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
+  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const submit = async () => {
+    try {
+      setSaving(true);
+      setError("");
+      const config: Record<string, string> = {};
+      if (baseUrl.trim()) config.baseUrl = baseUrl.trim();
+      const body = {
+        provider: provider.trim(),
+        modelId: modelId.trim(),
+        displayName: displayName.trim(),
+        baseUrl: baseUrl.trim() || undefined,
+        apiKey: apiKey || undefined,
+        configJson: JSON.stringify(config),
+      };
+      const payload = await requestJson<{ model: RawModel }>(initial ? `/api/models/${encodeURIComponent(initial.id)}` : "/api/models", {
+        method: initial ? "PATCH" : "POST",
+        body: JSON.stringify(initial ? { ...body, expectedRevision: initial.revision, keepApiKey: !apiKey.trim() } : body),
+      });
+      const saved = normalizeModel(payload.model);
+      if (apiKey.trim() && saved.credentialRef && isNativeRuntime()) {
+        await persistNativeCredential(saved.credentialRef, apiKey);
+      }
+      onSaved(saved);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "无法保存模型");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <div className="inline-model-form model-editor-form">
+    <div className="model-editor-grid">
+      <TextField label="供应商" value={provider} onChange={(event) => setProvider(event.target.value)} placeholder="例如：openai-compatible" />
+      <TextField label="模型 ID" value={modelId} onChange={(event) => setModelId(event.target.value)} placeholder="例如：gpt-4o-mini" />
+      <TextField label="显示名称" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="例如：写作模型" />
+      <TextField label="Base URL" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" hint="支持 OpenAI-compatible 接口；保存前会校验地址。" />
+      <TextField label={initial?.hasApiKey ? "API key（留空则保留现有 key）" : "API key"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={initial?.apiKeyMasked || "仅在需要时输入"} hint="页面只显示掩码，key 不写入向导草稿或 localStorage。" />
+    </div>
+    {error ? <p className="field-error" role="alert">{error}</p> : null}
+    <div className="wizard-actions"><Button variant="quiet" onClick={onCancel}>取消</Button><Button onClick={() => void submit()} loading={saving} disabled={!provider.trim() || !modelId.trim() || !displayName.trim() || saving}>{submitLabel}</Button></div>
+  </div>;
+}
+
 function InlineModelForm({ onCreated, onCancel }: { onCreated: (model: Model) => void; onCancel: () => void }) {
-  const [provider, setProvider] = useState("mock"); const [modelId, setModelId] = useState(""); const [displayName, setDisplayName] = useState(""); const [error, setError] = useState("");
-  const submit = async () => { try { setError(""); const payload = await requestJson<{ model: Model }>("/api/models", { method: "POST", body: JSON.stringify({ provider, modelId, displayName }) }); onCreated(payload.model); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法新增模型"); } };
-  return <div className="inline-model-form"><TextField label="供应商" value={provider} onChange={(event) => setProvider(event.target.value)} /><TextField label="模型 ID" value={modelId} onChange={(event) => setModelId(event.target.value)} placeholder="例如：mock-writer" /><TextField label="显示名称" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="例如：本地测试模型" error={error || undefined} /><div className="wizard-actions"><Button variant="quiet" onClick={onCancel}>取消</Button><Button onClick={() => void submit()} disabled={!provider.trim() || !modelId.trim() || !displayName.trim()}>添加并返回向导</Button></div></div>;
+  return <ModelEditorForm submitLabel="添加并返回向导" onCancel={onCancel} onSaved={onCreated} />;
+}
+
+function ModelsPage() {
+  const [models, setModels] = useState<Model[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [providerFilter, setProviderFilter] = useState("all");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<Model | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const payload = await requestJson<{ models?: RawModel[] }>("/api/models");
+      const next = (payload.models ?? []).map(normalizeModel);
+      await hydrateNativeModelCredentials(next);
+      setModels(next);
+      setSelectedId((current) => current && next.some((model) => model.id === current) ? current : next[0]?.id ?? null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "无法加载模型列表");
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const providers = [...new Set(models.map((model) => model.provider).filter(Boolean))].sort();
+  const filtered = models.filter((model) => {
+    const haystack = `${model.displayName} ${model.provider} ${model.modelId}`.toLowerCase();
+    return (providerFilter === "all" || model.provider === providerFilter) && haystack.includes(query.trim().toLowerCase());
+  });
+  const selected = models.find((model) => model.id === selectedId) ?? null;
+  const openCreate = () => { setEditing(null); setEditorOpen(true); setNotice(""); };
+  const openEdit = () => { if (selected) { setEditing(selected); setEditorOpen(true); setNotice(""); } };
+  const saveModel = (model: Model) => {
+    setModels((current) => editing ? current.map((item) => item.id === model.id ? model : item) : [...current, model]);
+    setSelectedId(model.id);
+    setEditorOpen(false);
+    setNotice(editing ? "模型配置已保存。" : "模型已添加。API key 仅以掩码显示。");
+  };
+  const removeModel = async () => {
+    if (!selected || !window.confirm(`确定删除“${selected.displayName}”吗？已创建的项目快照不会被修改。`)) return;
+    try {
+      setBusyId(selected.id); setError("");
+      await requestJson(`/api/models/${encodeURIComponent(selected.id)}?expectedRevision=${selected.revision}`, { method: "DELETE" });
+      if (selected.credentialRef && isNativeRuntime()) {
+        await removeNativeCredential(selected.credentialRef).catch(() => undefined);
+      }
+      const remaining = models.filter((model) => model.id !== selected.id);
+      setModels(remaining); setSelectedId(remaining[0]?.id ?? null); setNotice("模型已删除。");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法删除模型"); } finally { setBusyId(null); }
+  };
+  const setDefault = async () => {
+    if (!selected) return;
+    try {
+      setBusyId(selected.id); setError("");
+      await requestJson(`/api/models/${encodeURIComponent(selected.id)}/default`, { method: "POST" });
+      setModels((current) => current.map((model) => ({ ...model, isDefault: model.id === selected.id })));
+      setNotice("默认模型已更新。");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法设置默认模型"); } finally { setBusyId(null); }
+  };
+  const testConnection = async () => {
+    if (!selected) return;
+    try {
+      setBusyId(selected.id); setError(""); setNotice("正在测试连接…");
+      setModels((current) => current.map((model) => model.id === selected.id ? { ...model, status: "testing" } : model));
+      const payload = await requestJson<{ ok?: boolean; status?: string; message?: string }>(`/api/models/${encodeURIComponent(selected.id)}/test`, { method: "POST", body: JSON.stringify({}) });
+      setModels((current) => current.map((model) => model.id === selected.id ? { ...model, status: payload.ok === false ? "offline" : "online" } : model));
+      setNotice(payload.message || (payload.ok === false ? "连接失败，请检查地址、权限或模型 ID。" : "连接测试成功。"));
+    } catch (cause) {
+      setModels((current) => current.map((model) => model.id === selected.id ? { ...model, status: "offline" } : model));
+      setError(cause instanceof Error ? `连接测试失败：${cause.message}` : "连接测试失败");
+      setNotice("");
+    } finally { setBusyId(null); }
+  };
+
+  return <div className="workspace-page model-management-page">
+    <div className="page-heading"><div><p className="eyebrow">工作空间 / 模型</p><h1>模型管理</h1><p className="page-description">集中管理可用于项目快照的模型连接。API key 只在录入和测试时短暂使用，列表中始终显示掩码。</p></div><Button onClick={openCreate}>新增模型</Button></div>
+    {error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="model-notice" role="status">{notice}</p> : null}
+    <Card className="model-toolbar"><TextField label="搜索模型" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="名称、供应商或模型 ID" /><label className="field"><span>供应商筛选</span><select className="text-input" value={providerFilter} onChange={(event) => setProviderFilter(event.target.value)}><option value="all">全部供应商</option>{providers.map((provider) => <option key={provider} value={provider}>{provider}</option>)}</select></label><Button variant="secondary" onClick={() => void load()} loading={loading}>刷新列表</Button></Card>
+    {loading && !models.length ? <Card><LoadingState label="正在加载模型列表" /></Card> : error && !models.length ? <Card><ErrorState title="模型列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void load()}>重新加载</Button>} /></Card> : models.length === 0 ? <Card className="placeholder-card"><EmptyState icon="◎" title="还没有模型" description="添加一个 OpenAI-compatible 或本地模型后，项目向导就能使用它。" action={<Button onClick={openCreate}>新增第一个模型</Button>} /></Card> : <div className="model-management-layout"><Card className="model-list-card"><div className="card-heading"><div><h2>模型列表</h2><p className="field-hint">{filtered.length} 个匹配项</p></div></div>{filtered.length ? <div className="model-list" role="listbox" aria-label="模型列表">{filtered.map((model) => <button type="button" role="option" aria-selected={model.id === selectedId} className={`model-list-item ${model.id === selectedId ? "model-list-item-active" : ""}`} key={model.id} onClick={() => setSelectedId(model.id)}><span className="model-list-item-heading"><strong>{model.displayName}</strong>{model.isDefault ? <StatusBadge tone="success">默认</StatusBadge> : null}</span><span>{model.provider} · {model.modelId}</span><small>{model.apiKeyMasked || "未配置 API key"}</small></button>)}</div> : <EmptyState title="没有匹配模型" description="尝试清空搜索或切换供应商。" />}</Card><Card className="model-detail-card">{selected ? <><div className="card-heading"><div><p className="eyebrow">模型详情</p><h2>{selected.displayName}</h2><p className="field-hint">{selected.provider} · {selected.modelId}</p></div><StatusBadge tone={selected.status === "online" ? "success" : selected.status === "offline" ? "danger" : selected.status === "testing" ? "warning" : "neutral"}>{selected.status === "online" ? "连接正常" : selected.status === "offline" ? "连接失败" : selected.status === "testing" ? "测试中" : "未测试"}</StatusBadge></div><dl className="model-detail-list"><div><dt>供应商</dt><dd>{selected.provider}</dd></div><div><dt>模型 ID</dt><dd>{selected.modelId}</dd></div><div><dt>Base URL</dt><dd>{selected.baseUrl || "未设置（使用供应商默认地址）"}</dd></div><div><dt>API key</dt><dd>{selected.apiKeyMasked || "未配置"}</dd></div><div><dt>当前修订</dt><dd>{selected.revision}</dd></div></dl><div className="model-actions"><Button variant="secondary" onClick={openEdit}>编辑</Button><Button variant="secondary" onClick={() => void testConnection()} loading={busyId === selected.id}>测试连接</Button><Button variant="secondary" onClick={() => void setDefault()} disabled={selected.isDefault || busyId === selected.id}>设为默认</Button><Button variant="danger" onClick={() => void removeModel()} disabled={busyId === selected.id}>删除</Button></div></> : <EmptyState title="选择一个模型" description="从左侧选择模型查看详情。" />}</Card></div>}
+    <Modal open={editorOpen} onClose={() => setEditorOpen(false)} title={editing ? "编辑模型" : "新增模型"} description="填写连接元数据；完整 API key 不会在列表、日志或向导草稿中显示。"><ModelEditorForm initial={editing} onCancel={() => setEditorOpen(false)} onSaved={saveModel} /></Modal>
+  </div>;
+}
+
+type TemplateConflictStrategy = "skip" | "overwrite" | "rename";
+
+function validateTemplateFile(text: string): { name?: string; externalId?: string; fieldCount: number } {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { throw new Error("文件不是有效 JSON"); }
+  const document = readRecord(parsed);
+  const keys = Object.keys(document);
+  if (!keys.length) throw new Error("模板 JSON 不能为空对象");
+  const name = readString(document, "name", "title", "templateName");
+  const externalId = readString(document, "id", "externalId", "external_id") || undefined;
+  return { name: name || undefined, externalId, fieldCount: keys.length };
+}
+
+function TemplateImportForm({ initial, onSaved, onCancel }: { initial?: Template | null; onSaved: (template: Template) => void; onCancel: () => void }) {
+  const [name, setName] = useState(initial?.name ?? "");
+  const [content, setContent] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [fileSize, setFileSize] = useState(0);
+  const [fieldCount, setFieldCount] = useState<number | null>(null);
+  const [strategy, setStrategy] = useState<TemplateConflictStrategy>(initial ? "overwrite" : "rename");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [reading, setReading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const readTemplateFile = async (file: File) => {
+    if (!file) return;
+    try {
+      setReading(true); setError("");
+      const text = await file.text();
+      const metadata = validateTemplateFile(text);
+      setContent(text); setFileName(file.name); setFileSize(file.size); setFieldCount(metadata.fieldCount);
+      if (!name.trim() && metadata.name) setName(metadata.name);
+    } catch (cause) {
+      setContent(""); setFileName(""); setFileSize(0); setFieldCount(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setError(cause instanceof Error ? cause.message : "模板文件读取失败");
+    } finally { setReading(false); }
+  };
+  const chooseFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) await readTemplateFile(file);
+  };
+  const chooseMobileFile = async () => {
+    try {
+      setReading(true); setError("");
+      await readTemplateFile(await mobilePickDocument());
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "模板文件读取失败");
+      setReading(false);
+    }
+  };
+  const submit = async () => {
+    if (!name.trim()) { setError("请填写模板名称"); return; }
+    if (!initial && !content) { setError("请选择要导入的 JSON 文件"); return; }
+    try {
+      setSaving(true); setError("");
+      const body = { name: name.trim(), ...(content ? { content } : {}), conflictStrategy: strategy, expectedRevision: initial?.currentRevision };
+      const payload = await requestJson<{ template: RawTemplate }>(initial ? `/api/templates/${encodeURIComponent(initial.id)}` : "/api/templates", {
+        method: initial ? "PATCH" : "POST",
+        body: JSON.stringify(body),
+      });
+      onSaved(normalizeTemplate(payload.template));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "模板保存失败");
+    } finally { setSaving(false); }
+  };
+  return <div className="template-import-form">
+    <TextField label="模板名称" value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：摘要与场景模板" />
+    <div className="field"><label htmlFor="template-import-file">模板 JSON 文件</label><input ref={fileInputRef} id="template-import-file" className="text-input template-file-input" type="file" accept=".json,application/json" onChange={(event) => void chooseFile(event)} />{isAndroidRuntime() ? <Button variant="secondary" type="button" onClick={() => void chooseMobileFile()} disabled={reading}>从系统文档选择 JSON</Button> : null}<p className="field-hint">只读取 JSON 结构和元数据，不在此页面展示提示词正文。</p></div>
+    {reading ? <LoadingState label="正在校验模板文件" /> : fileName ? <div className="template-file-status" role="status"><StatusBadge tone="success">格式有效</StatusBadge><span>{fileName} · {fileSize.toLocaleString()} bytes · {fieldCount ?? 0} 个顶层字段</span><Button variant="quiet" size="sm" onClick={() => { setContent(""); setFileName(""); setFieldCount(null); if (fileInputRef.current) fileInputRef.current.value = ""; }}>移除文件</Button></div> : null}
+    <label className="field"><span>冲突策略</span><select className="text-input" value={strategy} onChange={(event) => setStrategy(event.target.value as TemplateConflictStrategy)}><option value="skip">跳过导入</option><option value="overwrite">覆盖现有模板</option><option value="rename">自动重命名</option></select><span className="field-hint">按模板名称或外部 ID 判断冲突，服务端会返回最终结果。</span></label>
+    {initial ? <p className="field-hint">编辑时可只修改名称；上传新 JSON 会追加修订 {initial.currentRevision + 1}。正文始终不会在此页渲染。</p> : null}
+    {error ? <p className="field-error" role="alert">{error}</p> : null}
+    <div className="wizard-actions"><Button variant="quiet" onClick={onCancel}>取消</Button><Button onClick={() => void submit()} loading={saving} disabled={reading || saving}>{initial ? "保存模板" : "导入模板"}</Button></div>
+  </div>;
+}
+
+function TemplatesPage() {
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<Template | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [documentState, setDocumentState] = useState<TemplateDocumentState | null>(null);
+  const [documentLoading, setDocumentLoading] = useState(false);
+  const [documentError, setDocumentError] = useState("");
+  const [documentAttempt, setDocumentAttempt] = useState(0);
+
+  const load = async () => {
+    try {
+      setLoading(true); setError("");
+      const payload = await requestJson<{ templates?: RawTemplate[] }>("/api/templates");
+      const next = (payload.templates ?? []).map(normalizeTemplate);
+      setTemplates(next); setSelectedId((current) => current && next.some((template) => template.id === current) ? current : next[0]?.id ?? null);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "无法加载模板列表"); } finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (!selectedId) {
+      setDocumentState(null);
+      setDocumentError("");
+      return;
+    }
+    let active = true;
+    setDocumentLoading(true);
+    setDocumentError("");
+    void requestJson<{ document?: unknown }>(`/api/templates/${encodeURIComponent(selectedId)}/document`)
+      .then((payload) => {
+        if (!active) return;
+        const selectedTemplate = templates.find((template) => template.id === selectedId);
+        if (selectedTemplate) setDocumentState(normalizeTemplateDocument(payload.document, selectedTemplate));
+      })
+      .catch((cause: unknown) => { if (active) setDocumentError(cause instanceof Error ? cause.message : "无法读取模板正文"); })
+      .finally(() => { if (active) setDocumentLoading(false); });
+    return () => { active = false; };
+  }, [selectedId, documentAttempt, templates]);
+  const filtered = templates.filter((template) => `${template.name} ${template.version ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const selected = templates.find((template) => template.id === selectedId) ?? null;
+  const saveTemplate = (template: Template) => {
+    setTemplates((current) => editing ? current.map((item) => item.id === template.id ? template : item) : [...current, template]);
+    setSelectedId(template.id); setEditorOpen(false); setNotice(editing ? "模板修订已保存。" : "模板已导入，可在项目向导中选择。");
+  };
+  const saveDocument = (document: TemplateDocumentState, revision: number) => {
+    setDocumentState({ ...document, revision });
+    setTemplates((current) => current.map((item) => item.id === document.id || item.id === selectedId ? { ...item, name: document.name, currentRevision: revision } : item));
+    setNotice("系统破甲、场景识别和改写规则已保存为新修订。");
+  };
+  const remove = async () => {
+    if (!selected || !window.confirm(`确定删除“${selected.name}”吗？已有项目快照仍会保留。`)) return;
+    try {
+      setBusy(true); setError("");
+      await requestJson(`/api/templates/${encodeURIComponent(selected.id)}?expectedRevision=${selected.currentRevision}`, { method: "DELETE" });
+      const remaining = templates.filter((template) => template.id !== selected.id); setTemplates(remaining); setSelectedId(remaining[0]?.id ?? null); setNotice("模板已删除。");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "模板删除失败"); } finally { setBusy(false); }
+  };
+  const exportTemplate = async () => {
+    if (!selected) return;
+    try {
+      setBusy(true); setError("");
+      const response = await authFetch(`/api/templates/${encodeURIComponent(selected.id)}/export?revision=${selected.currentRevision}`);
+      if (!response.ok) { const payload = await response.json().catch(() => ({})); throw new Error(payload.error ?? `导出失败 (${response.status})`); }
+      const filename = `${selected.name.replace(/[\\/:*?"<>|]/g, "_")}.json`;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (isAndroidRuntime()) {
+        const destination = await mobileCreateDocument(filename, "application/json");
+        await mobileWriteDocument(destination.uri, bytes);
+        setNotice("模板已通过系统文档保存。");
+      } else {
+        const blob = new Blob([bytes], { type: "application/json" });
+        const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url); setNotice("模板已导出。");
+      }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "模板导出失败"); } finally { setBusy(false); }
+  };
+
+  return <div className="workspace-page template-management-page">
+    <div className="page-heading"><div><p className="eyebrow">工作空间 / 模板</p><h1>模板管理</h1><p className="page-description">导入和维护提示词模板的元数据与版本。正文只在服务端保存，本页不会渲染或复述完整提示词。</p></div><Button onClick={() => { setEditing(null); setEditorOpen(true); setNotice(""); }}>导入模板</Button></div>
+    {error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="model-notice" role="status">{notice}</p> : null}
+    <Card className="template-toolbar"><TextField label="搜索模板" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="按名称或版本搜索" /><Button variant="secondary" onClick={() => void load()} loading={loading}>刷新列表</Button></Card>
+    {loading && !templates.length ? <Card><LoadingState label="正在加载模板列表" /></Card> : error && !templates.length ? <Card><ErrorState title="模板列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void load()}>重新加载</Button>} /></Card> : templates.length === 0 ? <Card className="placeholder-card"><EmptyState icon="◇" title="还没有模板" description="导入一个 JSON 模板，项目向导就能冻结对应修订。" action={<Button onClick={() => { setEditing(null); setEditorOpen(true); }}>导入第一个模板</Button>} /></Card> : <div className="template-management-layout"><Card className="template-list-card"><div className="card-heading"><div><h2>模板列表</h2><p className="field-hint">{filtered.length} 个匹配项</p></div></div>{filtered.length ? <div className="template-list" role="listbox" aria-label="模板列表">{filtered.map((template) => <button type="button" role="option" aria-selected={template.id === selectedId} className={`template-list-item ${template.id === selectedId ? "template-list-item-active" : ""}`} key={template.id} onClick={() => setSelectedId(template.id)}><strong>{template.name}</strong><span>修订 {template.currentRevision}{template.version ? ` · ${template.version}` : ""}</span></button>)}</div> : <EmptyState title="没有匹配模板" description="尝试清空搜索。" />}</Card><Card className="template-detail-card">{selected ? <><div className="card-heading"><div><p className="eyebrow">模板元数据</p><h2>{selected.name}</h2><p className="field-hint">下方按 FleshOut 的三个页签编辑完整规则</p></div><StatusBadge tone="success">可用</StatusBadge></div><dl className="template-detail-list"><div><dt>当前修订</dt><dd>{selected.currentRevision}</dd></div><div><dt>版本</dt><dd>{selected.version || "未声明"}</dd></div><div><dt>摘要</dt><dd>{selected.summary ? selected.summary.slice(0, 140) : "未提供摘要"}</dd></div><div><dt>外部 ID</dt><dd>{selected.externalId || "未声明"}</dd></div></dl>{selected.fieldStatus?.length ? <div className="template-field-status"><h3>字段状态</h3><ul>{selected.fieldStatus.map((field) => <li key={field.name}><span>{field.name}</span><StatusBadge tone={field.status === "present" ? "success" : field.status === "missing" ? "danger" : "neutral"}>{field.status === "present" ? "已识别" : field.status === "missing" ? "缺失" : "未知"}</StatusBadge></li>)}</ul></div> : null}<div className="model-actions"><Button variant="secondary" onClick={() => { setEditing(selected); setEditorOpen(true); }}>导入新修订</Button><Button variant="secondary" onClick={() => void exportTemplate()} loading={busy}>导出</Button><Button variant="danger" onClick={() => void remove()} disabled={busy}>删除</Button></div>{documentLoading ? <LoadingState label="正在读取具体规则" /> : documentError ? <ErrorState title="具体规则加载失败" description={documentError} action={<Button variant="secondary" onClick={() => setDocumentAttempt((value) => value + 1)}>重试</Button>} /> : documentState ? <TemplateDocumentEditor request={requestJson} templateId={selected.id} document={documentState} onDocumentChange={setDocumentState} onSaved={saveDocument} onError={setDocumentError} /> : <p className="field-hint">尚未读取模板具体规则。</p>}</> : <EmptyState title="选择一个模板" description="从左侧选择模板查看元数据和完整规则。" />}</Card></div>}
+    <Modal open={editorOpen} onClose={() => setEditorOpen(false)} title={editing ? "编辑模板" : "导入模板"} description="只校验 JSON 结构和字段元数据；完整提示词正文不会显示在此页面。"><TemplateImportForm initial={editing} onCancel={() => setEditorOpen(false)} onSaved={saveTemplate} /></Modal>
+  </div>;
 }
 
 function ProjectWizard({ onClose, onWorkspace }: { onClose: () => void; onWorkspace: (projectId: string) => void }) {
   const [draft, setDraft] = useState<WizardDraft>(() => { const value = window.localStorage.getItem("renovel-project-wizard"); try { return value ? { ...defaultDraft(), ...JSON.parse(value) as Partial<WizardDraft> } : defaultDraft(); } catch { return defaultDraft(); } });
-  const [models, setModels] = useState<Model[]>([]); const [templates, setTemplates] = useState<Template[]>([]); const [error, setError] = useState(""); const [validation, setValidation] = useState<{ errors: string[]; warnings: string[] } | null>(null); const [loading, setLoading] = useState(false); const [modelDialog, setModelDialog] = useState(false);
+  const [models, setModels] = useState<Model[]>([]); const [templates, setTemplates] = useState<Template[]>([]); const [error, setError] = useState(""); const [catalogError, setCatalogError] = useState(""); const [validation, setValidation] = useState<{ errors: string[]; warnings: string[] } | null>(null); const [loading, setLoading] = useState(false); const [catalogLoading, setCatalogLoading] = useState(true); const [modelDialog, setModelDialog] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<{ file: File; name: string; size: number } | null>(null);
+  const [uploadState, setUploadState] = useState<"idle" | "uploading" | "success" | "error">("idle");
+  const [uploadMessage, setUploadMessage] = useState("");
+  const [uploadHash, setUploadHash] = useState("");
   const update = (patch: Partial<WizardDraft>) => setDraft((current) => ({ ...current, ...patch }));
   useEffect(() => { window.localStorage.setItem("renovel-project-wizard", JSON.stringify(draft)); }, [draft]);
-  useEffect(() => { void Promise.all([requestJson<{ models: Model[] }>("/api/models").then((payload) => setModels(payload.models)).catch(() => undefined), requestJson<{ templates: Template[] }>("/api/templates").then((payload) => setTemplates(payload.templates)).catch(() => undefined)]); }, []);
+  const loadCatalog = async () => {
+    try {
+      setCatalogLoading(true); setCatalogError("");
+      const [modelPayload, templatePayload] = await Promise.all([requestJson<{ models?: RawModel[] }>("/api/models"), requestJson<{ templates?: RawTemplate[] }>("/api/templates")]);
+      const nextModels = (modelPayload.models ?? []).map(normalizeModel);
+      await hydrateNativeModelCredentials(nextModels);
+      setModels(nextModels); setTemplates((templatePayload.templates ?? []).map(normalizeTemplate));
+    } catch (cause) {
+      setCatalogError(cause instanceof Error ? cause.message : "模型或模板列表加载失败");
+    } finally { setCatalogLoading(false); }
+  };
+  useEffect(() => { void loadCatalog(); }, []);
   useEffect(() => { const timer = window.setTimeout(() => { void requestJson<{ draft: WizardDraft }>(`/api/project-wizard/drafts/${draft.id}`, { method: "PUT", body: JSON.stringify(draft) }).then((payload) => setDraft(payload.draft)).catch(() => undefined); }, 250); return () => window.clearTimeout(timer); }, [draft]);
   const next = () => { if (draft.step === 2 && draft.splitRevision && !window.confirm("确认保存这次拆分修订吗？旧拆分、总结、场景和改写结果会保留在历史中，新修订只对当前项目生效。")) return; update({ step: Math.min(6, draft.step + 1) }); }; const back = () => update({ step: Math.max(1, draft.step - 1) });
   const validate = async () => { try { setError(""); setValidation(null); const payload = await requestJson<{ valid: boolean; errors: string[]; warnings: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify(draft) }); setValidation(payload); if (payload.valid) next(); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法验证向导"); } };
-  const uploadSource = async (file: File) => { try { if (draft.sourceRevision && !window.confirm("替换原文会创建新的 SourceRevision，并使旧拆分、总结、场景和改写结果失效；历史版本仍会保留。继续吗？")) return; setError(""); const response = await authFetch(`/api/project-wizard/drafts/${draft.id}/source`, { method: "POST", headers: { "x-file-name": file.name }, body: await file.arrayBuffer() }); const payload = await response.json() as { sourceRevision?: { sourceId: string; revision: number }; source_revision?: { source_id: string; revision: number }; error?: string }; const sourceRevision = payload.sourceRevision ?? (payload.source_revision ? { sourceId: payload.source_revision.source_id, revision: payload.source_revision.revision } : undefined); if (!response.ok || !sourceRevision) throw new Error(payload.error ?? "原文导入失败"); update({ sourceId: sourceRevision.sourceId, sourceRevision: sourceRevision.revision, splitRevision: null }); } catch (cause) { setError(cause instanceof Error ? cause.message : "原文导入失败"); } };
-  const chooseMobileSource = async () => { try { setError(""); await uploadSource(await mobilePickDocument()); } catch (cause) { setError(cause instanceof Error ? cause.message : "无法从系统文档选择原文"); } };
+  const uploadSource = async (file: File) => {
+    try {
+      if (draft.sourceRevision && !window.confirm("替换原文会创建新的 SourceRevision，并使旧拆分、总结、场景和改写结果失效；历史版本仍会保留。继续吗？")) return;
+      setSelectedFile({ file, name: file.name, size: file.size });
+      setError(""); setUploadState("uploading"); setUploadMessage("正在读取并上传原文…"); setUploadHash("");
+      const response = await authFetch(`/api/project-wizard/drafts/${draft.id}/source`, { method: "POST", headers: { "x-file-name": file.name, "content-type": "application/octet-stream" }, body: await file.arrayBuffer() });
+      const payload = await response.json().catch(() => ({})) as { sourceRevision?: { sourceId?: string; source_id?: string; revision: number; hash?: string; blobHash?: string; blob_hash?: string; byteLen?: number; byte_len?: number }; source_revision?: { sourceId?: string; source_id?: string; revision: number; hash?: string; blobHash?: string; blob_hash?: string; byteLen?: number; byte_len?: number }; source?: { hash?: string; byteLen?: number; byte_len?: number }; decode?: { rawSha256?: string; raw_sha256?: string; rawByteLen?: number; raw_byte_len?: number }; error?: string; message?: string };
+      const rawRevision = payload.sourceRevision ?? payload.source_revision;
+      const sourceRevision = rawRevision ? { sourceId: rawRevision.sourceId ?? rawRevision.source_id ?? "", revision: rawRevision.revision } : undefined;
+      if (!response.ok || !sourceRevision) throw new Error(payload.error ?? payload.message ?? `上传失败 (${response.status})`);
+      update({ sourceId: sourceRevision.sourceId, sourceRevision: sourceRevision.revision, splitRevision: null });
+      const confirmedBytes = rawRevision?.byteLen ?? rawRevision?.byte_len ?? payload.source?.byteLen ?? payload.source?.byte_len ?? payload.decode?.rawByteLen ?? payload.decode?.raw_byte_len ?? file.size;
+      setUploadHash(payload.decode?.rawSha256 ?? payload.decode?.raw_sha256 ?? payload.source?.hash ?? rawRevision?.hash ?? rawRevision?.blobHash ?? rawRevision?.blob_hash ?? ""); setUploadState("success"); setUploadMessage(`服务器已确认 ${file.name}（${confirmedBytes.toLocaleString()} bytes）`);
+    } catch (cause) {
+      setUploadState("error"); setUploadMessage(cause instanceof Error ? cause.message : "原文上传失败"); setError("");
+    }
+  };
+  const chooseMobileSource = async () => { try { setError(""); await uploadSource(await mobilePickDocument()); } catch (cause) { setUploadState("error"); setUploadMessage(cause instanceof Error ? cause.message : "无法从系统文档选择原文"); } };
   const create = async () => { try { setLoading(true); setError(""); const payload = await requestJson<{ project: { id: string } }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify(draft) }); window.localStorage.removeItem("renovel-project-wizard"); onWorkspace(payload.project.id); } catch (cause) { setError(cause instanceof Error ? cause.message : "创建失败，请检查输入"); } finally { setLoading(false); } };
   const selectedModel = models.find((model) => model.id === draft.modelId); const selectedTemplate = templates.find((template) => template.id === draft.templateId);
-  return <section className="wizard-shell" aria-label="六步工程创建向导"><div className="wizard-header"><div><p className="eyebrow">工程创建</p><h1>建立可追溯的项目快照</h1><p className="page-description">每一步都会保存草稿。创建后模型、模板、原文和拆分版本可以独立复现。</p></div><Button variant="quiet" onClick={onClose}>退出向导</Button></div><ol className="wizard-progress" aria-label="创建步骤">{wizardSteps.map((label, index) => <li className={draft.step === index + 1 ? "wizard-step-active" : draft.step > index + 1 ? "wizard-step-complete" : ""} key={label}><span>{index + 1}</span><small>{label}</small></li>)}</ol><Card className="wizard-card">
-    {draft.step === 1 ? <div className="wizard-form"><h2>导入 TXT 原文</h2><p className="field-hint">原文件会复制到应用管理区域，保留原始字节和文件名。</p><div className="field"><label htmlFor="wizard-source-file">选择或替换文件</label><input id="wizard-source-file" className="text-input" type="file" accept=".txt,text/plain" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadSource(file); }} />{isAndroidRuntime() ? <Button variant="secondary" type="button" onClick={() => void chooseMobileSource()}>从系统文档选择</Button> : null}<p className="field-hint">替换文件会清除下游拆分预览。Android 使用系统文档授权读取 content URI。</p></div><TextField label="原文 ID（已有版本可直接粘贴）" value={draft.sourceId ?? ""} onChange={(event) => update({ sourceId: event.target.value || null })} placeholder="粘贴原文 UUID" /><p className="field-hint">当前版本：{draft.sourceRevision ?? "未知"}</p></div> : null}
-    {draft.step === 2 ? <div className="wizard-form"><h2>拆分规则与预览</h2><p className="field-hint">确认拆分版本和预览边界。向导不会重复执行已经确认的拆分。</p><div className="wizard-grid"><TextField label="原文版本" type="number" min={1} value={draft.sourceRevision ?? ""} onChange={(event) => update({ sourceRevision: Number(event.target.value) || null, splitRevision: null })} /><TextField label="拆分版本" type="number" min={1} value={draft.splitRevision ?? ""} onChange={(event) => update({ splitRevision: Number(event.target.value) || null })} /></div><p className="field-hint">更换原文版本后，旧拆分预览会显示为失效，需要回到拆分工作台重新确认。</p></div> : null}
+  return <section className="wizard-shell" aria-label="六步工程创建向导"><div className="wizard-header"><div><p className="eyebrow">工程创建</p><h1>建立可追溯的项目快照</h1><p className="page-description">每一步都会保存草稿。创建后模型、模板、原文和拆分版本可以独立复现。</p></div><Button variant="quiet" onClick={onClose}>退出向导</Button></div><ol className="wizard-progress" aria-label="创建步骤">{wizardSteps.map((label, index) => <li className={draft.step === index + 1 ? "wizard-step-active" : draft.step > index + 1 ? "wizard-step-complete" : ""} key={label}><span>{index + 1}</span><small>{label}</small></li>)}</ol><Card className="wizard-card">{catalogError ? <div className="wizard-catalog-error" role="alert"><p>模型或模板列表加载失败：{catalogError}</p><Button variant="secondary" size="sm" onClick={() => void loadCatalog()} loading={catalogLoading}>重试加载</Button></div> : null}
+    {draft.step === 1 ? <div className="wizard-form"><h2>导入 TXT 原文</h2><p className="field-hint">原文件会复制到应用管理区域，保留原始字节和文件名。</p><div className="wizard-file-picker"><div className="field"><label htmlFor="wizard-source-file">选择或替换文件</label><input id="wizard-source-file" className="text-input wizard-file-input" type="file" accept=".txt,text/plain" disabled={uploadState === "uploading"} onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadSource(file); }} />{isAndroidRuntime() ? <Button variant="secondary" type="button" onClick={() => void chooseMobileSource()} disabled={uploadState === "uploading"}>从系统文档选择</Button> : null}</div>{selectedFile ? <div className={`wizard-file-status wizard-file-status-${uploadState}`} role="status"><div><strong>{selectedFile.name}</strong><span>{selectedFile.size.toLocaleString()} bytes</span></div>{uploadState === "uploading" ? <LoadingState label="上传中" /> : uploadState === "success" ? <><StatusBadge tone="success">已上传</StatusBadge><span>{uploadMessage}</span>{uploadHash ? <small>SHA-256 {uploadHash.slice(0, 12)}…</small> : null}</> : uploadState === "error" ? <><StatusBadge tone="danger">失败</StatusBadge><span>{uploadMessage}</span><Button variant="secondary" size="sm" onClick={() => void uploadSource(selectedFile.file)}>重试</Button></> : <StatusBadge tone="neutral">待上传</StatusBadge>}</div> : uploadState === "error" ? <div className="wizard-file-status wizard-file-status-error" role="alert"><StatusBadge tone="danger">失败</StatusBadge><span>{uploadMessage}</span></div> : <p className="wizard-file-placeholder">尚未选择文件。请选择 TXT 原文后再继续。</p>}<p className="field-hint">替换文件会清除下游拆分预览。Android 使用系统文档授权读取 content URI。</p></div><TextField label="原文 ID（已有版本可直接粘贴）" value={draft.sourceId ?? ""} onChange={(event) => update({ sourceId: event.target.value || null })} placeholder="粘贴原文 UUID" /><p className="field-hint">当前版本：{draft.sourceRevision ?? "未知"}</p></div> : null}
+    {draft.step === 2 ? <div className="wizard-form"><h2>拆分规则与预览</h2><p className="field-hint">服务端先生成可复现的边界预览，确认后才会保存拆分修订。预览只展示结构元数据，不展示原文正文。</p><WizardSplit request={requestJson} sourceId={draft.sourceId} sourceRevision={draft.sourceRevision} onConfirmed={(splitRevision) => update({ splitRevision })} /></div> : null}
     {draft.step === 3 ? <div className="wizard-form"><h2>解析信息与项目命名</h2><p className="field-hint">解析信息来自文件或用户输入；未知字段保持“未知”，不会从文件名猜作者。</p><TextField label="解析出的书名" value={draft.parsedTitle ?? ""} onChange={(event) => update({ parsedTitle: event.target.value || null })} placeholder="未知" /><TextField label="作者" value={draft.parsedAuthor ?? ""} onChange={(event) => update({ parsedAuthor: event.target.value || null })} placeholder="未知" /><TextField label="项目名称" value={draft.projectName} onChange={(event) => update({ projectName: event.target.value })} placeholder="例如：雾港来信" autoFocus /><TextField label="编码" value={draft.detectedEncoding ?? ""} onChange={(event) => update({ detectedEncoding: event.target.value || null })} placeholder="UTF-8 / GB18030 / 未知" /></div> : null}
-    {draft.step === 4 ? <div className="wizard-form"><div className="wizard-title-row"><div><h2>模型、自动模式与目标</h2><p className="field-hint">项目会复制模型参数，之后全局变更不会覆盖此快照。</p></div><Button variant="secondary" size="sm" onClick={() => setModelDialog(true)}>内联新增模型</Button></div><SegmentedControl label="运行模式" options={[{ value: "automatic", label: "自动模式", description: "按目标字数排队" }]} value="automatic" onChange={() => update({ mode: "automatic" })} />{models.length ? <div className="choice-list">{models.map((model) => <button type="button" className={`choice-card ${draft.modelId === model.id ? "choice-card-selected" : ""}`} key={model.id} onClick={() => update({ modelId: model.id })}><strong>{model.displayName}</strong><span>{model.provider} / {model.modelId}</span></button>)}</div> : <EmptyState title="还没有可用模型" description="添加一个模型后返回向导继续。" action={<Button onClick={() => setModelDialog(true)}>新增模型</Button>} />}<div className="wizard-grid"><TextField label="并发数" type="number" min={1} max={64} value={draft.concurrency} onChange={(event) => update({ concurrency: Number(event.target.value) })} hint="1–64 个并行任务" /><TextField label="净增目标（字符）" type="number" min={500} max={20000} value={draft.targetCharacters} onChange={(event) => update({ targetCharacters: Number(event.target.value) })} hint="500–20000，含标点不含空白" /></div></div> : null}
-    {draft.step === 5 ? <div className="wizard-form"><h2>选择模板并冻结项目副本</h2><p className="field-hint">模板会复制为项目副本，保留所选修订。</p>{templates.length ? <div className="choice-list">{templates.map((template) => <button type="button" className={`choice-card ${draft.templateId === template.id ? "choice-card-selected" : ""}`} key={template.id} onClick={() => update({ templateId: template.id, templateRevision: template.currentRevision })}><strong>{template.name}</strong><span>修订 {template.currentRevision}</span></button>)}</div> : <EmptyState title="还没有可用模板" description="先在模板库创建一个模板，再回到这里。" />}</div> : null}
+    {draft.step === 4 ? <div className="wizard-form"><div className="wizard-title-row"><div><h2>模型、自动模式与目标</h2><p className="field-hint">项目会复制模型参数，之后全局变更不会覆盖此快照。</p></div><Button variant="secondary" size="sm" onClick={() => setModelDialog(true)}>内联新增模型</Button></div><SegmentedControl label="运行模式" options={[{ value: "automatic", label: "自动模式", description: "按目标字数排队" }]} value="automatic" onChange={() => update({ mode: "automatic" })} />{catalogLoading ? <LoadingState label="正在加载模型列表" /> : models.length ? <div className="choice-list">{models.map((model) => <button type="button" className={`choice-card ${draft.modelId === model.id ? "choice-card-selected" : ""}`} key={model.id} onClick={() => update({ modelId: model.id })}><strong>{model.displayName}</strong><span>{model.provider} / {model.modelId}{model.apiKeyMasked ? ` · ${model.apiKeyMasked}` : ""}</span></button>)}</div> : <EmptyState title="还没有可用模型" description="添加一个模型后返回向导继续。" action={<Button onClick={() => setModelDialog(true)}>新增模型</Button>} />}<div className="wizard-grid"><TextField label="并发数" type="number" min={1} max={64} value={draft.concurrency} onChange={(event) => update({ concurrency: Number(event.target.value) })} hint="1–64 个并行任务" /><TextField label="净增目标（字符）" type="number" min={500} max={20000} value={draft.targetCharacters} onChange={(event) => update({ targetCharacters: Number(event.target.value) })} hint="500–20000，含标点不含空白" /></div></div> : null}
+    {draft.step === 5 ? <div className="wizard-form"><h2>选择模板并冻结项目副本</h2><p className="field-hint">模板会复制为项目副本，保留所选修订。</p>{catalogLoading ? <LoadingState label="正在加载模板列表" /> : templates.length ? <div className="choice-list">{templates.map((template) => <button type="button" className={`choice-card ${draft.templateId === template.id ? "choice-card-selected" : ""}`} key={template.id} onClick={() => update({ templateId: template.id, templateRevision: template.currentRevision })}><strong>{template.name}</strong><span>修订 {template.currentRevision}{template.version ? ` · ${template.version}` : ""}</span></button>)}</div> : <EmptyState title="还没有可用模板" description="先在模板库创建一个模板，再回到这里。" />}</div> : null}
     {draft.step === 6 ? <div className="wizard-form"><h2>最终确认</h2><p className="field-hint">创建会在一个事务中完成。重复点击创建使用同一个幂等键，不会产生第二个项目。</p><dl className="wizard-summary"><div><dt>项目</dt><dd>{draft.projectName || "未命名"}</dd></div><div><dt>文件与编码</dt><dd>{draft.sourceId ? `${draft.sourceId} · ${draft.detectedEncoding ?? "未知编码"}` : "未选择"}</dd></div><div><dt>拆分</dt><dd>原文 {draft.sourceRevision ?? "?"} / 拆分 {draft.splitRevision ?? "?"}</dd></div><div><dt>模型</dt><dd>{selectedModel?.displayName ?? "未选择"}</dd></div><div><dt>模板</dt><dd>{selectedTemplate ? `${selectedTemplate.name} · 修订 ${draft.templateRevision}` : "未选择"}</dd></div><div><dt>自动参数</dt><dd>{draft.targetCharacters} 字符 · 并发 {draft.concurrency} · Web/本地存储</dd></div></dl></div> : null}
-    {error ? <p className="field-error" role="alert">{error}</p> : null}{validation?.errors.length ? <p className="field-error" role="alert">{validation.errors.join("；")}</p> : null}<div className="wizard-actions">{draft.step > 1 ? <Button variant="quiet" onClick={back}>上一步</Button> : <span />}{draft.step < 6 ? <Button onClick={next} disabled={(draft.step === 1 && !draft.sourceId) || (draft.step === 3 && !draft.projectName.trim()) || (draft.step === 4 && !draft.modelId) || (draft.step === 5 && !draft.templateId)}>下一步</Button> : null}{draft.step === 6 ? <><Button variant="secondary" onClick={back}>返回修改</Button><Button onClick={() => void create()} loading={loading}>创建工程并进入工作台</Button></> : null}</div></Card><Modal open={modelDialog} onClose={() => setModelDialog(false)} title="新增模型" description="新增后会自动回到当前模型步骤。"><InlineModelForm onCancel={() => setModelDialog(false)} onCreated={(model) => { setModels((current) => [...current, model]); update({ modelId: model.id }); setModelDialog(false); }} /></Modal></section>;
+    {error ? <p className="field-error" role="alert">{error}</p> : null}{validation?.errors.length ? <p className="field-error" role="alert">{validation.errors.join("；")}</p> : null}<div className="wizard-actions">{draft.step > 1 ? <Button variant="quiet" onClick={back}>上一步</Button> : <span />}{draft.step < 6 ? <Button onClick={next} disabled={(draft.step === 1 && !draft.sourceId) || (draft.step === 2 && !draft.splitRevision) || (draft.step === 3 && !draft.projectName.trim()) || (draft.step === 4 && !draft.modelId) || (draft.step === 5 && !draft.templateId)}>下一步</Button> : null}{draft.step === 6 ? <><Button variant="secondary" onClick={back}>返回修改</Button><Button onClick={() => void create()} loading={loading}>创建工程并进入工作台</Button></> : null}</div></Card><Modal open={modelDialog} onClose={() => setModelDialog(false)} title="新增模型" description="新增后会自动回到当前模型步骤。"><InlineModelForm onCancel={() => setModelDialog(false)} onCreated={(model) => { setModels((current) => [...current, model]); update({ modelId: model.id }); setModelDialog(false); }} /></Modal></section>;
 }
-function PlaceholderPage({ title, description, action }: { title: string; description: string; action?: ReactNode }) { return <div className="placeholder-page"><p className="eyebrow">工作空间</p><h1>{title}</h1><p className="page-description">{description}</p><Card><EmptyState title="这里还没有内容" description="后续步骤会把相关内容带到这里。" action={action} /></Card></div>; }
+function PlaceholderPage({ title, description, action }: { title: string; description: string; action?: ReactNode }) { return <div className="placeholder-page"><p className="eyebrow">工作空间</p><h1>{title}</h1><p className="page-description">{description}</p><Card className="placeholder-card"><EmptyState title="这里还没有内容" description="后续步骤会把相关内容带到这里。" action={action} /></Card></div>; }
 
 function ProjectSettingsPanel({ projectId }: { projectId: string }) {
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
@@ -203,7 +686,7 @@ function SummaryWorkspace({ projectId }: { projectId: string }) {
     if (!snapshot) return;
     try {
       setBusy(true); setError(""); setNotice("");
-      const payload = await requestJson<{ run: SummaryRunResponse }>(`/api/projects/${projectId}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: snapshot.sourceId, sourceRevision: snapshot.sourceRevision, splitRevision: snapshot.splitRevision, snapshotJson: snapshot.configJson ?? JSON.stringify(snapshot), idempotencyKey: newId(), options: {} }) });
+      const payload = await requestJson<{ run: SummaryRunResponse }>(`/api/projects/${projectId}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: snapshot.sourceId, sourceRevision: snapshot.sourceRevision, splitRevision: snapshot.splitRevision, snapshotJson: JSON.stringify(snapshot), idempotencyKey: newId(), options: {} }) });
       setResult(await requestJson<SummaryResult>(`/api/summary-runs/${payload.run.id}/process`, { method: "POST" }));
     } catch (cause) { setError(cause instanceof Error ? cause.message : "无法开始总结"); } finally { setBusy(false); }
   };
@@ -268,8 +751,7 @@ function SummaryWorkspace({ projectId }: { projectId: string }) {
 }
 
 function AuthenticatedApp() {
-  const { state, runtime, retry } = useRuntime(); const [theme, setTheme] = useState<Theme>(readTheme); const [active, setActive] = useState<Page>("overview"); const [wizardOpen, setWizardOpen] = useState(false); const [workspaceProject, setWorkspaceProject] = useState<string | null>(null); const [mobileNotice, setMobileNotice] = useState("");
-  useEffect(() => { document.documentElement.dataset.theme = theme; window.localStorage.setItem("renovel-theme", theme); }, [theme]);
+  const [mobileNotice, setMobileNotice] = useState("");
   useEffect(() => {
     if (!isNativeRuntime()) return;
     let active = true;
@@ -306,9 +788,7 @@ function AuthenticatedApp() {
       unlisten?.();
     };
   }, []);
-  const openWizard = () => { setWizardOpen(true); setActive("projects"); };
-  if (wizardOpen) return <div className="wizard-app-shell"><div className="app-main"><main className="content" tabIndex={-1}><ProjectWizard onClose={() => setWizardOpen(false)} onWorkspace={(projectId) => { setWizardOpen(false); setWorkspaceProject(projectId); setActive("projects"); }} /></main></div></div>;
-  return <div className="app-shell"><AppSidebar active={active} onNavigate={setActive} theme={theme} onThemeChange={setTheme} /><div className="app-main"><header className="mobile-header"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true">R</span><strong>RENovel</strong></div><button className="icon-button" type="button" aria-label="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button></header>{mobileNotice ? <p className="mobile-runtime-notice" role="status" aria-live="polite">{mobileNotice}</p> : null}<main className="content" tabIndex={-1}>{active === "overview" ? <Overview state={state} runtime={runtime} onRetry={retry} onCreateProject={openWizard} /> : null}{active === "projects" ? (workspaceProject ? <Workbench projectId={workspaceProject} /> : <PlaceholderPage title="项目" description="集中查看和管理你的小说项目。" action={<Button onClick={openWizard}>新建项目</Button>} />) : null}{active === "templates" ? <PlaceholderPage title="模板" description="管理摘要、识别和改写所使用的提示词模板。" /> : null}{active === "settings" ? (workspaceProject ? <ProjectSettingsPanel projectId={workspaceProject} /> : <><div className="page-heading"><div><p className="eyebrow">工作空间 / 设置</p><h1>设置</h1><p className="page-description">选择一个项目后查看其独立副本、锁定原因与失效影响。</p></div></div><Card className="settings-card"><ThemePicker theme={theme} onChange={setTheme} /><p className="field-hint">尚未打开项目工作台。</p></Card></>) : null}</main><MobileNavigation active={active} onNavigate={setActive} /></div></div>;
+  return <RecoveredFleshOut requestJson={requestJson} authFetch={authFetch} />;
 }
 
 export default function App() {
