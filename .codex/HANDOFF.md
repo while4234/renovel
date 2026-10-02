@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-02 17:20 Asia/Shanghai
+Last updated: 2026-10-02 18:05 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
 Status: in_progress
@@ -11,7 +11,7 @@ Finish the FleshOut-compatible desktop flow and Android parity: native file dial
 
 ## Current Position
 
-The latest release desktop build launches the embedded FleshOut UI. Real Windows Computer Use verified the new-project screen and a real Windows file chooser, and earlier in this acceptance run verified uploaded TXT split preview, model/template configuration, project creation, incremental summary worker-pool progress, scene identification counts, rewrite active chapter titles, and stop/restart behavior. A live provider rewrite request did not return a revision during the short acceptance window and was stopped; no live rewrite result is claimed.
+The latest release desktop build launches the embedded FleshOut UI. Real Windows Computer Use verified the new-project screen and a real Windows file chooser, and earlier in this acceptance run verified uploaded TXT split preview, model/template configuration, project creation, incremental summary worker-pool progress, scene identification counts, rewrite active chapter titles, and stop/restart behavior. A live provider rewrite request did not return a revision during the short acceptance window and was stopped; no live rewrite result is claimed. Local commit `e43f8ac` adds explicit Anthropic Messages support and binds summary/rewrite clients to the immutable project model configuration snapshot.
 
 ## Recent Actions
 
@@ -21,6 +21,8 @@ The latest release desktop build launches the embedded FleshOut UI. Real Windows
 - Stopping clears running chapter outcomes; a second Start visibly re-enters the active pool.
 - Rebuilt the Windows executable and arm64 Android debug APK after the final Rust/UI changes.
 - Fixed current workspace clippy findings without weakening runtime behavior.
+- Added Anthropic Messages protocol selection to the server model contract, bridge, primary model page, and recovered FleshOut model-management bundle. Direct Anthropic requests use `/v1/messages`, `x-api-key`, `anthropic-version`, top-level `system`, and user/assistant `messages`.
+- Kept rewrite template/system rules in the protocol system channel and the complete chapter, summary, scene, window, and JSON output contract in the user message; summary and rewrite clients now read `modelConfigJson`/project snapshot configuration instead of a later mutable model record.
 
 ## Changed / Relevant Files
 
@@ -41,18 +43,20 @@ The latest release desktop build launches the embedded FleshOut UI. Real Windows
 - `npm.cmd run build:desktop` -> pass; executable at `target/release/renovel-native.exe`.
 - Direct Gradle `:app:assembleArm64Debug --rerun-tasks -x :app:rustBuildArm64Debug` -> pass; arm64 debug APK generated.
 - Native Computer Use -> real Windows file chooser observed from the latest executable; summary/rewrite active-pool and stop screenshots observed.
+- This turn: no tests, builds, UI actions, or live provider calls were run, per the user's explicit request; the Anthropic changes were statically inspected only.
 
 ## Blockers / Risks
 
 - Live AI2API rewrite calls can exceed the short acceptance window; no rewritten chapter was claimed from this run. Provider timeout remains configured by the project model snapshot.
 - Full export Save As acceptance should be rerun after a completed rewrite or with the original-only fallback; the prior flow has source-bound export tests but this live run stopped before a completed rewrite.
+- Anthropic compatibility still needs the user's own connection and rewrite check against the selected Anthropic endpoint; no claim of live provider success is made here.
 - Generated Android build output and the ignored local model config must stay out of Git.
 
 ## Next Steps
 
-1. If live provider access is available, run one non-sensitive chapter through rewrite to completion and verify measured net delta plus export content.
+1. User tests the Anthropic model connection, summary, scene review, rewrite, and export flow after rebuilding the current executable.
 2. Recheck template export Save As and project deletion with fresh Windows UI observations.
-3. Stage intentional source/docs changes, update `GIT_NOTES.md`, and create a local commit; do not push.
+3. Keep the project snapshot protocol and context channel mapping stable when adding future provider adapters.
 
 ## Notes For Next Session
 

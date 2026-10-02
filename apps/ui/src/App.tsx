@@ -19,6 +19,7 @@ type Model = {
   id: string;
   displayName: string;
   provider: string;
+  protocol: "openai_chat_completions" | "openai_responses" | "anthropic_messages";
   modelId: string;
   revision: number;
   baseUrl: string;
@@ -115,12 +116,27 @@ function parseConfig(config: unknown): Record<string, unknown> {
   try { return readRecord(JSON.parse(config)); } catch { return {}; }
 }
 
+type ModelProtocol = Model["protocol"];
+
+function normalizeModelProtocol(value: unknown, provider: unknown): ModelProtocol {
+  const protocol = typeof value === "string" ? value.trim().toLowerCase().replace(/-/g, "_") : "";
+  if (protocol === "anthropic_messages" || protocol === "anthropic") return "anthropic_messages";
+  if (protocol === "openai_responses" || protocol === "responses") return "openai_responses";
+  if (protocol === "openai_chat_completions" || protocol === "chat_completions") return "openai_chat_completions";
+  const providerName = typeof provider === "string" ? provider.trim().toLowerCase().replace(/-/g, "_") : "";
+  if (providerName === "anthropic" || providerName === "anthropic_messages") return "anthropic_messages";
+  if (providerName === "openai_responses" || providerName === "responses") return "openai_responses";
+  return "openai_chat_completions";
+}
+
 function normalizeModel(raw: RawModel): Model {
   const config = parseConfig(raw.configJson ?? raw.config_json);
   const apiKeyMasked = readString(raw, "apiKeyMasked", "api_key_masked", "credentialRefMasked", "credential_ref_masked", "keyMasked", "key_masked") || readString(config, "apiKeyMasked", "api_key_masked", "credentialRefMasked", "credential_ref_masked", "keyMasked", "key_masked") || (readString(config, "apiKey", "api_key") ? "••••••••" : "");
+  const provider = readString(raw, "provider") || "custom";
   return {
     id: readString(raw, "id"),
-    provider: readString(raw, "provider") || "custom",
+    provider,
+    protocol: normalizeModelProtocol(raw.protocol ?? config.protocol, provider),
     modelId: readString(raw, "modelId", "model_id"),
     displayName: readString(raw, "displayName", "display_name") || readString(raw, "modelId", "model_id"),
     revision: readNumber(raw, "revision") || 1,
@@ -264,6 +280,7 @@ type ModelEditorProps = {
 
 function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved, onCancel }: ModelEditorProps) {
   const [provider, setProvider] = useState(initial?.provider ?? "openai-compatible");
+  const [protocol, setProtocol] = useState<ModelProtocol>(initial?.protocol ?? "openai_chat_completions");
   const [modelId, setModelId] = useState(initial?.modelId ?? "");
   const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? "");
@@ -277,8 +294,10 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
       setError("");
       const config: Record<string, string> = {};
       if (baseUrl.trim()) config.baseUrl = baseUrl.trim();
+      config.protocol = protocol;
       const body = {
         provider: provider.trim(),
+        protocol,
         modelId: modelId.trim(),
         displayName: displayName.trim(),
         baseUrl: baseUrl.trim() || undefined,
@@ -304,9 +323,10 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
   return <div className="inline-model-form model-editor-form">
     <div className="model-editor-grid">
       <TextField label="供应商" value={provider} onChange={(event) => setProvider(event.target.value)} placeholder="例如：openai-compatible" />
+      <label className="field"><span>协议</span><select className="text-input" value={protocol} onChange={(event) => setProtocol(event.target.value as ModelProtocol)}><option value="openai_chat_completions">OpenAI Chat Completions</option><option value="openai_responses">OpenAI Responses</option><option value="anthropic_messages">Anthropic Messages</option></select><span className="field-hint">Anthropic Messages 会将系统提示词放入 system，将章节上下文放入 messages。</span></label>
       <TextField label="模型 ID" value={modelId} onChange={(event) => setModelId(event.target.value)} placeholder="例如：gpt-4o-mini" />
       <TextField label="显示名称" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="例如：写作模型" />
-      <TextField label="Base URL" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" hint="支持 OpenAI-compatible 接口；保存前会校验地址。" />
+      <TextField label="Base URL" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder={protocol === "anthropic_messages" ? "https://api.anthropic.com" : "https://api.example.com/v1"} hint={protocol === "anthropic_messages" ? "默认请求 /v1/messages；也支持兼容代理。" : "保存前会校验地址。"} />
       <TextField label={initial?.hasApiKey ? "API key（留空则保留现有 key）" : "API key"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={initial?.apiKeyMasked || "仅在需要时输入"} hint="页面只显示掩码，key 不写入向导草稿或 localStorage。" />
     </div>
     {error ? <p className="field-error" role="alert">{error}</p> : null}
@@ -401,7 +421,7 @@ function ModelsPage() {
     <div className="page-heading"><div><p className="eyebrow">工作空间 / 模型</p><h1>模型管理</h1><p className="page-description">集中管理可用于项目快照的模型连接。API key 只在录入和测试时短暂使用，列表中始终显示掩码。</p></div><Button onClick={openCreate}>新增模型</Button></div>
     {error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="model-notice" role="status">{notice}</p> : null}
     <Card className="model-toolbar"><TextField label="搜索模型" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="名称、供应商或模型 ID" /><label className="field"><span>供应商筛选</span><select className="text-input" value={providerFilter} onChange={(event) => setProviderFilter(event.target.value)}><option value="all">全部供应商</option>{providers.map((provider) => <option key={provider} value={provider}>{provider}</option>)}</select></label><Button variant="secondary" onClick={() => void load()} loading={loading}>刷新列表</Button></Card>
-    {loading && !models.length ? <Card><LoadingState label="正在加载模型列表" /></Card> : error && !models.length ? <Card><ErrorState title="模型列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void load()}>重新加载</Button>} /></Card> : models.length === 0 ? <Card className="placeholder-card"><EmptyState icon="◎" title="还没有模型" description="添加一个 OpenAI-compatible 或本地模型后，项目向导就能使用它。" action={<Button onClick={openCreate}>新增第一个模型</Button>} /></Card> : <div className="model-management-layout"><Card className="model-list-card"><div className="card-heading"><div><h2>模型列表</h2><p className="field-hint">{filtered.length} 个匹配项</p></div></div>{filtered.length ? <div className="model-list" role="listbox" aria-label="模型列表">{filtered.map((model) => <button type="button" role="option" aria-selected={model.id === selectedId} className={`model-list-item ${model.id === selectedId ? "model-list-item-active" : ""}`} key={model.id} onClick={() => setSelectedId(model.id)}><span className="model-list-item-heading"><strong>{model.displayName}</strong>{model.isDefault ? <StatusBadge tone="success">默认</StatusBadge> : null}</span><span>{model.provider} · {model.modelId}</span><small>{model.apiKeyMasked || "未配置 API key"}</small></button>)}</div> : <EmptyState title="没有匹配模型" description="尝试清空搜索或切换供应商。" />}</Card><Card className="model-detail-card">{selected ? <><div className="card-heading"><div><p className="eyebrow">模型详情</p><h2>{selected.displayName}</h2><p className="field-hint">{selected.provider} · {selected.modelId}</p></div><StatusBadge tone={selected.status === "online" ? "success" : selected.status === "offline" ? "danger" : selected.status === "testing" ? "warning" : "neutral"}>{selected.status === "online" ? "连接正常" : selected.status === "offline" ? "连接失败" : selected.status === "testing" ? "测试中" : "未测试"}</StatusBadge></div><dl className="model-detail-list"><div><dt>供应商</dt><dd>{selected.provider}</dd></div><div><dt>模型 ID</dt><dd>{selected.modelId}</dd></div><div><dt>Base URL</dt><dd>{selected.baseUrl || "未设置（使用供应商默认地址）"}</dd></div><div><dt>API key</dt><dd>{selected.apiKeyMasked || "未配置"}</dd></div><div><dt>当前修订</dt><dd>{selected.revision}</dd></div></dl><div className="model-actions"><Button variant="secondary" onClick={openEdit}>编辑</Button><Button variant="secondary" onClick={() => void testConnection()} loading={busyId === selected.id}>测试连接</Button><Button variant="secondary" onClick={() => void setDefault()} disabled={selected.isDefault || busyId === selected.id}>设为默认</Button><Button variant="danger" onClick={() => void removeModel()} disabled={busyId === selected.id}>删除</Button></div></> : <EmptyState title="选择一个模型" description="从左侧选择模型查看详情。" />}</Card></div>}
+    {loading && !models.length ? <Card><LoadingState label="正在加载模型列表" /></Card> : error && !models.length ? <Card><ErrorState title="模型列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void load()}>重新加载</Button>} /></Card> : models.length === 0 ? <Card className="placeholder-card"><EmptyState icon="◎" title="还没有模型" description="添加一个 OpenAI、Anthropic 或本地模型后，项目向导就能使用它。" action={<Button onClick={openCreate}>新增第一个模型</Button>} /></Card> : <div className="model-management-layout"><Card className="model-list-card"><div className="card-heading"><div><h2>模型列表</h2><p className="field-hint">{filtered.length} 个匹配项</p></div></div>{filtered.length ? <div className="model-list" role="listbox" aria-label="模型列表">{filtered.map((model) => <button type="button" role="option" aria-selected={model.id === selectedId} className={`model-list-item ${model.id === selectedId ? "model-list-item-active" : ""}`} key={model.id} onClick={() => setSelectedId(model.id)}><span className="model-list-item-heading"><strong>{model.displayName}</strong>{model.isDefault ? <StatusBadge tone="success">默认</StatusBadge> : null}</span><span>{model.provider} · {model.modelId}</span><small>{model.apiKeyMasked || "未配置 API key"}</small></button>)}</div> : <EmptyState title="没有匹配模型" description="尝试清空搜索或切换供应商。" />}</Card><Card className="model-detail-card">{selected ? <><div className="card-heading"><div><p className="eyebrow">模型详情</p><h2>{selected.displayName}</h2><p className="field-hint">{selected.provider} · {selected.modelId}</p></div><StatusBadge tone={selected.status === "online" ? "success" : selected.status === "offline" ? "danger" : selected.status === "testing" ? "warning" : "neutral"}>{selected.status === "online" ? "连接正常" : selected.status === "offline" ? "连接失败" : selected.status === "testing" ? "测试中" : "未测试"}</StatusBadge></div><dl className="model-detail-list"><div><dt>供应商</dt><dd>{selected.provider}</dd></div><div><dt>协议</dt><dd>{selected.protocol === "anthropic_messages" ? "Anthropic Messages" : selected.protocol === "openai_responses" ? "OpenAI Responses" : "OpenAI Chat Completions"}</dd></div><div><dt>模型 ID</dt><dd>{selected.modelId}</dd></div><div><dt>Base URL</dt><dd>{selected.baseUrl || "未设置（使用供应商默认地址）"}</dd></div><div><dt>API key</dt><dd>{selected.apiKeyMasked || "未配置"}</dd></div><div><dt>当前修订</dt><dd>{selected.revision}</dd></div></dl><div className="model-actions"><Button variant="secondary" onClick={openEdit}>编辑</Button><Button variant="secondary" onClick={() => void testConnection()} loading={busyId === selected.id}>测试连接</Button><Button variant="secondary" onClick={() => void setDefault()} disabled={selected.isDefault || busyId === selected.id}>设为默认</Button><Button variant="danger" onClick={() => void removeModel()} disabled={busyId === selected.id}>删除</Button></div></> : <EmptyState title="选择一个模型" description="从左侧选择模型查看详情。" />}</Card></div>}
     <Modal open={editorOpen} onClose={() => setEditorOpen(false)} title={editing ? "编辑模型" : "新增模型"} description="填写连接元数据；完整 API key 不会在列表、日志或向导草稿中显示。"><ModelEditorForm initial={editing} onCancel={() => setEditorOpen(false)} onSaved={saveModel} /></Modal>
   </div>;
 }

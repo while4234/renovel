@@ -53,8 +53,9 @@
     },
     {
       "path": "assets/ModelManagement-CGJkAAxC.js",
-      "size": 18405,
-      "sha256": "A41F2F1ED4724A23F46DCBEC032DD0B84AC4BF0508BCA5F3EB5293965997CAE3"
+      "size": 19011,
+      "sha256": "F63F0B1F6CBFE38377288D5BD196CC0B07D496CAB95721E25281919F31134A8A",
+      "postprocessed": "Anthropic Messages provider option and protocol-aware model editor"
     },
     {
       "path": "assets/ModelManagement-DwomBVRD.css",
@@ -161,5 +162,13 @@
       "size": 948,
       "sha256": "19638535921A73F0D9AE14A0838D972AC4FA1D607DF1FA3CE4075F01B21B2A82"
     }
-  ]
+  ],
+  "postprocessing": {
+    "protocol_support": [
+      "openai_chat_completions",
+      "openai_responses",
+      "anthropic_messages"
+    ],
+    "notes": "The recovered model-management asset is patched to expose Anthropic Messages; backend protocol selection remains explicit in model config."
+  }
 }

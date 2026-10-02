@@ -3,10 +3,10 @@ import { mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeIn
 /**
  * Compatibility boundary for the recovered FleshOut web bundle.
  *
- * The bundle is intentionally kept byte-for-byte in `public/fleshout`.  This
- * adapter only translates its old Tauri command DTOs to reNovel's HTTP
- * contracts; it never evaluates imported prompt text and never returns a
- * credential value to the bundle.
+ * The recovered bundle remains an isolated asset in `public/fleshout`; this
+ * adapter translates its old Tauri command DTOs to reNovel's HTTP contracts,
+ * including an explicit provider protocol. It never evaluates imported prompt
+ * text and never returns a credential value to the bundle.
  */
 
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
@@ -52,6 +52,19 @@ function jsonString(value: unknown, fallback: unknown): string {
 function parseJson(value: unknown): Record<string, unknown> {
   if (typeof value !== "string") return record(value);
   try { return record(JSON.parse(value)); } catch { return {}; }
+}
+
+type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages";
+
+function normalizeModelProtocol(value: unknown, provider: unknown): ModelProtocol {
+  const protocol = stringValue(value).trim().toLowerCase().replace(/-/g, "_");
+  if (protocol === "anthropic_messages" || protocol === "anthropic") return "anthropic_messages";
+  if (protocol === "openai_responses" || protocol === "responses") return "openai_responses";
+  if (protocol === "openai_chat_completions" || protocol === "chat_completions") return "openai_chat_completions";
+  const providerName = stringValue(provider).trim().toLowerCase().replace(/-/g, "_");
+  if (providerName === "anthropic" || providerName === "anthropic_messages") return "anthropic_messages";
+  if (providerName === "openai_responses" || providerName === "responses") return "openai_responses";
+  return "openai_chat_completions";
 }
 
 function result(data: unknown): LegacyResult {
@@ -467,11 +480,13 @@ export function createFleshOutBridge(options: BridgeOptions) {
 
   const modelData = (raw: Record<string, unknown>): Record<string, unknown> => {
     const config = parseJson(raw.configJson ?? raw.config_json);
+    const provider = stringValue(raw.provider, "custom");
     const timeoutSeconds = numberValue(raw.timeoutSeconds ?? raw.timeout_seconds ?? raw.timeout ?? config.timeoutSeconds ?? config.timeout_seconds, 300);
     return {
       id: stringValue(raw.id),
       name: stringValue(raw.displayName ?? raw.display_name, stringValue(raw.modelId ?? raw.model_id, "模型")),
-      provider: stringValue(raw.provider, "custom"),
+      provider,
+      protocol: normalizeModelProtocol(raw.protocol ?? config.protocol, provider),
       apiKey: stringValue(raw.apiKeyMasked ?? raw.api_key_masked, raw.credentialRef ? "••••••••" : ""),
       baseUrl: stringValue(raw.baseUrl ?? raw.base_url, stringValue(config.baseUrl ?? config.base_url)),
       model: stringValue(raw.modelId ?? raw.model_id),
@@ -488,14 +503,18 @@ export function createFleshOutBridge(options: BridgeOptions) {
     const existing = modelId ? await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`) : null;
     const existingModel = record(existing?.model);
     const apiKey = stringValue(data.apiKey).trim();
+    const provider = stringValue(data.provider, "custom");
+    const existingConfig = parseJson(existingModel.configJson ?? existingModel.config_json);
+    const protocol = normalizeModelProtocol(data.protocol ?? existingModel.protocol ?? existingConfig.protocol, provider);
     const body: Record<string, unknown> = {
-      provider: stringValue(data.provider, "custom"),
+      provider,
       modelId: stringValue(data.model, ""),
       displayName: stringValue(data.name, stringValue(data.model, "模型")),
+      protocol,
       baseUrl: stringValue(data.baseUrl) || undefined,
       credentialRef: stringValue(existingModel.credentialRef ?? existingModel.credential_ref) || undefined,
       expectedRevision: modelId ? numberValue(existingModel.revision, 1) : undefined,
-      configJson: JSON.stringify({ temperature: numberValue(data.temperature, 0.7), maxTokens: numberValue(data.maxTokens, 128_000), timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)) }),
+      configJson: JSON.stringify({ ...existingConfig, protocol, temperature: numberValue(data.temperature, 0.7), maxTokens: numberValue(data.maxTokens, 128_000), timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)) }),
     };
     if (apiKey && !apiKey.includes("•")) body.apiKey = apiKey;
     const payload = await options.requestJson<{ model?: unknown }>(modelId ? `/api/models/${encodeURIComponent(modelId)}` : "/api/models", { method: modelId ? "PUT" : "POST", body: JSON.stringify(body) });

@@ -863,7 +863,11 @@ async fn generate_rewrite(
         Ok(record) => record,
         Err(error) => return storage_error_response(error).into_response(),
     };
-    let client = match provider_client_for_record(&record, &state.secrets) {
+    let client = match provider_client_for_record_with_config(
+        &record,
+        &state.secrets,
+        Some(&snapshot.model_config_json),
+    ) {
         Ok(client) => Arc::new(client),
         Err(error) => return provider_error_response(error).into_response(),
     };
@@ -889,12 +893,7 @@ async fn generate_rewrite(
     };
     let model_config = serde_json::from_str::<serde_json::Value>(&snapshot.model_config_json)
         .unwrap_or_else(|_| json!({}));
-    let protocol = model_config
-        .get("protocol")
-        .or_else(|| model_config.get("Protocol"))
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_else(|| protocol_for_model(&record.model.provider, &record.model.model_id));
+    let protocol = client.config().protocol;
     let configured_max_tokens = model_config
         .get("maxTokens")
         .or_else(|| model_config.get("max_tokens"))
@@ -1805,7 +1804,11 @@ fn summary_model_for_run(
                 "summary model is unavailable: {error}"
             )))
         })?;
-    let client = provider_client_for_record(&record, secrets)
+    let model_config_json = snapshot
+        .get("modelConfigJson")
+        .or_else(|| snapshot.get("model_config_json"))
+        .and_then(serde_json::Value::as_str);
+    let client = provider_client_for_record_with_config(&record, secrets, model_config_json)
         .map_err(|error| SummaryError::Model(SummaryModelError::Transport(error.safe_summary())))?;
     Ok(Some(Arc::new(ProviderSummaryModel {
         storage: Arc::clone(summary.storage()),
@@ -1839,7 +1842,10 @@ impl SummaryModel for ProviderSummaryModel {
             // AI2API and several reasoning-compatible gateways reject an
             // explicit temperature field on their completion endpoint.
             temperature: None,
-            reasoning_effort: Some(ReasoningEffort::High),
+            // Anthropic's Messages API has a different thinking contract;
+            // only the Responses adapter receives the OpenAI reasoning field.
+            reasoning_effort: (self.client.config().protocol == Protocol::OpenAiResponses)
+                .then_some(ReasoningEffort::High),
             response_format: None,
         };
         let response = run_provider_sync(Arc::clone(&self.client), request)
@@ -2971,7 +2977,16 @@ fn provider_client_for_record(
     record: &renovel_storage::ModelRecord,
     secrets: &Arc<PlatformSecretStore>,
 ) -> Result<ProviderClient<PlatformSecretStore>, ProviderError> {
-    let config = serde_json::from_str::<serde_json::Value>(&record.model.config_json)
+    provider_client_for_record_with_config(record, secrets, None)
+}
+
+fn provider_client_for_record_with_config(
+    record: &renovel_storage::ModelRecord,
+    secrets: &Arc<PlatformSecretStore>,
+    config_json_override: Option<&str>,
+) -> Result<ProviderClient<PlatformSecretStore>, ProviderError> {
+    let config_json = config_json_override.unwrap_or(record.model.config_json.as_str());
+    let config = serde_json::from_str::<serde_json::Value>(config_json)
         .map_err(|_| ProviderError::Decode)?;
     let base_url = config
         .get("baseUrl")
@@ -2983,9 +2998,13 @@ fn provider_client_for_record(
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_else(|| protocol_for_model(&record.model.provider, &record.model.model_id));
-    let credential_ref = record
-        .credential_ref
-        .clone()
+    let credential_ref = config
+        .get("credentialRef")
+        .or_else(|| config.get("credential_ref"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| record.credential_ref.clone())
         .ok_or(ProviderError::MissingCredential)?;
     let provider = ProviderConfig {
         id: record.model.id,
@@ -3037,7 +3056,8 @@ async fn probe_completion(
                 max_tokens: Some(4096),
                 // AI2API rejects an explicit temperature for reasoning models.
                 temperature: None,
-                reasoning_effort: Some(ReasoningEffort::High),
+                reasoning_effort: (client.config().protocol == Protocol::OpenAiResponses)
+                    .then_some(ReasoningEffort::High),
                 response_format: None,
             },
             &CancellationToken::new(),

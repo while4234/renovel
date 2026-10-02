@@ -194,6 +194,11 @@ impl ProviderRequest {
                 "temperature must be between 0 and 2".to_owned(),
             ));
         }
+        if self.max_tokens.is_some_and(|value| value == 0) {
+            return Err(ProviderError::InvalidRequest(
+                "max_tokens must be greater than zero".to_owned(),
+            ));
+        }
         Ok(())
     }
 }
@@ -712,7 +717,7 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         let body = match self.config.protocol {
             Protocol::OpenAiChatCompletions => chat_body(request),
             Protocol::OpenAiResponses => responses_body(request),
-            Protocol::AnthropicMessages => anthropic_body(request),
+            Protocol::AnthropicMessages => anthropic_body(request)?,
         };
         builder = builder.json(&body);
         Ok(builder)
@@ -810,37 +815,76 @@ fn responses_body(request: &ProviderRequest) -> Value {
     body
 }
 
-fn anthropic_body(request: &ProviderRequest) -> Value {
-    let messages: Vec<_> = request
-        .messages
+fn anthropic_body(request: &ProviderRequest) -> Result<Value, ProviderError> {
+    // Anthropic keeps system instructions at the top level.  Preserve any
+    // system messages supplied by callers instead of silently dropping them;
+    // the rewrite path supplies the project template here and the chapter,
+    // scene windows, and output contract in the user message below.
+    let mut system_parts = request
+        .system
         .iter()
-        .filter(|message| message.role != MessageRole::System)
-        .map(|message| json!({ "role": message.role.wire_name(), "content": message.content }))
-        .collect();
+        .filter(|value| !value.trim().is_empty())
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut messages = Vec::with_capacity(request.messages.len());
+    for message in &request.messages {
+        if message.role == MessageRole::System {
+            if !message.content.trim().is_empty() {
+                system_parts.push(message.content.clone());
+            }
+        } else {
+            messages.push(json!({
+                "role": message.role.wire_name(),
+                "content": message.content
+            }));
+        }
+    }
+    if !messages
+        .iter()
+        .any(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+    {
+        return Err(ProviderError::InvalidRequest(
+            "Anthropic Messages requires at least one user message".to_owned(),
+        ));
+    }
     let mut body = json!({
         "model": request.model,
         "messages": messages,
         "max_tokens": request.max_tokens.unwrap_or(1024),
     });
-    insert_optional(
-        &mut body,
-        "system",
-        request.system.clone().map(Value::String),
-    );
-    insert_optional(
-        &mut body,
-        "temperature",
-        request.temperature.map(Value::from),
-    );
-    if let Some(effort) = request
-        .reasoning_effort
-        .filter(|effort| *effort != ReasoningEffort::None)
-    {
-        body["thinking"] =
-            json!({ "type": "enabled", "budget_tokens": request.max_tokens.unwrap_or(1024) });
-        body["output_config"] = json!({ "effort": effort.wire_name() });
+    if !system_parts.is_empty() {
+        body["system"] = Value::String(system_parts.join("\n\n"));
     }
-    body
+    if request
+        .reasoning_effort
+        .is_some_and(|effort| effort != ReasoningEffort::None)
+    {
+        // Extended thinking requires a budget below max_tokens and cannot be
+        // combined with temperature.  Keep the adapter valid for callers
+        // that opt into reasoning while leaving ordinary Anthropic requests
+        // identical to the documented Messages API shape.
+        let max_tokens = request.max_tokens.unwrap_or(1024);
+        if max_tokens <= 1 {
+            return Err(ProviderError::InvalidRequest(
+                "max_tokens must be greater than one when Anthropic thinking is enabled"
+                    .to_owned(),
+            ));
+        }
+        let budget_tokens = anthropic_thinking_budget(max_tokens);
+        body["thinking"] =
+            json!({ "type": "enabled", "budget_tokens": budget_tokens });
+    } else {
+        insert_optional(
+            &mut body,
+            "temperature",
+            request.temperature.map(Value::from),
+        );
+    }
+    Ok(body)
+}
+
+fn anthropic_thinking_budget(max_tokens: u32) -> u32 {
+    (max_tokens / 2).max(1_024).min(max_tokens - 1)
 }
 
 fn insert_optional(body: &mut Value, key: &str, value: Option<Value>) {
