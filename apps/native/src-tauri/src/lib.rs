@@ -232,7 +232,7 @@ fn native_open_directory(path: String) -> Result<(), String> {
 fn native_window_start_dragging(window: Window) -> Result<(), String> {
     #[cfg(not(mobile))]
     {
-        return window.start_dragging().map_err(|error| error.to_string());
+        window.start_dragging().map_err(|error| error.to_string())
     }
     #[cfg(mobile)]
     {
@@ -245,7 +245,7 @@ fn native_window_start_dragging(window: Window) -> Result<(), String> {
 fn native_window_minimize(window: Window) -> Result<(), String> {
     #[cfg(not(mobile))]
     {
-        return window.minimize().map_err(|error| error.to_string());
+        window.minimize().map_err(|error| error.to_string())
     }
     #[cfg(mobile)]
     {
@@ -258,7 +258,7 @@ fn native_window_minimize(window: Window) -> Result<(), String> {
 fn native_window_maximize(window: Window) -> Result<(), String> {
     #[cfg(not(mobile))]
     {
-        return window.maximize().map_err(|error| error.to_string());
+        window.maximize().map_err(|error| error.to_string())
     }
     #[cfg(mobile)]
     {
@@ -271,7 +271,7 @@ fn native_window_maximize(window: Window) -> Result<(), String> {
 fn native_window_unmaximize(window: Window) -> Result<(), String> {
     #[cfg(not(mobile))]
     {
-        return window.unmaximize().map_err(|error| error.to_string());
+        window.unmaximize().map_err(|error| error.to_string())
     }
     #[cfg(mobile)]
     {
@@ -284,7 +284,7 @@ fn native_window_unmaximize(window: Window) -> Result<(), String> {
 fn native_window_is_maximized(window: Window) -> Result<bool, String> {
     #[cfg(not(mobile))]
     {
-        return window.is_maximized().map_err(|error| error.to_string());
+        window.is_maximized().map_err(|error| error.to_string())
     }
     #[cfg(mobile)]
     {

@@ -1893,6 +1893,36 @@ fn load_snapshot_template(
     storage: &Storage,
     snapshot: &serde_json::Value,
 ) -> Result<TemplateDocument, String> {
+    if let Some(project_id) = snapshot
+        .get("projectId")
+        .or_else(|| snapshot.get("project_id"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.parse::<EntityId>().ok())
+        && let Ok(settings) = storage.get_project_settings(project_id)
+        && let Ok(strategy) = serde_json::from_str::<serde_json::Value>(&settings.strategy_json)
+        && let Some(document) = strategy.get("templateDocument")
+    {
+        let bytes = serde_json::to_vec(document)
+            .map_err(|error| format!("project template serialization failed: {error}"))?;
+        return parse_template(&bytes)
+            .map(|parsed| parsed.document)
+            .map_err(|error| error.to_string());
+    }
+
+    if let Some(snapshot_id) = snapshot
+        .get("templateSnapshotId")
+        .or_else(|| snapshot.get("template_snapshot_id"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.parse::<EntityId>().ok())
+    {
+        let bytes = storage
+            .read_template_snapshot(snapshot_id)
+            .map_err(|error| error.to_string())?;
+        return parse_template(&bytes)
+            .map(|parsed| parsed.document)
+            .map_err(|error| error.to_string());
+    }
+
     let template_id = snapshot
         .get("templateId")
         .or_else(|| snapshot.get("template_id"))
@@ -2720,6 +2750,7 @@ async fn preview_model_test(
     }
 }
 
+#[allow(clippy::result_large_err)]
 async fn preview_model_connection(
     state: &AppState,
     input: ModelCreation,
@@ -4342,6 +4373,102 @@ mod tests {
 
         let loopback: SocketAddr = "127.0.0.1:4317".parse().expect("valid address");
         assert!(ensure_loopback(loopback).is_ok());
+    }
+
+    #[test]
+    fn snapshot_template_prefers_project_local_prompt_copy() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Storage::open(
+            directory.path().join("renovel.db"),
+            directory.path().join("blobs"),
+        )
+        .expect("storage");
+        let source = storage
+            .ensure_wizard_source(uuid::Uuid::new_v4())
+            .expect("source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"Chapter 1\ntext", "UTF-8")
+            .expect("source revision");
+        let split_revision = storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "local-prompt-split",
+                "{}",
+                br#"{"nodes":[{"kind":"chapter","title":"Chapter 1","text":"Chapter 1\ntext","byte_start":0,"byte_end":14,"chapter_number":1,"chapter_index":0,"rule":"test","score":100}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = storage
+            .create_model("mock", "local-prompts", "Local prompts", "{}")
+            .expect("model");
+        let global_document = serde_json::json!({
+            "schemaVersion": 2,
+            "id": "global-template",
+            "name": "Global template",
+            "revision": 1,
+            "systemPrompt": "global system",
+            "summaryPrompt": "global summary",
+            "identification": {"categories": []},
+            "rewriting": {"commonPrompt": "global rewrite", "categoryPrompts": {}}
+        });
+        let (template, revision) = storage
+            .create_template_with_revision(
+                "Global template",
+                None,
+                &serde_json::to_vec(&global_document).expect("global document"),
+            )
+            .expect("template");
+        let snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "local prompts".to_owned(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split_revision.revision,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "local-prompt-snapshot".to_owned(),
+            })
+            .expect("snapshot");
+        let settings = storage
+            .get_or_create_project_settings(snapshot.project_id)
+            .expect("settings");
+        let local_document = serde_json::json!({
+            "schemaVersion": 2,
+            "id": "project-copy",
+            "name": "Project copy",
+            "revision": 1,
+            "systemPrompt": "project system",
+            "summaryPrompt": "project summary",
+            "identification": {"categories": []},
+            "rewriting": {"commonPrompt": "project rewrite", "categoryPrompts": {}}
+        });
+        let strategy_json = serde_json::json!({"templateDocument": local_document}).to_string();
+        storage
+            .save_project_settings(
+                snapshot.project_id,
+                settings.revision,
+                &settings.base_json,
+                &settings.ai_json,
+                &strategy_json,
+                &settings.config_json,
+                &[],
+            )
+            .expect("local settings");
+        let loaded = load_snapshot_template(
+            &storage,
+            &serde_json::to_value(&snapshot).expect("snapshot JSON"),
+        )
+        .expect("local template");
+        assert_eq!(loaded.name, "Project copy");
+        assert_eq!(loaded.system_prompt, "project system");
+        assert_eq!(loaded.rewriting.common_prompt, "project rewrite");
     }
 
     #[tokio::test]

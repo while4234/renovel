@@ -299,6 +299,7 @@ fn dependencies_for_field(field: &str) -> &'static [&'static str] {
         ],
         "strategy.summaryTemplate"
         | "strategy.systemPrompt"
+        | "strategy.templateDocument"
         | "base.templateId"
         | "base.templateRevision" => &[
             "summary",

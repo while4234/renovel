@@ -115,21 +115,69 @@ function legacyTemplate(document: Record<string, unknown>, metadata?: Record<str
 }
 
 function templateDocument(template: LegacyTemplate, data?: Record<string, unknown>): Record<string, unknown> {
-  const identify = parseJson(data?.identifyTemplate ?? template.identifyTemplate);
-  const rewrite = parseJson(data?.rewriteTemplate ?? template.rewriteTemplate);
+  const identify = parseJson(data?.identifyTemplate ?? data?.identifyPrompt ?? template.identifyTemplate);
+  const rewrite = parseJson(data?.rewriteTemplate ?? data?.rewritePrompt ?? template.rewriteTemplate);
   return {
     schemaVersion: 2,
     id: template.id,
     name: stringValue(data?.name, template.name),
     revision: template.currentRevision,
-    systemPrompt: stringValue(data?.breakthroughTemplate, template.breakthroughTemplate),
-    summaryPrompt: stringValue(data?.summaryTemplate, template.summaryTemplate),
+    systemPrompt: stringValue(data?.breakthroughTemplate ?? data?.breakthroughPrompt, template.breakthroughTemplate),
+    summaryPrompt: stringValue(data?.summaryTemplate ?? data?.summaryPrompt, template.summaryTemplate),
     identification: { categories: Array.isArray(identify.categories) ? identify.categories : [] },
     rewriting: {
       commonPrompt: stringValue(rewrite.commonPrompt, SAFE_COMMON_PROMPT),
       categoryPrompts: record(rewrite.categoryPrompts ?? rewrite.category_prompts),
     },
   };
+}
+
+function customPromptsFromDocument(document: Record<string, unknown>): Record<string, string> {
+  const template = legacyTemplate(document);
+  return {
+    identifyPrompt: template.identifyTemplate,
+    breakthroughPrompt: template.breakthroughTemplate,
+    rewritePrompt: template.rewriteTemplate,
+  };
+}
+
+type ProjectSettingsResponse = {
+  settings: {
+    revision: number;
+    baseJson: string;
+    aiJson: string;
+    strategyJson: string;
+    configJson: string;
+  };
+};
+
+async function readProjectSettings(
+  requestJson: RequestJson,
+  projectId: string,
+): Promise<ProjectSettingsResponse["settings"]> {
+  const payload = await requestJson<ProjectSettingsResponse>(`/api/projects/${encodeURIComponent(projectId)}/settings`);
+  return payload.settings;
+}
+
+async function writeProjectTemplateDocument(
+  requestJson: RequestJson,
+  projectId: string,
+  document: Record<string, unknown>,
+): Promise<ProjectSettingsResponse["settings"]> {
+  const settings = await readProjectSettings(requestJson, projectId);
+  const strategy = parseJson(settings.strategyJson);
+  strategy.templateDocument = document;
+  const payload = await requestJson<ProjectSettingsResponse>(`/api/projects/${encodeURIComponent(projectId)}/settings`, {
+    method: "PUT",
+    body: JSON.stringify({
+      expectedRevision: settings.revision,
+      baseJson: settings.baseJson,
+      aiJson: settings.aiJson,
+      strategyJson: JSON.stringify(strategy),
+      configJson: settings.configJson,
+    }),
+  });
+  return payload.settings;
 }
 
 function sourceRevisionOf(payload: unknown): { sourceId: string; revision: number; displayName: string } {
@@ -539,6 +587,48 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return record(payload.document);
   };
 
+  const fetchProjectTemplateDocument = async (
+    projectId: string,
+    snapshot?: Record<string, unknown>,
+    init?: RequestInit,
+  ): Promise<Record<string, unknown>> => {
+    try {
+      const settings = await options.requestJson<ProjectSettingsResponse>(`/api/projects/${encodeURIComponent(projectId)}/settings`, init);
+      const strategy = parseJson(settings.settings.strategyJson);
+      const localDocument = record(strategy.templateDocument);
+      if (stringValue(localDocument.systemPrompt) || stringValue(localDocument.name) || Object.keys(localDocument.identification ?? {}).length > 0) {
+        return localDocument;
+      }
+    } catch {
+      // Older projects may not have a project-settings row yet. Fall back to
+      // their immutable creation template below.
+    }
+    const templateId = stringValue(snapshot?.templateId ?? snapshot?.template_id);
+    if (!templateId) return baseTemplate("项目规则");
+    return fetchDocument(templateId, init);
+  };
+
+  const ensureSelectedTemplate = async (): Promise<LegacyTemplate> => {
+    if (state.selectedTemplateId) {
+      const cached = templates.get(state.selectedTemplateId);
+      if (cached) return cached;
+      const document = await fetchDocument(state.selectedTemplateId);
+      const template = legacyTemplate(document);
+      templates.set(template.id, template);
+      return template;
+    }
+    const payload = await options.requestJson<{ templates?: unknown[] }>("/api/templates");
+    const metadata = (payload.templates ?? []).map(record);
+    const selected = metadata.find((item) => Boolean(item.isDefault ?? item.is_default)) ?? metadata[0];
+    const templateId = stringValue(selected?.id);
+    if (!templateId) throw new Error("请先创建一个通用模型规则，再创建项目");
+    const document = await fetchDocument(templateId);
+    const template = legacyTemplate(document, selected);
+    templates.set(template.id, template);
+    state.selectedTemplateId = template.id;
+    return template;
+  };
+
   const saveDraft = async (draft: Record<string, unknown>): Promise<void> => {
     await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
       method: "PUT",
@@ -870,40 +960,29 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.id);
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const snapshot = record(payload.snapshot);
+          const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot);
           let categories: Record<string, unknown>[] = [];
-          const templateId = stringValue(snapshot.templateId ?? snapshot.template_id);
-          if (templateId) {
-            try {
-              const document = await fetchDocument(templateId);
-              const identification = record(document.identification);
-              categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
-            } catch {
-              categories = [];
-            }
-          }
+          const identification = record(projectTemplateDocument.identification);
+          categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
           const chapters = Array.isArray(payload.chapters) ? payload.chapters.map((chapter) => applyRewriteOutcome(projectId, legacyChapter(record(chapter), categories))) : [];
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
             if (chapterId) chapterProjectIds.set(chapterId, projectId);
           }
           applyInferredProjectProgress(record(payload.project), payload);
-          const project = withProjectOverrides(legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + stringValue(record(chapter).text).length, 0) }));
+          const project = withProjectOverrides({
+            ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + stringValue(record(chapter).text).length, 0) }),
+            customPrompts: customPromptsFromDocument(projectTemplateDocument),
+          });
           return result({ project, chapters });
         }
         case "list_chapters": {
           const projectId = stringValue(value.projectId);
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           let categories: Record<string, unknown>[] = [];
-          const templateId = stringValue(record(payload.snapshot).templateId ?? record(payload.snapshot).template_id);
-          if (templateId) {
-            try {
-              const document = await fetchDocument(templateId);
-              const identification = record(document.identification);
-              categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
-            } catch {
-              categories = [];
-            }
-          }
+          const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, record(payload.snapshot));
+          const identification = record(projectTemplateDocument.identification);
+          categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
           const chapters = (Array.isArray(payload.chapters) ? payload.chapters : []).map((chapter) => applyRewriteOutcome(projectId, legacyChapter(record(chapter), categories)));
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
@@ -950,16 +1029,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           chapterProjectIds.set(chapterId, projectId);
           let categories: Record<string, unknown>[] = [];
           const snapshot = record(payload.snapshot);
-          const templateId = stringValue(snapshot.templateId ?? snapshot.template_id);
-          if (templateId) {
-            try {
-              const document = await fetchDocument(templateId);
-              const identification = record(document.identification);
-              categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
-            } catch {
-              categories = [];
-            }
-          }
+          const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot);
+          const identification = record(projectTemplateDocument.identification);
+          categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
           return result(applyRewriteOutcome(projectId, legacyChapter(rawChapter, categories)));
         }
         case "get_chapter_original_content": {
@@ -1029,31 +1101,40 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const source = await ensureSplit(stringValue(data.bookPath), data.txtSplitRules);
           const modelId = stringValue(data.modelId) || state.defaultModelId;
           if (!modelId) throw new Error("请选择 AI 模型");
-          let template: LegacyTemplate;
+          const template = await ensureSelectedTemplate();
           const custom = record(data.customPrompts);
-          if (state.selectedTemplateId && !Object.keys(custom).length) {
-            template = templates.get(state.selectedTemplateId) ?? legacyTemplate(await fetchDocument(state.selectedTemplateId));
-          } else {
-            template = await createTemplateFromData(`${stringValue(data.name, "项目")} · RENovel 规则`, {
-              identifyTemplate: custom.identifyPrompt,
-              breakthroughTemplate: custom.breakthroughPrompt,
-              rewriteTemplate: custom.rewritePrompt,
-            });
-          }
+          // Prompt edits belong to the project settings row. The selected
+          // global template is only the immutable starting point; never create
+          // a new global template as a side effect of project creation.
+          const projectTemplateDocument = templateDocument(template, Object.keys(custom).length ? custom : undefined);
           const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId, templateId: template.id, templateRevision: template.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
           await saveDraft(draft);
           const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           if (!validation.valid) throw new Error((validation.errors ?? []).join("; ") || "项目配置校验失败");
           const created = await options.requestJson<{ project?: unknown; snapshot?: unknown }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           const project = legacyProject(record(created.project), record(created.snapshot), record(data.metadata));
+          const projectId = stringValue(project.id);
+          if (!projectId) throw new Error("项目创建响应缺少项目 ID");
+          await writeProjectTemplateDocument(options.requestJson, projectId, projectTemplateDocument);
+          project.customPrompts = customPromptsFromDocument(projectTemplateDocument);
           projectStageOverrides.set(stringValue(project.id), 2);
           projectStatusOverrides.set(stringValue(project.id), "pending");
           state.projectSources.set(stringValue(project.id), source);
           completedDraftIds.add(state.draftId);
           return result(withProjectOverrides(project));
         }
-        case "update_project":
-          return result(value.data ?? {});
+        case "update_project": {
+          const projectId = stringValue(value.id);
+          if (!projectId) throw new Error("项目 ID 不能为空");
+          const data = record(value.data);
+          const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const currentDocument = await fetchProjectTemplateDocument(projectId, record(workspace.snapshot));
+          const custom = record(data.customPrompts);
+          const nextDocument = Object.keys(custom).length ? templateDocument(legacyTemplate(currentDocument), custom) : currentDocument;
+          await writeProjectTemplateDocument(options.requestJson, projectId, nextDocument);
+          const project = legacyProject(record(workspace.project), record(workspace.snapshot), { title: stringValue(record(workspace.project).name), totalChapters: Array.isArray(workspace.chapters) ? workspace.chapters.length : 0, totalWords: 0 });
+          return result({ ...project, customPrompts: customPromptsFromDocument(nextDocument) });
+        }
         case "delete_project": {
           const projectId = stringValue(value.id);
           if (!projectId) throw new Error("项目 ID 不能为空");
@@ -1093,9 +1174,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "get_category_config": {
           const projectId = stringValue(value.projectId);
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
-          const snapshot = record(payload.snapshot);
-          const templateId = stringValue(snapshot.templateId ?? snapshot.template_id);
-          const document = templateId ? await fetchDocument(templateId) : baseTemplate("项目规则");
+          const document = await fetchProjectTemplateDocument(projectId, record(payload.snapshot));
           return result(record(document.identification));
         }
         case "start_pipeline": {
@@ -1493,23 +1572,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // rewrite lane without a separate review screen, so build a conservative
       // review request here.
       let categories: Record<string, unknown>[] = [];
-      const templateId = stringValue(snapshot.templateId ?? snapshot.template_id);
-      if (templateId) {
-        try {
-          const document = await fetchDocument(templateId, { signal });
-          const identification = record(document.identification);
-          categories = (Array.isArray(identification.categories) ? identification.categories : [])
-            .map((category) => {
-              const item = record(category);
-              const categoryId = stringValue(item.id).trim();
-              const categoryName = stringValue(item.name, categoryId || "场景识别").trim();
-              const rule = stringValue(item.rule ?? item.conditions, "按原文证据范围进行安全改写").trim();
-              return { id: categoryId, name: categoryName, rule: rule || "按原文证据范围进行安全改写", enabled: item.enabled !== false };
-            })
-            .filter((category) => stringValue(category.id));
-        } catch {
-          categories = [];
-        }
+      try {
+        const document = await fetchProjectTemplateDocument(projectId, snapshot, { signal });
+        const identification = record(document.identification);
+        categories = (Array.isArray(identification.categories) ? identification.categories : [])
+          .map((category) => {
+            const item = record(category);
+            const categoryId = stringValue(item.id).trim();
+            const categoryName = stringValue(item.name, categoryId || "场景识别").trim();
+            const rule = stringValue(item.rule ?? item.conditions, "按原文证据范围进行安全改写").trim();
+            return { id: categoryId, name: categoryName, rule: rule || "按原文证据范围进行安全改写", enabled: item.enabled !== false };
+          })
+          .filter((category) => stringValue(category.id));
+      } catch {
+        categories = [];
       }
       ensureActive();
       const categoryIds = new Set(categories.map((category) => stringValue(category.id)));

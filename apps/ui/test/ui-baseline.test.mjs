@@ -76,6 +76,19 @@ test("template editor exposes the concrete rule tabs and save fields", async () 
   assert.match(editor, /aria-selected=/);
 });
 
+test("project prompt edits stay in the project settings copy", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const createStart = bridge.indexOf('case "create_project"');
+  const createEnd = bridge.indexOf('case "update_project"', createStart);
+  assert.ok(createStart >= 0 && createEnd > createStart);
+  const createBlock = bridge.slice(createStart, createEnd);
+  assert.match(bridge, /writeProjectTemplateDocument/);
+  assert.match(createBlock, /projectTemplateDocument/);
+  assert.doesNotMatch(createBlock, /createTemplateFromData/);
+  assert.match(bridge, /strategy\.templateDocument/);
+  assert.match(bridge, /case "update_project"/);
+});
+
 test("project workflow exposes reviewable split metadata without rendering source text", async () => {
   const catalog = await read("apps/ui/src/project-catalog.tsx");
   const split = await read("apps/ui/src/wizard-split.tsx");
