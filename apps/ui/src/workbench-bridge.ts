@@ -169,15 +169,134 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
   };
 }
 
+const SUMMARY_SUCCESS_STATUSES = new Set(["completed", "succeeded", "succeeded_with_review"]);
+const SUMMARY_FAILURE_STATUSES = new Set([
+  "failed",
+  "refused",
+  "truncated",
+  "empty",
+  "json_error",
+  "schema_error",
+  "context_budget_exceeded",
+  "provider_error",
+  "timeout",
+  "cancelled",
+  "error",
+]);
+
+type SummaryStageStatus = "completed" | "error" | "running" | "pending";
+
+function toStageStatus(value: unknown): SummaryStageStatus {
+  const status = stringValue(value).toLowerCase();
+  if (SUMMARY_SUCCESS_STATUSES.has(status)) return "completed";
+  if (SUMMARY_FAILURE_STATUSES.has(status)) return "error";
+  if (["running", "processing"].includes(status)) return "running";
+  return "pending";
+}
+
+function summaryField(summary: Record<string, unknown>, camelName: string): unknown {
+  const snakeName = camelName.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  const revision = record(summary.summaryRevision ?? summary.summary_revision);
+  return summary[camelName] ?? summary[snakeName] ?? revision[camelName] ?? revision[snakeName];
+}
+
+function hasStructuredPayload(value: unknown): boolean {
+  if (typeof value === "string") {
+    const parsed = parseJson(value);
+    return Object.keys(parsed).length > 0;
+  }
+  return Object.keys(record(value)).length > 0;
+}
+
+function summaryStageStatus(summary: Record<string, unknown>, stage: "summary" | "identification"): SummaryStageStatus {
+  const statusName = stage === "summary" ? "summaryStatus" : "identificationStatus";
+  const payloadName = stage === "summary" ? "summaryJson" : "identificationJson";
+  const status = summaryField(summary, statusName);
+  const fallbackStatus = summary.status;
+  const mapped = toStageStatus(status ?? fallbackStatus);
+  // A terminal task row without its stage payload is not a completed stage.
+  // This protects recovery from stale/partially written read models.
+  return mapped === "completed" && !hasStructuredPayload(summaryField(summary, payloadName))
+    ? "pending"
+    : mapped;
+}
+
+type SummaryProgress = {
+  chapterCount: number;
+  summaryCompleted: number;
+  identificationCompleted: number;
+  summaryErrors: number;
+  identificationErrors: number;
+  summaryReady: boolean;
+  identificationReady: boolean;
+  nextStage: 2 | 3 | 4;
+};
+
+function inspectSummaryProgress(workspace: Record<string, unknown>): SummaryProgress {
+  const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+  let summaryCompleted = 0;
+  let identificationCompleted = 0;
+  let summaryErrors = 0;
+  let identificationErrors = 0;
+  for (const chapter of chapters) {
+    const summary = record(chapter.summary);
+    const summaryStatus = summaryStageStatus(summary, "summary");
+    const identificationStatus = summaryStageStatus(summary, "identification");
+    if (summaryStatus === "completed") summaryCompleted += 1;
+    if (identificationStatus === "completed") identificationCompleted += 1;
+    if (summaryStatus === "error") summaryErrors += 1;
+    if (identificationStatus === "error") identificationErrors += 1;
+  }
+  const chapterCount = chapters.length;
+  const summaryReady = chapterCount > 0 && summaryCompleted === chapterCount;
+  const identificationReady = summaryReady && identificationCompleted === chapterCount;
+  return {
+    chapterCount,
+    summaryCompleted,
+    identificationCompleted,
+    summaryErrors,
+    identificationErrors,
+    summaryReady,
+    identificationReady,
+    nextStage: !summaryReady ? 2 : !identificationReady ? 3 : 4,
+  };
+}
+
+function summaryProgressError(progress: SummaryProgress): { stage: 2 | 3; message: string } | null {
+  if (!progress.summaryReady) {
+    const suffix = progress.summaryErrors > 0
+      ? `，其中 ${progress.summaryErrors} 章失败`
+      : "，仍有章节未完成";
+    return {
+      stage: 2,
+      message: `内容总结未完成：已完成 ${progress.summaryCompleted}/${progress.chapterCount} 章${suffix}`,
+    };
+  }
+  if (!progress.identificationReady) {
+    const suffix = progress.identificationErrors > 0
+      ? `，其中 ${progress.identificationErrors} 章失败`
+      : "，仍有章节未完成";
+    return {
+      stage: 3,
+      message: `场景识别未完成：已完成 ${progress.identificationCompleted}/${progress.chapterCount} 章${suffix}`,
+    };
+  }
+  return null;
+}
+
 function legacyChapter(chapter: Record<string, unknown>, categories: Record<string, unknown>[] = []): Record<string, unknown> {
   const original = stringValue(chapter.text);
   const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
   const text = stringValue(rewrite.text, original);
   const summary = record(chapter.summary);
-  const summaryJson = parseJson(summary.summaryJson ?? summary.summary_json);
-  const identificationJson = parseJson(summary.identificationJson ?? summary.identification_json);
-  const summaryStatus = stringValue(summary.status ?? summary.summaryStatus, "pending");
-  const identificationStatus = stringValue(summary.identificationStatus ?? summary.identification_status, "pending");
+  const summaryJson = parseJson(summaryField(summary, "summaryJson"));
+  const identificationJson = parseJson(summaryField(summary, "identificationJson"));
+  const summaryStatus = stringValue(summaryField(summary, "summaryStatus") ?? summary.status, "pending").toLowerCase();
+  const identificationStatus = stringValue(summaryField(summary, "identificationStatus") ?? summary.status, "pending").toLowerCase();
+  const summaryStage = summaryStageStatus(summary, "summary");
+  const identificationStage = summaryStageStatus(summary, "identification");
+  const errorMessage = stringValue(summaryField(summary, "errorMessage"));
+  const errorKind = stringValue(summaryField(summary, "errorKind"));
   const stageCompleted = (status: string): boolean => status === "completed" || status === "succeeded" || status === "succeeded_with_review";
   const hasSummary = Object.keys(summaryJson).length > 0;
   const rawNeedsRewrite = chapter.needsRewrite;
@@ -209,8 +328,8 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
   } : rewriteReason;
   const stageStatus = {
     1: { status: "completed" },
-    2: { status: stageCompleted(summaryStatus) ? "completed" : ["running", "processing"].includes(summaryStatus) ? "running" : ["failed", "provider_error", "timeout", "cancelled"].includes(summaryStatus) ? "failed" : "pending" },
-    3: { status: stageCompleted(identificationStatus) ? "completed" : ["running", "processing"].includes(identificationStatus) ? "running" : ["failed", "provider_error", "timeout", "cancelled"].includes(identificationStatus) ? "failed" : "pending" },
+    2: { status: stageCompleted(summaryStatus) && summaryStage === "completed" ? "completed" : summaryStage, ...(summaryStage === "error" && errorMessage ? { errorInfo: errorMessage, ...(errorKind ? { errorCode: errorKind } : {}) } : {}) },
+    3: { status: stageCompleted(identificationStatus) && identificationStage === "completed" ? "completed" : identificationStage, ...(identificationStage === "error" && errorMessage ? { errorInfo: errorMessage, ...(errorKind ? { errorCode: errorKind } : {}) } : {}) },
     4: {
       status: text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
       ...(qualityStatus ? { qualityStatus } : {}),
@@ -378,20 +497,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const summaryRun = record(workspace.summaryRun ?? workspace.summary_run);
     const runStatus = stringValue(summaryRun.status).toLowerCase();
     const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+    const summaryProgress = inspectSummaryProgress(workspace);
     const hasRewrite = chapters.some((chapter) => {
       const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
       const original = stringValue(chapter.text);
       const rewritten = stringValue(rewrite.text);
       return Boolean(rewritten && rewritten !== original);
     });
-    if (hasRewrite) return { stage: 5, status: "pending" };
+    if (hasRewrite && summaryProgress.identificationReady) return { stage: 5, status: "pending" };
     if (["queued", "running", "processing", "paused", "stopping"].includes(runStatus)) {
-      return { stage: 2, status: runStatus === "processing" ? "running" : runStatus };
+      return { stage: summaryProgress.nextStage, status: runStatus === "processing" ? "running" : runStatus };
     }
-    if (["completed", "completed_with_issues", "succeeded", "succeeded_with_review"].includes(runStatus)) {
+    if (["completed", "completed_with_issues", "succeeded", "succeeded_with_review"].includes(runStatus) && summaryProgress.identificationReady) {
       return { stage: 4, status: "pending" };
     }
-    return { stage: 2, status: "pending" };
+    return { stage: summaryProgress.nextStage, status: "pending" };
   };
   const applyInferredProjectProgress = (project: Record<string, unknown>, workspace: Record<string, unknown>): void => {
     const projectId = stringValue(project.id);
@@ -1004,10 +1124,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             emit("pipeline-project-status", { projectId, status: "pending", currentStage: rewriteReady ? 5 : 4 });
             return result(true);
           }
-          await runSummary(projectId);
-          projectStageOverrides.set(projectId, 4);
+          const nextStage = await runSummary(projectId);
+          projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
           return result(true);
         }
         case "start_rewrite_stage": {
@@ -1201,15 +1321,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     await fsWrite(bytes, { headers: { path: encodeURIComponent(selectedPath) } });
     return selectedPath;
   };
-  const runSummary = async (projectId: string): Promise<void> => {
+  const runSummary = async (projectId: string): Promise<2 | 3 | 4> => {
     const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
     const snapshot = record(payload.snapshot);
     const source = record(payload.source);
     const split = record(payload.split);
     const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
     let run = record((runs.runs ?? []).at(-1));
-    if (!stringValue(run.id)) {
-      const started = await options.requestJson<{ run?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: source.id, sourceRevision: numberValue(source.revision), splitRevision: numberValue(split.revision), snapshotJson: JSON.stringify(snapshot), idempotencyKey: `renovel-summary-${projectId}`, options: {} }) });
+    const sourceRevision = numberValue(source.revision);
+    const splitRevision = numberValue(split.revision);
+    const runMatchesSnapshot = stringValue(run.sourceId ?? run.source_id) === stringValue(source.id)
+      && numberValue(run.sourceRevision ?? run.source_revision) === sourceRevision
+      && numberValue(run.splitRevision ?? run.split_revision) === splitRevision;
+    if (!stringValue(run.id) || !runMatchesSnapshot) {
+      const snapshotKey = stringValue(snapshot.id, `${sourceRevision}-${splitRevision}`);
+      const started = await options.requestJson<{ run?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: source.id, sourceRevision, splitRevision, snapshotJson: JSON.stringify(snapshot), idempotencyKey: `renovel-summary-${projectId}-${sourceRevision}-${splitRevision}-${snapshotKey}`, options: {} }) });
       run = record(started.run);
     }
     emit("pipeline-stage-start", { projectId, stage: 2 });
@@ -1224,7 +1350,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       runStatus = stringValue(run.status).toLowerCase();
     }
     const terminalStatuses = new Set(["completed", "completed_with_issues", "succeeded", "succeeded_with_review", "failed", "cancelled"]);
-    let processSettled = terminalStatuses.has(runStatus);
+    const initialProgress = inspectSummaryProgress(payload);
+    // A terminal run may still contain queued/failed chapter tasks after a
+    // crash or an older bridge incorrectly marked the stage complete.  Only
+    // skip the worker when every chapter has both durable stage payloads.
+    let processSettled = terminalStatuses.has(runStatus) && initialProgress.identificationReady;
     let processError: unknown;
     if (!processSettled) {
       // The server processes the parallel pool in the request handler and
@@ -1236,24 +1366,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         .catch((error) => { processError = error; processSettled = true; });
     }
 
-    const toStageStatus = (value: unknown): string => {
-      const status = stringValue(value).toLowerCase();
-      if (["completed", "succeeded", "succeeded_with_review"].includes(status)) return "completed";
-      if (["failed", "provider_error", "timeout", "cancelled"].includes(status)) return "failed";
-      if (["running", "processing"].includes(status)) return "running";
-      return "pending";
-    };
-    const refreshProgress = async (): Promise<string> => {
+    type SummaryRefresh = { status: string; progress: SummaryProgress };
+    const refreshProgress = async (): Promise<SummaryRefresh> => {
       const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
       const refreshedChapters = Array.isArray(refreshed.chapters) ? refreshed.chapters : [];
+      const progress = inspectSummaryProgress(refreshed);
       const activeTitles: string[] = [];
       for (const rawChapter of refreshedChapters) {
         const chapter = record(rawChapter);
         const summary = record(chapter.summary);
         const chapterId = stringValue(chapter.id);
         const chapterTitle = stringValue(chapter.title, chapterId);
-        const summaryStage = toStageStatus(summary.summaryStatus ?? summary.summary_status ?? summary.status);
-        const identificationStage = toStageStatus(summary.identificationStatus ?? summary.identification_status);
+        const summaryStage = summaryStageStatus(summary, "summary");
+        const identificationStage = summaryStageStatus(summary, "identification");
         if (summaryStage === "running" || identificationStage === "running") activeTitles.push(chapterTitle);
         emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, status: summaryStage, chapterTitle });
         emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, status: identificationStage, chapterTitle });
@@ -1265,7 +1390,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           stage: activeTitles.some((title) => {
             const chapter = refreshedChapters.map(record).find((item) => stringValue(item.title) === title);
             const summary = record(chapter?.summary);
-            return toStageStatus(summary.summaryStatus ?? summary.summary_status ?? summary.status) === "running";
+            return summaryStageStatus(summary, "summary") === "running";
           }) ? 2 : 3,
           status: "running",
           chapterId: stringValue(firstActive?.id),
@@ -1274,22 +1399,50 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         });
       }
       const latestRuns = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
-      return stringValue(record((latestRuns.runs ?? []).at(-1)).status).toLowerCase();
+      return {
+        status: stringValue(record((latestRuns.runs ?? []).at(-1)).status).toLowerCase(),
+        progress,
+      };
     };
 
     let latestStatus = runStatus;
+    let latestProgress = initialProgress;
+    let processFinished = false;
     for (let attempt = 0; attempt < 3600; attempt += 1) {
-      latestStatus = await refreshProgress();
-      if (terminalStatuses.has(latestStatus) && processSettled) break;
+      const refreshed = await refreshProgress();
+      latestStatus = refreshed.status;
+      latestProgress = refreshed.progress;
+      if (terminalStatuses.has(latestStatus) && processSettled) {
+        processFinished = true;
+        break;
+      }
       if (processError) break;
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    if (processError && !terminalStatuses.has(latestStatus)) throw processError;
-    // Ensure the final read model is visible before the stage advances.  This
-    // also leaves failed chapters marked individually for retry.
-    await refreshProgress();
+    if (processError) throw processError;
+    if (!processFinished) {
+      throw new Error("内容总结任务等待超时，尚未确认所有章节完成");
+    }
+    // Ensure the final read model is visible before deciding whether the
+    // pipeline may advance. A run's HTTP request can succeed while individual
+    // chapter tasks still report provider/schema failures.
+    const finalRefresh = await refreshProgress();
+    latestStatus = finalRefresh.status;
+    latestProgress = finalRefresh.progress;
+    const progressError = summaryProgressError(latestProgress);
+    const failedRun = ["failed", "cancelled"].includes(latestStatus);
+    if (progressError || failedRun) {
+      const stage = progressError?.stage ?? latestProgress.nextStage;
+      const message = progressError?.message ?? `内容总结任务未完成（状态：${latestStatus}）`;
+      projectStageOverrides.set(projectId, stage);
+      projectStatusOverrides.set(projectId, "pending");
+      emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
+      emit("pipeline-error", { projectId, stage, message, code: stage === 2 ? "SUMMARY_INCOMPLETE" : "IDENTIFICATION_INCOMPLETE" });
+      return stage;
+    }
     emit("pipeline-stage-complete", { projectId, stage: 2 });
     emit("pipeline-stage-complete", { projectId, stage: 3 });
+    return 4;
   };
 
   const runRewrite = async (projectId: string, execution: RewriteExecution): Promise<boolean> => {

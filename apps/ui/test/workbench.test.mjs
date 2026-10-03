@@ -45,3 +45,18 @@ test("virtual and responsive workbench controls retain keyboard semantics", asyn
   assert.match(css, /@media \(max-width: 720px\)/);
   assert.match(css, /prefers-reduced-motion: reduce/);
 });
+
+test("summary failures cannot advance the legacy pipeline", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  // Stage-specific statuses must win over the aggregate task status. The
+  // aggregate row can be terminal while one stage is still queued or failed.
+  assert.match(bridge, /summaryField\(summary, "summaryStatus"\) \?\? summary\.status/);
+  assert.match(bridge, /summaryField\(summary, "identificationStatus"\) \?\? summary\.status/);
+  assert.match(bridge, /mapped === "completed" && !hasStructuredPayload/);
+  // The workbench bundle uses `error`, not the server's `failed` label.
+  assert.match(bridge, /SUMMARY_FAILURE_STATUSES/);
+  assert.match(bridge, /return "error";/);
+  assert.match(bridge, /const nextStage = await runSummary\(projectId\)/);
+  assert.match(bridge, /summaryProgressError\(latestProgress\)/);
+  assert.match(bridge, /code: stage === 2 \? "SUMMARY_INCOMPLETE" : "IDENTIFICATION_INCOMPLETE"/);
+});
