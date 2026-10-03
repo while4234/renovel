@@ -1,45 +1,50 @@
 # Project Handoff
 
-Last updated: 2026-10-03 09:15 Asia/Shanghai
+Last updated: 2026-10-03 09:28 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: Legacy workbench summary-stage guard is implemented, validated, and committed as `d5a3e80`; the Git notes and handoff update are being recorded separately.
+Status: done
 
 ## Current Goal
-修复小说内容总结未完成就自动进入下一阶段、界面不显示失败、总结流程看起来没有调用模型的问题。
+修复创建项目时把项目提示词误写成全局通用模型规则的问题，并让项目提示词在项目设置中独立保存、可修改且不影响其他项目；重新生成 Windows 与 Android 产物。
 
 ## Current Position
-问题在 `apps/ui/src/workbench-bridge.ts`：`runSummary()` 原先只等待汇总 run 的终态，随后无条件发送 stage 2/3 完成事件；`start_pipeline` 也无条件把项目设置为 stage 4。汇总 run 可以是 `completed_with_issues`，但章节级总结/识别仍可能失败或没有 JSON 结果。
-
-当前桥接层按章节读取 summary/identification 的独立状态与 JSON 载荷，只有全部章节完成才发送阶段完成事件；未完成时停留在 stage 2 或 3，发送 `pipeline-error`，并将失败状态映射为 legacy workbench 使用的 `error`。终态旧 run 若仍有未完成章节会重新调用 `/process`，避免恢复时跳过模型任务。
+项目创建现在只读取已选全局模板，把规则副本写入该项目的 `project_settings.strategyJson.templateDocument`。项目读取、章节分类和运行时服务优先使用这份副本；全局模板管理仍只在显式模板操作中写入全局模板。
 
 ## Recent Actions
-- 增加章节级完成/失败状态归一化和结构化载荷校验。
-- 增加总结进度统计、失败消息、下一阶段推断和恢复/重试逻辑。
-- 修正 `start_pipeline` 使用 `runSummary()` 返回的实际下一阶段。
-- 增加 UI 合同测试，覆盖汇总状态覆盖、空载荷和失败不推进。
-- 提交修复：`d5a3e80 fix: block summary pipeline advancement on incomplete chapters`。
+- 移除 `create_project` 中通过 `POST /api/templates` 创建全局模板的副作用。
+- 为项目创建和 `update_project` 增加项目设置副本读写，并让旧版 workbench 的项目编辑保存规则时走 CAS 设置接口。
+- 服务端运行时优先读取项目本地模板副本，补充项目本地规则优先级回归测试和设置依赖失效映射。
+- 通过工作区 Clippy、服务端测试、UI 类型检查/14 项单元测试、Web/Rust 构建和严格发布检查。
+- 提交 `bd46d14`：`fix: isolate project prompt rules from global templates`。
 
 ## Changed / Relevant Files
-- `apps/ui/src/workbench-bridge.ts`: 本次总结阶段修复已提交；工作区仍有另一项未提交的项目提示词配置改动，未纳入本次提交。
-- `apps/ui/test/workbench.test.mjs`: 本次总结失败不推进的合同测试已提交。
-- `apps/server/src/lib.rs`, `crates/application/src/settings.rs`, `apps/ui/test/ui-baseline.test.mjs`: 工作区中已有的项目提示词配置相关改动，未纳入本次修复提交。
+- `apps/ui/src/workbench-bridge.ts`: 项目提示词副本的创建、读取、保存和运行时分类桥接。
+- `apps/server/src/lib.rs`: 项目本地模板加载路径及回归测试。
+- `crates/application/src/settings.rs`: `strategy.templateDocument` 的派生结果失效依赖。
+- `apps/ui/test/ui-baseline.test.mjs`: 防止项目创建重新调用全局模板创建接口的契约测试。
+- `apps/native/src-tauri/src/lib.rs`: 清理桌面/移动窗口命令的 Clippy lint，保持两端构建门禁通过。
+- `artifacts/private/renovel-0.1.0/`: 被 Git 忽略的本地发布包、清单和 SHA-256。
 
 ## Validation
-- `npm.cmd --prefix apps/ui run typecheck` -> passed。
-- `npm.cmd --prefix apps/ui run test:unit` -> 14/14 passed。
-- `npm.cmd --prefix apps/ui run build` -> passed。
-- `git diff --check` and staged diff check -> passed。
-- 未执行实时 provider 调用；需要桌面端真实项目确认 provider 请求、失败提示和重试。
+- `node scripts/run-cargo.mjs test --workspace --no-fail-fast` -> pass。
+- `node scripts/run-cargo.mjs clippy --workspace --all-targets -- -D warnings` -> pass。
+- `node scripts/run-cargo.mjs fmt --all -- --check` -> pass。
+- `node scripts/run-cargo.mjs test -p renovel-server --no-fail-fast` -> pass，16 tests。
+- `npm.cmd run lint:ui`, `npm.cmd --prefix apps/ui run typecheck`, `npm.cmd run test:contracts`, `npm.cmd --prefix apps/ui run test:unit` -> pass，14 UI tests。
+- `npm.cmd run build`, `npm.cmd run build:desktop`, `npm.cmd run release:check -- --strict` -> pass。
+- Direct Gradle `:app:assembleArm64Debug --rerun-tasks -x :app:rustBuildArm64Debug --no-daemon` -> pass。
 
 ## Blockers / Risks
-- 工作区保留另一项未完成的项目提示词配置改动，不能在后续总结阶段修复提交中误纳入。
-- 当前验证覆盖桥接状态机和生产构建，未替代真实 provider 端到端验证。
+- `npx.cmd tauri android build --debug --target aarch64` 在本 Windows 主机仍因无创建 `jniLibs` 符号链接权限而失败；已用同一生成项目、同一 arm64 Rust release 库和直接 Gradle 完成 APK，作为仓库记录的 Windows 平台限制。
+- 尚未推送、签名或生成 WiX/NSIS 安装包。
 
 ## Next Steps
-1. 后续如需验收，启动桌面端，用一个可追踪的项目确认 `/api/summary-runs/:id/process` 被调用，并检查失败章节仍停留在 stage 2/3。
-2. 继续保留提示词配置相关未提交改动，除非后续任务明确处理。
+1. 从 `artifacts/private/renovel-0.1.0/` 取用本次本地发布包进行人工验收。
+2. 若主机启用 Windows Developer Mode，可再运行标准 `npx.cmd tauri android build --debug --target aarch64` 做包装器路径复核。
+3. 后续项目设置改动继续保持 `templateDocument` 的项目级边界，并保留全局模板的显式管理入口。
 
 ## Notes For Next Session
-- 工作台入口为 `apps/ui/public/workbench`，桥接为 `apps/ui/src/workbench-bridge.ts`。
-- 失败显示依赖 legacy bundle 的 `error` 状态字符串；服务端原始任务状态仍可为 `failed`。
+- Windows EXE：`target/release/renovel-native.exe`。
+- Android APK：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`。
+- 本次构建哈希见 `artifacts/private/renovel-0.1.0/manifest.json` 和 `SHA256SUMS.txt`；产物目录不要加入 Git。
