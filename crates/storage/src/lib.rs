@@ -1150,27 +1150,9 @@ impl Storage {
                 "INSERT INTO derived_invalidations(id, project_id, kind, chapter_id, reason, settings_revision, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![Uuid::new_v4().to_string(), project_id.to_string(), kind, chapter_id, reason, next_revision, timestamp],
             )?;
-            if kind == "rewrite_output" {
-                if let Some(chapter_id) = chapter_id {
-                    transaction.execute(
-                        "UPDATE rewrite_revisions SET status = 'historical' WHERE project_id = ?1 AND chapter_id = ?2 AND status = 'current'",
-                        params![project_id.to_string(), chapter_id],
-                    )?;
-                    transaction.execute(
-                        "DELETE FROM rewrite_current WHERE source_id IN (SELECT id FROM sources WHERE project_id = ?1) AND chapter_id = ?2",
-                        params![project_id.to_string(), chapter_id],
-                    )?;
-                } else {
-                    transaction.execute(
-                        "UPDATE rewrite_revisions SET status = 'historical' WHERE project_id = ?1 AND status = 'current'",
-                        [project_id.to_string()],
-                    )?;
-                    transaction.execute(
-                        "DELETE FROM rewrite_current WHERE source_id IN (SELECT id FROM sources WHERE project_id = ?1)",
-                        [project_id.to_string()],
-                    )?;
-                }
-            }
+            // Settings affect future work, not the ownership of an already
+            // published chapter revision. Keep its current pointer and text
+            // readable until a new complete revision replaces it atomically.
             if kind == "quality" {
                 if let Some(chapter_id) = chapter_id {
                     transaction.execute(
@@ -1844,14 +1826,54 @@ impl Storage {
         chapter_id: &str,
     ) -> Result<Option<RewriteRevision>, StorageError> {
         let connection = self.lock()?;
-        connection
+        let current = connection
             .query_row(
-                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3 AND r.status = 'current' AND r.quality_status <> 'stale'",
+                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3 AND r.status = 'current'",
                 params![source_id.to_string(), source_revision, chapter_id],
                 rewrite_revision_from_row,
             )
-            .optional()
-            .map_err(StorageError::from)
+            .optional()?;
+        if current.is_some() {
+            return Ok(current);
+        }
+
+        // Releases before the settings invalidation fix removed the current
+        // pointer after marking the selected revision historical. Recover only
+        // when the requested source/split is still the source's current pair
+        // and a matching rewrite-output invalidation proves why the pointer is
+        // absent. The rowid tie-breaker follows SQLite insertion order when
+        // several revisions were created in the same second; UUID ordering is
+        // intentionally not used for recovery.
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let candidate = transaction
+            .query_row(
+                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.created_at FROM rewrite_revisions r JOIN sources s ON s.id = r.source_id AND s.project_id = r.project_id WHERE r.source_id = ?1 AND r.source_revision = ?2 AND r.split_revision = s.current_split_revision AND s.current_revision = r.source_revision AND r.chapter_id = ?3 AND r.status = 'historical' AND EXISTS (SELECT 1 FROM derived_invalidations i WHERE i.project_id = r.project_id AND i.kind = 'rewrite_output' AND (i.chapter_id IS NULL OR i.chapter_id = r.chapter_id) AND i.created_at >= r.created_at) ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1",
+                params![source_id.to_string(), source_revision, chapter_id],
+                rewrite_revision_from_row,
+            )
+            .optional()?;
+        let Some(candidate) = candidate else {
+            transaction.commit()?;
+            return Ok(None);
+        };
+        let changed = transaction.execute(
+            "UPDATE rewrite_revisions SET status = 'current' WHERE id = ?1 AND status = 'historical'",
+            [candidate.id.to_string()],
+        )?;
+        if changed != 1 {
+            transaction.commit()?;
+            return Ok(None);
+        }
+        transaction.execute(
+            "INSERT INTO rewrite_current(source_id, source_revision, chapter_id, revision_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source_id, source_revision, chapter_id) DO UPDATE SET revision_id = excluded.revision_id",
+            params![source_id.to_string(), source_revision, chapter_id, candidate.id.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok(Some(RewriteRevision {
+            status: "current".to_owned(),
+            ..candidate
+        }))
     }
 
     pub fn read_rewrite_revision_text(
@@ -7684,12 +7706,13 @@ mod tests {
                 &[("quality".to_owned(), None, "target changed".to_owned())],
             )
             .expect("quality invalidation");
-        assert!(
-            storage
-                .current_rewrite_revision(source.id, 1, "chapter-1")
-                .expect("stale current")
-                .is_none()
-        );
+        let current = storage
+            .current_rewrite_revision(source.id, 1, "chapter-1")
+            .expect("stale current")
+            .expect("quality invalidation keeps the selected candidate readable");
+        assert_eq!(current.id, first.id);
+        assert_eq!(current.status, "current");
+        assert_eq!(current.quality_status, "stale");
         assert_eq!(
             storage
                 .list_rewrite_revisions(source.id, 1, "chapter-1")
@@ -7698,6 +7721,198 @@ mod tests {
                 .expect("historical candidate")
                 .quality_status,
             "stale"
+        );
+    }
+
+    #[test]
+    fn settings_invalidations_preserve_rewrite_pointers_and_results_after_reopen() {
+        let (directory, storage) = storage();
+        let project = storage
+            .create_project("settings preservation")
+            .expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"fixture source", "utf-8")
+            .expect("source revision");
+        storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "settings-preservation-split",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"},{"type":"chapter"}]}"#,
+                2,
+                2,
+            )
+            .expect("split revision");
+        let result = "fixture result".repeat(100);
+        let result_hash = digest(result.as_bytes());
+        let mut revisions = Vec::new();
+        for chapter_id in ["chapter-0", "chapter-1"] {
+            let patch_set = PatchSet {
+                plan_id: chapter_id.to_owned(),
+                chapter_id: chapter_id.to_owned(),
+                source_hash: source_revision.working_blob_hash.clone(),
+                original_hash: source_revision.working_blob_hash.clone(),
+                result_hash: result_hash.clone(),
+                quality_status: "passed".to_owned(),
+                patches: Vec::new(),
+            };
+            revisions.push(
+                storage
+                    .append_rewrite_revision(
+                        project.id,
+                        source.id,
+                        source_revision.revision,
+                        1,
+                        chapter_id,
+                        &source_revision.working_blob_hash,
+                        chapter_id,
+                        chapter_id,
+                        chapter_id,
+                        &patch_set,
+                        &result,
+                        "passed",
+                    )
+                    .expect("completed candidate"),
+            );
+        }
+        let settings = storage
+            .get_or_create_project_settings(project.id)
+            .expect("settings");
+        let saved = storage
+            .save_project_settings(
+                project.id,
+                settings.revision,
+                r#"{"name":"renamed fixture"}"#,
+                r#"{"modelId":"next-model"}"#,
+                &settings.strategy_json,
+                &settings.config_json,
+                &[
+                    (
+                        "rewrite_output".to_owned(),
+                        None,
+                        "model changed".to_owned(),
+                    ),
+                    (
+                        "quality".to_owned(),
+                        Some("chapter-0".to_owned()),
+                        "target changed".to_owned(),
+                    ),
+                ],
+            )
+            .expect("settings save");
+        assert_eq!(saved.revision, settings.revision + 1);
+        let invalidation_count = storage
+            .list_derived_invalidations(project.id)
+            .expect("invalidations")
+            .len();
+        assert_eq!(invalidation_count, 2);
+        assert!(matches!(
+            storage.save_project_settings(
+                project.id,
+                settings.revision,
+                "{}",
+                "{}",
+                "{}",
+                "{}",
+                &[("rewrite_output".to_owned(), None, "failed save".to_owned())],
+            ),
+            Err(StorageError::CasConflict { .. })
+        ));
+        assert_eq!(
+            storage
+                .list_derived_invalidations(project.id)
+                .expect("invalidations after rejected save")
+                .len(),
+            invalidation_count
+        );
+
+        // Reproduce the destructive behavior from versions before the fix:
+        // settings invalidation marked the selected rows historical and
+        // removed their current pointers. The read path should repair only
+        // this proven legacy shape.
+        {
+            let connection = storage.lock().expect("storage lock");
+            connection
+                .execute(
+                    "UPDATE rewrite_revisions SET status = 'historical' WHERE project_id = ?1",
+                    [project.id.to_string()],
+                )
+                .expect("legacy status");
+            connection
+                .execute(
+                    "DELETE FROM rewrite_current WHERE source_id = ?1",
+                    [source.id.to_string()],
+                )
+                .expect("legacy pointer deletion");
+        }
+        drop(storage);
+
+        let reopened = Storage::open(
+            directory.path().join("renovel.db"),
+            directory.path().join("blobs"),
+        )
+        .expect("reopened storage");
+        for (index, chapter_id) in ["chapter-0", "chapter-1"].into_iter().enumerate() {
+            let current = reopened
+                .current_rewrite_revision(source.id, source_revision.revision, chapter_id)
+                .expect("current after reopening")
+                .expect("completed candidate survives settings save");
+            assert_eq!(current.id, revisions[index].id);
+            assert_eq!(current.status, "current");
+            assert_eq!(current.result_hash, result_hash);
+            assert_eq!(
+                current.quality_status,
+                if index == 0 { "stale" } else { "passed" }
+            );
+            let history = reopened
+                .list_rewrite_revisions(source.id, source_revision.revision, chapter_id)
+                .expect("history after reopening");
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].id, current.id);
+        }
+        assert_eq!(
+            reopened
+                .get_project_settings(project.id)
+                .expect("saved settings")
+                .revision,
+            saved.revision
+        );
+
+        // A pointer missing for an obsolete split must not be reconstructed
+        // from a historical candidate that belongs to the old split.
+        reopened
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "settings-preservation-split-v2",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"},{"type":"chapter"}]}"#,
+                2,
+                2,
+            )
+            .expect("new current split revision");
+        {
+            let connection = reopened.lock().expect("storage lock");
+            connection
+                .execute(
+                    "UPDATE rewrite_revisions SET status = 'historical' WHERE project_id = ?1",
+                    [project.id.to_string()],
+                )
+                .expect("obsolete status");
+            connection
+                .execute(
+                    "DELETE FROM rewrite_current WHERE source_id = ?1",
+                    [source.id.to_string()],
+                )
+                .expect("obsolete pointer deletion");
+        }
+        assert!(
+            reopened
+                .current_rewrite_revision(source.id, source_revision.revision, "chapter-0")
+                .expect("obsolete split lookup")
+                .is_none()
         );
     }
 

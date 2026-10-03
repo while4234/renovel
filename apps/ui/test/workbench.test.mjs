@@ -91,3 +91,21 @@ test("model discovery honors the unsaved key before any saved same-endpoint mode
   assert.match(bridge, /const credentialMatches = !selectedCredentialRef/);
   assert.match(bridge, /candidates\.length === 1 \? candidates\[0\] : undefined/);
 });
+
+test("project settings save binds the selected model and refreshes the durable workspace", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const writeProjectSettings = async|async function writeProjectSettings/);
+  assert.match(bridge, /ai\.modelId = patch\.modelId/);
+  assert.match(bridge, /strategy\.targetCharacters = patch\.targetCharacters/);
+  assert.match(bridge, /strategy\.concurrency = patch\.concurrency/);
+  assert.match(bridge, /modelId: stringValue\(data\.modelId\)\.trim\(\) \|\| undefined/);
+  assert.match(bridge, /const refreshed = await options\.requestJson<Record<string, unknown>>/);
+  assert.match(bridge, /const project = legacyProject\(record\(refreshed\.project\), record\(refreshed\.snapshot\)/);
+});
+
+test("project hydration shows the effective snapshot model after a settings switch", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const effectiveModelId = stringValue\(frozenSnapshot\.modelId \?\? frozenSnapshot\.model_id/);
+  assert.match(bridge, /modelId: effectiveModelId/);
+  assert.match(bridge, /settings dialog aligned with the model used by the next run/);
+});

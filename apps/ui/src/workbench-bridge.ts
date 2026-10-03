@@ -1,4 +1,5 @@
 import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
+import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 
 /**
  * Compatibility boundary for the novel workbench bundle.
@@ -43,6 +44,19 @@ function stringValue(value: unknown, fallback = ""): string {
 
 function numberValue(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function utf8RangeText(text: string, startValue: unknown, endValue: unknown): string {
+  const start = numberValue(startValue, -1);
+  const end = numberValue(endValue, -1);
+  if (start < 0 || end <= start) return "";
+  try {
+    const bytes = new TextEncoder().encode(text);
+    if (end > bytes.length) return "";
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.slice(start, end));
+  } catch {
+    return "";
+  }
 }
 
 function jsonString(value: unknown, fallback: unknown): string {
@@ -169,15 +183,43 @@ async function writeProjectTemplateDocument(
   projectId: string,
   document: Record<string, unknown>,
 ): Promise<ProjectSettingsResponse["settings"]> {
+  return writeProjectSettings(requestJson, projectId, { templateDocument: document });
+}
+
+type ProjectSettingsPatch = {
+  modelId?: string;
+  concurrency?: number;
+  targetCharacters?: number;
+  templateDocument?: Record<string, unknown>;
+};
+
+async function writeProjectSettings(
+  requestJson: RequestJson,
+  projectId: string,
+  patch: ProjectSettingsPatch,
+): Promise<ProjectSettingsResponse["settings"]> {
   const settings = await readProjectSettings(requestJson, projectId);
+  const ai = parseJson(settings.aiJson);
+  if (patch.modelId) {
+    const previousModelId = stringValue(ai.modelId ?? ai.model_id).trim();
+    ai.modelId = patch.modelId;
+    if (previousModelId !== patch.modelId) {
+      // The rest of the binding belongs to the selected catalog record. Do
+      // not let the previous model's endpoint/protocol/credential metadata
+      // survive a model switch and get frozen into the next run.
+      for (const key of ["modelRevision", "modelConfig", "provider", "modelName", "displayName", "credentialRef"]) delete ai[key];
+    }
+  }
   const strategy = parseJson(settings.strategyJson);
-  strategy.templateDocument = document;
+  if (patch.templateDocument) strategy.templateDocument = patch.templateDocument;
+  if (Number.isFinite(patch.concurrency)) strategy.concurrency = patch.concurrency;
+  if (Number.isFinite(patch.targetCharacters)) strategy.targetCharacters = patch.targetCharacters;
   const payload = await requestJson<ProjectSettingsResponse>(`/api/projects/${encodeURIComponent(projectId)}/settings`, {
     method: "PUT",
     body: JSON.stringify({
       expectedRevision: settings.revision,
       baseJson: settings.baseJson,
-      aiJson: settings.aiJson,
+      aiJson: JSON.stringify(ai),
       strategyJson: JSON.stringify(strategy),
       configJson: settings.configJson,
     }),
@@ -199,11 +241,17 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
   const createdAt = numberValue(project.createdAt ?? project.created_at, Date.now());
   const updatedAt = numberValue(project.updatedAt ?? project.updated_at, createdAt);
   const frozenSnapshot = snapshot ?? {};
+  // Project settings are persisted in the immutable execution snapshot. The
+  // legacy project row keeps its creation-time model for compatibility, so
+  // prefer the effective snapshot binding when hydrating the workbench. This
+  // keeps the settings dialog aligned with the model used by the next run.
+  const effectiveModelId = stringValue(frozenSnapshot.modelId ?? frozenSnapshot.model_id, stringValue(project.modelId ?? project.model_id));
   const targetCharacters = numberValue(frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters, 1000);
   const concurrency = numberValue(frozenSnapshot.concurrency, 1);
   return {
     ...project,
     id: stringValue(project.id),
+    modelId: effectiveModelId,
     name: stringValue(project.name, "未命名项目"),
     createdAt: new Date(createdAt > 10_000_000_000 ? createdAt : createdAt * 1000).toISOString(),
     updatedAt: new Date(updatedAt > 10_000_000_000 ? updatedAt : updatedAt * 1000).toISOString(),
@@ -222,7 +270,11 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
   };
 }
 
-const SUMMARY_SUCCESS_STATUSES = new Set(["completed", "succeeded", "succeeded_with_review"]);
+// `succeeded_with_review` is deliberately excluded here.  It means the
+// identification payload was saved but at least one source anchor could not
+// be bound to the immutable chapter.  Treating it as complete lets the rewrite
+// lane become the first place that discovers the bad coordinate.
+const SUMMARY_SUCCESS_STATUSES = new Set(["completed", "succeeded"]);
 const SUMMARY_FAILURE_STATUSES = new Set([
   "failed",
   "refused",
@@ -265,6 +317,7 @@ function summaryStageStatus(summary: Record<string, unknown>, stage: "summary" |
   const statusName = stage === "summary" ? "summaryStatus" : "identificationStatus";
   const payloadName = stage === "summary" ? "summaryJson" : "identificationJson";
   const status = summaryField(summary, statusName);
+  if (stage === "identification" && stringValue(status).toLowerCase() === "succeeded_with_review") return "error";
   const fallbackStatus = summary.status;
   const mapped = toStageStatus(status ?? fallbackStatus);
   // A terminal task row without its stage payload is not a completed stage.
@@ -360,18 +413,38 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
   const needsRewrite = hasSummary
     ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
     : false;
-  const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status);
+  const qualityEvaluation = record(rewrite.qualityEvaluation ?? rewrite.quality_evaluation ?? rewrite.evaluation ?? rewrite.quality);
+  const qualityStatus = stringValue(qualityEvaluation.status ?? rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
+  const originalCount = numberValue(qualityEvaluation.originalCount ?? qualityEvaluation.original_count, countGraphemesNonWhitespace(original));
+  const resultCount = numberValue(qualityEvaluation.resultCount ?? qualityEvaluation.result_count, countGraphemesNonWhitespace(text));
+  const actualDelta = numberValue(qualityEvaluation.actualDelta ?? qualityEvaluation.actual_delta ?? rewrite.actualDelta ?? rewrite.actual_delta, resultCount - originalCount);
+  const targetDelta = numberValue(qualityEvaluation.targetDelta ?? qualityEvaluation.target_delta ?? rewrite.targetDelta ?? rewrite.target_delta, 0);
+  const qualityMetric = stringValue(qualityEvaluation.metricVersion ?? qualityEvaluation.metric_version, qualityMetricVersion);
   const rewriteStatus = stringValue(rewrite.status).toLowerCase();
   const rewriteError = stringValue(rewrite.error ?? rewrite.errorInfo ?? rewrite.error_info);
   const categoryById = new Map(categories.map((category) => [stringValue(category.id), category]));
   const scenes = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes : [];
   const markers = scenes.map((scene) => {
-    const source = record(record(scene).source);
+    const sceneRecord = record(scene);
+    const source = record(sceneRecord.source);
     const categoryId = stringValue(source.categoryId ?? source.category_id);
     const category = categoryById.get(categoryId) ?? {};
     const categoryName = stringValue(category.name, categoryId || "场景识别");
-    const evidence = stringValue(source.evidence ?? record(scene).expandDescription ?? record(scene).description, stringValue(category.conditions, "检测到需要改写的场景"));
-    return { categoryId, categoryName, expandDescription: evidence, source };
+    const evidence = stringValue(source.evidence ?? sceneRecord.expandDescription ?? sceneRecord.description, stringValue(category.conditions, "检测到需要改写的场景"));
+    const startByte = numberValue(sceneRecord.startByte ?? sceneRecord.start_byte, -1);
+    const endByte = numberValue(sceneRecord.endByte ?? sceneRecord.end_byte, -1);
+    return {
+      categoryId,
+      categoryName,
+      expandDescription: evidence,
+      source,
+      startByte: startByte >= 0 ? startByte : null,
+      endByte: endByte >= 0 ? endByte : null,
+      startParagraphId: stringValue(source.startParagraphId ?? source.start_paragraph_id),
+      endParagraphId: stringValue(source.endParagraphId ?? source.end_paragraph_id),
+      highlightText: utf8RangeText(original, startByte, endByte),
+      reviewRequired: Boolean(sceneRecord.reviewRequired ?? sceneRecord.review_required),
+    };
   });
   const legacyRewriteReason = markers.length > 0 ? {
     type: "scene_identification",
@@ -379,13 +452,22 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
     categoryMap: Object.fromEntries(markers.filter((marker) => marker.categoryId).map((marker) => [marker.categoryId, marker.categoryName])),
     markers,
   } : rewriteReason;
+  const unresolvedMarkers = markers.filter((marker) => marker.reviewRequired);
+  const locationError = unresolvedMarkers.length
+    ? `${stringValue(chapter.title, stringValue(chapter.id))} 有 ${unresolvedMarkers.length} 个场景无法唯一匹配原文：${unresolvedMarkers.map((marker) => `${marker.categoryName}（${marker.startParagraphId || "无段落编号"} → ${marker.endParagraphId || "无段落编号"}）`).join("；")}`
+    : "";
   const stageStatus = {
     1: { status: "completed" },
     2: { status: stageCompleted(summaryStatus) && summaryStage === "completed" ? "completed" : summaryStage, ...(summaryStage === "error" && errorMessage ? { errorInfo: errorMessage, ...(errorKind ? { errorCode: errorKind } : {}) } : {}) },
-    3: { status: stageCompleted(identificationStatus) && identificationStage === "completed" ? "completed" : identificationStage, ...(identificationStage === "error" && errorMessage ? { errorInfo: errorMessage, ...(errorKind ? { errorCode: errorKind } : {}) } : {}) },
+    3: { status: unresolvedMarkers.length ? "error" : stageCompleted(identificationStatus) && identificationStage === "completed" ? "completed" : identificationStage, ...(locationError || identificationStage === "error" && errorMessage ? { errorInfo: locationError || errorMessage, errorCode: locationError ? "SCENE_LOCATION_REPAIR_REQUIRED" : errorKind } : {}) },
     4: {
       status: text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
       ...(qualityStatus ? { qualityStatus } : {}),
+      qualityMetricVersion: qualityMetric,
+      originalCount,
+      resultCount,
+      actualDelta,
+      targetDelta,
       ...(rewriteError ? { errorInfo: rewriteError } : {}),
     },
     5: { status: text !== original ? "completed" : "pending", ...(qualityStatus ? { qualityStatus } : {}) },
@@ -395,11 +477,23 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
     id: stringValue(chapter.id),
     index: numberValue(chapter.order ?? chapter.index, 0) + 1,
     title: stringValue(chapter.title, `第 ${numberValue(chapter.order, 0) + 1} 章`),
-    wordCount: original.length,
+    // Keep the legacy DTO's source count on the same versioned metric as the
+    // Rust quality gate. The old `String.length` value included newlines and
+    // UTF-16 code units, which made the bundle report a false deficit.
+    wordCount: originalCount,
     content: original,
     originalContent: original,
     rewrittenContent: text !== original ? text : null,
     qualityStatus: qualityStatus || null,
+    qualityMetricVersion: qualityMetric,
+    qualityEvaluation: {
+      metricVersion: qualityMetric,
+      originalCount,
+      resultCount,
+      actualDelta,
+      targetDelta,
+      status: qualityStatus || "unchecked",
+    },
     rewriteStatus: rewriteStatus || null,
     // Keep the pending decision visible on a fresh project.  Once a summary
     // exists, this is replaced by the scene-identification decision above.
@@ -464,7 +558,7 @@ function legacySplitChapters(preview: Record<string, unknown>): Record<string, u
   });
   return selectedNodes.map((node, index) => {
     const n = record(node);
-    return { index: index + 1, title: stringValue(n.title, `第 ${index + 1} 章`), lineNumber: index + 1, wordCount: stringValue(n.text).length };
+    return { index: index + 1, title: stringValue(n.title, `第 ${index + 1} 章`), lineNumber: index + 1, wordCount: countGraphemesNonWhitespace(stringValue(n.text)) };
   });
 }
 
@@ -542,6 +636,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // can abort the in-flight HTTP request and fence any response that races
   // with the cancellation request.
   const rewriteExecutions = new Map<string, RewriteExecution>();
+  // A rewrite can be blocked before any provider call when the persisted scene
+  // candidates still contain an unresolved source anchor.  Remember the stage
+  // so the command response keeps the user on identification with a repair
+  // action instead of falling through to a generic pipeline error.
+  const rewriteRecoveryStages = new Map<string, 2 | 3>();
+  const projectErrorOverrides = new Map<string, Record<string, unknown>>();
   // Provider failures do not create a rewrite revision, so retain the
   // chapter-level outcome for the current desktop session. This lets the
   // workbench UI keep the red failure dot and retry affordance after its
@@ -597,6 +697,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       ...project,
       ...(stage === undefined ? {} : { currentStage: stage }),
       ...(status === undefined ? {} : { status }),
+      ...(projectErrorOverrides.has(projectId) ? { errorInfo: projectErrorOverrides.get(projectId) } : {}),
     };
   };
   let lastCommand = "";
@@ -1047,7 +1148,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 {
                   title: stringValue(project.name),
                   totalChapters: chapters.length,
-                  totalWords: chapters.reduce((sum, chapter) => sum + stringValue(chapter.text).length, 0),
+                  totalWords: chapters.reduce((sum, chapter) => sum + countGraphemesNonWhitespace(stringValue(chapter.text)), 0),
                 },
               ));
             } catch {
@@ -1072,7 +1173,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           applyInferredProjectProgress(record(payload.project), payload);
           const project = withProjectOverrides({
-            ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + stringValue(record(chapter).text).length, 0) }),
+            ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + countGraphemesNonWhitespace(stringValue(record(chapter).text)), 0) }),
             customPrompts: customPromptsFromDocument(projectTemplateDocument),
           });
           return result({ project, chapters });
@@ -1156,7 +1257,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (!loaded.success) return loaded;
           const chapter = record(loaded.data);
           const content = stringValue(chapter.originalContent ?? chapter.content);
-          return result({ id: chapterId, chapterId, content, wordCount: content.length });
+          return result({ id: chapterId, chapterId, content, wordCount: countGraphemesNonWhitespace(content), qualityMetricVersion });
         }
         case "get_chapter_context": {
           const chapterId = stringValue(value.id ?? value.chapterId);
@@ -1237,12 +1338,26 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.id);
           if (!projectId) throw new Error("项目 ID 不能为空");
           const data = record(value.data);
+          if (data.clearErrorInfo === true) {
+            projectErrorOverrides.delete(projectId);
+            return invoke("get_project", { id: projectId });
+          }
           const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const currentDocument = await fetchProjectTemplateDocument(projectId, record(workspace.snapshot));
           const custom = record(data.customPrompts);
           const nextDocument = Object.keys(custom).length ? templateDocument(legacyTemplate(currentDocument), custom) : currentDocument;
-          await writeProjectTemplateDocument(options.requestJson, projectId, nextDocument);
-          const project = legacyProject(record(workspace.project), record(workspace.snapshot), { title: stringValue(record(workspace.project).name), totalChapters: Array.isArray(workspace.chapters) ? workspace.chapters.length : 0, totalWords: 0 });
+          await writeProjectSettings(options.requestJson, projectId, {
+            modelId: stringValue(data.modelId).trim() || undefined,
+            concurrency: numberValue(data.concurrency, NaN),
+            targetCharacters: numberValue(data.expandWordCount, NaN),
+            templateDocument: nextDocument,
+          });
+          // Read the workspace only after the settings transaction succeeds.
+          // This keeps a failed CAS/validation response from replacing the
+          // in-memory project with a partial DTO and makes the returned
+          // snapshot the exact binding used by the next run.
+          const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const project = legacyProject(record(refreshed.project), record(refreshed.snapshot), { title: stringValue(record(refreshed.project).name), totalChapters: Array.isArray(refreshed.chapters) ? refreshed.chapters.length : 0, totalWords: 0 });
           return result({ ...project, customPrompts: customPromptsFromDocument(nextDocument) });
         }
         case "delete_project": {
@@ -1271,10 +1386,67 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const run = record((runs.runs ?? []).at(-1));
           const runId = stringValue(run.id);
           if (!runId) throw new Error("请先启动内容总结");
-          for (const chapterId of chapterIds) {
-            await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, { method: "POST" });
+          if (["paused", "stopping"].includes(stringValue(run.status).toLowerCase())) {
+            await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/continue`, { method: "POST" });
           }
-          emit("pipeline-chapter-status", { projectId, chapterId: chapterIds[0], stage: 2, status: "running" });
+          projectErrorOverrides.delete(projectId);
+          projectStageOverrides.set(projectId, 2);
+          projectStatusOverrides.set(projectId, "running");
+          emit("pipeline-project-status", { projectId, status: "running", currentStage: 2 });
+          try {
+            for (const chapterId of chapterIds) {
+              emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, status: "running" });
+              const response = await options.requestJson<{ chapter?: unknown }>(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, { method: "POST" });
+              const chapter = record(response.chapter);
+              const summaryStatus = toStageStatus(chapter.summaryStatus ?? chapter.summary_status);
+              const identificationStatus = stringValue(chapter.identificationStatus ?? chapter.identification_status) === "succeeded_with_review" ? "error" : toStageStatus(chapter.identificationStatus ?? chapter.identification_status);
+              emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, status: summaryStatus });
+              emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, status: identificationStatus });
+              if (summaryStatus !== "completed" || identificationStatus !== "completed") {
+                const failedStage = summaryStatus !== "completed" ? 2 : 3;
+                const chapterTitle = stringValue(chapter.title ?? chapter.chapterTitle ?? chapter.chapter_title, chapterId);
+                const message = `第${chapterTitle}章${failedStage === 2 ? "内容总结" : "场景定位"}未完成：${stringValue(chapter.errorMessage ?? chapter.error_message, "场景引用无法唯一绑定到原文，请重新生成总结")}`;
+                const detail = {
+                  projectId,
+                  stage: failedStage,
+                  code: failedStage === 2 ? "SUMMARY_REPAIR_REQUIRED" : "SCENE_LOCATION_REPAIR_REQUIRED",
+                  message,
+                  retryable: true,
+                  chapterIds: [chapterId],
+                  timestamp: new Date().toISOString(),
+                };
+                projectErrorOverrides.set(projectId, detail);
+                projectStageOverrides.set(projectId, failedStage);
+                projectStatusOverrides.set(projectId, "pending");
+                emit("pipeline-project-status", { projectId, status: "pending", currentStage: failedStage });
+                emit("pipeline-error", detail);
+                throw new Error(message);
+              }
+            }
+            return result(true);
+          } finally {
+            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const progress = inspectSummaryProgress(workspace);
+            projectStageOverrides.set(projectId, progress.nextStage);
+            projectStatusOverrides.set(projectId, "pending");
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: progress.nextStage });
+            emit("pipeline-stage-complete", { projectId, stage: 2 });
+          }
+        }
+        case "repair_scene_locations": {
+          const projectId = stringValue(value.projectId);
+          const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record);
+          const requestedIds = Array.isArray(value.chapterIds) ? value.chapterIds.map((item) => stringValue(item)).filter(Boolean) : [];
+          const chapterIds = requestedIds.length ? requestedIds : chapters
+            .filter((chapter) => summaryStageStatus(record(chapter.summary), "identification") !== "completed")
+            .map((chapter) => stringValue(chapter.id));
+          if (!chapterIds.length) return result(true);
+          const repaired = await invoke("regenerate_summary", { projectId, chapterIds });
+          if (!record(repaired).success) return repaired;
+          if (value.retryRewrite !== false) {
+            return invoke("start_rewrite_stage", { projectId, chapterIds });
+          }
           return result(true);
         }
         case "export_manual_project":
@@ -1309,9 +1481,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (currentStage >= 4) {
             if (rewriteExecutions.has(projectId)) return result(true);
             const rewriteReady = await executeRewrite(projectId);
-            projectStageOverrides.set(projectId, rewriteReady ? 5 : 4);
+            const recoveryStage = rewriteRecoveryStages.get(projectId);
+            rewriteRecoveryStages.delete(projectId);
+            projectStageOverrides.set(projectId, recoveryStage ?? (rewriteReady ? 5 : 4));
             projectStatusOverrides.set(projectId, "pending");
-            emit("pipeline-project-status", { projectId, status: "pending", currentStage: rewriteReady ? 5 : 4 });
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
             return result(true);
           }
           const nextStage = await runSummary(projectId);
@@ -1326,10 +1500,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (rewriteExecutions.has(projectId)) return result(true);
           projectStatusOverrides.set(projectId, "running");
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
-          const rewriteReady = await executeRewrite(projectId);
-          projectStageOverrides.set(projectId, rewriteReady ? 5 : 4);
+          projectErrorOverrides.delete(projectId);
+          const chapterIds = Array.isArray(value.chapterIds) ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean)) : undefined;
+          const rewriteReady = await executeRewrite(projectId, chapterIds?.size ? chapterIds : undefined);
+          const recoveryStage = rewriteRecoveryStages.get(projectId);
+          rewriteRecoveryStages.delete(projectId);
+          const nextStage = recoveryStage ?? (rewriteReady ? 5 : 4);
+          projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: rewriteReady ? 5 : 4 });
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
           return result(true);
         }
         case "retry_failed":
@@ -1358,7 +1537,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // stage, so chapters with no usable candidate must join this pool.
           // Chapters that already passed quality remain excluded by the
           // `usable` check below and by runRewrite's final guard.
-          try {
+          if (command === "retry_failed" || requestedIds.size === 0) try {
             const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
             const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
             for (const chapter of chapters) {
@@ -1380,9 +1559,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectStageOverrides.set(projectId, 4);
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
           await executeRewrite(projectId, requestedIds.size ? requestedIds : undefined);
-          projectStageOverrides.set(projectId, 4);
+          const recoveryStage = rewriteRecoveryStages.get(projectId);
+          rewriteRecoveryStages.delete(projectId);
+          projectStageOverrides.set(projectId, recoveryStage ?? 4);
           projectStatusOverrides.set(projectId, "pending");
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: recoveryStage ?? 4 });
           return result(true);
         }
         case "cancel_pipeline": {
@@ -1471,7 +1652,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectStageOverrides.set(projectId, command === "start_rewrite_stage" ? 4 : (projectStageOverrides.get(projectId) ?? 2));
           emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
         }
-        emit("pipeline-error", { projectId, message: error instanceof Error ? error.message : String(error), code: "PIPELINE_ERROR" });
+        if (!projectErrorOverrides.has(projectId)) {
+          emit("pipeline-error", { projectId, message: error instanceof Error ? error.message : String(error), code: "PIPELINE_ERROR" });
+        }
       }
       return failure(error);
     }
@@ -1716,8 +1899,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       ensureActive();
       const categoryIds = new Set(categories.map((category) => stringValue(category.id)));
       const categoryEnabled = new Map(categories.map((category) => [stringValue(category.id), category.enabled !== false]));
+      const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record)
+        .filter((chapter) => !execution.chapterIds || execution.chapterIds.has(stringValue(chapter.id)));
+      const selectedChapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)));
+      const chapterTitles = new Map(chapters.map((chapter) => [stringValue(chapter.id), stringValue(chapter.title, stringValue(chapter.id))]));
       let unresolvedScenes = 0;
-      const decisions = (candidates.candidates ?? []).map((candidate) => {
+      const unresolvedDetails: Record<string, unknown>[] = [];
+      const decisions = (candidates.candidates ?? [])
+        .filter((candidate) => selectedChapterIds.has(stringValue(record(candidate).chapterId ?? record(candidate).chapter_id)))
+        .map((candidate) => {
         const item = record(candidate);
         const candidateSource = record(item.source);
         const categoryId = stringValue(candidateSource.categoryId ?? candidateSource.category_id).trim() || "default";
@@ -1727,7 +1917,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           categoryEnabled.set(categoryId, true);
         }
         const reviewRequired = Boolean(item.reviewRequired ?? item.review_required);
-        if (reviewRequired && categoryEnabled.get(categoryId) !== false) unresolvedScenes += 1;
+        if (reviewRequired && categoryEnabled.get(categoryId) !== false) {
+          unresolvedScenes += 1;
+          const highlight = record(item.highlight);
+          unresolvedDetails.push({
+            candidateId: stringValue(item.id),
+            chapterId: stringValue(item.chapterId ?? item.chapter_id),
+            chapterTitle: chapterTitles.get(stringValue(item.chapterId ?? item.chapter_id)) ?? stringValue(item.chapterId ?? item.chapter_id),
+            categoryId,
+            startParagraphId: stringValue(candidateSource.startParagraphId ?? candidateSource.start_paragraph_id),
+            endParagraphId: stringValue(candidateSource.endParagraphId ?? candidateSource.end_paragraph_id),
+            startQuote: stringValue(candidateSource.startQuote ?? candidateSource.start_quote),
+            endQuote: stringValue(candidateSource.endQuote ?? candidateSource.end_quote),
+            highlight: Object.keys(highlight).length ? highlight : null,
+          });
+        }
         return {
           candidateId: stringValue(item.id),
           action: reviewRequired || categoryEnabled.get(categoryId) === false ? "reject" : "approve",
@@ -1735,9 +1939,29 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         };
       });
       if (unresolvedScenes > 0) {
-        throw new Error(`${unresolvedScenes} 个场景标记无法定位到原文，请重新生成对应章节总结后重试改写`);
+        const affectedChapters = [...new Set(unresolvedDetails.map((detail) => stringValue(detail.chapterId)).filter(Boolean))];
+        const chapterText = unresolvedDetails
+          .map((detail) => `${stringValue(detail.chapterTitle)}（${stringValue(detail.categoryId, "场景识别")}：${stringValue(detail.startQuote) || "未提供可定位引用"}）`)
+          .join("；");
+        const message = `场景定位校验失败：${unresolvedScenes} 个场景无法绑定到原文，涉及章节：${chapterText || affectedChapters.join("、") || "未知章节"}。请重新生成总结并重试改写。`;
+        rewriteRecoveryStages.set(projectId, 3);
+        projectStageOverrides.set(projectId, 3);
+        projectStatusOverrides.set(projectId, "pending");
+        emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+        const locationError = {
+          projectId,
+          stage: 3,
+          code: "SCENE_LOCATION_REPAIR_REQUIRED",
+          message,
+          retryable: true,
+          chapterIds: affectedChapters,
+          sceneDetails: unresolvedDetails,
+          timestamp: new Date().toISOString(),
+        };
+        projectErrorOverrides.set(projectId, locationError);
+        emit("pipeline-error", locationError);
+        return false;
       }
-      const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record);
       if (decisions.length || chapters.length) {
         await request(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`, {
           method: "POST",

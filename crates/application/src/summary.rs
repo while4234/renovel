@@ -503,10 +503,7 @@ impl SummaryService {
                 summary_status.as_str(),
                 "succeeded" | "succeeded_with_review"
             )
-            && matches!(
-                identification_status.as_str(),
-                "succeeded" | "succeeded_with_review"
-            )
+            && matches!(identification_status.as_str(), "succeeded")
         {
             return Ok(task);
         }
@@ -546,10 +543,7 @@ impl SummaryService {
 
         if failure.is_none()
             && (identification_json.is_none()
-                || !matches!(
-                    identification_status.as_str(),
-                    "succeeded" | "succeeded_with_review"
-                ))
+                || !matches!(identification_status.as_str(), "succeeded"))
         {
             self.storage
                 .mark_summary_chapter_processing(task.id, "identification")?;
@@ -562,10 +556,7 @@ impl SummaryService {
             if summary_generated
                 || latest.is_some_and(|revision| {
                     revision.summary_json.is_some()
-                        && !matches!(
-                            revision.identification_status.as_str(),
-                            "succeeded" | "succeeded_with_review"
-                        )
+                        && !matches!(revision.identification_status.as_str(), "succeeded")
                 })
             {
                 self.storage.append_summary_revision(
@@ -855,6 +846,7 @@ impl SummaryService {
         summary_json: Option<&str>,
     ) -> Result<(Option<String>, String, Option<(SummaryFailureKind, String)>), SummaryError> {
         let mut scenes = Vec::new();
+        let mut chunk_assessments = Vec::with_capacity(chunks.len());
         for chunk in chunks {
             let input = SummaryModelInput {
                 task: SummaryTaskKind::Identification,
@@ -877,7 +869,10 @@ impl SummaryService {
                 Err(error) => return Err(error),
             };
             match parse_identification_output(&output, options.max_output_chars) {
-                Ok(assessment) => scenes.extend(assessment.scenes),
+                Ok(assessment) => {
+                    scenes.extend(assessment.scenes.clone());
+                    chunk_assessments.push(assessment);
+                }
                 Err(first) => {
                     let repair_input = SummaryModelInput {
                         task: SummaryTaskKind::RepairIdentification,
@@ -905,7 +900,10 @@ impl SummaryService {
                         }
                     };
                     match parse_identification_output(&repaired, options.max_output_chars) {
-                        Ok(assessment) => scenes.extend(assessment.scenes),
+                        Ok(assessment) => {
+                            scenes.extend(assessment.scenes.clone());
+                            chunk_assessments.push(assessment);
+                        }
                         Err(second) => {
                             let _ = self.storage.record_summary_attempt(
                                 task.id,
@@ -924,14 +922,108 @@ impl SummaryService {
             }
         }
         let located = locate_scenes(&chapter.text, scenes, &chapter.source_hash);
-        let status = if located.scenes.iter().any(|scene| scene.review_required) {
+        let mut final_located = located;
+        let unresolved_before_retry = unresolved_scene_count(&final_located);
+        // A syntactically valid identification can still contain stale pN
+        // labels or quotes that do not belong to those paragraphs.  Treat
+        // that as a summary-stage validation failure and give the provider a
+        // bounded semantic repair pass before publishing a review-required
+        // result.  This keeps the rewrite stage from becoming the first place
+        // where a model location error is discovered.
+        if unresolved_before_retry > 0 && chunk_assessments.len() == chunks.len() {
+            let validation_error = format_location_validation_error(unresolved_before_retry);
+            let mut repaired_scenes = Vec::new();
+            for (chunk, previous) in chunks.iter().zip(chunk_assessments.iter()) {
+                let candidate_json =
+                    serde_json::to_string(previous).map_err(|error| SummaryError::Output {
+                        kind: SummaryFailureKind::SchemaError,
+                        message: format!("identification candidate serialization failed: {error}"),
+                    })?;
+                let repair_input = SummaryModelInput {
+                    task: SummaryTaskKind::RepairIdentification,
+                    chapter_id: task.chapter_id.clone(),
+                    chunk_index: chunk.index,
+                    chunk_count: chunks.len(),
+                    source_hash: chapter.source_hash.clone(),
+                    source_text: chunk.text.clone(),
+                    numbered_source_text: chunk.numbered_text.clone(),
+                    summary_json: summary_json.map(str::to_owned),
+                    candidate_json: Some(candidate_json),
+                    validation_error: Some(validation_error.clone()),
+                    snapshot_json: run.snapshot_json.clone(),
+                };
+                let _ = self.storage.record_summary_attempt(
+                    task.id,
+                    "repair_identification",
+                    "started",
+                    Some(SummaryFailureKind::EvidenceReviewRequired.as_str()),
+                )?;
+                let repaired = match self.generate_checked(&repair_input, options) {
+                    Ok(output) => output,
+                    Err(SummaryError::Output { kind, message }) => {
+                        let _ = self.storage.record_summary_attempt(
+                            task.id,
+                            "repair_identification",
+                            "failed",
+                            Some(kind.as_str()),
+                        )?;
+                        return Ok((None, kind.as_str().to_owned(), Some((kind, message))));
+                    }
+                    Err(error) => {
+                        let _ = self.storage.record_summary_attempt(
+                            task.id,
+                            "repair_identification",
+                            "failed",
+                            Some(SummaryFailureKind::ProviderError.as_str()),
+                        )?;
+                        return Ok((
+                            None,
+                            SummaryFailureKind::ProviderError.as_str().to_owned(),
+                            Some((SummaryFailureKind::ProviderError, error.to_string())),
+                        ));
+                    }
+                };
+                match parse_identification_output(&repaired, options.max_output_chars) {
+                    Ok(assessment) => repaired_scenes.extend(assessment.scenes),
+                    Err(error) => {
+                        let _ = self.storage.record_summary_attempt(
+                            task.id,
+                            "repair_identification",
+                            "failed",
+                            Some(error.kind.as_str()),
+                        )?;
+                        return Ok((
+                            None,
+                            error.kind.as_str().to_owned(),
+                            Some((error.kind, error.message)),
+                        ));
+                    }
+                }
+                let _ = self.storage.record_summary_attempt(
+                    task.id,
+                    "repair_identification",
+                    "succeeded",
+                    None,
+                )?;
+            }
+            let repaired_located =
+                locate_scenes(&chapter.text, repaired_scenes, &chapter.source_hash);
+            if unresolved_scene_count(&repaired_located) < unresolved_before_retry {
+                final_located = repaired_located;
+            }
+        }
+        let status = if final_located
+            .scenes
+            .iter()
+            .any(|scene| scene.review_required)
+        {
             "succeeded_with_review"
         } else {
             "succeeded"
         };
         Ok((
             Some(
-                serde_json::to_string(&located).map_err(|error| SummaryError::Output {
+                serde_json::to_string(&final_located).map_err(|error| SummaryError::Output {
                     kind: SummaryFailureKind::SchemaError,
                     message: error.to_string(),
                 })?,
@@ -1149,6 +1241,20 @@ pub(crate) fn locate_scenes(
         scenes: located,
         source_hash: source_hash.to_owned(),
     }
+}
+
+fn unresolved_scene_count(assessment: &LocatedSceneAssessment) -> usize {
+    assessment
+        .scenes
+        .iter()
+        .filter(|scene| scene.review_required)
+        .count()
+}
+
+fn format_location_validation_error(count: usize) -> String {
+    format!(
+        "上一轮输出有 {count} 个场景无法唯一绑定到原文。请重新检查章节范围内的 [pN] 段落编号与逐字引用；startQuote 和 endQuote 必须分别出现在对应段落，无法确认时不要猜测。"
+    )
 }
 
 fn paragraphs(text: &str) -> Vec<(String, usize, usize)> {
@@ -1430,6 +1536,36 @@ mod tests {
                     refusal: Some("mock refusal".to_owned()),
                 }),
             }
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct InvalidLocationThenRepairModel {
+        repair_calls: AtomicUsize,
+    }
+
+    impl SummaryModel for InvalidLocationThenRepairModel {
+        fn generate(
+            &self,
+            input: &SummaryModelInput,
+        ) -> Result<SummaryModelOutput, SummaryModelError> {
+            let text = match input.task {
+                SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
+                    r#"{"characters":["林舟"],"keyEvents":["整理地图"],"plot":"剧情"}"#
+                }
+                SummaryTaskKind::Identification => {
+                    r#"{"scenes":[{"categoryId":"cat","startParagraphId":"p99","endParagraphId":"p99","startQuote":"不存在","endQuote":"不存在","evidence":"待定位"}]}"#
+                }
+                SummaryTaskKind::RepairIdentification => {
+                    self.repair_calls.fetch_add(1, Ordering::SeqCst);
+                    r#"{"scenes":[{"categoryId":"cat","startParagraphId":"p2","endParagraphId":"p2","startQuote":"林舟整理地图。","endQuote":"林舟整理地图。","evidence":"已绑定到原文"}]}"#
+                }
+            };
+            Ok(SummaryModelOutput {
+                text: text.to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                refusal: None,
+            })
         }
     }
 
@@ -2053,6 +2189,60 @@ mod tests {
                 .expect("history")
                 .len(),
             4
+        );
+    }
+
+    #[test]
+    fn invalid_scene_locations_are_repaired_during_identification() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let model = Arc::new(InvalidLocationThenRepairModel::default());
+        let service = SummaryService::with_model(storage.clone(), model.clone());
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"model":"mock"}"#.to_owned(),
+                    idempotency_key: "summary-location-repair".to_owned(),
+                    options: SummaryOptions {
+                        max_chunk_chars: 10_000,
+                        overlap_chars: 10,
+                        max_context_chars: 16_000,
+                        max_output_chars: 10_000,
+                    },
+                },
+            )
+            .expect("run");
+        let chapter = service
+            .process_chapter(run.id, "chapter-0")
+            .expect("chapter");
+        assert_eq!(chapter.summary_status, "succeeded");
+        assert_eq!(chapter.identification_status, "succeeded");
+        assert_eq!(model.repair_calls.load(Ordering::SeqCst), 1);
+        let revision = storage
+            .current_summary_revision(chapter.id)
+            .expect("current revision")
+            .expect("revision");
+        let identification = revision
+            .identification_json
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<LocatedSceneAssessment>(value).ok())
+            .expect("located identification");
+        assert_eq!(identification.scenes.len(), 1);
+        assert!(!identification.scenes[0].review_required);
+        assert_eq!(
+            identification.scenes[0].start_byte,
+            Some("Chapter 1\n".len())
+        );
+        assert!(
+            storage
+                .list_summary_attempts(chapter.id)
+                .expect("attempts")
+                .iter()
+                .any(|attempt| attempt.stage == "repair_identification"
+                    && attempt.status == "succeeded")
         );
     }
 

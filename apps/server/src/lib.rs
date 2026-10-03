@@ -16,7 +16,7 @@ use axum::{
     response::{IntoResponse, Response, Sse, sse::Event, sse::KeepAlive},
     routing::{get, post},
 };
-use renovel_domain::{EntityId, ProjectWizardDraft, RewriteChapter, RewritePlan};
+use renovel_domain::{EntityId, ProjectSnapshot, ProjectWizardDraft, RewriteChapter, RewritePlan};
 use renovel_providers::{
     Message, MessageRole, PlatformSecretStore, Protocol, ProviderClient, ProviderConfig,
     ProviderError, ProviderRequest, ReasoningEffort, SecretStore, SecretValue,
@@ -32,9 +32,10 @@ use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
 use runtime_core::{
     DestinationPolicy, DeterministicSummaryModel, InputFilePort, InputFileRequest, InputOrigin,
-    OwnedBytesInputFilePort, RewritePlanRequest, RuntimeService, SceneReviewQuery,
-    SceneReviewRequest, SummaryError, SummaryModel, SummaryModelError, SummaryModelInput,
-    SummaryModelOutput, SummaryRunRequest, SummaryTaskKind, parse_model_response,
+    OwnedBytesInputFilePort, QUALITY_METRIC_VERSION, QualityStatus, RewritePlanRequest,
+    RuntimeService, SceneReviewQuery, SceneReviewRequest, SummaryError, SummaryModel,
+    SummaryModelError, SummaryModelInput, SummaryModelOutput, SummaryRunRequest, SummaryTaskKind,
+    count_graphemes_non_whitespace, evaluate_no_scene, evaluate_quality, parse_model_response,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -845,9 +846,16 @@ async fn generate_rewrite(
             .into_response();
     };
     let storage = wizard.storage();
-    let snapshot = match storage.get_project_snapshot(request.project_id) {
-        Ok(snapshot) => snapshot,
-        Err(error) => return storage_error_response(error).into_response(),
+    let snapshot = if let Some(settings) = state.service.settings() {
+        match settings.execution_snapshot(request.project_id) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return settings_error_response(error).into_response(),
+        }
+    } else {
+        match storage.get_project_snapshot(request.project_id) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return storage_error_response(error).into_response(),
+        }
     };
     if snapshot.source_id != request.source_id
         || snapshot.source_revision != request.source_revision
@@ -910,7 +918,8 @@ async fn generate_rewrite(
     let system_prompt = rewrite_system_prompt(&template, &request.plan);
     let prompt = rewrite_prompt(&request.plan, &request.chapters);
     let provider_request = ProviderRequest {
-        model: record.model.model_id,
+        model: frozen_model_name_from_config(&snapshot.model_config_json)
+            .unwrap_or_else(|| record.model.model_id.clone()),
         system: Some(system_prompt),
         messages: vec![Message {
             role: MessageRole::User,
@@ -1242,7 +1251,11 @@ async fn get_project(
     };
     match wizard.storage().get_project(project_id) {
         Ok(project) => {
-            let snapshot = wizard.storage().get_project_snapshot(project_id).ok();
+            let snapshot = state
+                .service
+                .settings()
+                .and_then(|settings| settings.execution_snapshot(project_id).ok())
+                .or_else(|| wizard.storage().get_project_snapshot(project_id).ok());
             (
                 StatusCode::OK,
                 Json(json!(ProjectPayload { project, snapshot })),
@@ -1742,12 +1755,52 @@ async fn start_summary_run(
         return (
             StatusCode::NOT_IMPLEMENTED,
             Json(json!({"error": "summary storage is not configured"})),
-        );
+        )
+            .into_response();
+    };
+    let request = match bind_summary_request(&state, project_id, request) {
+        Ok(request) => request,
+        Err(error) => return settings_error_response(error).into_response(),
     };
     match summary.start(project_id, request) {
-        Ok(run) => (StatusCode::CREATED, Json(json!({"run": run}))),
-        Err(error) => summary_error_response(error),
+        Ok(run) => (StatusCode::CREATED, Json(json!({"run": run}))).into_response(),
+        Err(error) => summary_error_response(error).into_response(),
     }
+}
+
+/// Replace the browser-provided creation snapshot with the current project
+/// settings when a new summary run is created. Existing summary runs retain
+/// their own serialized snapshot and therefore continue to use the model that
+/// was active when they started.
+fn bind_summary_request(
+    state: &AppState,
+    project_id: EntityId,
+    mut request: SummaryRunRequest,
+) -> Result<SummaryRunRequest, runtime_core::SettingsError> {
+    let Some(settings) = state.service.settings() else {
+        return Ok(request);
+    };
+    let snapshot = match settings.execution_snapshot(project_id) {
+        Ok(snapshot) => snapshot,
+        // Older/manual projects can own a source without an immutable wizard
+        // snapshot. Preserve their caller-provided summary request instead of
+        // turning a settings refresh into a 404; new wizard projects always
+        // take the effective snapshot branch above.
+        Err(runtime_core::SettingsError::Storage(renovel_storage::StorageError::NotFound {
+            ..
+        })) => return Ok(request),
+        Err(error) => return Err(error),
+    };
+    request.source_id = snapshot.source_id;
+    request.source_revision = snapshot.source_revision;
+    request.split_revision = snapshot.split_revision;
+    request.snapshot_json = serde_json::to_string(&snapshot).map_err(|error| {
+        runtime_core::SettingsError::InvalidJson {
+            group: "snapshot".to_owned(),
+            message: error.to_string(),
+        }
+    })?;
+    Ok(request)
 }
 
 async fn list_summary_runs(
@@ -1841,10 +1894,21 @@ fn summary_model_for_run(
         .and_then(serde_json::Value::as_str);
     let client = provider_client_for_record_with_config(&record, secrets, model_config_json)
         .map_err(|error| SummaryError::Model(SummaryModelError::Transport(error.safe_summary())))?;
+    let model_name = model_config_json
+        .and_then(frozen_model_name_from_config)
+        .or_else(|| {
+            snapshot
+                .get("modelName")
+                .or_else(|| snapshot.get("model_name"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| record.model.model_id.clone());
     Ok(Some(Arc::new(ProviderSummaryModel {
         storage: Arc::clone(summary.storage()),
         client: Arc::new(client),
-        model_name: record.model.model_id,
+        model_name,
         snapshot,
     })))
 }
@@ -2146,9 +2210,29 @@ async fn regenerate_summary_chapter(
             Json(json!({"error": "summary storage is not configured"})),
         );
     };
-    match summary.regenerate_chapter(run_id, &chapter_id) {
-        Ok(chapter) => (StatusCode::OK, Json(json!({"chapter": chapter}))),
-        Err(error) => summary_error_response(error),
+    // Regeneration is also used by the rewrite recovery path.  It must use
+    // the immutable model configuration captured by this run, just like the
+    // initial summary request, otherwise a retry can silently switch to the
+    // deterministic fallback and leave the same bad scene coordinates in
+    // place.
+    let service = match summary_model_for_run(summary, &state.secrets, run_id) {
+        Ok(Some(model)) => summary.using_model(model),
+        Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
+        Err(error) => return summary_error_response(error),
+    };
+    // The application service deliberately exposes a synchronous method so it
+    // can share the same storage/model path with the worker and deterministic
+    // tests.  Keep that blocking call off Axum's runtime thread: provider
+    // retries can take minutes, and a slow regeneration must not make health,
+    // status, or cancellation requests look like a dead desktop app.
+    let result =
+        tokio::task::spawn_blocking(move || service.regenerate_chapter(run_id, &chapter_id)).await;
+    match result {
+        Ok(Ok(chapter)) => (StatusCode::OK, Json(json!({"chapter": chapter}))),
+        Ok(Err(error)) => summary_error_response(error),
+        Err(error) => summary_error_response(SummaryError::Model(SummaryModelError::Transport(
+            format!("summary regeneration worker failed: {error}"),
+        ))),
     }
 }
 
@@ -2200,8 +2284,18 @@ async fn project_workspace(
     };
     let storage = wizard.storage();
     match storage.get_project(project_id) {
-        Ok(project) => match storage.get_project_snapshot(project_id) {
-            Ok(snapshot) => {
+        Ok(project) => {
+            let snapshot = match state.service.settings() {
+                Some(settings) => match settings.execution_snapshot(project_id) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return settings_error_response(error),
+                },
+                None => match storage.get_project_snapshot(project_id) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return storage_error_response(error),
+                },
+            };
+            {
                 let source = match storage.get_source(snapshot.source_id) {
                     Ok(source) => source,
                     Err(error) => return storage_error_response(error),
@@ -2269,6 +2363,9 @@ async fn project_workspace(
                         let revisions = history
                             .iter()
                             .map(|revision| {
+                                let text = storage
+                                    .read_rewrite_revision_text(revision.id)
+                                    .unwrap_or_default();
                                 json!({
                                     "id": revision.id,
                                     "sourceRevision": revision.source_revision,
@@ -2279,11 +2376,14 @@ async fn project_workspace(
                                     "status": revision.status,
                                     "qualityStatus": revision.quality_status,
                                     "createdAt": revision.created_at,
-                                    "text": storage.read_rewrite_revision_text(revision.id).unwrap_or_default(),
+                                    "text": text,
                                 })
                             })
                             .collect::<Vec<_>>();
                         let current_json = current.as_ref().map(|revision| {
+                            let text = storage
+                                .read_rewrite_revision_text(revision.id)
+                                .unwrap_or_default();
                             json!({
                                 "id": revision.id,
                                 "sourceRevision": revision.source_revision,
@@ -2294,7 +2394,8 @@ async fn project_workspace(
                                 "status": revision.status,
                                 "qualityStatus": revision.quality_status,
                                 "createdAt": revision.created_at,
-                                "text": storage.read_rewrite_revision_text(revision.id).unwrap_or_default(),
+                                "qualityEvaluation": rewrite_quality_payload(&snapshot, &node.text, revision, &text),
+                                "text": text,
                             })
                         });
                         let summary = summary_chapters
@@ -2360,8 +2461,7 @@ async fn project_workspace(
                     })),
                 )
             }
-            Err(error) => storage_error_response(error),
-        },
+        }
         Err(error) => storage_error_response(error),
     }
 }
@@ -2371,6 +2471,80 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// Project the persisted rewrite candidate through the same quality metric
+/// used by the application service.  The workbench can therefore render its
+/// list badge, right-hand counters, and retry decision from one read-model
+/// payload instead of mixing UTF-16 lengths with the Rust result.
+fn rewrite_quality_payload(
+    snapshot: &ProjectSnapshot,
+    original: &str,
+    revision: &renovel_domain::RewriteRevision,
+    text: &str,
+) -> serde_json::Value {
+    let target_delta = usize::try_from(snapshot.target_characters).unwrap_or_default();
+    let persisted_status = revision.quality_status.trim();
+    let measured = if matches!(
+        QualityStatus::parse(persisted_status),
+        Some(QualityStatus::NoSceneSkipped)
+    ) {
+        Some(evaluate_no_scene(original))
+    } else if (runtime_core::MIN_TARGET_DELTA..=runtime_core::MAX_TARGET_DELTA)
+        .contains(&target_delta)
+    {
+        evaluate_quality(original, text, target_delta).ok()
+    } else {
+        None
+    };
+    let original_count = measured
+        .as_ref()
+        .map(|value| value.original_count)
+        .unwrap_or_else(|| count_graphemes_non_whitespace(original));
+    let result_count = measured
+        .as_ref()
+        .map(|value| value.result_count)
+        .unwrap_or_else(|| count_graphemes_non_whitespace(text));
+    let actual_delta = measured
+        .as_ref()
+        .map(|value| value.actual_delta)
+        .unwrap_or(result_count as i64 - original_count as i64);
+    let measured_status = measured
+        .as_ref()
+        .map(|value| value.status.as_str())
+        .unwrap_or("unchecked");
+    let status = if persisted_status.is_empty() {
+        measured_status
+    } else {
+        persisted_status
+    };
+    json!({
+        "metricVersion": measured
+            .as_ref()
+            .map(|value| value.metric_version.as_str())
+            .unwrap_or(QUALITY_METRIC_VERSION),
+        "originalCount": original_count,
+        "resultCount": result_count,
+        "actualDelta": actual_delta,
+        "targetDelta": measured
+            .as_ref()
+            .map(|value| value.target_delta)
+            .unwrap_or(target_delta),
+        "lowerBound": measured
+            .as_ref()
+            .map(|value| value.lower_bound)
+            .unwrap_or(target_delta),
+        "upperBound": measured
+            .as_ref()
+            .map(|value| value.upper_bound)
+            .unwrap_or(target_delta),
+        "status": status,
+        "measuredStatus": measured_status,
+        "exportAllowed": measured
+            .as_ref()
+            .map(|value| value.export_allowed)
+            .unwrap_or(false),
+    })
 }
 
 /// Return the task metadata together with the active revision payload.
@@ -3212,6 +3386,18 @@ fn provider_client_for_record(
     secrets: &Arc<PlatformSecretStore>,
 ) -> Result<ProviderClient<PlatformSecretStore>, ProviderError> {
     provider_client_for_record_with_config(record, secrets, None)
+}
+
+fn frozen_model_name_from_config(config_json: &str) -> Option<String> {
+    let config = serde_json::from_str::<serde_json::Value>(config_json).ok()?;
+    config
+        .get("modelName")
+        .or_else(|| config.get("model_name"))
+        .or_else(|| config.get("modelId"))
+        .or_else(|| config.get("model_id"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
 }
 
 fn provider_client_for_record_with_config(
@@ -4342,6 +4528,59 @@ mod tests {
             serde_json::from_slice(&body).expect("health body is JSON");
         assert_eq!(payload["contractVersion"], "runtime.v1");
         assert_eq!(payload["host"], "web");
+    }
+
+    #[test]
+    fn workspace_quality_projection_uses_net_grapheme_delta_boundaries() {
+        let project_id = uuid::Uuid::new_v4();
+        let source_id = uuid::Uuid::new_v4();
+        let snapshot = ProjectSnapshot {
+            id: uuid::Uuid::new_v4(),
+            project_id,
+            source_id,
+            source_revision: 1,
+            split_revision: 1,
+            model_id: uuid::Uuid::new_v4(),
+            model_revision: 1,
+            model_config_json: "{}".to_owned(),
+            template_id: uuid::Uuid::new_v4(),
+            template_revision: 1,
+            template_snapshot_id: uuid::Uuid::new_v4(),
+            mode: "automatic".to_owned(),
+            concurrency: 1,
+            target_characters: 1000,
+            config_json: "{}".to_owned(),
+            idempotency_key: "quality-projection".to_owned(),
+            created_at: 0,
+        };
+        let revision = renovel_domain::RewriteRevision {
+            id: uuid::Uuid::new_v4(),
+            project_id,
+            source_id,
+            source_revision: 1,
+            split_revision: 1,
+            chapter_id: "chapter-0".to_owned(),
+            source_hash: "source".to_owned(),
+            plan_id: "plan".to_owned(),
+            input_hash: "input".to_owned(),
+            publication_key: "publication".to_owned(),
+            patch_set_json: "{}".to_owned(),
+            result_blob_hash: "result".to_owned(),
+            result_hash: "result".to_owned(),
+            status: "current".to_owned(),
+            quality_status: "passed".to_owned(),
+            created_at: 0,
+        };
+        let original = format!("{}\r\n", "原".repeat(1200));
+        let candidate = format!("{}{}", original, "增".repeat(1000));
+        let payload = rewrite_quality_payload(&snapshot, &original, &revision, &candidate);
+        assert_eq!(payload["metricVersion"], QUALITY_METRIC_VERSION);
+        assert_eq!(payload["originalCount"], 1200);
+        assert_eq!(payload["resultCount"], 2200);
+        assert_eq!(payload["actualDelta"], 1000);
+        assert_eq!(payload["targetDelta"], 1000);
+        assert_eq!(payload["status"], "passed");
+        assert_eq!(payload["measuredStatus"], "passed");
     }
 
     #[tokio::test]
@@ -5565,7 +5804,13 @@ mod tests {
             )
             .route(
                 "/v1/chat/completions",
-                post(|| async { Json(json!({"choices":[{"message":{"content":"pong"}}]})) }),
+                post(|body: Bytes| async move {
+                    let payload: serde_json::Value =
+                        serde_json::from_slice(&body).expect("completion JSON");
+                    assert_eq!(payload["model"], "demo-model");
+                    assert_eq!(payload["messages"][0]["content"], "ping");
+                    Json(json!({"choices":[{"message":{"content":"pong"}}]}))
+                }),
             );
         let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await

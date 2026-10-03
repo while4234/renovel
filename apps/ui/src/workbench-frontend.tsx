@@ -30,7 +30,7 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
   };
   return (
     <div className="novel-workbench-host">
-      <iframe ref={frameRef} title="RENovel 小说工作台" src="/workbench/index.html?v=20261003d" className="novel-workbench-frame" allow="clipboard-read; clipboard-write" />
+      <iframe ref={frameRef} title="RENovel 小说工作台" src="/workbench/index.html?v=20261003e" className="novel-workbench-frame" allow="clipboard-read; clipboard-write" />
       {supportsWindowDrag ? <div className="native-window-drag-region" data-tauri-drag-region aria-hidden="true" onMouseDown={startWindowDrag} /> : null}
     </div>
   );

@@ -544,6 +544,26 @@ mod tests {
     }
 
     #[test]
+    fn exact_target_boundary_uses_net_delta_for_999_1000_1001() {
+        let original = "原".repeat(1200);
+        for (added, expected_status) in [
+            (999usize, QualityStatus::TooShort),
+            (1000usize, QualityStatus::Passed),
+            (1001usize, QualityStatus::Passed),
+        ] {
+            let candidate = format!("{}{}", original, "增".repeat(added));
+            let evaluation = evaluate_quality(&original, &candidate, 1000).expect("quality");
+            assert_eq!(evaluation.actual_delta, added as i64, "added={added}");
+            assert_eq!(evaluation.target_delta, 1000, "added={added}");
+            assert_eq!(evaluation.status, expected_status, "added={added}");
+            assert_eq!(
+                evaluation.export_allowed,
+                expected_status == QualityStatus::Passed
+            );
+        }
+    }
+
+    #[test]
     fn retry_sets_are_disjoint_and_skip_no_scene_or_policy() {
         let states = vec![
             ChapterRetryState {

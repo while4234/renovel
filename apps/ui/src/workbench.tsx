@@ -9,6 +9,7 @@ import type {
   SummaryChapterResponse,
   SummaryRunResponse,
 } from "@renovel/contracts";
+import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 import { Button, Card, EmptyState, ErrorState, LoadingState, StatusBadge, TextField } from "./components/ui";
 import { appFetch, isAndroidRuntime, isNativeRuntime, mobileCreateDocument, mobileWriteDocument, nativeInvoke } from "./native";
 
@@ -111,10 +112,6 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (typeof payload.csrfToken === "string") window.__RENOVEL_CSRF_TOKEN__ = payload.csrfToken;
   if (!response.ok) throw new Error(typeof payload.error === "string" ? payload.error : `请求失败（${response.status}）`);
   return payload as T;
-}
-
-function countVisibleCharacters(text: string): number {
-  return Array.from(text).filter((character) => !/\s/u.test(character)).length;
 }
 
 function statusTone(status: string): "success" | "warning" | "danger" | "neutral" {
@@ -225,11 +222,11 @@ function VirtualChapterTree({ chapters, selectedId, filter, onFilterChange, onSe
 }
 
 function VersionStats({ chapter, target }: { chapter: WorkbenchChapter; target: number }) {
-  const originalCount = countVisibleCharacters(chapter.text);
+  const originalCount = countGraphemesNonWhitespace(chapter.text);
   const rewrittenText = chapter.currentRewrite?.text ?? chapter.text;
-  const resultCount = countVisibleCharacters(rewrittenText);
+  const resultCount = countGraphemesNonWhitespace(rewrittenText);
   const delta = resultCount - originalCount;
-  return <div className="version-stats" aria-label={`${chapter.id}版本统计`}><div><span>原文字符</span><strong>{originalCount.toLocaleString()}</strong></div><div><span>当前版本</span><strong>{resultCount.toLocaleString()}</strong></div><div><span>净增</span><strong className={delta < 0 ? "stat-negative" : ""}>{delta >= 0 ? "+" : ""}{delta.toLocaleString()}</strong></div><div><span>目标</span><strong>{target.toLocaleString()}</strong></div><div><span>来源</span><strong>源 {chapter.currentRewrite?.sourceRevision ?? "—"} · 拆分 {chapter.currentRewrite?.splitRevision ?? "—"}</strong></div></div>;
+  return <div className="version-stats" aria-label={`${chapter.id}版本统计`} data-quality-metric={qualityMetricVersion}><div><span>原文字符</span><strong>{originalCount.toLocaleString()}</strong></div><div><span>当前版本</span><strong>{resultCount.toLocaleString()}</strong></div><div><span>净增</span><strong className={delta < 0 ? "stat-negative" : ""}>{delta >= 0 ? "+" : ""}{delta.toLocaleString()}</strong></div><div><span>目标</span><strong>{target.toLocaleString()}</strong></div><div><span>来源</span><strong>源 {chapter.currentRewrite?.sourceRevision ?? "—"} · 拆分 {chapter.currentRewrite?.splitRevision ?? "—"}</strong></div></div>;
 }
 
 function SummaryStage({ payload, result, onStart, onControl, busy, error }: {

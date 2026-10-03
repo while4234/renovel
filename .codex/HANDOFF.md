@@ -1,38 +1,52 @@
 # Project Handoff
 
-Last updated: 2026-10-03 13:08 +08:00
+Last updated: 2026-10-03 21:17 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: final PC build running; awaiting user acceptance
+Status: fixes validated; Windows and Android artifacts rebuilt; source committed
 
-## Current Goal
-修复点击“开始总结”无反应、失败信息一闪而过、不同工程状态串线，并让 PC/Android 使用稳定的持久化数据库与最新工作台资源。
+## Current goal
 
-## Current Position
-前端工作台已按 `projectId` 隔离运行状态、活动章节和错误；`start_pipeline` 会识别失败 DTO，工程错误会保留到重试或关闭。章节读取始终传递工程 ID；旧调用在章节 ID 跨工程重复时明确报错，不会随机读错工程。静态 workbench 资源已同步 cache-bust。
+修复统一工作台中的净增字数误判、保存模型不生效、保存项目配置后已完成章节丢失，并用同一套 Web/Windows/Android 前端行为完成验证。
 
-PC 端此前失败的真实原因是 SQLite 返回 `database disk image is malformed`，发生在创建总结运行之前，因此没有进入模型调用。已停止旧进程，用 SQLite 官方恢复工具从原库恢复出可校验副本；原库及验证期间副本留在用户应用数据目录中作为备份。恢复后 API 健康、项目/模型/模板读取和总结运行创建均成功；一次受控 API 烟测实际触发了模型处理，随后已清理并重新安装烟测前的干净恢复副本。最终 PC EXE 已启动运行，等待用户点击开始验收。
+## Current position
 
-模板软删除、项目跨重启持久化、SQLite `synchronous=FULL` 和单实例锁竞态修复已在历史提交中完成。用户选择不恢复旧模板/模型内容；当前数据库只保留恢复库中的现有记录，后续可由用户重新配置。
+- 字数口径统一为 Rust/前端共享的 `GraphemeNonWhitespaceV1`：Unicode grapheme、Unicode 空白过滤、结果减原文的净增；999/1000/1001 边界已覆盖。服务端 workspace 返回同一质量评估，章节状态、右侧统计和列表使用该结果。
+- 项目配置保存通过 CAS 写入 AI 模型稳定 ID、策略目标/并发和模板副本；新运行使用保存后的 effective execution snapshot，旧运行继续使用自己的不可变快照。模型切换会清除旧绑定元数据，服务端从选中模型记录冻结协议、地址和凭据引用，日志/测试不输出凭据。
+- 保存配置不会删除当前 rewrite 指针或结果；存储层在重开数据库后保留已完成章节，workspace DTO 返回当前改写与质量评估。前端保存成功后重新读取 workspace，并以 snapshot.modelId 水合配置界面，避免旧项目行覆盖新模型。
+- 只改代码逻辑、状态流转、持久化、模型链路和统计口径；未修改模板、原文或改写文本。
 
-## Changed / Relevant Files
-- `apps/ui/src/workbench-bridge.ts`: 工程级章节映射与歧义保护。
-- `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`: 工程级运行/错误状态，失败 DTO 不再被当成成功。
-- `apps/ui/public/workbench/assets/project-CxYZdS6r.js`: 刷新项目时保留本地错误，直到重试/关闭。
-- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`: 章节 API 调用带 `projectId`。
-- `apps/ui/public/workbench/index.html`, `apps/ui/src/workbench-frontend.tsx`: 静态资源缓存版本更新。
-- `apps/ui/test/ui-baseline.test.mjs`: 跨工程、失败持久化和 projectId 断言。
-- `crates/storage/src/lib.rs`, `crates/templates/src/lib.rs`: 重启持久化、软删除模板和 SQLite durability。
-- `apps/native/src-tauri/src/host.rs`: 保留单实例锁路径，避免旧/新进程竞态。
-- `rust-toolchain.toml`: 使用已安装且包含 Cargo 的 stable toolchain。
+## Relevant files
+
+- `crates/application/src/rewrite_quality.rs`: authoritative metric and quality boundary tests.
+- `crates/application/src/settings.rs`: effective snapshot/model binding and saved-model regression test.
+- `crates/storage/src/lib.rs`: settings invalidation and rewrite pointer persistence regression.
+- `apps/server/src/lib.rs`: effective snapshot use, workspace quality projection, fake-provider model assertion.
+- `packages/contracts/src/quality.ts`, `apps/ui/src/workbench-bridge.ts`: shared metric and durable workspace/model hydration.
+- `apps/ui/src/workbench.tsx` and tracked `apps/ui/public/workbench/assets/*`: shared stage/stat behavior.
+- `apps/ui/test/quality.test.mjs`, `apps/ui/test/workbench.test.mjs`: boundary, bundle, save/refresh, and model hydration contracts.
 
 ## Validation
-- UI typecheck、静态 bundle `node --check`、UI 单元测试 **19/19**、contracts 检查通过。
-- Rust fmt check 通过；storage **34/34**、templates **11/11**、server **16/16**、native instance-lock 测试通过。
-- 恢复数据库 `PRAGMA integrity_check` 和 `quick_check` 均为 `ok`；PC `/api/health` 返回正常；总结运行创建接口返回 201，受控处理实际完成了若干章节后可停止。
-- Windows EXE：`target/release/renovel-native.exe`，SHA-256 `D5D1CAA73D3D189221369164C1EAEB4FA25FA11B9B3320DC2DFE8C9E27B040E9`；当前已启动。
-- Android arm64 debug APK：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`，SHA-256 `39CF79BBC7FE3AEC5D9FE97A5725529BA0EABCCA376925AD214572E0E4105523`。已安装到 `emulator-5554`，启动、`RUNNING_LOW`、强停后重启通过，近期日志无崩溃标记。
-- 标准 Tauri Android wrapper 的 Windows symlink 限制仍存在；本次交付使用直接 Gradle arm64 APK。
 
-## Next Steps
-用户在当前已启动的 PC 窗口点击“开始总结”验收；若模型提供方本身不可达，界面会保留具体工程错误而不会闪回成 0/10。
+- `node scripts/run-cargo.mjs fmt --all -- --check`: passed.
+- `npm.cmd run test:contracts`: passed.
+- `npm.cmd run test:unit`: Rust workspace passed (including server 17, storage 35, runtime-core 72 plus integration tests); UI 25/25 passed.
+- `npm.cmd --prefix apps/ui run typecheck`: passed.
+- `npm.cmd run build:ui`: passed.
+- `git diff --check`: passed (only Git LF/CRLF warnings).
+- Fake provider server test asserts the request body model ID without exposing credentials.
+- Native computer use on rebuilt Windows executable: opened project `test`; first chapter showed AI 改写, 已完成, 3.5k字, and no error/暂无内容/字数不达标 label. Saved GCLI model, received 配置已保存, reopened settings showing GCLI / 抗截断-gemini-3.8-flash, returned to workspace and retained 最终合并 100% with first chapter AI 改写 and 3.5k字. No rewrite text was analyzed.
+- Full Tauri Android build compiled latest UI and Rust, then hit Windows symbolic-link restriction. Equivalent copy path was used: latest `.so` from `target/aarch64-linux-android/debug` and latest `apps/ui/dist` copied into generated Android project before Gradle. Gradle arm64 debug APK succeeded; embedded Rust `.so` hash matched the source `.so`.
+
+## Build artifacts
+
+- PC: `D:\workspace\reNovel\target\release\renovel-native.exe`
+  - SHA256: `3B5293571E78A4679CC394A1CBA19ED89252C2C7E9C6269348D9D7923BD04D3F`
+- Android arm64 debug APK: `D:\workspace\reNovel\apps\native\src-tauri\gen\android\app\build\outputs\apk\arm64\debug\app-arm64-debug.apk`
+  - SHA256: `3804644C4DA0D1924271F3C0C47B4ACAAEAE4FD9CAC7530864C251172BA60F5`
+
+## Git and next step
+
+Do not stage generated `target`, `apps/native/src-tauri/gen`, databases, novel files, credentials, or temporary build helpers. The temporary Android helper files and an out-of-scope prompt experiment were moved outside the project. The source, tests, tracked frontend bundles, handoff and Git notes are committed. Keep generated artifacts and the remaining untracked prompt experiment outside Git.
+
+
