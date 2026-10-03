@@ -19,7 +19,7 @@ release as ready when one of the two first-release platforms was not built.
 
 ## Current Baseline
 
-- Latest standalone-workbench/model-preview baseline is commits `0a843ef` and `1d71256` (`fix: align standalone workbench model previews`, `chore: finish standalone naming and splitter coverage`); no push performed.
+- Latest standalone-workbench/model-preview baseline is pushed through commit `4d6f2f5` (`docs: refresh standalone workbench handoff`) on `origin/main`.
 - Android acceptance: arm64 debug APK was packaged through direct Gradle, installed on `emulator-5554`, and exercised at `1080x2400` (20:9) across the project, model, and prompt routes.
 - Validation for the mobile UI fix: UI lint/typecheck/build/unit/contracts and task diff checks pass; root Rust lint remains blocked by pre-existing formatting in `apps/server/src/lib.rs`.
 
@@ -29,7 +29,7 @@ release as ready when one of the two first-release platforms was not built.
 
 ## Change Log
 
-- 2026-10-03: The standalone RENovel workbench now presents Anthropic as `Custom (Anthropic Compatible)` while retaining the internal Anthropic Messages protocol. Model-list discovery and connection tests accept the current unsaved form through non-persistent preview endpoints, including temporary credential cleanup. The change is shared by Windows and Android; Windows EXE SHA-256 is `14CF993562CBABACD65943671BA3FE4973348C99D45C906165C1020D3332281C`, and Android arm64 debug APK SHA-256 is `7BA5611091543735C46DE892FE39E389C68389516E47846436E8436A10910FFB`. The standalone workbench uses the `workbench` paths; no external project is a runtime dependency.
+- 2026-10-03: The standalone RENovel workbench now presents Anthropic as `Custom (Anthropic Compatible)` while retaining the internal Anthropic Messages protocol. Model-list discovery and connection tests accept the current unsaved form through non-persistent preview endpoints, including temporary credential cleanup. The change is shared by Windows and Android; Windows EXE SHA-256 is `14CF993562CBABACD65943671BA3FE4973348C99D45C906165C1020D3332281C`, and Android arm64 debug APK SHA-256 is `7BA5611091543735C46DE892FE39E389C68389516E47846436E8436A10910FFB`. The standalone workbench uses the `workbench` paths; no external project is a runtime dependency. This feature is included in the pushed `origin/main` baseline.
 
 - 2026-10-03: Completed standalone naming cleanup and splitter regression coverage for repeated source headings and source-site noise. `renovel-text` 25/25 tests and workspace formatter check pass; commit `32a7d84`, no push performed.
 
