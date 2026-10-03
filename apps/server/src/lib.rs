@@ -2362,7 +2362,7 @@ fn summary_chapter_payload(
 
     // Keep the task-level statuses available even when the client only reads
     // the nested summary object.  These aliases are harmless for newer
-    // clients and are required by the workbench.
+    // clients and are required by the standalone workbench.
     object.insert("summaryStatus".to_owned(), json!(task.summary_status));
     object.insert(
         "identificationStatus".to_owned(),

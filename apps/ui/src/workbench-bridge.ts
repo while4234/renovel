@@ -1652,7 +1652,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       input.multiple = Boolean(optionsValue.multiple);
       input.accept = Array.isArray(optionsValue.filters) ? ".txt,.json,.epub,.mobi,.azw3" : "";
       // WebView2 requires the input to be attached to the active document for
-      // a native picker to honor the originating click from the recovered
+      // a native picker to honor the originating click from the workbench
       // iframe. The previous detached input silently ignored click().
       input.style.position = "fixed";
       input.style.left = "50%";

@@ -787,12 +787,9 @@ fn is_metadata_only_line(value: &str) -> bool {
         || value.starts_with("作者：")
         || value.starts_with("字数:")
         || value.starts_with("字数：")
-        || value.chars().all(|character| {
-            matches!(
-                character,
-                '*' | '＊' | '-' | '—' | '–' | '_' | ' ' | '\t'
-            )
-        })
+        || value
+            .chars()
+            .all(|character| matches!(character, '*' | '＊' | '-' | '—' | '–' | '_' | ' ' | '\t'))
     {
         return true;
     }
@@ -1084,9 +1081,7 @@ fn is_source_site_heading_noise(value: &str) -> bool {
     }
     value.starts_with('第')
         || value.starts_with('卷')
-        || value
-            .to_ascii_lowercase()
-            .starts_with("chapter")
+        || value.to_ascii_lowercase().starts_with("chapter")
 }
 
 fn parse_english_prefix(value: &str, prefixes: &[&str]) -> Option<(Option<u32>, usize)> {
@@ -1798,6 +1793,38 @@ mod tests {
                 .nodes
                 .iter()
                 .all(|node| node.kind == DocumentNodeKind::Chapter)
+        );
+    }
+
+    #[test]
+    fn repeated_source_heading_with_metadata_is_kept_as_matter() {
+        let text = "第一章 起点\n作者：甲\n第一章 起点\n正文一\n第二章 继续\n正文二\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 2);
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.rule == "duplicate-heading-metadata")
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.text.contains("作者：甲"))
+        );
+    }
+
+    #[test]
+    fn source_site_heading_noise_does_not_start_a_chapter() {
+        let text = "第一章 起点\n正文一\n第1章 起点免费阅读：\n广告\n第二章 继续\n正文二\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 2);
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.rule == "source-site-heading-noise")
         );
     }
 

@@ -3,7 +3,7 @@
 Last updated: 2026-10-03 08:25 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: feature implementation and Windows/Android packaging are committed locally as `3d169f9`; no push has been performed.
+Status: feature implementation and Windows/Android packaging are committed locally as `1d71256` (plus its parent `0a843ef`); no push has been performed.
 
 ## Current Goal
 完成 RENovel 独立工作台的模型配置修复：Anthropic 显示为 `Custom (Anthropic Compatible)`，模型列表与连接测试直接使用当前未保存表单；功能同时覆盖 Windows 和 Android，并记录为长期跨平台交付规则。
@@ -17,6 +17,7 @@ Status: feature implementation and Windows/Android packaging are committed local
 - 在 `apps/ui/src/workbench-bridge.ts` 让获取列表/测试优先使用已保存模型，否则直接提交当前表单，并自动关联已保存的 opaque credential ref。
 - 增加 `public/workbench/provider-labels.js`，只替换显示文案，不改变内部 `anthropic`/`anthropic_messages` 协议值。
 - 记录跨平台规则：任何功能修改必须同步验证并打包 Windows 与 Android；未完成其中一端不得宣称交付完成。
+- 保留并验证独立文本分割器的重复标题/站点噪声覆盖；`renovel-text` 25/25 测试通过。
 
 ## Changed / Relevant Files
 - `apps/ui/public/workbench/mobile.css`: Android/narrow viewport 兼容层。
@@ -42,7 +43,7 @@ Status: feature implementation and Windows/Android packaging are committed local
 - Standard `tauri android build` reaches compilation but Windows denies its native-library symlink step; direct Gradle packaging after copying the compiled arm64 library is the validated workaround.
 
 ## Next Steps
-1. Push `3d169f9` only when the user explicitly confirms the remote update; do not restore `fleshout` assets.
+1. Push `1d71256` and `0a843ef` only when the user explicitly confirms the remote update; do not restore `fleshout` assets.
 2. Keep `模板/`, credentials, and generated artifacts ignored for future changes.
 
 ## Notes For Next Session
