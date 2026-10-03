@@ -402,7 +402,7 @@ pub async fn choose_file(window: &Window) -> Option<FileSelection> {
 
 /// Show the native Save As dialog and return the user-selected destination.
 ///
-/// The recovered FleshOut UI uses Tauri's `plugin:dialog|save` command for
+/// The workbench UI uses Tauri's `plugin:dialog|save` command for
 /// template and novel exports. Returning the actual path here lets the
 /// follow-up `plugin:fs|write_text_file` call write to the location chosen by
 /// the user instead of falling back to a browser download.

@@ -598,7 +598,7 @@ p { line-height: 1.55; }
   min-height: 100%;
 }
 
-.recovered-fleshout-frame {
+.novel-workbench-frame {
   display: block;
   width: 100vw;
   height: 100dvh;
@@ -609,7 +609,7 @@ p { line-height: 1.55; }
   background: #111214;
 }
 
-.recovered-fleshout-host {
+.novel-workbench-host {
   position: relative;
   width: 100vw;
   height: 100dvh;
@@ -617,7 +617,7 @@ p { line-height: 1.55; }
   overflow: hidden;
 }
 
-/* The recovered UI is inside an iframe, so its drag CSS cannot reach Tauri's
+/* The workbench UI is inside an iframe, so its drag CSS cannot reach Tauri's
    outer webview. Keep the host-side strip above the iframe and leave the
    three native-style buttons on the right available to the iframe. */
 .native-window-drag-region {

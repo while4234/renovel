@@ -5,6 +5,11 @@ host. The first-release gate covers Windows Web, Windows desktop, and Android.
 macOS, Linux, and iOS remain deferred and are not represented as supported
 builds.
 
+This repository is a standalone reNovel application. Its workbench, TXT
+splitter, storage, and desktop host are maintained here; external applications
+and historical interface references are not runtime dependencies or development
+inputs.
+
 ## Clean Windows start
 
 Use a fresh checkout and keep all toolchains and caches under the repository:

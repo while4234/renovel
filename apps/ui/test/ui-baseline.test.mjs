@@ -25,15 +25,27 @@ test("responsive baseline includes mobile and tablet layouts", async () => {
   assert.match(css, /@media \(forced-colors: active\)/);
 });
 
-test("recovered FleshOut keeps Android navigation reachable", async () => {
-  const index = await read("apps/ui/public/fleshout/index.html");
-  const mobileCss = await read("apps/ui/public/fleshout/mobile.css");
+test("the novel workbench keeps Android navigation reachable", async () => {
+  const index = await read("apps/ui/public/workbench/index.html");
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
   assert.match(index, /mobile\.css\?v=/);
   assert.match(mobileCss, /title-bar\[data-v-579c4847\][^{]*\{[^}]*display:\s*none/);
   assert.match(mobileCss, /menu-items\[data-v-e1cbdbf2\][^{]*\{[^}]*flex-direction:\s*row/);
   assert.match(mobileCss, /href="#\/model-management"/);
   assert.match(mobileCss, /href="#\/prompt-management"/);
   assert.match(mobileCss, /arco-trigger-popup\.arco-tooltip/);
+});
+
+test("the novel workbench uses the Anthropic-compatible custom provider label", async () => {
+  const index = await read("apps/ui/public/workbench/index.html");
+  const labels = await read("apps/ui/public/workbench/provider-labels.js");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(index, /provider-labels\.js\?v=/);
+  assert.match(labels, /Anthropic Messages/);
+  assert.match(labels, /Custom \(Anthropic Compatible\)/);
+  assert.match(bridge, /\/api\/models\/preview\/info/);
+  assert.match(bridge, /\/api\/models\/preview\/test/);
+  assert.doesNotMatch(bridge, /请先保存当前配置/);
 });
 
 test("interactive UI exposes labels and keyboard semantics", async () => {
@@ -52,7 +64,7 @@ test("native hosts bypass the Web authentication gate", async () => {
   assert.match(app, /isNativeRuntime\(\)\s*\?\s*<AuthenticatedApp \/>\s*:\s*<AuthGate>/);
 });
 
-test("template editor exposes FleshOut's concrete rule tabs and save fields", async () => {
+test("template editor exposes the concrete rule tabs and save fields", async () => {
   const editor = await read("apps/ui/src/template-editor.tsx");
   assert.match(editor, /role="tablist"/);
   assert.match(editor, /系统破甲/);

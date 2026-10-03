@@ -282,6 +282,8 @@ fn base_router() -> Router<AppState> {
             "/api/models/{model_id}/default",
             post(set_default_model).put(set_default_model),
         )
+        .route("/api/models/preview/test", post(preview_model_test))
+        .route("/api/models/preview/info", post(preview_model_info))
         .route("/api/models/{model_id}/test", post(test_model_connection))
         .route("/api/models/{model_id}/info", get(model_info))
         .route("/api/templates", get(list_templates).post(create_template))
@@ -446,7 +448,7 @@ struct SplitConfirmation {
     preview: SplitPreview,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelCreation {
     provider: String,
@@ -915,7 +917,7 @@ async fn generate_rewrite(
             content: prompt,
         }],
         max_tokens: Some(configured_max_tokens),
-        // The original FleshOut call preserved the configured temperature on
+        // The original RENovel call preserved the configured temperature on
         // chat-completions requests.  AI2API's Responses gateway rejects an
         // explicit temperature for reasoning models, so only send it on the
         // compatible wire protocols.
@@ -1051,7 +1053,7 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
 
 /// Keep the project template's system instructions at the highest-priority
 /// model channel, and append the selected common/category rewrite guidance in
-/// the same order used by the legacy FleshOut pipeline.  The user message then
+/// the same order used by the legacy RENovel pipeline.  The user message then
 /// carries only chapter data, scene windows, and the output contract.
 fn rewrite_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> String {
     let mut sections = Vec::new();
@@ -2295,7 +2297,7 @@ async fn project_workspace(
                             "currentRewrite": current_json,
                             "rewriteHistory": revisions,
                             "summary": summary,
-                            // The recovered workbench consumes this alias as
+                            // The workbench consumes this alias as
                             // the scene/marker input for stage 3.
                             "rewriteReason": identification_json,
                             "summaryRevision": summary_revision,
@@ -2360,7 +2362,7 @@ fn summary_chapter_payload(
 
     // Keep the task-level statuses available even when the client only reads
     // the nested summary object.  These aliases are harmless for newer
-    // clients and are required by the recovered FleshOut workbench.
+    // clients and are required by the workbench.
     object.insert("summaryStatus".to_owned(), json!(task.summary_status));
     object.insert(
         "identificationStatus".to_owned(),
@@ -2375,7 +2377,7 @@ fn summary_chapter_payload(
 
     // These values are persisted as JSON text because revisions are append
     // only blobs.  The workspace read model is consumed by the recovered
-    // FleshOut UI, which needs to address `plot`, `characters`, `keyEvents`
+    // RENovel UI, which needs to address `plot`, `characters`, `keyEvents`
     // and `scenes` directly.  Decode valid JSON at this boundary while
     // retaining the original text in explicit `*Text` fields for clients
     // that need the exact revision payload.
@@ -2663,6 +2665,156 @@ async fn test_model_connection(
     }
 }
 
+struct PreviewModelConnection {
+    client: ProviderClient<PlatformSecretStore>,
+    model_id: String,
+    temporary_credential_ref: Option<String>,
+    secrets: Arc<PlatformSecretStore>,
+}
+
+impl PreviewModelConnection {
+    async fn cleanup(self) {
+        if let Some(reference) = self.temporary_credential_ref {
+            let _ = self.secrets.delete(&reference).await;
+        }
+    }
+}
+
+async fn preview_model_info(
+    State(state): State<AppState>,
+    Json(input): Json<ModelCreation>,
+) -> Response {
+    let preview = match preview_model_connection(&state, input).await {
+        Ok(preview) => preview,
+        Err(response) => return response,
+    };
+    let result = preview.client.list_models().await;
+    preview.cleanup().await;
+    match result {
+        Ok(models) => (StatusCode::OK, Json(json!({"models": models}))).into_response(),
+        Err(error) => provider_error_response(error).into_response(),
+    }
+}
+
+async fn preview_model_test(
+    State(state): State<AppState>,
+    Json(input): Json<ModelCreation>,
+) -> Response {
+    let preview = match preview_model_connection(&state, input).await {
+        Ok(preview) => preview,
+        Err(response) => return response,
+    };
+    let result = probe_completion(&preview.client, &preview.model_id).await;
+    preview.cleanup().await;
+    match result {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "kind": "ok",
+                "message": "provider connection succeeded",
+            })),
+        )
+            .into_response(),
+        Err(error) => provider_test_response(error).into_response(),
+    }
+}
+
+async fn preview_model_connection(
+    state: &AppState,
+    input: ModelCreation,
+) -> Result<PreviewModelConnection, Response> {
+    let mut input = input;
+    let model_id = input.model_id.trim().to_owned();
+    if model_id.is_empty() {
+        return Err(model_input_error("modelId cannot be empty".to_owned()));
+    }
+    input.model_id = model_id.clone();
+    if input.api_key.as_deref().is_some_and(is_masked_api_key) {
+        input.api_key = None;
+    }
+    let prepared = prepare_model_config(&input, None).map_err(model_input_error)?;
+    let api_key = prepared.api_key.filter(|value| !is_masked_api_key(value));
+    let (credential_ref, temporary_credential_ref) = if let Some(api_key) = api_key {
+        if api_key.trim().is_empty() {
+            return Err(model_input_error("apiKey cannot be empty".to_owned()));
+        }
+        let reference = format!("preview/{}", uuid::Uuid::new_v4());
+        state
+            .secrets
+            .put(&reference, SecretValue::new(api_key))
+            .await
+            .map_err(|_| provider_error_response(ProviderError::SecretStore).into_response())?;
+        (reference.clone(), Some(reference))
+    } else if let Some(reference) = prepared.credential_ref {
+        if let Err(error) = validate_credential_ref(&reference) {
+            return Err(model_input_error(error.to_owned()));
+        }
+        let secret = state
+            .secrets
+            .get(&reference)
+            .await
+            .map_err(|_| provider_error_response(ProviderError::SecretStore).into_response())?;
+        if secret.is_none() {
+            return Err(provider_error_response(ProviderError::MissingCredential).into_response());
+        }
+        (reference, None)
+    } else {
+        return Err(provider_error_response(ProviderError::MissingCredential).into_response());
+    };
+    let mut config = serde_json::from_str::<serde_json::Value>(&prepared.config_json)
+        .map_err(|error| model_input_error(format!("model config JSON is invalid: {error}")))?;
+    config
+        .as_object_mut()
+        .expect("prepared model config is an object")
+        .insert(
+            "credentialRef".to_owned(),
+            serde_json::Value::String(credential_ref.clone()),
+        );
+    let record = renovel_storage::ModelRecord {
+        model: renovel_domain::Model {
+            id: uuid::Uuid::new_v4(),
+            provider: input.provider,
+            model_id,
+            display_name: if input.display_name.trim().is_empty() {
+                "模型预览".to_owned()
+            } else {
+                input.display_name
+            },
+            config_json: serde_json::to_string(&config).map_err(|error| {
+                model_input_error(format!("model config JSON cannot be serialized: {error}"))
+            })?,
+            revision: 1,
+        },
+        credential_ref: Some(credential_ref),
+        is_default: false,
+        config_hash: String::new(),
+    };
+    let client = match provider_client_for_record(&record, &state.secrets) {
+        Ok(client) => client,
+        Err(error) => {
+            if let Some(reference) = temporary_credential_ref.as_deref() {
+                let _ = state.secrets.delete(reference).await;
+            }
+            return Err(provider_error_response(error).into_response());
+        }
+    };
+    Ok(PreviewModelConnection {
+        client,
+        model_id: record.model.model_id,
+        temporary_credential_ref,
+        secrets: Arc::clone(&state.secrets),
+    })
+}
+
+fn is_masked_api_key(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character == '•' || character == '*')
+}
+
 async fn create_or_update_model(
     state: &AppState,
     storage: &Storage,
@@ -2943,7 +3095,7 @@ fn protocol_for_provider(provider: &str) -> Protocol {
 fn protocol_for_model(provider: &str, model_id: &str) -> Protocol {
     // Model identifiers are not wire-protocol declarations.  AI2API exposes
     // the same Codex model through its OpenAI-compatible chat route, which is
-    // also the route used by the legacy FleshOut project.  Respect an
+    // also the route used by the legacy RENovel project.  Respect an
     // explicit `protocol` in the model snapshot; only infer from the provider
     // when the user did not choose one.
     let _ = model_id;
@@ -5264,21 +5416,30 @@ mod tests {
 
     #[tokio::test]
     async fn model_api_keeps_credentials_out_of_dtos_and_supports_connection_test() {
-        use axum::{Router, body::Body, routing::get};
+        use axum::{
+            Router,
+            body::Body,
+            routing::{get, post},
+        };
         use std::net::SocketAddr;
 
-        let provider = Router::new().route(
-            "/v1/models",
-            get(|headers: HeaderMap| async move {
-                assert_eq!(
-                    headers
-                        .get("authorization")
-                        .and_then(|value| value.to_str().ok()),
-                    Some("Bearer not-real")
-                );
-                Json(json!({"data":[{"id":"demo-model","owned_by":"test"}]}))
-            }),
-        );
+        let provider = Router::new()
+            .route(
+                "/v1/models",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(
+                        headers
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok()),
+                        Some("Bearer not-real")
+                    );
+                    Json(json!({"data":[{"id":"demo-model","owned_by":"test"}]}))
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|| async { Json(json!({"choices":[{"message":{"content":"pong"}}]})) }),
+            );
         let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
             .expect("provider listener");
@@ -5303,6 +5464,67 @@ mod tests {
             Arc::clone(&storage),
             Arc::clone(&secrets),
         );
+        let preview_body = serde_json::json!({
+            "provider": "openai-compatible",
+            "modelId": "demo-model",
+            "displayName": "Unsaved demo",
+            "baseUrl": format!("http://{address}"),
+            "apiKey": "not-real",
+            "allowInsecureHttp": true
+        });
+        let preview_info = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/models/preview/info")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&preview_body).expect("preview info body"),
+                    ))
+                    .expect("preview info request"),
+            )
+            .await
+            .expect("preview info response");
+        assert_eq!(preview_info.status(), StatusCode::OK);
+        let preview_info_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(preview_info.into_body(), usize::MAX)
+                .await
+                .expect("preview info body"),
+        )
+        .expect("preview info json");
+        assert_eq!(preview_info_json["models"][0]["id"], "demo-model");
+        assert!(storage.list_models().expect("preview models").is_empty());
+
+        let preview_test = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/models/preview/test")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&preview_body).expect("preview test body"),
+                    ))
+                    .expect("preview test request"),
+            )
+            .await
+            .expect("preview test response");
+        assert_eq!(preview_test.status(), StatusCode::OK);
+        let preview_test_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(preview_test.into_body(), usize::MAX)
+                .await
+                .expect("preview test body"),
+        )
+        .expect("preview test json");
+        assert_eq!(preview_test_json["ok"], true);
+        assert!(
+            storage
+                .list_models()
+                .expect("preview test models")
+                .is_empty()
+        );
+
         let create_body = serde_json::json!({
             "provider": "openai-compatible",
             "modelId": "demo-model",

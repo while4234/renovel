@@ -223,7 +223,7 @@ fn native_open_directory(path: String) -> Result<(), String> {
     open_directory(std::path::Path::new(&path)).map_err(|error| error.to_string())
 }
 
-// The recovered FleshOut shell owns a small custom title bar because the
+// The workbench shell owns a small custom title bar because the
 // desktop window is intentionally undecorated.  Keep these commands behind
 // the native boundary instead of letting the iframe call the Tauri window
 // plugin directly; this also gives the Android host a stable no-op/error

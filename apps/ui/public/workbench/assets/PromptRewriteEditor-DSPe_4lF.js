@@ -1,4 +1,4 @@
-import{p as g,I as T,J as b,d as w,r as V,a as u,f as p,i as s,t as k,b as h,j as P,u as y,F as $,l as M,n as I,s as z,e as E,v as B,X as L,T as A,_ as x}from"./index-BgQ00rP4.js";const invokeLegacy=(...args)=>{const parent=window.parent&&window.parent.__RENOVEL_FLESHOUT__;return parent&&typeof parent.invoke==="function"?parent.invoke(...args):b(...args)};import{P as D,I as S}from"./plus-CUdRZyIR.js";/**
+import{p as g,I as T,J as b,d as w,r as V,a as u,f as p,i as s,t as k,b as h,j as P,u as y,F as $,l as M,n as I,s as z,e as E,v as B,X as L,T as A,_ as x}from"./index-BgQ00rP4.js";const invokeLegacy=(...args)=>{const parent=window.parent&&window.parent.__RENOVEL_WORKBENCH__;return parent&&typeof parent.invoke==="function"?parent.invoke(...args):b(...args)};import{P as D,I as S}from"./plus-CUdRZyIR.js";/**
  * @license lucide-vue-next v0.562.0 - ISC
  *
  * This source code is licensed under the ISC license.

@@ -153,7 +153,7 @@ pub enum TemplateError {
 #[derive(Debug, Deserialize)]
 struct LegacyEnvelope {
     name: String,
-    /// Older AI2API/FleshOut exports omit a summary prompt.  Keep the
+    /// Older legacy exports omit a summary prompt.  Keep the
     /// legacy field optional so importing those documents does not require a
     /// fabricated prompt; the current document model represents the missing
     /// value as an empty summary prompt.

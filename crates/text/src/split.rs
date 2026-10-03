@@ -1,10 +1,10 @@
 //! Lossless chapter and volume splitting for UTF-8 working text.
 //!
-//! The splitter intentionally works on complete source lines.  A match only
-//! becomes a boundary when it describes the whole (trimmed) line, which keeps
-//! dates and ordinary numeric prose from becoming chapters.  Every node keeps
-//! its byte range and source slice, so preview, persistence, and later export
-//! can use the same result without re-running a second parser.
+//! The splitter is line-oriented and lossless.  A match normally describes the
+//! whole (trimmed) source line; a safe sentence-boundary match can also split
+//! an inline heading such as `一句话结束。第十三章 清算`.  Every node keeps its
+//! byte range and source slice, so preview, persistence, and later export can
+//! use the same result without re-running a second parser.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -241,6 +241,7 @@ where
             });
         }
     }
+    demote_repeated_metadata_headings(&lines, &mut marks);
 
     let mut warnings = Vec::new();
     let directory_prefix = directory_prefix(&lines, &marks);
@@ -495,23 +496,25 @@ fn builtin_mark(line: &SourceLine<'_>, options: &SplitOptions) -> Option<Boundar
     if title.is_empty() {
         return None;
     }
-    let normalized = normalize_full_width(title);
-    let parsed = parse_builtin_label(&normalized, options)?;
-    Some(BoundaryMark {
-        line_index: 0,
-        start: line.start,
-        line_end: line.end,
-        title: title.to_owned(),
-        kind: parsed.kind,
-        volume_number: parsed.volume_number,
-        chapter_number: parsed.chapter_number,
-        rule: parsed.rule,
-        score: parsed.score,
-    })
+    if let Some(parsed) = parse_builtin_label(title, options) {
+        return Some(BoundaryMark {
+            line_index: 0,
+            start: line.start,
+            line_end: line.end,
+            title: title.to_owned(),
+            kind: parsed.kind,
+            volume_number: parsed.volume_number,
+            chapter_number: parsed.chapter_number,
+            rule: parsed.rule,
+            score: parsed.score,
+        });
+    }
+    inline_builtin_mark(line, options)
 }
 
 fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabel> {
-    let normalized = title.trim();
+    let normalized_owned = normalize_heading_title(title);
+    let normalized = normalized_owned.trim();
     let lower = normalized.to_ascii_lowercase();
     if matches!(lower.as_str(), "目录" | "contents" | "table of contents") {
         return Some(ParsedLabel {
@@ -540,10 +543,17 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
             chapter_number: None,
         });
     }
-    if matches!(
-        normalized,
-        "序章" | "楔子" | "引子" | "尾声" | "番外" | "外传"
-    ) || lower.starts_with("prologue")
+    if is_source_site_heading_noise(normalized) {
+        return Some(ParsedLabel {
+            kind: MarkKind::Matter,
+            rule: "source-site-heading-noise".to_owned(),
+            score: 35,
+            volume_number: None,
+            chapter_number: None,
+        });
+    }
+    if is_special_chapter_label(normalized)
+        || lower.starts_with("prologue")
         || lower.starts_with("epilogue")
         || lower.starts_with("extra")
     {
@@ -556,19 +566,44 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
         });
     }
 
-    if let Some((volume_number, remainder)) =
-        parse_chinese_prefix(normalized, '卷').or_else(|| parse_chinese_prefix(normalized, '部'))
+    if let Some((volume_number, remainder)) = parse_chinese_volume_prefix(normalized, '卷')
+        .or_else(|| parse_chinese_volume_prefix(normalized, '部'))
     {
-        if let Some((chapter_number, _)) = parse_chinese_prefix(remainder.trim(), '章')
-            .or_else(|| parse_chinese_prefix(remainder.trim(), '回'))
-            .or_else(|| parse_chinese_prefix(remainder.trim(), '节'))
-        {
+        let remainder = remainder.trim();
+        if let Some((chapter_number, _)) = parse_episode_section(remainder) {
+            return Some(ParsedLabel {
+                kind: MarkKind::Chapter,
+                rule: "chinese-volume-episode-section".to_owned(),
+                score: 98,
+                volume_number: Some(volume_number),
+                chapter_number: Some(chapter_number),
+            });
+        }
+        if let Some((chapter_number, _)) = parse_embedded_chinese_chapter(remainder) {
             return Some(ParsedLabel {
                 kind: MarkKind::Chapter,
                 rule: "chinese-volume-chapter".to_owned(),
                 score: 100,
                 volume_number: Some(volume_number),
                 chapter_number: Some(chapter_number),
+            });
+        }
+        if is_special_chapter_suffix(remainder) {
+            return Some(ParsedLabel {
+                kind: MarkKind::Chapter,
+                rule: "chinese-volume-matter".to_owned(),
+                score: 96,
+                volume_number: Some(volume_number),
+                chapter_number: None,
+            });
+        }
+        if is_non_story_heading(remainder) {
+            return Some(ParsedLabel {
+                kind: MarkKind::Matter,
+                rule: "non-story-heading".to_owned(),
+                score: 72,
+                volume_number: Some(volume_number),
+                chapter_number: None,
             });
         }
         return Some(ParsedLabel {
@@ -579,7 +614,16 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
             chapter_number: None,
         });
     }
-    for marker in ['章', '回', '节'] {
+    if let Some((chapter_number, _)) = parse_episode_section(normalized) {
+        return Some(ParsedLabel {
+            kind: MarkKind::Chapter,
+            rule: "chinese-episode-section".to_owned(),
+            score: 98,
+            volume_number: None,
+            chapter_number: Some(chapter_number),
+        });
+    }
+    for marker in ['章', '回', '话', '节', '幕', '集'] {
         if let Some((number, _)) = parse_chinese_prefix(normalized, marker) {
             return Some(ParsedLabel {
                 kind: MarkKind::Chapter,
@@ -589,6 +633,33 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
                 chapter_number: Some(number),
             });
         }
+        if let Some((number, _)) = parse_bare_chinese_prefix(normalized, marker) {
+            return Some(ParsedLabel {
+                kind: MarkKind::Chapter,
+                rule: "chinese-chapter-bare".to_owned(),
+                score: 82,
+                volume_number: None,
+                chapter_number: Some(number),
+            });
+        }
+    }
+    if let Some(number) = parse_parenthesized_chinese_chapter(normalized) {
+        return Some(ParsedLabel {
+            kind: MarkKind::Chapter,
+            rule: "chinese-parenthesized".to_owned(),
+            score: 76,
+            volume_number: None,
+            chapter_number: Some(number),
+        });
+    }
+    if is_non_story_heading(normalized) {
+        return Some(ParsedLabel {
+            kind: MarkKind::Matter,
+            rule: "non-story-heading".to_owned(),
+            score: 72,
+            volume_number: None,
+            chapter_number: None,
+        });
     }
 
     if let Some((volume_number, prefix_end)) =
@@ -628,6 +699,203 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
     None
 }
 
+fn inline_builtin_mark(line: &SourceLine<'_>, options: &SplitOptions) -> Option<BoundaryMark> {
+    for (index, character) in line.content.char_indices().skip(1) {
+        if !matches!(
+            character,
+            '第' | '序'
+                | '楔'
+                | '引'
+                | '尾'
+                | '番'
+                | '外'
+                | '终'
+                | '前'
+                | '后'
+                | '【'
+                | '〖'
+                | '《'
+                | '('
+                | '（'
+                | 'C'
+                | 'c'
+                | 'E'
+                | 'e'
+        ) {
+            continue;
+        }
+        let prefix = line.content[..index].trim_end();
+        let Some(last) = prefix.chars().next_back() else {
+            continue;
+        };
+        if !"。！？!?…；;:：」』”\"’'".contains(last) {
+            continue;
+        }
+        let candidate = line.content[index..].trim_start();
+        let leading = line.content[index..].len().saturating_sub(candidate.len());
+        let start = line.start + index + leading;
+        let Some(parsed) = parse_builtin_label(candidate, options) else {
+            continue;
+        };
+        if parsed.kind != MarkKind::Chapter {
+            continue;
+        }
+        return Some(BoundaryMark {
+            line_index: 0,
+            start,
+            line_end: line.end,
+            title: candidate.trim().to_owned(),
+            kind: parsed.kind,
+            volume_number: parsed.volume_number,
+            chapter_number: parsed.chapter_number,
+            rule: "inline-".to_owned() + &parsed.rule,
+            score: parsed.score.saturating_sub(4),
+        });
+    }
+    None
+}
+
+fn demote_repeated_metadata_headings(lines: &[SourceLine<'_>], marks: &mut [BoundaryMark]) {
+    for index in 0..marks.len().saturating_sub(1) {
+        let (first, second) = (&marks[index], &marks[index + 1]);
+        if first.kind != MarkKind::Chapter || second.kind != MarkKind::Chapter {
+            continue;
+        }
+        let first_title = semantic_title(&first.title);
+        if first_title.is_empty() || first_title != semantic_title(&second.title) {
+            continue;
+        }
+        let metadata_only = (first.line_index + 1..second.line_index).all(|line_index| {
+            lines
+                .get(line_index)
+                .is_some_and(|line| is_metadata_only_line(line.content))
+        });
+        if !metadata_only {
+            continue;
+        }
+        let first = &mut marks[index];
+        first.kind = MarkKind::Matter;
+        first.rule = "duplicate-heading-metadata".to_owned();
+        first.score = 40;
+    }
+}
+
+fn is_metadata_only_line(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty()
+        || value.starts_with("作者:")
+        || value.starts_with("作者：")
+        || value.starts_with("字数:")
+        || value.starts_with("字数：")
+        || value.chars().all(|character| {
+            matches!(
+                character,
+                '*' | '＊' | '-' | '—' | '–' | '_' | ' ' | '\t'
+            )
+        })
+    {
+        return true;
+    }
+    let digits = value
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .count();
+    digits >= 4
+        && value
+            .chars()
+            .all(|character| character.is_ascii_digit() || "-/:年年月日 .".contains(character))
+}
+
+fn normalize_heading_title(value: &str) -> String {
+    let normalized = normalize_full_width(value);
+    let mut title = normalized.trim().to_owned();
+    loop {
+        let without_hashes = title.trim_start_matches('#').trim_start().to_owned();
+        if without_hashes != title {
+            title = without_hashes;
+            continue;
+        }
+        if let Some(remainder) = title.strip_prefix("正文") {
+            let remainder = remainder.trim_start();
+            if remainder.is_empty() || looks_like_heading_start(remainder) {
+                title = remainder.to_owned();
+                continue;
+            }
+        }
+        if let Some((open, close)) = matching_outer_brackets(&title) {
+            let inner = title[open.len_utf8()..title.len() - close.len_utf8()]
+                .trim()
+                .to_owned();
+            title = inner;
+            continue;
+        }
+        if let Some((_, close_index, remainder)) = leading_bracket_prefix(&title) {
+            if looks_like_heading_start(remainder) {
+                title = remainder.to_owned();
+                continue;
+            }
+            let _ = close_index;
+        }
+        break;
+    }
+    title
+}
+
+fn matching_outer_brackets(value: &str) -> Option<(char, char)> {
+    let mut chars = value.chars();
+    let open = chars.next()?;
+    let close = match open {
+        '【' => '】',
+        '〖' => '〗',
+        '《' => '》',
+        _ => return None,
+    };
+    value.ends_with(close).then_some((open, close))
+}
+
+fn leading_bracket_prefix(value: &str) -> Option<(char, usize, &str)> {
+    let open = value.chars().next()?;
+    let close = match open {
+        '【' => '】',
+        '〖' => '〗',
+        '《' => '》',
+        _ => return None,
+    };
+    let close_index = value.find(close)?;
+    let remainder = value[close_index + close.len_utf8()..].trim_start();
+    (!remainder.is_empty()).then_some((open, close_index, remainder))
+}
+
+fn looks_like_heading_start(value: &str) -> bool {
+    value.chars().next().is_some_and(|character| {
+        matches!(
+            character,
+            '第' | '卷'
+                | '部'
+                | '序'
+                | '楔'
+                | '引'
+                | '尾'
+                | '番'
+                | '外'
+                | '终'
+                | '正'
+                | '('
+                | '（'
+                | 'C'
+                | 'c'
+                | 'E'
+                | 'e'
+                | 'V'
+                | 'v'
+                | 'B'
+                | 'b'
+                | 'P'
+                | 'p'
+        )
+    })
+}
+
 fn parse_chinese_prefix(value: &str, marker: char) -> Option<(u32, &str)> {
     let value = value.trim();
     let remainder = value.strip_prefix('第')?;
@@ -638,6 +906,187 @@ fn parse_chinese_prefix(value: &str, marker: char) -> Option<(u32, &str)> {
     }
     let number = parse_number(number_text)?;
     Some((number, &remainder[marker_index + marker.len_utf8()..]))
+}
+
+fn parse_chinese_volume_prefix(value: &str, marker: char) -> Option<(u32, &str)> {
+    let value = value.trim();
+    if let Some(parsed) = parse_chinese_prefix(value, marker) {
+        return Some(parsed);
+    }
+    let remainder = value.strip_prefix(marker)?.trim_start();
+    let mut parsed = None;
+    for (index, character) in remainder.char_indices() {
+        let end = index + character.len_utf8();
+        if let Some(number) = parse_number(&remainder[..end]) {
+            parsed = Some((number, &remainder[end..]));
+        }
+    }
+    parsed
+}
+
+fn parse_embedded_chinese_chapter(value: &str) -> Option<(u32, &str)> {
+    for (index, character) in value.char_indices() {
+        if character != '第' {
+            continue;
+        }
+        let candidate = &value[index..];
+        if let Some(parsed) = parse_chinese_prefix(candidate, '章')
+            .or_else(|| parse_chinese_prefix(candidate, '回'))
+            .or_else(|| parse_chinese_prefix(candidate, '话'))
+            .or_else(|| parse_chinese_prefix(candidate, '节'))
+            .or_else(|| parse_chinese_prefix(candidate, '幕'))
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn parse_episode_section(value: &str) -> Option<(u32, &str)> {
+    let (_, remainder) = parse_chinese_prefix(value, '集')?;
+    parse_embedded_chinese_chapter(remainder)
+}
+
+fn parse_bare_chinese_prefix(value: &str, marker: char) -> Option<(u32, &str)> {
+    let value = value.trim();
+    if value.starts_with('第') {
+        return None;
+    }
+    let marker_index = value.find(marker)?;
+    let number_text = value[..marker_index].trim();
+    if number_text.is_empty() || !is_chinese_number_text(number_text) {
+        return None;
+    }
+    let character_count = number_text.chars().count();
+    if character_count < 2
+        && !number_text
+            .chars()
+            .next()
+            .is_some_and(|character| matches!(character, '十' | '拾' | '廿' | '卅'))
+    {
+        return None;
+    }
+    let number = parse_number(number_text)?;
+    Some((number, &value[marker_index + marker.len_utf8()..]))
+}
+
+fn is_chinese_number_text(value: &str) -> bool {
+    value.chars().all(|character| {
+        matches!(
+            character,
+            '零' | '〇'
+                | '一'
+                | '壹'
+                | '二'
+                | '两'
+                | '貳'
+                | '贰'
+                | '三'
+                | '叁'
+                | '參'
+                | '四'
+                | '肆'
+                | '五'
+                | '伍'
+                | '六'
+                | '陆'
+                | '陸'
+                | '七'
+                | '柒'
+                | '八'
+                | '捌'
+                | '九'
+                | '玖'
+                | '十'
+                | '拾'
+                | '百'
+                | '佰'
+                | '千'
+                | '仟'
+                | '万'
+                | '萬'
+                | '亿'
+                | '億'
+                | '廿'
+                | '卅'
+                | '卌'
+        )
+    })
+}
+
+fn parse_parenthesized_chinese_chapter(value: &str) -> Option<u32> {
+    let value = value.trim();
+    let (open, close) = match value.chars().next()? {
+        '(' => ('(', ')'),
+        '（' => ('（', '）'),
+        _ => return None,
+    };
+    let close_index = value.find(close)?;
+    let inner = &value[open.len_utf8()..close_index];
+    let inner = inner.trim();
+    if !is_chinese_number_text(inner) {
+        return None;
+    }
+    parse_number(inner)
+}
+
+fn is_special_chapter_suffix(value: &str) -> bool {
+    value
+        .split(|character: char| character.is_whitespace() || ":：—–-".contains(character))
+        .filter(|part| !part.is_empty())
+        .any(is_special_chapter_label)
+}
+
+fn is_special_chapter_label(value: &str) -> bool {
+    let value = value.trim();
+    if matches!(
+        value,
+        "序章" | "序幕" | "楔子" | "引子" | "尾声" | "终章" | "番外" | "外传"
+    ) {
+        return true;
+    }
+    for prefix in [
+        "序章", "序幕", "楔子", "引子", "尾声", "终章", "番外", "外传",
+    ] {
+        let Some(suffix) = value.strip_prefix(prefix) else {
+            continue;
+        };
+        let suffix = suffix.trim();
+        if suffix.is_empty() {
+            return true;
+        }
+        if suffix.chars().all(|character| {
+            character.is_ascii_digit() || is_chinese_number_text(&character.to_string())
+        }) && parse_number(suffix).is_some()
+        {
+            return true;
+        }
+        if suffix
+            .chars()
+            .next()
+            .is_some_and(|character| ":：·.．—–-".contains(character))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_non_story_heading(value: &str) -> bool {
+    ["预告", "灵异档案", "编者语"]
+        .iter()
+        .any(|cue| value.contains(cue))
+}
+
+fn is_source_site_heading_noise(value: &str) -> bool {
+    if !value.contains("免费阅读") {
+        return false;
+    }
+    value.starts_with('第')
+        || value.starts_with('卷')
+        || value
+            .to_ascii_lowercase()
+            .starts_with("chapter")
 }
 
 fn parse_english_prefix(value: &str, prefixes: &[&str]) -> Option<(Option<u32>, usize)> {
@@ -725,6 +1174,23 @@ fn parse_number(value: &str) -> Option<u32> {
     ];
     if let Some((_, number)) = words.iter().find(|(word, _)| *word == upper) {
         return Some(*number);
+    }
+    if let Some((first, base)) = normalized
+        .chars()
+        .next()
+        .and_then(|character| match character {
+            '廿' => Some((character, 20_u32)),
+            '卅' => Some((character, 30_u32)),
+            '卌' => Some((character, 40_u32)),
+            _ => None,
+        })
+    {
+        let suffix = &normalized[first.len_utf8()..];
+        return if suffix.is_empty() {
+            Some(base)
+        } else {
+            parse_number(suffix).map(|number| base.saturating_add(number))
+        };
     }
     let digits = [
         ('零', 0),
@@ -1111,10 +1577,18 @@ fn whole_document_node(text: &str, directory: bool) -> DocumentNode {
 }
 
 fn semantic_title(title: &str) -> String {
-    let normalized = normalize_full_width(title).trim().to_owned();
+    let normalized = normalize_heading_title(title);
     if let Some((_, remainder)) = parse_chinese_prefix(&normalized, '章')
         .or_else(|| parse_chinese_prefix(&normalized, '回'))
+        .or_else(|| parse_chinese_prefix(&normalized, '话'))
         .or_else(|| parse_chinese_prefix(&normalized, '节'))
+        .or_else(|| parse_chinese_prefix(&normalized, '幕'))
+        .or_else(|| parse_chinese_prefix(&normalized, '集'))
+        .or_else(|| parse_bare_chinese_prefix(&normalized, '章'))
+        .or_else(|| parse_bare_chinese_prefix(&normalized, '回'))
+        .or_else(|| parse_bare_chinese_prefix(&normalized, '话'))
+        .or_else(|| parse_bare_chinese_prefix(&normalized, '节'))
+        .or_else(|| parse_bare_chinese_prefix(&normalized, '幕'))
     {
         return remainder
             .trim_start_matches(|character: char| {
@@ -1236,6 +1710,114 @@ mod tests {
                 .nodes
                 .iter()
                 .all(|node| node.volume_index == Some(1))
+        );
+    }
+
+    #[test]
+    fn bare_volume_prefix_supports_embedded_chapters_and_specials() {
+        let text = "卷一 白蛇妖仙 引子\n引子正文\n卷一 白蛇妖仙 第一章 医大女鬼\n正文\n卷一 白蛇妖仙 第二章 魅影\n正文\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 3);
+        assert_eq!(preview.volume_count, 1);
+        assert_eq!(
+            preview
+                .nodes
+                .iter()
+                .filter(|node| node.kind == DocumentNodeKind::Chapter)
+                .map(|node| node.chapter_number)
+                .collect::<Vec<_>>(),
+            vec![None, Some(1), Some(2)]
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .all(|node| node.volume_index == Some(1))
+        );
+    }
+
+    #[test]
+    fn supports_compatible_heading_variants() {
+        let text = "# 正文 第一章 风起\n正文一\n【女神攻略】第二章 目睹\n正文二\n十一章 暗流\n正文三\n廿一节 转折\n正文四\n第一集 奔向黎明 第一节 破晓\n正文五\n（五）回望\n正文六\n第六话 余波\n正文七\n第七幕 决战\n正文八\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 8);
+        assert_eq!(
+            preview
+                .nodes
+                .iter()
+                .filter(|node| node.kind == DocumentNodeKind::Chapter)
+                .map(|node| node.chapter_number)
+                .collect::<Vec<_>>(),
+            vec![
+                Some(1),
+                Some(2),
+                Some(11),
+                Some(21),
+                Some(1),
+                Some(5),
+                Some(6),
+                Some(7)
+            ]
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.rule == "chinese-episode-section")
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.rule == "chinese-parenthesized")
+        );
+    }
+
+    #[test]
+    fn non_story_volume_headings_are_boundaries_without_chapter_promotion() {
+        let text = "卷二 灵异档案 白蛇异冢原形\n资料正文\n卷二 第一章 正文开始\n故事正文\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 1);
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.rule == "non-story-heading")
+        );
+        assert_eq!(preview.volume_count, 1);
+    }
+
+    #[test]
+    fn non_story_cue_inside_a_real_chapter_title_stays_a_chapter() {
+        let text = "第一章 死亡预告\n正文一\n第二章 真相\n正文二\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 2);
+        assert_eq!(preview.nodes[0].title.as_deref(), Some("第一章 死亡预告"));
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .all(|node| node.kind == DocumentNodeKind::Chapter)
+        );
+    }
+
+    #[test]
+    fn inline_trailing_heading_is_split_without_losing_source_bytes() {
+        let text =
+            "第一章 开始\n一句话结束。”第十三章 最后清算\n正文\n第十四章 收束\n尾声：归乡\n结束\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 4);
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.rule == "inline-chinese-chapter")
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.title.as_deref() == Some("尾声：归乡"))
         );
     }
 

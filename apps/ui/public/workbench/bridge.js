@@ -7,9 +7,9 @@
   var nextEvent = 1;
 
   function bridge() {
-    var value = parentWindow.__RENOVEL_FLESHOUT__;
+    var value = parentWindow.__RENOVEL_WORKBENCH__;
     if (!value || typeof value.invoke !== "function") {
-      throw new Error("reNovel FleshOut compatibility bridge is unavailable");
+      throw new Error("reNovel workbench bridge is unavailable");
     }
     return value;
   }
@@ -106,12 +106,12 @@
   }
 
   window.addEventListener("message", function (message) {
-    if (message.source !== parentWindow || !message.data || message.data.type !== "renovel:fleshout:event") return;
+    if (message.source !== parentWindow || !message.data || message.data.type !== "renovel:workbench:event") return;
     dispatch(message.data.event, message.data.payload);
   });
-  // FleshOut's drop handler reads the Tauri-specific `file.path` property.
+  // The workbench drop handler reads the Tauri-specific `file.path` property.
   // Browser File objects do not expose it, so attach a virtual path before
-  // the recovered Vue handler sees the event and let the parent bridge finish
+  // the workbench handler sees the event and let the parent bridge finish
   // reading the bytes asynchronously.
   document.addEventListener("drop", function (event) {
     var files = event.dataTransfer && event.dataTransfer.files;
@@ -135,19 +135,19 @@
   };
   // The native Tauri IPC object is a non-configurable host property in
   // WebView2. Expose the compatibility adapter under a private name so the
-  // recovered bundle can call it without mutating the host-owned object.
+  // workbench bundle can call it without mutating the host-owned object.
   try {
-    Object.defineProperty(window, "__RENOVEL_FLESHOUT_IPC__", {
+    Object.defineProperty(window, "__RENOVEL_WORKBENCH_IPC__", {
       configurable: true,
       enumerable: false,
       writable: true,
       value: shim,
     });
   } catch (_) {
-    try { window.__RENOVEL_FLESHOUT_IPC__ = shim; } catch (_) {}
+    try { window.__RENOVEL_WORKBENCH_IPC__ = shim; } catch (_) {}
   }
   // Tauri may inject its own IPC object after document startup. Keep the
-  // recovered bundle pointed at the compatibility adapter for the lifetime of
+  // workbench bundle pointed at the compatibility adapter for the lifetime of
   // the iframe; the real desktop API remains behind the parent bridge.
   function installShim() {
     try {
@@ -166,7 +166,7 @@
         }
       }
       // Keep the adapter installed even when WebView2 exposes a host-owned
-      // IPC object. The private adapter is what the recovered bundle calls.
+      // IPC object. The private adapter is what the workbench calls.
     } catch (_) {}
   }
   installShim();

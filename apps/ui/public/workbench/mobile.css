@@ -1,11 +1,11 @@
 /*
- * Mobile compatibility layer for the recovered FleshOut bundle.
+ * Mobile compatibility layer for the workbench bundle.
  *
- * The recovered desktop shell keeps a 48px collapsed sidebar and a custom
+ * The workbench desktop shell keeps a 48px collapsed sidebar and a custom
  * title bar. On Android that combination leaves only the first route visible:
  * the remaining links are clipped by the 60px mobile container, while the
  * title bar consumes space that Android already reserves for system chrome.
- * Keep this layer separate from the recovered asset so desktop behavior and
+ * Keep this layer separate from the workbench asset so desktop behavior and
  * the installer-derived bundle remain unchanged.
  */
 @media (max-width: 768px) {

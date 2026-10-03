@@ -1,9 +1,9 @@
 import { mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 
 /**
- * Compatibility boundary for the recovered FleshOut web bundle.
+ * Compatibility boundary for the novel workbench bundle.
  *
- * The recovered bundle remains an isolated asset in `public/fleshout`; this
+ * The workbench bundle remains an isolated asset in `public/workbench`; this
  * adapter translates its old Tauri command DTOs to reNovel's HTTP contracts,
  * including an explicit provider protocol. It never evaluates imported prompt
  * text and never returns a credential value to the bundle.
@@ -30,7 +30,7 @@ const SAFE_COMMON_PROMPT = `请在不改变事实、人物关系、时间线和�
 const SAFE_SYSTEM_PROMPT = `你是中文小说编辑。依据输入的原文和规则完成可追溯的摘要、场景识别或文学性润色。不得编造原文没有的事实，不得输出分析过程或 Markdown。`;
 
 function id(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `flesh-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return globalThis.crypto?.randomUUID?.() ?? `renovel-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -156,10 +156,10 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
     updatedAt: new Date(updatedAt > 10_000_000_000 ? updatedAt : updatedAt * 1000).toISOString(),
     status: "pending",
     // The wizard already confirms the source split before creating a project.
-    // FleshOut therefore opens on the first actionable stage, content summary.
+    // RENovel therefore opens on the first actionable stage, content summary.
     currentStage: 2,
     defaultMode: "auto",
-    // The recovered FleshOut UI reads these legacy names directly. Keep the
+    // The workbench UI reads these legacy names directly. Keep the
     // frozen project values visible so its quality badge and progress panel
     // use the same target that the rewrite bridge sends to the server.
     expandWordCount: targetCharacters,
@@ -232,7 +232,7 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
     // Keep the pending decision visible on a fresh project.  Once a summary
     // exists, this is replaced by the scene-identification decision above.
     needsRewrite,
-    // StageDetailSummary in the recovered bundle treats this field as the
+    // StageDetailSummary in the workbench bundle treats this field as the
     // legacy JSON string and parses it before rendering plot/characters/events.
     // Keep the compatibility shape even when the server read model already
     // decoded summaryJson into an object.
@@ -285,7 +285,7 @@ function legacySplitChapters(preview: Record<string, unknown>): Record<string, u
   const chapterNodes = nodes.filter((node) => splitNodeKind(record(node)) === "chapter");
   // Older server builds serialized the enum as an object (for example
   // {kind:{Chapter:{}}}) or omitted kind for an otherwise valid chapter node.
-  // Preserve the server order and still expose those nodes to the recovered UI.
+  // Preserve the server order and still expose those nodes to the workbench UI.
   const selectedNodes = chapterNodes.length > 0 ? chapterNodes : nodes.filter((node) => {
     const item = record(node);
     return item.chapterIndex !== undefined || item.chapter_index !== undefined || typeof item.title === "string";
@@ -320,7 +320,7 @@ type BridgeOptions = {
   iframe?: () => HTMLIFrameElement | null;
 };
 
-export function createFleshOutBridge(options: BridgeOptions) {
+export function createWorkbenchBridge(options: BridgeOptions) {
   const files = new Map<string, VirtualFile>();
   const pendingFiles = new Map<string, Promise<VirtualFile>>();
   const sources = new Map<string, StoredSource>();
@@ -330,10 +330,10 @@ export function createFleshOutBridge(options: BridgeOptions) {
     projectSources: new Map(),
   };
   // A wizard draft is an idempotency scope for one project creation. The
-  // recovered bundle keeps this bridge alive while navigating back to the
+  // workbench bundle keeps this bridge alive while navigating back to the
   // project list, so a later wizard must not reuse the completed draft key.
   const completedDraftIds = new Set<string>();
-  // Chapter status events from the recovered FleshOut bundle only carry a
+  // Chapter status events from the workbench bundle only carry a
   // chapter id.  Keep the project association learned while loading the
   // workspace so the incremental refresh command can resolve that id without
   // making the bundle guess which project is open.
@@ -348,7 +348,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
     cancelledEventSent: boolean;
     planIds: Set<string>;
   };
-  // The recovered FleshOut bundle invokes commands concurrently (the stop
+  // The workbench bundle invokes commands concurrently (the stop
   // button is a second invoke while start_rewrite_stage is still awaiting the
   // provider).  Keep the run controller outside the command stack so cancel
   // can abort the in-flight HTTP request and fence any response that races
@@ -356,7 +356,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
   const rewriteExecutions = new Map<string, RewriteExecution>();
   // Provider failures do not create a rewrite revision, so retain the
   // chapter-level outcome for the current desktop session. This lets the
-  // recovered UI keep the red failure dot and retry affordance after its
+  // workbench UI keep the red failure dot and retry affordance after its
   // normal workspace refresh.
   const rewriteChapterOutcomes = new Map<string, Map<string, Record<string, unknown>>>();
   const applyRewriteOutcome = (projectId: string, chapter: Record<string, unknown>): Record<string, unknown> => {
@@ -425,7 +425,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
       body: JSON.stringify({
         id: state.draftId,
         step: 6,
-        projectName: stringValue(draft.projectName, "FleshOut project"),
+        projectName: stringValue(draft.projectName, "RENovel project"),
         parsedTitle: draft.parsedTitle ?? null,
         parsedAuthor: draft.parsedAuthor ?? null,
         detectedEncoding: draft.detectedEncoding ?? null,
@@ -438,7 +438,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
         mode: "automatic",
         concurrency: Math.max(1, numberValue(draft.concurrency, 3)),
         targetCharacters: Math.max(500, numberValue(draft.expandWordCount, 1000)),
-        idempotencyKey: stringValue(draft.idempotencyKey, `flesh-${state.draftId}`),
+        idempotencyKey: stringValue(draft.idempotencyKey, `renovel-${state.draftId}`),
         createdAt: 0,
         updatedAt: 0,
         revision: 0,
@@ -453,7 +453,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
     if (!file) throw new Error("所选文件已失效，请重新选择原文文件");
     await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
       method: "PUT",
-      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 3, targetCharacters: 1000, idempotencyKey: `flesh-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
+      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 3, targetCharacters: 1000, idempotencyKey: `renovel-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
     });
     const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source`, {
       method: "POST",
@@ -530,7 +530,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
     const selectedId = stringValue(config.id);
     const selectedBaseUrl = stringValue(config.baseUrl).trim().replace(/\/+$/, "");
     const selectedProtocol = stringValue(config.protocol).trim();
-    // The recovered model page predates the protocol field and sends only
+    // The workbench model page predates the protocol field and sends only
     // provider, model, and base URL. In that case the saved model's protocol
     // is authoritative (for example, AI2API's Responses endpoint). Only
     // compare protocols when the caller supplied one explicitly.
@@ -539,6 +539,49 @@ export function createFleshOutBridge(options: BridgeOptions) {
     return (!selectedId || model.id === selectedId)
       && protocolMatches
       && (!selectedBaseUrl || stringValue(model.baseUrl).trim().replace(/\/+$/, "") === selectedBaseUrl);
+  };
+
+  const previewModelRequest = (config: Record<string, unknown>, fallbackModel = "dummy"): Record<string, unknown> => {
+    const provider = stringValue(config.provider, "custom");
+    const model = stringValue(config.model, fallbackModel) || fallbackModel;
+    const apiKey = stringValue(config.apiKey).trim();
+    return {
+      provider,
+      modelId: model,
+      displayName: stringValue(config.name, model),
+      baseUrl: stringValue(config.baseUrl).trim() || undefined,
+      protocol: normalizeModelProtocol(config.protocol, provider),
+      apiKey: apiKey && !apiKey.includes("•") ? apiKey : undefined,
+      credentialRef: stringValue(config.credentialRef).trim() || undefined,
+      configJson: JSON.stringify({
+        protocol: normalizeModelProtocol(config.protocol, provider),
+        temperature: numberValue(config.temperature, 0.7),
+        maxTokens: numberValue(config.maxTokens, 128_000),
+        timeoutSeconds: Math.max(1, numberValue(config.timeout, 300)),
+      }),
+    };
+  };
+
+  const attachSavedCredential = (config: Record<string, unknown>, models: unknown[]): Record<string, unknown> => {
+    if (stringValue(config.credentialRef).trim() || !stringValue(config.apiKey).includes("•")) return config;
+    const provider = stringValue(config.provider).trim().toLowerCase();
+    const baseUrl = stringValue(config.baseUrl).trim().replace(/\/+$/, "");
+    const modelId = stringValue(config.model).trim();
+    const candidate = models
+      .map((raw) => record(raw))
+      .filter((model) => stringValue(model.credentialRef ?? model.credential_ref).trim())
+      .sort((left, right) => {
+        const score = (model: Record<string, unknown>) => {
+          let value = 0;
+          if (provider && stringValue(model.provider).trim().toLowerCase() === provider) value += 4;
+          if (baseUrl && stringValue(model.baseUrl ?? model.base_url).trim().replace(/\/+$/, "") === baseUrl) value += 2;
+          if (modelId && stringValue(model.modelId ?? model.model_id) === modelId) value += 1;
+          return value;
+        };
+        return score(right) - score(left);
+      })[0];
+    const credentialRef = stringValue(candidate?.credentialRef ?? candidate?.credential_ref).trim();
+    return credentialRef ? { ...config, credentialRef } : config;
   };
 
   const createTemplateFromData = async (name: string, data?: Record<string, unknown>): Promise<LegacyTemplate> => {
@@ -551,7 +594,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
     return template;
   };
 
-  // Legacy FleshOut commands return {success,data}; the native window plugin
+  // Legacy workbench commands return {success,data}; the native window plugin
   // is called directly by Tauri's generated wrapper and must return its raw
   // boolean/null payload. Keep the small union explicit at this boundary.
   const invoke = async (command: string, args: unknown = {}, transportOptions?: Record<string, unknown>): Promise<LegacyResult | boolean | null> => {
@@ -592,10 +635,10 @@ export function createFleshOutBridge(options: BridgeOptions) {
           const modelId = stringValue(config.model);
           const models = await options.requestJson<{ models?: unknown[] }>("/api/models");
           const savedModels = (models.models ?? []).filter((model) => stringValue(record(model).modelId ?? record(model).model_id) === modelId && matchesModelConnection(model, config));
-          if (savedModels.length !== 1) return result({ success: false, message: "请先保存当前配置，并选择唯一的模型后再进行连接测试" });
-          const saved = savedModels[0];
           const startedAt = performance.now();
-          const payload = await options.requestJson<Record<string, unknown>>(`/api/models/${encodeURIComponent(stringValue(record(saved).id))}/test`, { method: "POST", body: JSON.stringify({ mode: "completion" }) });
+          const payload = savedModels.length === 1
+            ? await options.requestJson<Record<string, unknown>>(`/api/models/${encodeURIComponent(stringValue(record(savedModels[0]).id))}/test`, { method: "POST", body: JSON.stringify({ mode: "completion" }) })
+            : await options.requestJson<Record<string, unknown>>("/api/models/preview/test", { method: "POST", body: JSON.stringify(previewModelRequest(attachSavedCredential(config, models.models ?? []), modelId || "dummy")) });
           // A successful local request can complete in under one millisecond on
           // a warm connection, but exposing `0ms` makes the test result look
           // broken. Keep the measured round-trip duration and clamp it to one
@@ -607,8 +650,9 @@ export function createFleshOutBridge(options: BridgeOptions) {
           const config = record(value.config);
           const models = await options.requestJson<{ models?: unknown[] }>("/api/models");
           const sameBase = (models.models ?? []).find((model) => matchesModelConnection(model, config));
-          if (!sameBase) return failure("请先保存当前协议和地址，再获取模型列表");
-          const info = await options.requestJson<{ models?: unknown[] }>(`/api/models/${encodeURIComponent(stringValue(record(sameBase).id))}/info`);
+          const info = sameBase
+            ? await options.requestJson<{ models?: unknown[] }>(`/api/models/${encodeURIComponent(stringValue(record(sameBase).id))}/info`)
+            : await options.requestJson<{ models?: unknown[] }>("/api/models/preview/info", { method: "POST", body: JSON.stringify(previewModelRequest(attachSavedCredential(config, models.models ?? []))) });
           return result((info.models ?? []).map((model) => ({ id: stringValue(record(model).id), group: record(model).ownedBy ?? record(model).owned_by ?? "" })));
         }
         case "list_prompt_templates": {
@@ -802,7 +846,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
           const chapterId = stringValue(value.id ?? value.chapterId);
           if (!chapterId) throw new Error("章节 ID 不能为空");
           // Reuse the same project-aware lookup as the incremental chapter
-          // refresh.  The recovered chapter panel calls this command whenever
+          // refresh.  The workbench chapter panel calls this command whenever
           // a chapter is selected, even though the workspace list already
           // contains the original text.
           const loaded = await invoke("get_chapter", { id: chapterId, projectId: value.projectId });
@@ -870,13 +914,13 @@ export function createFleshOutBridge(options: BridgeOptions) {
           if (state.selectedTemplateId && !Object.keys(custom).length) {
             template = templates.get(state.selectedTemplateId) ?? legacyTemplate(await fetchDocument(state.selectedTemplateId));
           } else {
-            template = await createTemplateFromData(`${stringValue(data.name, "项目")} · FleshOut 规则`, {
+            template = await createTemplateFromData(`${stringValue(data.name, "项目")} · RENovel 规则`, {
               identifyTemplate: custom.identifyPrompt,
               breakthroughTemplate: custom.breakthroughPrompt,
               rewriteTemplate: custom.rewritePrompt,
             });
           }
-          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId, templateId: template.id, templateRevision: template.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `flesh-${state.draftId}` };
+          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId, templateId: template.id, templateRevision: template.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
           await saveDraft(draft);
           const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           if (!validation.valid) throw new Error((validation.errors ?? []).join("; ") || "项目配置校验失败");
@@ -897,7 +941,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
           return result(true);
         }
         case "cancel_wizard": {
-          // FleshOut's recovered wizard navigates away without owning the
+          // RENovel's workbench wizard navigates away without owning the
           // Rust draft lifecycle.  Delete the current draft explicitly so a
           // cancelled import cannot leave a hidden __wizard project behind.
           if (state.draftId) {
@@ -986,7 +1030,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
           const requestedIds = Array.isArray(value.chapterIds)
             ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean))
             : new Set<string>();
-          // The recovered UI sends only the currently failed quality IDs for
+          // The workbench UI sends only the currently failed quality IDs for
           // the right-panel retry button. A retry also continues the rewrite
           // stage, so chapters with no usable candidate must join this pool.
           // Chapters that already passed quality remain excluded by the
@@ -1070,7 +1114,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
         case "cleanup_after_stage":
         case "cleanup_current_stage":
           return result({ success: true });
-        // The recovered FleshOut bundle calls the Tauri window plugin for its
+        // The workbench bundle calls the Tauri window plugin for its
         // custom title-bar buttons. The iframe is intentionally isolated from
         // the host IPC object, so route these calls through explicit native
         // commands instead of treating them as unsupported.
@@ -1092,7 +1136,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
         case "show_in_folder":
           return result(true);
         default:
-          return failure(`当前 reNovel 适配层尚未支持 FleshOut 命令：${command}`, "UNSUPPORTED_COMMAND");
+          return failure(`当前 reNovel 适配层尚未支持工作台命令：${command}`, "UNSUPPORTED_COMMAND");
       }
     } catch (error) {
       lastError = `${command}: ${error instanceof Error ? error.message : String(error)}`;
@@ -1165,7 +1209,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
     const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
     let run = record((runs.runs ?? []).at(-1));
     if (!stringValue(run.id)) {
-      const started = await options.requestJson<{ run?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: source.id, sourceRevision: numberValue(source.revision), splitRevision: numberValue(split.revision), snapshotJson: JSON.stringify(snapshot), idempotencyKey: `flesh-summary-${projectId}`, options: {} }) });
+      const started = await options.requestJson<{ run?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`, { method: "POST", body: JSON.stringify({ sourceId: source.id, sourceRevision: numberValue(source.revision), splitRevision: numberValue(split.revision), snapshotJson: JSON.stringify(snapshot), idempotencyKey: `renovel-summary-${projectId}`, options: {} }) });
       run = record(started.run);
     }
     emit("pipeline-stage-start", { projectId, stage: 2 });
@@ -1256,7 +1300,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
     const ensureActive = (): void => { if (cancelled()) throw new DOMException("改写已停止", "AbortError"); };
     const chapterPayload = (chapter: Record<string, unknown>, protectedRanges: unknown[] = []) => {
       // Generation needs the same chapter-level context that the original
-      // FleshOut pipeline sent to its one-call-per-chapter request. Keep these
+      // RENovel pipeline sent to its one-call-per-chapter request. Keep these
       // values read-only; coordinates and source text remain owned by the plan.
       const summary = chapter.summary ?? chapter.summaryJson ?? chapter.summary_json ?? null;
       const rewriteReason = chapter.rewriteReason ?? chapter.rewrite_reason ?? null;
@@ -1292,7 +1336,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
       const candidates = await request<{ candidates?: unknown[] }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/scene-candidates`);
       // The scene review contract is deliberately strict: every candidate must
       // carry an explicit decision and every approved category must be present
-      // in the project template.  The recovered UI starts the automatic
+      // in the project template.  The workbench UI starts the automatic
       // rewrite lane without a separate review screen, so build a conservative
       // review request here.
       let categories: Record<string, unknown>[] = [];
@@ -1553,7 +1597,7 @@ export function createFleshOutBridge(options: BridgeOptions) {
 
   const emit = (event: string, payload: unknown) => {
     const frame = options.iframe?.();
-    frame?.contentWindow?.postMessage({ type: "renovel:fleshout:event", event, payload }, window.location.origin);
+    frame?.contentWindow?.postMessage({ type: "renovel:workbench:event", event, payload }, window.location.origin);
   };
 
   const registerFile = (name: string, bytes: Uint8Array): string => {
@@ -1706,4 +1750,4 @@ export function createFleshOutBridge(options: BridgeOptions) {
   }
 }
 
-export type FleshOutBridge = ReturnType<typeof createFleshOutBridge>;
+export type WorkbenchBridge = ReturnType<typeof createWorkbenchBridge>;

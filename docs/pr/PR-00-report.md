@@ -7,7 +7,7 @@
 ## 变更
 
 - 将用户合同的 50 个“内嵌文件”保存到 `docs/rebuild-plan/`，包括 PR-00–24、81 条验收、schema 和中性 fixtures。
-- 新增 `docs/audit/`：仓库基线、来源/附件界限、技能与工具链审计、材料清单、81 条需求追踪和自查记录。
+- 新增 `docs/audit/`：来源边界、技能与工具链审计、81 条需求追踪和自查记录；外部应用材料清单已移除。
 - 新增 `docs/adr/0001`–`0007`：共享核心/宿主、不可变修订、文本坐标与计数、Web/移动边界、模型能力证据、旧模板隔离、串行 PR 证据门槛。
 - 更新 `.codex/HANDOFF.md` 为 PR-00 完成和 PR-01 前置状态。
 - 更新 `GIT_HISTORY.md`，记录本次文档提交和验证/回滚信息。
@@ -22,9 +22,7 @@
 | `git status --short --branch`、`git log -1 --format='%H %s'`、`git remote -v` | `main` 基线为 `ed087214e9b9c32a229e0239feec3f6c914d7ef5`，远程为 `github`；审计前只有 `docs/` 未跟踪。 |
 | `gh auth status --hostname github.com` | 已登录 `while4234`，`repo` scope；令牌未记录。 |
 | `gh repo view while4234/renovel --json name,owner,isPrivate,defaultBranchRef,url` | 私有仓库，默认分支 `main`，URL 与 remote 一致。 |
-| `Get-FileHash`（合同、UI.zip、旧 JSON） | 合同 `6665C92C…B513CBC4D`；UI `cfe1e83e…1c44e9bdd6`；JSON `ee9d34c1…be33f5f4a`；完整值见 `docs/audit/PR-00-MATERIALS.md`。 |
-| `tar -tf C:\Users\Hi\Desktop\UI.zip` | 26 条目：目录 + 25 张 PNG，文件名 `UI/1.png`–`UI/25.png`。 |
-| Node `JSON.parse` 旧 JSON（二次解析两个字段） | 顶层 5 字段；`categoryPrompts` 13 项；`categories` 13 项。 |
+| 中性合同与 fixture | 规格、schema 和中性 TXT 位于 `docs/rebuild-plan/`，只作为当前项目的离线测试材料。 |
 | `Get-ChildItem docs/rebuild-plan -Recurse -File` | 50 个合同镜像文件。 |
 | 绝对路径 Rust 版本 | rustc/cargo `1.97.1`，rustup `1.29.0`，MSVC stable toolchain。 |
 | `node --version`、`npm.cmd --version`、`pnpm.cmd --version` | Node `v24.19.0`、npm `11.17.0`、pnpm `10.12.4`。 |
@@ -45,7 +43,7 @@
 
 ## 迁移与回滚
 
-本 PR 没有数据库或产品数据迁移。合同镜像是追加材料；旧 JSON 仍在外部原路径，未复制。回滚为 `git revert <本 PR commit>`，只撤销文档和合同镜像；不会删除外部附件、用户工作区或运行时 pipeline 文件。
+本 PR 没有数据库或产品数据迁移。合同镜像是追加材料；外部应用、模板和小说均不属于当前项目。回滚为 `git revert <本 PR commit>`，只撤销文档和合同镜像，不触碰用户工作区或运行时 pipeline 文件。
 
 ## 审查结果
 
