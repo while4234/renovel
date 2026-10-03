@@ -60,3 +60,34 @@ test("summary failures cannot advance the legacy pipeline", async () => {
   assert.match(bridge, /summaryProgressError\(latestProgress\)/);
   assert.match(bridge, /code: stage === 2 \? "SUMMARY_INCOMPLETE" : "IDENTIFICATION_INCOMPLETE"/);
 });
+
+test("native workbench hydrates saved credentials before legacy model calls", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /loadNativeCredential/);
+  assert.match(bridge, /const hydrateNativeModelCredentials = async/);
+  assert.match(bridge, /mode: "hydrate"/);
+  assert.match(bridge, /const loadModelCatalog = async/);
+  assert.match(bridge, /await hydrateNativeModelCredentials\(models\)/);
+  assert.match(bridge, /const models = await loadModelCatalog\(\)/);
+});
+
+test("legacy template import validates the virtual file and refreshes a returned template", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /value\.filePath \?\? value\.path/);
+  assert.match(bridge, /模板文件为空/);
+  assert.match(bridge, /new TextDecoder\("utf-8", \{ fatal: true \}\)/);
+  assert.match(bridge, /模板文件不是有效 JSON 对象/);
+  assert.match(bridge, /模板导入成功但服务端没有返回模板 ID/);
+  assert.match(bridge, /PROMPT_TEMPLATE_IMPORT_SKIPPED/);
+  assert.match(bridge, /templates\.set\(template\.id, template\)/);
+});
+
+test("model discovery honors the unsaved key before any saved same-endpoint model", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /function hasInlineApiKey/);
+  assert.match(bridge, /const sameConnection = hasInlineApiKey\(config\)\s*\?\s*undefined/);
+  assert.match(bridge, /const savedModels = hasInlineApiKey\(config\)\s*\?\s*\[\]/);
+  assert.match(bridge, /credentialRef: stringValue\(config\.credentialRef\)/);
+  assert.match(bridge, /const credentialMatches = !selectedCredentialRef/);
+  assert.match(bridge, /candidates\.length === 1 \? candidates\[0\] : undefined/);
+});

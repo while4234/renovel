@@ -518,7 +518,19 @@ impl<'a> TemplateManager<'a> {
         let parsed = parse_template(bytes)?;
         let document = parsed.document.clone();
         let identity_match = self.storage.find_template_by_external_id(&document.id)?;
+        let identity_match = match identity_match {
+            Some(template) => Some(template),
+            None => self
+                .storage
+                .find_template_by_external_id_including_deleted(&document.id)?,
+        };
         let name_match = self.storage.find_template_by_name(&document.name)?;
+        let name_match = match name_match {
+            Some(template) => Some(template),
+            None => self
+                .storage
+                .find_template_by_name_including_deleted(&document.name)?,
+        };
         let existing = match identity_match {
             Some(template) => Some(template),
             None if parsed.source_format == TemplateFormat::V1 => name_match,
@@ -552,6 +564,10 @@ impl<'a> TemplateManager<'a> {
                 parsed,
             }),
             ConflictStrategy::Overwrite => {
+                if self.storage.template_is_deleted(template.id)? {
+                    self.storage
+                        .restore_deleted_template(template.id, template.current_revision)?;
+                }
                 let mut document = document;
                 if let Some(external_id) = self.storage.template_external_id(template.id)? {
                     document.id = external_id;
@@ -716,12 +732,18 @@ fn prepare_document(document: &mut TemplateDocument, revision: i64) -> Result<()
 }
 
 fn unique_name(storage: &Storage, base: &str) -> Result<String, TemplateError> {
-    if storage.find_template_by_name(base)?.is_none() {
+    if storage
+        .find_template_by_name_including_deleted(base)?
+        .is_none()
+    {
         return Ok(base.to_owned());
     }
     for suffix in 2..=10_000 {
         let candidate = format!("{base} ({suffix})");
-        if storage.find_template_by_name(&candidate)?.is_none() {
+        if storage
+            .find_template_by_name_including_deleted(&candidate)?
+            .is_none()
+        {
             return Ok(candidate);
         }
     }
@@ -966,6 +988,59 @@ mod tests {
             .restore_deleted(template.id, revision)
             .expect("restore deleted");
         assert_eq!(storage.list_templates(false).expect("active list").len(), 1);
+    }
+
+    #[test]
+    fn importing_a_soft_deleted_template_uses_the_requested_conflict_strategy() {
+        let (_directory, storage) = storage();
+        let manager = TemplateManager::new(&storage);
+        let (template, revision) = manager
+            .create(sample_document("Deleted import"))
+            .expect("create");
+        let input = export_v2(&sample_document("Deleted import"))
+            .expect("export")
+            .bytes;
+        manager
+            .soft_delete(template.id, revision)
+            .expect("soft delete");
+
+        let renamed = manager
+            .import(&input, ConflictStrategy::Rename)
+            .expect("rename deleted template");
+        assert_eq!(renamed.status, ImportStatus::Renamed);
+        let renamed_template = storage
+            .get_template(renamed.template_id.expect("renamed id"))
+            .expect("renamed row");
+        assert_eq!(renamed_template.name, "Deleted import (2)");
+
+        let overwritten = manager
+            .import(&input, ConflictStrategy::Overwrite)
+            .expect("overwrite renamed template");
+        assert_eq!(overwritten.status, ImportStatus::Overwritten);
+
+        // Delete the original row again and verify overwrite restores it
+        // before appending a revision instead of violating either unique key.
+        let original_revision = storage
+            .get_template(template.id)
+            .expect("original row")
+            .current_revision;
+        manager
+            .soft_delete(template.id, original_revision)
+            .expect("delete original");
+        let restored = manager
+            .import(&input, ConflictStrategy::Overwrite)
+            .expect("overwrite deleted row");
+        assert_eq!(restored.status, ImportStatus::Overwritten);
+        assert_eq!(restored.template_id, Some(template.id));
+        assert_eq!(
+            storage
+                .list_templates(false)
+                .expect("active templates")
+                .iter()
+                .filter(|item| item.id == template.id)
+                .count(),
+            1
+        );
     }
 
     #[test]

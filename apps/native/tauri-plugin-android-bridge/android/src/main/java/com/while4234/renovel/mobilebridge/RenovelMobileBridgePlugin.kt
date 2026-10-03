@@ -171,9 +171,14 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
         val args = invoke.parseArgs(CredentialArgs::class.java)
         executor.execute {
             try {
+                require(args.credentialRef.isNotBlank()) { "credential reference cannot be empty" }
                 val secret = args.secret?.takeIf { it.isNotEmpty() } ?: throw IllegalArgumentException("credential value cannot be empty")
                 val encoded = encrypt(secret.toByteArray(Charsets.UTF_8))
-                activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(args.credentialRef, encoded).apply()
+                val persisted = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(args.credentialRef, encoded)
+                    .commit()
+                check(persisted) { "unable to persist credential" }
                 invoke.resolve(JSObject().apply { put("present", true) })
             } catch (error: Exception) {
                 invoke.reject(error.message ?: "unable to store credential")
@@ -201,8 +206,17 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
     @Command
     fun deleteCredential(invoke: Invoke) {
         val args = invoke.parseArgs(CredentialArgs::class.java)
-        activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(args.credentialRef).apply()
-        invoke.resolve(JSObject().apply { put("present", false) })
+        try {
+            require(args.credentialRef.isNotBlank()) { "credential reference cannot be empty" }
+            val deleted = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(args.credentialRef)
+                .commit()
+            check(deleted) { "unable to delete credential" }
+            invoke.resolve(JSObject().apply { put("present", false) })
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "unable to delete credential")
+        }
     }
 
     override fun onPause() = emitLifecycle("background")

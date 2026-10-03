@@ -1,4 +1,4 @@
-import { mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
+import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 
 /**
  * Compatibility boundary for the novel workbench bundle.
@@ -65,6 +65,11 @@ function normalizeModelProtocol(value: unknown, provider: unknown): ModelProtoco
   if (providerName === "anthropic" || providerName === "anthropic_messages") return "anthropic_messages";
   if (providerName === "openai_responses" || providerName === "responses") return "openai_responses";
   return "openai_chat_completions";
+}
+
+function hasInlineApiKey(config: Record<string, unknown>): boolean {
+  const apiKey = stringValue(config.apiKey).trim();
+  return Boolean(apiKey && !apiKey.includes("•") && !apiKey.includes("*"));
 }
 
 function result(data: unknown): LegacyResult {
@@ -711,6 +716,40 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     };
   };
 
+  // The native shell owns the OS/Android credential store while the server
+  // keeps only a process-local SecretStore.  The standalone workbench is
+  // rendered directly in native mode, so its legacy iframe can bypass the
+  // management and wizard pages that normally perform this hydration.  Sync
+  // saved credentials at the bridge boundary before any legacy model call;
+  // never expose the secret to the iframe or persist it in workbench state.
+  const hydrateNativeModelCredentials = async (models: unknown[]): Promise<void> => {
+    if (!isNativeRuntime()) return;
+    await Promise.all(models.map(async (raw) => {
+      const model = record(raw);
+      const modelId = stringValue(model.id).trim();
+      const credentialRef = stringValue(model.credentialRef ?? model.credential_ref).trim();
+      if (!modelId || !credentialRef) return;
+      try {
+        const secret = await loadNativeCredential(credentialRef);
+        if (!secret) return;
+        await options.requestJson(`/api/models/${encodeURIComponent(modelId)}/test`, {
+          method: "POST",
+          body: JSON.stringify({ apiKey: secret, mode: "hydrate" }),
+        });
+      } catch {
+        // Metadata and project navigation remain usable when a platform
+        // credential is absent; the actual provider call reports the error.
+      }
+    }));
+  };
+
+  const loadModelCatalog = async (): Promise<unknown[]> => {
+    const payload = await options.requestJson<{ models?: unknown[] }>("/api/models");
+    const models = payload.models ?? [];
+    await hydrateNativeModelCredentials(models);
+    return models;
+  };
+
   const modelCreate = async (data: Record<string, unknown>, modelId?: string): Promise<Record<string, unknown>> => {
     const existing = modelId ? await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`) : null;
     const existingModel = record(existing?.model);
@@ -730,24 +769,41 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       expectedRevision: modelId ? numberValue(existingModel.revision, 1) : undefined,
       configJson: JSON.stringify({ ...existingConfig, protocol, temperature: numberValue(data.temperature, 0.7), maxTokens: numberValue(data.maxTokens, 128_000), timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)) }),
     };
-    if (apiKey && !apiKey.includes("•")) body.apiKey = apiKey;
+    const hasNewApiKey = hasInlineApiKey(data);
+    if (hasNewApiKey) body.apiKey = apiKey;
     const payload = await options.requestJson<{ model?: unknown }>(modelId ? `/api/models/${encodeURIComponent(modelId)}` : "/api/models", { method: modelId ? "PUT" : "POST", body: JSON.stringify(body) });
-    return modelData(record(payload.model));
+    const savedModel = modelData(record(payload.model));
+    const credentialRef = stringValue(savedModel.credentialRef);
+    if (hasNewApiKey && credentialRef) await persistNativeCredential(credentialRef, apiKey);
+    return savedModel;
   };
 
   const matchesModelConnection = (raw: unknown, config: Record<string, unknown>): boolean => {
     const model = modelData(record(raw));
     const selectedId = stringValue(config.id);
+    const selectedModel = stringValue(config.model).trim();
+    const selectedProvider = stringValue(config.provider).trim().toLowerCase();
     const selectedBaseUrl = stringValue(config.baseUrl).trim().replace(/\/+$/, "");
     const selectedProtocol = stringValue(config.protocol).trim();
+    const selectedCredentialRef = stringValue(config.credentialRef).trim();
     // The workbench model page predates the protocol field and sends only
     // provider, model, and base URL. In that case the saved model's protocol
     // is authoritative (for example, AI2API's Responses endpoint). Only
     // compare protocols when the caller supplied one explicitly.
     const protocolMatches = !selectedProtocol
       || model.protocol === normalizeModelProtocol(selectedProtocol, config.provider);
+    const providerMatches = !selectedProvider
+      || stringValue(model.provider).trim().toLowerCase() === selectedProvider;
+    // The legacy dialog sends `dummy` while the user is discovering models.
+    // When editing a saved model it sends its actual model ID; use that ID to
+    // disambiguate multiple saved credentials sharing one endpoint.
+    const modelMatches = !selectedModel || selectedModel === "dummy" || model.model === selectedModel;
+    const credentialMatches = !selectedCredentialRef || model.credentialRef === selectedCredentialRef;
     return (!selectedId || model.id === selectedId)
+      && providerMatches
       && protocolMatches
+      && modelMatches
+      && credentialMatches
       && (!selectedBaseUrl || stringValue(model.baseUrl).trim().replace(/\/+$/, "") === selectedBaseUrl);
   };
 
@@ -761,7 +817,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       displayName: stringValue(config.name, model),
       baseUrl: stringValue(config.baseUrl).trim() || undefined,
       protocol: normalizeModelProtocol(config.protocol, provider),
-      apiKey: apiKey && !apiKey.includes("•") ? apiKey : undefined,
+      apiKey: hasInlineApiKey(config) ? apiKey : undefined,
       credentialRef: stringValue(config.credentialRef).trim() || undefined,
       configJson: JSON.stringify({
         protocol: normalizeModelProtocol(config.protocol, provider),
@@ -773,23 +829,30 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
 
   const attachSavedCredential = (config: Record<string, unknown>, models: unknown[]): Record<string, unknown> => {
-    if (stringValue(config.credentialRef).trim() || !stringValue(config.apiKey).includes("•")) return config;
+    if (stringValue(config.credentialRef).trim() || hasInlineApiKey(config)) return config;
     const provider = stringValue(config.provider).trim().toLowerCase();
     const baseUrl = stringValue(config.baseUrl).trim().replace(/\/+$/, "");
     const modelId = stringValue(config.model).trim();
-    const candidate = models
+    const candidates = models
       .map((raw) => record(raw))
       .filter((model) => stringValue(model.credentialRef ?? model.credential_ref).trim())
+      .filter((model) => !provider || stringValue(model.provider).trim().toLowerCase() === provider)
+      .filter((model) => !baseUrl || stringValue(model.baseUrl ?? model.base_url).trim().replace(/\/+$/, "") === baseUrl)
+      .filter((model) => !modelId || modelId === "dummy" || stringValue(model.modelId ?? model.model_id) === modelId)
       .sort((left, right) => {
         const score = (model: Record<string, unknown>) => {
           let value = 0;
           if (provider && stringValue(model.provider).trim().toLowerCase() === provider) value += 4;
           if (baseUrl && stringValue(model.baseUrl ?? model.base_url).trim().replace(/\/+$/, "") === baseUrl) value += 2;
-          if (modelId && stringValue(model.modelId ?? model.model_id) === modelId) value += 1;
+          if (modelId && modelId !== "dummy" && stringValue(model.modelId ?? model.model_id) === modelId) value += 1;
           return value;
         };
         return score(right) - score(left);
-      })[0];
+      });
+    // Never guess between two credentials that intentionally share an
+    // endpoint. A masked key may only be attached when the connection is
+    // uniquely identified by provider, endpoint and model ID.
+    const candidate = candidates.length === 1 ? candidates[0] : undefined;
     const credentialRef = stringValue(candidate?.credentialRef ?? candidate?.credential_ref).trim();
     return credentialRef ? { ...config, credentialRef } : config;
   };
@@ -815,14 +878,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const value = record(args);
       switch (command) {
         case "list_ai_models": {
-          const payload = await options.requestJson<{ models?: unknown[] }>("/api/models");
-          const models = (payload.models ?? []).map((model) => modelData(record(model)));
+          const models = (await loadModelCatalog()).map((model) => modelData(record(model)));
           state.defaultModelId = models.find((model) => Boolean(model.isDefault))?.id as string | undefined;
           return result({ models });
         }
         case "get_config": {
-          const payload = await options.requestJson<{ models?: unknown[] }>("/api/models");
-          const models = (payload.models ?? []).map((model) => modelData(record(model)));
+          const models = (await loadModelCatalog()).map((model) => modelData(record(model)));
           return result({ config: { ai: { defaultModelId: state.defaultModelId ?? models.find((model) => Boolean(model.isDefault))?.id ?? models[0]?.id ?? null } } });
         }
         case "create_ai_model":
@@ -833,6 +894,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const modelId = stringValue(value.id);
           const current = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`);
           await options.requestJson(`/api/models/${encodeURIComponent(modelId)}?expectedRevision=${numberValue(record(current.model).revision, 1)}`, { method: "DELETE" });
+          const credentialRef = stringValue(record(current.model).credentialRef ?? record(current.model).credential_ref);
+          if (credentialRef) await removeNativeCredential(credentialRef);
           return result(true);
         }
         case "set_default_ai_model": {
@@ -843,12 +906,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "test_ai_connection": {
           const config = record(value.config);
           const modelId = stringValue(config.model);
-          const models = await options.requestJson<{ models?: unknown[] }>("/api/models");
-          const savedModels = (models.models ?? []).filter((model) => stringValue(record(model).modelId ?? record(model).model_id) === modelId && matchesModelConnection(model, config));
+          const models = await loadModelCatalog();
+          const savedModels = hasInlineApiKey(config)
+            ? []
+            : models.filter((model) => stringValue(record(model).modelId ?? record(model).model_id) === modelId && matchesModelConnection(model, config));
           const startedAt = performance.now();
           const payload = savedModels.length === 1
             ? await options.requestJson<Record<string, unknown>>(`/api/models/${encodeURIComponent(stringValue(record(savedModels[0]).id))}/test`, { method: "POST", body: JSON.stringify({ mode: "completion" }) })
-            : await options.requestJson<Record<string, unknown>>("/api/models/preview/test", { method: "POST", body: JSON.stringify(previewModelRequest(attachSavedCredential(config, models.models ?? []), modelId || "dummy")) });
+            : await options.requestJson<Record<string, unknown>>("/api/models/preview/test", { method: "POST", body: JSON.stringify(previewModelRequest(attachSavedCredential(config, models), modelId || "dummy")) });
           // A successful local request can complete in under one millisecond on
           // a warm connection, but exposing `0ms` makes the test result look
           // broken. Keep the measured round-trip duration and clamp it to one
@@ -858,11 +923,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         case "get_ai_models": {
           const config = record(value.config);
-          const models = await options.requestJson<{ models?: unknown[] }>("/api/models");
-          const sameBase = (models.models ?? []).find((model) => matchesModelConnection(model, config));
-          const info = sameBase
-            ? await options.requestJson<{ models?: unknown[] }>(`/api/models/${encodeURIComponent(stringValue(record(sameBase).id))}/info`)
-            : await options.requestJson<{ models?: unknown[] }>("/api/models/preview/info", { method: "POST", body: JSON.stringify(previewModelRequest(attachSavedCredential(config, models.models ?? []))) });
+          const models = await loadModelCatalog();
+          // A newly entered key is authoritative. Calling a saved `/info`
+          // route here would silently replace it with the first model sharing
+          // the same base URL, which makes separate provider groups appear to
+          // expose the same catalog.
+          const sameConnection = hasInlineApiKey(config)
+            ? undefined
+            : models.find((model) => matchesModelConnection(model, config));
+          const info = sameConnection
+            ? await options.requestJson<{ models?: unknown[] }>(`/api/models/${encodeURIComponent(stringValue(record(sameConnection).id))}/info`)
+            : await options.requestJson<{ models?: unknown[] }>("/api/models/preview/info", { method: "POST", body: JSON.stringify(previewModelRequest(attachSavedCredential(config, models))) });
           return result((info.models ?? []).map((model) => ({ id: stringValue(record(model).id), group: record(model).ownedBy ?? record(model).owned_by ?? "" })));
         }
         case "list_prompt_templates": {
@@ -915,14 +986,27 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result({ json: await response.text() });
         }
         case "import_prompt_template": {
-          const path = stringValue(value.filePath);
+          const path = stringValue(value.filePath ?? value.path).trim();
+          if (!path) throw new Error("请选择要导入的模板文件");
           const file = await fileForPath(path);
-          const content = new TextDecoder().decode(file.bytes);
+          if (!file.bytes.byteLength) throw new Error("模板文件为空");
+          let content: string;
+          try {
+            content = new TextDecoder("utf-8", { fatal: true }).decode(file.bytes);
+          } catch {
+            throw new Error("模板文件不是有效的 UTF-8 文本");
+          }
           const parsed = parseJson(content);
+          if (!Object.keys(parsed).length) throw new Error("模板文件不是有效 JSON 对象");
           if (!stringValue(parsed.name).trim()) throw new Error("模板名称不能为空");
-          const payload = await options.requestJson<{ template?: unknown }>("/api/templates", { method: "POST", body: JSON.stringify({ content, conflictStrategy: stringValue(value.strategy, "rename") }) });
+          const payload = await options.requestJson<{ template?: unknown; status?: unknown }>("/api/templates", { method: "POST", body: JSON.stringify({ content, conflictStrategy: stringValue(value.strategy, "rename") }) });
+          if (stringValue(payload.status).toLowerCase() === "skipped") {
+            return failure("模板已存在，已跳过导入", "PROMPT_TEMPLATE_IMPORT_SKIPPED");
+          }
           const meta = record(payload.template);
-          const document = await fetchDocument(stringValue(meta.id));
+          const templateId = stringValue(meta.id).trim();
+          if (!templateId) throw new Error("模板导入成功但服务端没有返回模板 ID");
+          const document = await fetchDocument(templateId);
           const template = legacyTemplate(document, meta);
           templates.set(template.id, template);
           return result({ template });
@@ -1156,6 +1240,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.projectId);
           const chapterIds = Array.isArray(value.chapterIds) ? value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean) : [];
           if (!projectId || chapterIds.length === 0) throw new Error("缺少要重新生成的章节");
+          await loadModelCatalog();
           const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
           const run = record((runs.runs ?? []).at(-1));
           const runId = stringValue(run.id);
@@ -1225,6 +1310,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "regenerate_rewrite": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          if (command === "retry_failed") {
+            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const progress = inspectSummaryProgress(workspace);
+            if (!progress.identificationReady) {
+              projectStatusOverrides.set(projectId, "running");
+              emit("pipeline-project-status", { projectId, status: "running", currentStage: progress.nextStage });
+              const nextStage = await runSummary(projectId);
+              projectStageOverrides.set(projectId, nextStage);
+              projectStatusOverrides.set(projectId, "pending");
+              emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
+              return result(true);
+            }
+          }
           if (rewriteExecutions.has(projectId)) return result(true);
           const requestedIds = Array.isArray(value.chapterIds)
             ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean))
@@ -1402,6 +1500,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
   const runSummary = async (projectId: string): Promise<2 | 3 | 4> => {
     const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    await loadModelCatalog();
     const snapshot = record(payload.snapshot);
     const source = record(payload.source);
     const split = record(payload.split);
@@ -1558,6 +1657,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
     try {
       ensureActive();
+      await loadModelCatalog();
       const workspace = await request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
       const snapshot = record(workspace.snapshot);
       const source = record(workspace.source);

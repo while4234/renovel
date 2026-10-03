@@ -3216,6 +3216,26 @@ impl Storage {
             .map_err(StorageError::from)
     }
 
+    /// Find a template by name regardless of whether it was soft deleted.
+    ///
+    /// The active catalog intentionally hides deleted templates, but import
+    /// conflict handling must still see those rows because `templates.name`
+    /// remains globally unique while a row is soft deleted.
+    pub fn find_template_by_name_including_deleted(
+        &self,
+        name: &str,
+    ) -> Result<Option<Template>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, name, current_revision FROM templates WHERE lower(trim(name)) = lower(trim(?1)) ORDER BY id LIMIT 1",
+                [name],
+                template_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
     pub fn find_template_by_external_id(
         &self,
         external_id: &str,
@@ -3229,6 +3249,42 @@ impl Storage {
             )
             .optional()
             .map_err(StorageError::from)
+    }
+
+    /// Find a template by stable external ID regardless of soft deletion.
+    ///
+    /// Import uses this method after the active lookup misses so re-importing
+    /// a previously deleted template can choose rename/overwrite semantics
+    /// instead of failing on the unique external-ID index.
+    pub fn find_template_by_external_id_including_deleted(
+        &self,
+        external_id: &str,
+    ) -> Result<Option<Template>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, name, current_revision FROM templates WHERE external_id = ?1 ORDER BY id LIMIT 1",
+                [external_id],
+                template_from_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Return whether a template row is soft deleted.
+    pub fn template_is_deleted(&self, template_id: EntityId) -> Result<bool, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT deleted_at IS NOT NULL FROM templates WHERE id = ?1",
+                [template_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            })
     }
 
     pub fn template_external_id(
