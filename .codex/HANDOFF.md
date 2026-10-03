@@ -1,51 +1,51 @@
 # Project Handoff
 
-Last updated: 2026-10-03 08:37 Asia/Shanghai
+Last updated: 2026-10-03 08:50 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: feature implementation and Windows/Android packaging are committed locally and pushed to `origin/main`; the working tree is clean.
+Status: TXT splitter compatibility work is implemented and the working tree is clean.
 
 ## Current Goal
-完成 RENovel 独立工作台的模型配置修复：Anthropic 显示为 `Custom (Anthropic Compatible)`，模型列表与连接测试直接使用当前未保存表单；功能同时覆盖 Windows 和 Android，并记录为长期跨平台交付规则。
+让 reNovel 的简易 TXT 拆分规则覆盖 D:\ainovel 中已验证的常见中文网文标题形态，同时保持原文无损重建，并保持当前 PC 端 EXE 可直接使用。
 
 ## Current Position
-当前运行入口是 `workbench-*` 与 `public/workbench`；旧 `fleshout` 文件是项目初期参考资产，已按独立化重命名/移除，不应恢复。共享 server preview API 与 workbench bridge 同时被 Windows/Android 原生宿主使用。Windows EXE 与 Android arm64 debug APK 均已重建，APK 已安装并启动于 `emulator-5554`。
+拆分核心位于 `crates/text/src/split.rs`，服务端预览/确认接口和桌面端都复用同一 Rust 引擎。D:\ainovel 只作为规则参考，不是运行时依赖；reNovel 的 workbench、TXT 拆分、存储和桌面宿主是独立项目。
 
 ## Recent Actions
-- 将移动兼容层与入口资源迁移到 `public/workbench`，保留 Android 20:9 路由可达性和安全区布局。
-- 在 `apps/server/src/lib.rs` 增加不落库的 `/api/models/preview/info` 与 `/api/models/preview/test`；临时 API key 使用临时凭据并在请求结束后清理。
-- 在 `apps/ui/src/workbench-bridge.ts` 让获取列表/测试优先使用已保存模型，否则直接提交当前表单，并自动关联已保存的 opaque credential ref。
-- 增加 `public/workbench/provider-labels.js`，只替换显示文案，不改变内部 `anthropic`/`anthropic_messages` 协议值。
-- 记录跨平台规则：任何功能修改必须同步验证并打包 Windows 与 Android；未完成其中一端不得宣称交付完成。
-- 保留并验证独立文本分割器的重复标题/站点噪声覆盖；`renovel-text` 25/25 测试通过。
+- 支持 `第 N 章/回/话/节/幕`、紧凑阿拉伯数字、无“第”的中文数字、中文括号章节、卷前缀和卷内章节。
+- 支持 `第 N 集 ... 第 N 节`、书名括号、Markdown/正文前缀、楔子/序幕/终章/尾声/番外等特殊单元。
+- 支持句末同行章节标题，并保留准确 UTF-8 字节范围；每个预览都能无损重建输入。
+- 将卷内预告、灵异档案、编者语和来源站重复标题识别为边界内容，保留原文供用户确认，不做破坏性清理。
+- 完成独立 workbench 命名清理；旧外部界面材料和对应个人记忆已移除。
 
 ## Changed / Relevant Files
-- `apps/ui/public/workbench/mobile.css`: Android/narrow viewport 兼容层。
-- `apps/ui/public/workbench/index.html`: workbench 入口及兼容层/文案脚本。
-- `apps/ui/public/workbench/provider-labels.js`: Anthropic 兼容自定义服务商显示文案。
-- `apps/ui/src/workbench-bridge.ts`: 当前表单模型预览/测试桥接。
-- `apps/server/src/lib.rs`: 共享 preview API 和临时凭据生命周期。
-- `apps/ui/test/ui-baseline.test.mjs`: 移动导航回归断言。
-- `artifacts/private/mobile-ui-20261003/`: 本地模拟器截图与运行证据，不提交。
+- `crates/text/src/split.rs`: 内置标题解析、边界分类、来源站重复标题保护及中性回归测试。
+- `apps/server/src/lib.rs`: 继续复用共享拆分预览/确认引擎。
+- `apps/ui/public/workbench`, `apps/ui/src/workbench-bridge.ts`: 当前桌面端入口和桥接。
+- `target/release/renovel-native.exe`: 本次重建的 PC 端可执行文件。
 
 ## Validation
-- `npm.cmd --prefix apps/ui run typecheck` -> passed.
-- `npm.cmd --prefix apps/ui run test:unit` -> 12/12 passed.
-- `npm.cmd run build:ui` -> passed; current `workbench` bundle includes preview bridge and label script.
-- Targeted server preview/model test -> passed.
-- Windows `npm.cmd run build:desktop` with repository toolchain -> passed; `target/release/renovel-native.exe`, 21,037,568 bytes, SHA-256 `14CF993562CBABACD65943671BA3FE4973348C99D45C906165C1020D3332281C`.
-- Android arm64 Rust build plus direct Gradle package -> passed; APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, 32,645,711 bytes, SHA-256 `7BA5611091543735C46DE892FE39E389C68389516E47846436E8436A10910FFB`.
-- APK installed/launched on `emulator-5554`; no application crash was observed in the smoke log.
-- Standard Tauri Android symlink step remains Windows-privilege limited; direct Gradle packaging is the validated workaround.
+- `node scripts/run-cargo.mjs fmt --all -- --check` -> passed。
+- `node scripts/run-cargo.mjs test --workspace --no-fail-fast` -> passed；文本包 25/25，其他工作区测试全部通过。
+- `npm.cmd --prefix apps/ui run typecheck` -> passed。
+- `npm.cmd --prefix apps/ui run test:unit` -> 12/12 passed。
+- `npm.cmd --prefix apps/ui run build` -> passed。
+- `npm.cmd run build:desktop` with the repository toolchain -> passed。
+- Android arm64 Rust release build with the repository NDK clang toolchain -> passed。
+- Direct Gradle `:app:assembleArm64Debug --rerun-tasks -x :app:rustBuildArm64Debug --no-daemon` -> passed。
+- APK installed and launched on `emulator-5554`; `com.while4234.renovel` remained running。
+- Android APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, 31,792,207 bytes, SHA-256 `FFD09A568F64FE29CBDD9C1395824201CF6072C97D789C06E8431E85F904CCBE`。
+- EXE: `target/release/renovel-native.exe`, 21,047,296 bytes, SHA-256 `2879A5285F85875AC61C781EB1B3A5137F500E838F5EB32AAF9D960752B6382D`。
+- `git diff --check` -> passed。
 
 ## Blockers / Risks
-- The worktree also contains the user's/external independent-project rename and related documentation changes. Preserve them; do not restore old `fleshout` files or discard unrelated edits.
-- Standard `tauri android build` reaches compilation but Windows denies its native-library symlink step; direct Gradle packaging after copying the compiled arm64 library is the validated workaround.
+- 站点许可证、广告和论坛元数据不做删除式清洗，以保持 reNovel 的无损拆分契约；它们会作为边界或待确认内容保留。
+- 构建需要先加载 `.codex/toolchains/env.ps1`，再执行桌面构建命令。
 
 ## Next Steps
-1. Keep future functional changes synchronized across Windows and Android; do not restore `fleshout` assets.
-2. Keep `模板/`, credentials, and generated artifacts ignored for future changes.
+1. 后续若继续扩展拆分规则，先在 `crates/text/src/split.rs` 增加中性无损测试，再运行工作区测试和桌面构建。
+2. 不要把外部项目代码、小说原文、凭据或生成产物加入 Git。
 
 ## Notes For Next Session
-- Source/build commands may need `. .\\.codex\\toolchains\\env.ps1` first for Android tooling and `adb`.
-- Do not commit `模板/`, `artifacts/private/`, generated Android output, or credentials.
+- 运行入口为 `apps/ui/public/workbench` 和 `apps/ui/src/workbench-bridge.ts`。
+- 当前桌面 EXE 位于 `D:\workspace\reNovel\target\release\renovel-native.exe`。

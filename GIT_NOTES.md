@@ -29,6 +29,8 @@ release as ready when one of the two first-release platforms was not built.
 
 ## Change Log
 
+- 2026-10-03: Rebuilt the splitter-compatible Windows EXE and Android arm64 debug APK from the standalone reNovel workspace. The Android APK was installed and launched on `emulator-5554`; APK SHA-256 is FFD09A568F64FE29CBDD9C1395824201CF6072C97D789C06E8431E85F904CCBE, and Windows EXE SHA-256 is 2879A5285F85875AC61C781EB1B3A5137F500E838F5EB32AAF9D960752B6382D. No external project is a runtime dependency.
+
 - 2026-10-03: The standalone RENovel workbench now presents Anthropic as `Custom (Anthropic Compatible)` while retaining the internal Anthropic Messages protocol. Model-list discovery and connection tests accept the current unsaved form through non-persistent preview endpoints, including temporary credential cleanup. The change is shared by Windows and Android; Windows EXE SHA-256 is `14CF993562CBABACD65943671BA3FE4973348C99D45C906165C1020D3332281C`, and Android arm64 debug APK SHA-256 is `7BA5611091543735C46DE892FE39E389C68389516E47846436E8436A10910FFB`. The standalone workbench uses the `workbench` paths; no external project is a runtime dependency. This feature is included in the pushed `origin/main` baseline.
 
 - 2026-10-03: Completed standalone naming cleanup and splitter regression coverage for repeated source headings and source-site noise. `renovel-text` 25/25 tests and workspace formatter check pass; commit `32a7d84`, no push performed.
