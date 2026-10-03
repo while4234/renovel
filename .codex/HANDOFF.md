@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-03 08:25 Asia/Shanghai
+Last updated: 2026-10-03 08:37 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: feature implementation and Windows/Android packaging are committed locally and pushed to `origin/main` through `4d6f2f5`.
+Status: feature implementation and Windows/Android packaging are committed locally and pushed to `origin/main`; the working tree is clean.
 
 ## Current Goal
 完成 RENovel 独立工作台的模型配置修复：Anthropic 显示为 `Custom (Anthropic Compatible)`，模型列表与连接测试直接使用当前未保存表单；功能同时覆盖 Windows 和 Android，并记录为长期跨平台交付规则。
