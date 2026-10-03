@@ -12,14 +12,17 @@ The root `模板/` directory contains local user templates and is excluded by `/
 
 ## Current Baseline
 
-- Latest feature baseline is commit `d6ef89e` (`chore: exclude local user templates`); pushed to `origin/main`.
-- Validation for the current window-drag fix: UI typecheck/build/unit/contracts, project-local Rust fmt/check for desktop and Android, Tauri desktop release build, and `git diff --check` pass.
+- Latest mobile UI feature baseline is commit `86d6706` (`fix: make recovered Android navigation usable`); no push performed.
+- Android acceptance: arm64 debug APK was packaged through direct Gradle, installed on `emulator-5554`, and exercised at `1080x2400` (20:9) across the project, model, and prompt routes.
+- Validation for the mobile UI fix: UI lint/typecheck/build/unit/contracts and task diff checks pass; root Rust lint remains blocked by pre-existing formatting in `apps/server/src/lib.rs`.
 
 - Native host startup fix committed as `fb8d2cc` (`fix: embed native UI and bypass web auth`). Tauri desktop builds run the UI build automatically and embed the Vite output; native desktop/Android hosts bypass the Web cookie authentication gate while Web remains authenticated.
 - Windows portable desktop build verified at `target/release/renovel-native.exe`; direct Gradle Android arm64 debug APK was rebuilt after the UI build. Local model test configuration is kept in ignored root `test.txt` and must never be committed or printed.
 - Validation for this change: UI typecheck, lint, unit tests, contract test, desktop Tauri build, native launch smoke, Android direct Gradle packaging, and `git diff --check` pass. The optional WiX/NSIS installer remains tool-dependent.
 
 ## Change Log
+
+- 2026-10-03: Fixed the recovered FleshOut Android layout. The mobile compatibility layer hides desktop window controls, reserves the system-safe top area, turns the collapsed sidebar into a labeled horizontal route bar, suppresses touch-sticky tooltips, and keeps management pages scrollable. Direct Gradle APK packaging and 20:9 emulator route acceptance passed. Feature commit: `86d6706`; no push performed.
 
 - 2026-10-03: Recorded the user's explicit exclusion of the root `模板/` directory in `.gitignore`; application source changes are already committed locally. No template contents were staged and no push was performed.
 - 2026-10-03: Pushed the local `main` source baseline through commit `d6ef89e` to `origin/main`; the root `模板/` directory remains local and ignored.
