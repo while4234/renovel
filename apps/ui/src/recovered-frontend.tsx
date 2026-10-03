@@ -30,7 +30,7 @@ export function RecoveredFleshOut({ requestJson, authFetch }: { requestJson: Req
   };
   return (
     <div className="recovered-fleshout-host">
-      <iframe ref={frameRef} title="FleshOut 小说工作台" src="/fleshout/index.html?v=20261002l" className="recovered-fleshout-frame" allow="clipboard-read; clipboard-write" />
+      <iframe ref={frameRef} title="FleshOut 小说工作台" src="/fleshout/index.html?v=20261003a" className="recovered-fleshout-frame" allow="clipboard-read; clipboard-write" />
       {supportsWindowDrag ? <div className="native-window-drag-region" data-tauri-drag-region aria-hidden="true" onMouseDown={startWindowDrag} /> : null}
     </div>
   );

@@ -25,6 +25,17 @@ test("responsive baseline includes mobile and tablet layouts", async () => {
   assert.match(css, /@media \(forced-colors: active\)/);
 });
 
+test("recovered FleshOut keeps Android navigation reachable", async () => {
+  const index = await read("apps/ui/public/fleshout/index.html");
+  const mobileCss = await read("apps/ui/public/fleshout/mobile.css");
+  assert.match(index, /mobile\.css\?v=/);
+  assert.match(mobileCss, /title-bar\[data-v-579c4847\][^{]*\{[^}]*display:\s*none/);
+  assert.match(mobileCss, /menu-items\[data-v-e1cbdbf2\][^{]*\{[^}]*flex-direction:\s*row/);
+  assert.match(mobileCss, /href="#\/model-management"/);
+  assert.match(mobileCss, /href="#\/prompt-management"/);
+  assert.match(mobileCss, /arco-trigger-popup\.arco-tooltip/);
+});
+
 test("interactive UI exposes labels and keyboard semantics", async () => {
   const app = await read("apps/ui/src/App.tsx");
   const components = await read("apps/ui/src/components/ui.tsx");

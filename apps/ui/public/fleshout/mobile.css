@@ -1,0 +1,230 @@
+/*
+ * Mobile compatibility layer for the recovered FleshOut bundle.
+ *
+ * The recovered desktop shell keeps a 48px collapsed sidebar and a custom
+ * title bar. On Android that combination leaves only the first route visible:
+ * the remaining links are clipped by the 60px mobile container, while the
+ * title bar consumes space that Android already reserves for system chrome.
+ * Keep this layer separate from the recovered asset so desktop behavior and
+ * the installer-derived bundle remain unchanged.
+ */
+@media (max-width: 768px) {
+  :root {
+    --title-bar-height: 0px;
+    --app-content-height: 100%;
+  }
+
+  html,
+  body,
+  #app {
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    min-height: 100%;
+    overflow: hidden;
+  }
+
+  .app-container {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .title-bar[data-v-579c4847] {
+    display: none !important;
+  }
+
+  .app-content {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .app-layout[data-v-735b0bc2] {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .sidebar-container[data-v-735b0bc2] {
+    position: relative !important;
+    inset: auto !important;
+    z-index: 20;
+    display: block;
+    width: 100% !important;
+    height: 64px !important;
+    min-height: 64px;
+    flex: 0 0 64px;
+    overflow: visible !important;
+    transform: none !important;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .sidebar[data-v-e1cbdbf2] {
+    width: 100% !important;
+    height: 64px;
+    min-height: 64px;
+    border-right: 0;
+    overflow: visible;
+  }
+
+  .menu-container[data-v-e1cbdbf2] {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    height: 64px;
+    padding: 6px 12px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .menu-container[data-v-e1cbdbf2]::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Desktop mini tooltips become sticky hover popovers on touch screens and
+     can sit above the adjacent route, intercepting the next tap. The route
+     labels below already provide the same context on Android. */
+  .arco-trigger-popup.arco-tooltip {
+    display: none !important;
+    pointer-events: none !important;
+  }
+
+  .menu-section[data-v-e1cbdbf2] {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .menu-items[data-v-e1cbdbf2] {
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 8px;
+    width: max-content;
+  }
+
+  .menu-item[data-v-e1cbdbf2] {
+    position: relative;
+    display: flex;
+    flex: 0 0 72px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    width: 72px;
+    height: 52px;
+    min-height: 52px;
+    padding: 4px 6px;
+    border-radius: var(--radius-md);
+    font-size: 11px;
+    line-height: 1.1;
+  }
+
+  .menu-item[data-v-e1cbdbf2]::after {
+    color: currentColor;
+    font-size: 10px;
+    line-height: 12px;
+    white-space: nowrap;
+  }
+
+  .menu-item[data-v-e1cbdbf2][href="#/projects"]::after {
+    content: "我的项目";
+  }
+
+  .menu-item[data-v-e1cbdbf2][href="#/model-management"]::after {
+    content: "模型配置";
+  }
+
+  .menu-item[data-v-e1cbdbf2][href="#/prompt-management"]::after {
+    content: "提示词配置";
+  }
+
+  .menu-item.active[data-v-e1cbdbf2]::before {
+    top: auto;
+    right: 10px;
+    bottom: 2px;
+    left: 10px;
+    width: auto;
+    height: 2px;
+    transform: none;
+    border-radius: 2px;
+  }
+
+  .main-container[data-v-735b0bc2] {
+    width: 100%;
+    min-height: 0;
+    margin-left: 0 !important;
+    overflow: hidden;
+  }
+
+  .content-container[data-v-735b0bc2] {
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mgmt-page[data-v-96024296] {
+    height: auto;
+    min-height: 100%;
+    padding: 12px;
+    overflow: visible;
+  }
+
+  .mgmt-inner[data-v-96024296] {
+    height: auto;
+    min-height: 100%;
+  }
+
+  .mgmt-header[data-v-96024296] {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+    padding: 8px 0 14px;
+  }
+
+  .mgmt-actions[data-v-96024296] {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .mgmt-body[data-v-96024296] {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(440px, auto);
+    gap: 12px;
+    overflow: visible;
+  }
+
+  .mgmt-sidebar[data-v-96024296],
+  .mgmt-main[data-v-96024296] {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .mgmt-sidebar .mgmt-panel[data-v-96024296],
+  .mgmt-main .mgmt-panel[data-v-96024296] {
+    height: auto;
+    min-height: 0;
+  }
+
+  .mgmt-main .mgmt-panel__body--main[data-v-96024296],
+  .mgmt-panel__body[data-v-96024296] {
+    padding: 12px;
+  }
+
+  .model-management[data-v-c1f0b204],
+  .prompt-management[data-v-0037f0d7] {
+    height: auto;
+    min-height: 100%;
+  }
+
+  .model-management[data-v-c1f0b204] .detail,
+  .prompt-management[data-v-0037f0d7] .detail,
+  .prompt-management[data-v-0037f0d7] .editor {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+}
