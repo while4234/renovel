@@ -831,6 +831,25 @@ struct RewriteGenerationChapter {
     rewrite_reason: serde_json::Value,
 }
 
+/// This is the generic execution contract that the original FleshOut rewrite
+/// pipeline added outside the editable template.  Keep it adult-neutral: the
+/// project template remains the only source of style/content-specific rules.
+/// The output section is adapted to RENovel's source-bound replacements
+/// contract instead of importing FleshOut's anchor/expanded response shape.
+const FLESHOUT_REWRITE_CORE: &str = r#"你是一名专业的小说定点扩写编辑。
+你的核心任务是在保持章节整体结构和非目标内容不变的前提下，对原文被识别为关键扩写点的简略描写进行深度细节填充。
+
+## 核心操作准则
+1. 精准锚定：根据改写类别，在每个已批准窗口中锁定最需要发挥的简略描写片段，不得扩出窗口。
+2. 定点扩充：针对锁定片段进行充分扩写，遵循通用要求和类别特定要求。
+3. 非目标冻结：除已批准窗口外，原文其他部分必须逐字保留，严禁润色或重塑。
+4. 无缝缝合：扩写内容必须与窗口前后文自然衔接，保持原有叙事视角和事实。
+
+## 输出要求
+只输出一个 JSON 对象，不要 Markdown 或前言：
+{"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}
+每个 windowId 必须来自已批准窗口且只出现一次；replacement 必须是该窗口的完整替换内容，窗口外正文由程序逐字保留。"#;
+
 /// Generate strict replacement text for a source-bound plan with the model
 /// frozen in the project snapshot.  Coordinates remain owned by the plan and
 /// are never accepted from the provider response.
@@ -1053,7 +1072,7 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
         .collect::<Vec<_>>()
         .join("\n\n--- WINDOW ---\n\n");
     format!(
-        "这是一次针对一个章节的单次改写调用，不要把不同窗口拆成额外请求。请按照系统中的项目模板规则完成小说改写。\n\n## 字数要求\n所有 replacement 合并并替换回本章原文后，本章相对原文的净增字符必须至少达到 {target_delta} 个；这是本章合计目标，不是每个窗口各自的上限。请在不删减窗口事实的前提下，围绕已识别场景自然扩写，确保合计达到目标。\n\n## 输出协议\n只输出合法 JSON，格式必须是 {{\"replacements\":[{{\"windowId\":\"窗口 ID\",\"replacement\":\"完整替换文本\"}}]}}，不得输出 Markdown、解释、坐标或其它字段。每个窗口都必须返回且只能返回一个非空 replacement。replacement 是该窗口的完整替换正文；窗口外正文由程序逐字保留。保留事实、人物、叙事顺序和场景边界。\n\n## 章节级只读上下文\n{chapter_context}\n\n## 待改写场景窗口\n{windows}",
+        "这是一次定点扩写调用，只处理下面列出的已批准窗口，不要整体重写章节；调用方可以按窗口分别发起请求，最终由程序合并 replacement。请按照系统中的项目模板规则和通用定点扩写协议完成小说改写。\n\n## 字数要求\n所有列出 replacement 合并并替换回本章原文后，本章相对原文的净增字符必须至少达到 {target_delta} 个；当本次只列出一个窗口时，该目标就是这个窗口本次调用的最低净增目标。请在不删减窗口事实的前提下，围绕列出的窗口充分扩写，确保达到目标。\n\n## 输出协议\n只输出合法 JSON，格式必须是 {{\"replacements\":[{{\"windowId\":\"窗口 ID\",\"replacement\":\"完整替换文本\"}}]}}，不得输出 Markdown、解释、坐标或其它字段。每个列出的窗口都必须返回且只能返回一个非空 replacement。replacement 是该窗口的完整替换正文；窗口外正文由程序逐字保留。保留事实、人物、叙事顺序和场景边界。\n\n## 章节级只读上下文\n{chapter_context}\n\n## 待改写场景窗口\n{windows}",
         target_delta = target_delta,
         chapter_context = chapter_context,
         windows = windows,
@@ -1061,8 +1080,8 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
 }
 
 /// Keep the project template's system instructions at the highest-priority
-/// model channel, and append the selected common/category rewrite guidance in
-/// the same order used by the legacy RENovel pipeline.  The user message then
+/// model channel, then add the original pipeline's generic execution contract
+/// before the selected common/category rewrite guidance.  The user message
 /// carries only chapter data, scene windows, and the output contract.
 fn rewrite_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> String {
     let mut sections = Vec::new();
@@ -1075,6 +1094,7 @@ fn rewrite_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> Str
             template.rewriting.common_prompt.trim()
         ));
     }
+    sections.push(format!("## 通用定点扩写执行协议\n{FLESHOUT_REWRITE_CORE}"));
     let mut category_ids = plan
         .windows
         .iter()
@@ -4499,14 +4519,149 @@ mod tests {
         body::{Body, to_bytes},
         http::{Request, StatusCode},
     };
-    use renovel_domain::ProjectCreationRequest;
+    use renovel_domain::{ProjectCreationRequest, RewriteWindow};
     use renovel_storage::Storage;
+    use renovel_templates::Rewriting;
     use runtime_contracts::HostKind;
     use runtime_core::RuntimeService;
     use tempfile::TempDir;
     use tower::util::ServiceExt;
 
     use super::*;
+
+    fn prompt_test_template() -> TemplateDocument {
+        TemplateDocument {
+            schema_version: 2,
+            id: "prompt-test".to_owned(),
+            name: "Prompt test".to_owned(),
+            revision: 1,
+            system_prompt: "SYSTEM".to_owned(),
+            summary_prompt: String::new(),
+            identification: Default::default(),
+            rewriting: Rewriting {
+                common_prompt: "COMMON".to_owned(),
+                category_prompts: [
+                    ("cat_a".to_owned(), "CATEGORY A".to_owned()),
+                    ("cat_z".to_owned(), "CATEGORY Z".to_owned()),
+                    ("unused".to_owned(), "UNUSED".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                extensions: Default::default(),
+            },
+            extensions: Default::default(),
+        }
+    }
+
+    fn prompt_test_plan(category_ids: &[&str]) -> RewritePlan {
+        let windows = category_ids
+            .iter()
+            .enumerate()
+            .map(|(index, category_id)| RewriteWindow {
+                window_id: format!("window-{index}"),
+                chapter_id: "chapter-4".to_owned(),
+                start_byte: 0,
+                end_byte: 6,
+                category_ids: vec![(*category_id).to_owned()],
+                category_rules: Vec::new(),
+                original_text: "原文窗口".to_owned(),
+                preceding_context: "前文".to_owned(),
+                following_context: "后文".to_owned(),
+                fixed_facts: Default::default(),
+                target_delta: 10,
+                weight: 1,
+                estimated_input_tokens: 10,
+                required_output_tokens: 20,
+                expected_original_hash: "window-hash".to_owned(),
+                input_hash: "input-hash".to_owned(),
+            })
+            .collect();
+        RewritePlan {
+            plan_id: "prompt-plan".to_owned(),
+            source_revision: 1,
+            split_revision: 1,
+            source_hash: "source-hash".to_owned(),
+            target_delta: 10,
+            total_target_delta: 10,
+            input_hash: "plan-input-hash".to_owned(),
+            skipped: false,
+            skip_reason: None,
+            fixed_facts: Default::default(),
+            windows,
+        }
+    }
+
+    #[test]
+    fn rewrite_system_prompt_uses_fleshout_order_and_only_generic_core() {
+        let template = prompt_test_template();
+        let plan = prompt_test_plan(&["cat_z", "cat_a", "cat_z"]);
+        let system = rewrite_system_prompt(&template, &plan);
+
+        let system_position = system.find("SYSTEM").expect("system prompt");
+        let common_position = system.find("COMMON").expect("common prompt");
+        let core_position = system
+            .find("## 通用定点扩写执行协议")
+            .expect("generic execution section");
+        let category_a_position = system.find("CATEGORY A").expect("category A");
+        let category_z_position = system.find("CATEGORY Z").expect("category Z");
+
+        assert!(system_position < common_position);
+        assert!(common_position < core_position);
+        assert!(core_position < category_a_position);
+        assert!(category_a_position < category_z_position);
+        assert!(!system.contains("UNUSED"));
+        assert_eq!(system.matches("CATEGORY Z").count(), 1);
+        assert!(system.contains("windowId"));
+        assert!(system.contains("replacement"));
+        for marker in ["成人", "色情", "露骨", "乳房", "阴道", "explicit"] {
+            assert!(
+                !FLESHOUT_REWRITE_CORE.contains(marker),
+                "generic core must not add adult-specific rule: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn rewrite_system_prompt_keeps_core_when_template_sections_are_empty() {
+        let mut template = prompt_test_template();
+        template.system_prompt.clear();
+        template.rewriting.common_prompt.clear();
+        template.rewriting.category_prompts.clear();
+
+        let system = rewrite_system_prompt(&template, &prompt_test_plan(&[]));
+
+        assert!(system.starts_with("## 通用定点扩写执行协议"));
+        assert!(system.contains("窗口外正文由程序逐字保留"));
+    }
+
+    #[test]
+    fn rewrite_prompt_keeps_window_contract_and_chapter_context() {
+        let plan = prompt_test_plan(&["cat_a"]);
+        let chapter = RewriteGenerationChapter {
+            chapter: RewriteChapter {
+                chapter_id: "chapter-4".to_owned(),
+                text: "章节完整原文\n原文窗口\n章节结尾".to_owned(),
+                protected_ranges: Vec::new(),
+                preceding_context: String::new(),
+                following_context: String::new(),
+            },
+            title: "第四章".to_owned(),
+            summary: json!({"summary": "只读总结"}),
+            rewrite_reason: json!({"categoryId": "cat_a"}),
+        };
+
+        let prompt = rewrite_prompt(&plan, &[chapter]);
+
+        assert!(prompt.contains("定点扩写调用"));
+        assert!(prompt.contains("调用方可以按窗口分别发起请求"));
+        assert!(!prompt.contains("不要把不同窗口拆成额外请求"));
+        assert!(prompt.contains("replacements"));
+        assert!(prompt.contains("窗口外正文由程序逐字保留"));
+        assert!(prompt.contains("章节完整原文"));
+        assert!(prompt.contains("原文窗口"));
+        assert!(prompt.contains("window-0"));
+        assert!(prompt.contains("10"));
+    }
 
     #[tokio::test]
     async fn health_endpoint_uses_shared_runtime_service() {

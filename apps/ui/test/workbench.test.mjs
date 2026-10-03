@@ -21,6 +21,20 @@ test("long text workbench keeps the five source-bound stages and both retry lane
   assert.doesNotMatch(source, /set(?:Interval|Timeout)\(/);
 });
 
+test("rewrite generation isolates every approved scene window before one chapter publication", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const workbench = await read("apps/ui/src/workbench.tsx");
+
+  for (const source of [bridge, workbench]) {
+    assert.match(source, /for \(const window of (?:job|response\.plan)\.windows\)/);
+    assert.match(source, /windows: \[window\]/);
+    assert.match(source, /totalTargetDelta: window(?:Target|\.targetDelta)/);
+  }
+  assert.match(bridge, /generatedResponses\.flatMap/);
+  assert.match(bridge, /plan: childPlan/);
+  assert.match(bridge, /duplicateWindowCount/);
+});
+
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {
   const source = await read("apps/ui/src/workbench.tsx");
   const css = await read("apps/ui/src/styles.css");

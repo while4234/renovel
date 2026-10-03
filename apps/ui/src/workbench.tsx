@@ -512,8 +512,18 @@ export function Workbench({ projectId }: { projectId: string }) {
       const response = await requestJson<{ plan: RewritePlan }>("/api/rewrite/plan", { method: "POST", body: JSON.stringify({ sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, sourceHash: payload.source.hash, targetDelta: payload.snapshot.targetCharacters, approvedSceneSet: approved, chapters: [{ chapterId: chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }], rules: approved.categoryRules.map((rule) => ({ id: rule.id, name: rule.name, rule: rule.rule, enabled: rule.enabled })), fixedFacts: {}, contextChars: 200, maxInputTokens: 12000, maxOutputTokens: 16000, tokenLimit: 16000 }) });
       const generated = new Map<string, string>();
       if (!response.plan.skipped && response.plan.windows.length) {
-        const generatedResponse = await requestJson<{ replacements: Array<{ windowId: string; replacement: string }> }>("/api/rewrite/generate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: response.plan, chapters: [{ chapterId: chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
-        for (const replacement of generatedResponse.replacements) generated.set(replacement.windowId, replacement.replacement);
+        const runId = newId();
+        for (const window of response.plan.windows) {
+          const windowPlan: RewritePlan = {
+            ...response.plan,
+            planId: `${response.plan.planId}:${runId}:${window.windowId}`,
+            targetDelta: window.targetDelta,
+            totalTargetDelta: window.targetDelta,
+            windows: [window],
+          };
+          const generatedResponse = await requestJson<{ replacements: Array<{ windowId: string; replacement: string }> }>("/api/rewrite/generate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: windowPlan, chapters: [{ chapterId: chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
+          for (const replacement of generatedResponse.replacements) generated.set(replacement.windowId, replacement.replacement);
+        }
       }
       setPlans((current) => ({ ...current, [chapter.id]: response.plan }));
       setDrafts((current) => ({ ...current, [chapter.id]: Object.fromEntries(response.plan.windows.map((window) => [window.windowId, generated.get(window.windowId) ?? window.originalText])) }));

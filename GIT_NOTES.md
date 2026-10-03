@@ -36,4 +36,12 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 Source, tests, tracked frontend bundles, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment remains intentionally unstaged.
 
+## Prompt assembly and multi-window rewrite (2026-10-04)
+
+- Added the adult-neutral FleshOut generic execution protocol to the server prompt assembler after the template system/common sections and before selected sorted category rules; kept `replacements[]`, source-bound windows, provider capability handling, and template snapshots unchanged.
+- Changed both rewrite UI paths to call the model once per approved window, validate all returned window IDs, then publish one aggregate chapter patch.
+- Live test project acceptance: the two-window chapter moved from `too_short` to `passed` with net delta 2765/2500; template revision 5 and its snapshot/document hash were unchanged; old history remained available.
+- The UI-labeled fourth chapter was also rerun and passed at 2544/2500, but stayed non-explicit because its approved set contains only one same-sleep window; the visible 5/5 scene annotation is not the same as five approved rewrite windows.
+- Do not stage `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`; it predates this task and is unrelated.
+
 

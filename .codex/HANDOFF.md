@@ -1,45 +1,51 @@
 # Project Handoff
 
-Last updated: 2026-10-03 22:05 +08:00
+Last updated: 2026-10-04 01:20 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: prompt-chain investigation validated; no source changes made
+Status: implemented and live-validated; changes ready to commit
 
 ## Current goal
 
-对比 reNovel 与 D:\FleshOut 的第四章改写链路，确认 system/破甲、模板内容、类别规则、输出协议和模型参数的实际差异。
+在不修改模板、不新增成人专用后端规则的前提下，让 reNovel 的改写请求复用 FleshOut 已验证的通用定点扩写执行协议，并让多个已批准窗口分别调用模型后再以 `replacements[]` 一次发布。
 
 ## Current position
 
-- reNovel 的 `generate_rewrite` 已将模板 `systemPrompt` 放入最高优先级 `system` 字段，并按 `systemPrompt -> commonPrompt -> selected category prompts` 拼接；因此单纯移动“破甲”位置不能解释尺度差异。
-- FleshOut 的有效请求还包含额外的静态执行协议/核心改写规则，并使用 `anchor/expanded` 局部扩写契约；reNovel 使用 `replacements[]`、窗口外原文冻结和净增目标，天然更保守。
-- 原生 UI 验证：reNovel 第四章重新生成后约 2,171 -> 4,709 字，仍是中性/场景扩写；FleshOut 现有第四章约 2,100 -> 3,585 字，含成人露骨扩写。FleshOut 重新生成被批量任务卡在 1/6 后停止，未把停止结果当作新样本。
-- 尚未修改源代码；若要“完全跟 FleshOut 一致”，需要先决定是只统一通用拼接器，还是连输出契约和 FleshOut 的静态执行协议一起迁移。后者会改变 reNovel 当前声明的中性、源文窗口约束设计。
+- `apps/server/src/lib.rs` 现在按 `systemPrompt -> commonPrompt -> generic core -> sorted/deduped category prompts` 拼接；generic core 只描述窗口定点扩写、窗口外冻结、自然衔接和 `replacements[]` 契约，不包含成人词汇或成人化指令。
+- `rewrite_prompt` 保留章节只读上下文、窗口边界、目标净增和窗口外冻结，并明确调用方可以按窗口分别请求。
+- `apps/ui/src/workbench-bridge.ts` 的自动改写链路为每个批准窗口建立独立 plan/request，按窗口目标调用 `/api/rewrite/generate`，校验窗口 ID/数量/重复/空响应后，再用聚合章节 plan 发布一次。
+- `apps/ui/src/workbench.tsx` 的旧工作台改写链路也按窗口独立请求，仍使用原章节 plan 发布，未改变前后端数据契约。
+- 未编辑模板、模板 revision、项目模板副本、场景识别、窗口边界、质量门槛或历史结果。
+
+## Evidence and acceptance
+
+- 静态对比确认：原始 FleshOut 有额外通用执行协议和 `anchor/expanded` 单锚点契约；reNovel 原先把多个窗口共用一个章节净增目标和一次生成请求，容易出现注意力/输出预算被窗口间争用。合并调用不是必然不能生成成人内容：使用当前模板、当前 AI2API 和当前 generic core 的真实模拟请求已返回两个合法窗口的显式 replacement，因此根因是请求结构和随机性/预算分配，不是模型或模板绝对拒绝。
+- 当前 `test` 项目 UI 显示的“第四章：紫色花学院”对应 `chapter-3`。它的识别面板显示 5/5 个匹配项，但当前 `approvedSceneSet` 实际只批准了 1 个“同睡场景”窗口；多窗口验证样本是 API `chapter-4`（界面“第五章：那家伙不会死了吧？”），有 2 个“私密接触场景规则”批准窗口。
+- 通过原生 UI 的“重试字数不达标章节”触发新链路后，多窗口章节从 `too_short` 变为 `passed`：净增 `2765 / 2500`，结果长度约 `5168`，历史版本由 3 增至 4；内容检测到多个直接身体术语（未将原文正文写入本交接文件）。质量评估 `exportAllowed=true`，说明窗口补丁和窗口外冻结校验通过。
+- 随后通过章节卡片的“重新改写”真实重跑 UI 第四章：`chapter-3` 从旧版本更新为 `passed`，净增 `2544 / 2500`，结果约 `4715` 字，历史版本由 5 增至 6；没有直接身体术语。这不是模型调用失败，而是批准窗口类别只有同睡，未把识别面板中的私密接触候选送入改写计划。
+- 模板验收前后均为：template ID `c85816e1-a9e7-4000-8981-e21cc0da9b1e`、revision `5`、snapshot ID `6e62d915-2a94-4778-b6a6-fae16c71d4ef`、文档 SHA-256 `19afaf81bc7f5bb1460dc1424f3dd3e2bf4ea2d36da3390a28f19032d540bfd2`。
 
 ## Relevant files
 
-- `apps/server/src/lib.rs`: `rewrite_system_prompt`, `rewrite_prompt`, `generate_rewrite`。
-- `crates/templates/src/lib.rs`: `breakthroughTemplate -> systemPrompt` 兼容映射。
-- `crates/providers/src/lib.rs`: chat-completions 与 Responses 的 system/参数适配。
-- `D:\FleshOut\reconstructed\src-tauri\src\ai_pipeline.rs`: 打包应用改写指令构造。
-- `D:\FleshOut\tools\run_gaz_rewrite_via_api.py`: 第四章实测 AI2API 请求构造。
-- `D:\FleshOut\_e2e-validation\pre-opt-20260927\text-ch04-r1\20260927-173559-live-current-request.json`: 已保存的有效请求快照（未复制密钥或原始凭据）。
+- `apps/server/src/lib.rs`
+- `apps/ui/src/workbench-bridge.ts`
+- `apps/ui/src/workbench.tsx`
+- `apps/ui/test/workbench.test.mjs`
+- `D:\FleshOut\_e2e-validation\pre-opt-20260927\text-ch04-r1\20260927-173559-live-current-request.json`（只读比较证据，未复制到仓库）
 
 ## Validation
 
-- 静态代码审阅：已确认两条链路的消息角色、模板段落、类别筛选、输出 JSON 契约与 provider 参数差异。
-- 原生 Windows 电脑使用：已在 reNovel 和 FleshOut 的 `test` 项目触发第四章重写；reNovel 批量任务完成，FleshOut 批量任务在 1/6 后停止。
-- 已检查 FleshOut 的第四章 AI2API 请求快照，system/user 长度和成人执行规则均与 reNovel 不同。
+- `cargo fmt --all -- --check` passed.
+- `cargo test -p renovel-server` passed (20 tests).
+- `npm.cmd --prefix apps/ui run typecheck` passed.
+- `npm.cmd --prefix apps/ui run test:unit` passed (26 tests).
+- `npm.cmd run test:unit` passed (Rust workspace plus UI 26 tests).
+- `npm.cmd run test:contracts` passed.
+- `npm.cmd run build:desktop` passed; rebuilt `target/release/renovel-native.exe` was used for the live UI run.
+- `git diff --check` passed; existing unrelated untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.md` remains unstaged.
 
-## Build artifacts
+## Risks and next steps
 
-- PC: `D:\workspace\reNovel\target\release\renovel-native.exe`
-  - SHA256: `3B5293571E78A4679CC394A1CBA19ED89252C2C7E9C6269348D9D7923BD04D3F`
-- Android arm64 debug APK: `D:\workspace\reNovel\apps\native\src-tauri\gen\android\app\build\outputs\apk\arm64\debug\app-arm64-debug.apk`
-  - SHA256: `3804644C4DA0D1924271F3C0C47B4ACAAEAE4FD9CAC7530864C251172BA60F5`
-
-## Git and next step
-
-Do not stage generated `target`, databases, novel files, credentials, raw prompts, or temporary request dumps. The existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.md` predates this investigation and was not modified. Next step, if requested: implement a centralized, redacted prompt assembler and regression tests after the user chooses whether to preserve reNovel's `replacements[]` contract or adopt FleshOut's expansion contract.
-
-
+- Model output remains stochastic; per-window calls isolate budgets and improve coverage but do not guarantee every sample has the same wording or intensity.
+- The live UI “第四章” itself has one approved same-sleep window, so it passing without explicit terms is expected under the no-new-adult-rule constraint. If explicit output is required for that title, the next work belongs in scene review/approval-set construction, not in the generic core or model-call loop. The two-window behavior is already exercised by the adjacent API chapter with the same template/model snapshot.
+- Before final response, run self-evolution `dev-finish`, update `GIT_NOTES.md`, stage only intentional source/tests/handoff changes, and commit. Do not stage generated artifacts, secrets, raw prompts, raw rewrite text, or the pre-existing untracked prompt experiment.

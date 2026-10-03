@@ -2076,27 +2076,53 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           emitProgress();
           try {
-            const generated = await request<Record<string, unknown>>("/api/rewrite/generate", {
-              method: "POST",
-              body: JSON.stringify({
-                projectId,
-                sourceId: source.id,
-                sourceRevision: numberValue(source.revision),
-                splitRevision: numberValue(split.revision),
-                plan: childPlan,
-                chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
-              }),
-            });
+            // Give every approved window its own provider call.  The chapter
+            // plan remains the publication contract, but a scene can no longer
+            // lose its share of the prompt and output budget to a neighbouring
+            // scene in the same generation request.
+            const generatedResponses: Record<string, unknown>[] = [];
+            for (const window of job.windows) {
+              ensureActive();
+              const windowId = stringValue(window.windowId);
+              const windowPlanId = `${childPlanId}:${windowId}`;
+              const windowTarget = numberValue(window.targetDelta, chapterTarget);
+              const windowPlan: Record<string, unknown> = {
+                ...childPlan,
+                planId: windowPlanId,
+                targetDelta: windowTarget,
+                totalTargetDelta: windowTarget,
+                windows: [window],
+              };
+              execution.planIds.add(windowPlanId);
+              try {
+                generatedResponses.push(await request<Record<string, unknown>>("/api/rewrite/generate", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    projectId,
+                    sourceId: source.id,
+                    sourceRevision: numberValue(source.revision),
+                    splitRevision: numberValue(split.revision),
+                    plan: windowPlan,
+                    chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+                  }),
+                }));
+              } finally {
+                execution.planIds.delete(windowPlanId);
+              }
+            }
             ensureActive();
-            const replacements = (Array.isArray(generated.replacements) ? generated.replacements : []).map(record);
+            const replacements = generatedResponses.flatMap((generated) => (
+              Array.isArray(generated.replacements) ? generated.replacements : []
+            ).map(record));
             const expectedWindowIds = new Set(job.windows.map((window) => stringValue(window.windowId)));
             const returnedWindowIds = new Set(replacements.map((replacement) => stringValue(replacement.windowId)).filter(Boolean));
             const missingWindowCount = [...expectedWindowIds].filter((windowId) => !returnedWindowIds.has(windowId)).length;
             const emptyReplacementCount = replacements.filter((replacement) => !stringValue(replacement.replacement).trim()).length;
-            if (replacements.length !== expectedWindowIds.size || missingWindowCount > 0 || emptyReplacementCount > 0) {
-              throw new Error(`模型响应校验失败：应返回${expectedWindowIds.size}个场景片段，实际${replacements.length}个，缺失${missingWindowCount}个，空响应${emptyReplacementCount}个`);
+            const duplicateWindowCount = replacements.length - returnedWindowIds.size;
+            if (replacements.length !== expectedWindowIds.size || missingWindowCount > 0 || emptyReplacementCount > 0 || duplicateWindowCount > 0) {
+              throw new Error(`模型响应校验失败：应返回${expectedWindowIds.size}个场景片段，实际${replacements.length}个，缺失${missingWindowCount}个，重复${duplicateWindowCount}个，空响应${emptyReplacementCount}个`);
             }
-            const responseJson = JSON.stringify(generated);
+            const responseJson = JSON.stringify({ replacements });
             const published = await publishSerial(() => request<{ result?: unknown }>("/api/rewrite/publish", {
               method: "POST",
               body: JSON.stringify({
