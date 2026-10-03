@@ -53,6 +53,43 @@ test("the novel workbench uses protocol-specific custom provider labels", async 
   assert.doesNotMatch(bridge, /请先保存当前配置/);
 });
 
+test("legacy pipeline events keep running state and active chapter titles per project", async () => {
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  assert.match(pipeline, /runningProjectIds:\[\]/);
+  assert.match(pipeline, /activeChapterTitlesByProject:\{\}/);
+  assert.match(pipeline, /setProjectRunning\(t,e\)/);
+  assert.match(pipeline, /a\.success===!1\)throw new Error/);
+  assert.match(pipeline, /setProjectActiveChapterTitles\(t,e\)/);
+  assert.match(pipeline, /this\.isRunning=Boolean\(this\.currentProjectId&&this\.runningProjectIds\.includes\(this\.currentProjectId\)\)/);
+  assert.match(pipeline, /this\.currentProjectId===t&&\(this\.activeChapterTitles=e\)/);
+  assert.match(pipeline, /setProjectRunning\(a\.projectId,a\.status===i\.RUNNING\)/);
+  assert.match(pipeline, /clearProjectError\?\.\(t\)/);
+  assert.match(pipeline, /a\.status===i\.RUNNING&&o\(\)\.clearProjectError\?\.\(a\.projectId\)/);
+  assert.match(pipeline, /updateProjectError\?\.\(a\.projectId,a\.message,a\.code,a\.stage\)/);
+  const project = await read("apps/ui/public/workbench/assets/project-CxYZdS6r.js");
+  assert.match(project, /updateProjectError\(r,t,e,a\)/);
+  assert.match(project, /clearProjectError\(r\)/);
+  assert.match(project, /mergeProjectError=\(r,t\)=>t\?\.errorInfo&&!r\?\.errorInfo/);
+  assert.match(project, /this\.currentProject=mergeProjectError\(t\.data\.project,this\.currentProject\?\.id===r\?this\.currentProject:this\.projects\.find\(e=>e\.id===r\)\)/);
+  assert.match(progress, /activeChapterTitlesByProject\?\.\[l\.value\]/);
+  assert.match(progress, /get_chapter_original_content",\{id:r\.selectedChapter\.id,projectId:r\.projectId\}/);
+  assert.match(progress, /function ut\(c,r=!0,projectId=""\)/);
+  assert.match(progress, /projectId:projectId\|\|void 0/);
+  assert.match(progress, /get_chapter_stage_status",\{id:I\.id,projectId:r\.projectId,stage:k\.MERGE_BOOK\}/);
+  assert.match(progress, /E\.clearProjectError\?\.\(h\.projectId\)/);
+});
+
+test("legacy chapter lookups prefer the open project when chapter ids repeat", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const chapterProjectIds = new Map<string, Set<string>>\(\)/);
+  assert.match(bridge, /let currentProjectId = ""/);
+  assert.match(bridge, /if \(currentProjectId && candidates\?\.has\(currentProjectId\)\) return currentProjectId/);
+  assert.match(bridge, /currentProjectId = projectId/);
+  assert.match(bridge, /rememberChapterProject\(chapterId, projectId\)/);
+  assert.match(bridge, /ambiguousChapter/);
+});
+
 test("interactive UI exposes labels and keyboard semantics", async () => {
   const app = await read("apps/ui/src/App.tsx");
   const components = await read("apps/ui/src/components/ui.tsx");

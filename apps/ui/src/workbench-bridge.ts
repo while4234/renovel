@@ -505,11 +505,27 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // workbench bundle keeps this bridge alive while navigating back to the
   // project list, so a later wizard must not reuse the completed draft key.
   const completedDraftIds = new Set<string>();
-  // Chapter status events from the workbench bundle only carry a
-  // chapter id.  Keep the project association learned while loading the
-  // workspace so the incremental refresh command can resolve that id without
-  // making the bundle guess which project is open.
-  const chapterProjectIds = new Map<string, string>();
+  // Some legacy workbench commands carry only a chapter id. Chapter ids are
+  // scoped by project in storage, so a single global id -> project mapping can
+  // point at the wrong project when two books use the same chapter key. Keep
+  // all candidates and prefer the currently opened project when resolving a
+  // legacy command without an explicit project id.
+  const chapterProjectIds = new Map<string, Set<string>>();
+  let currentProjectId = "";
+  const rememberChapterProject = (chapterId: string, projectId: string): void => {
+    if (!chapterId || !projectId) return;
+    const projects = chapterProjectIds.get(chapterId) ?? new Set<string>();
+    projects.add(projectId);
+    chapterProjectIds.set(chapterId, projects);
+  };
+  const resolveChapterProject = (chapterId: string, requestedProjectId?: string): string => {
+    const explicit = stringValue(requestedProjectId).trim();
+    if (explicit) return explicit;
+    const candidates = chapterProjectIds.get(chapterId);
+    if (currentProjectId && candidates?.has(currentProjectId)) return currentProjectId;
+    if (candidates?.size === 1) return [...candidates][0];
+    return "";
+  };
   const projectStageOverrides = new Map<string, number>();
   const projectStatusOverrides = new Map<string, string>();
   type RewriteExecution = {
@@ -1022,7 +1038,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
               for (const chapter of chapters) {
                 const chapterId = stringValue(chapter.id);
-                if (chapterId) chapterProjectIds.set(chapterId, projectId);
+                rememberChapterProject(chapterId, projectId);
               }
               applyInferredProjectProgress(project, workspace);
               return withProjectOverrides(legacyProject(
@@ -1042,6 +1058,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         case "get_project": {
           const projectId = stringValue(value.id);
+          currentProjectId = projectId;
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const snapshot = record(payload.snapshot);
           const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot);
@@ -1051,7 +1068,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const chapters = Array.isArray(payload.chapters) ? payload.chapters.map((chapter) => applyRewriteOutcome(projectId, legacyChapter(record(chapter), categories))) : [];
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
-            if (chapterId) chapterProjectIds.set(chapterId, projectId);
+            rememberChapterProject(chapterId, projectId);
           }
           applyInferredProjectProgress(record(payload.project), payload);
           const project = withProjectOverrides({
@@ -1062,6 +1079,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         case "list_chapters": {
           const projectId = stringValue(value.projectId);
+          currentProjectId = projectId;
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           let categories: Record<string, unknown>[] = [];
           const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, record(payload.snapshot));
@@ -1070,14 +1088,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const chapters = (Array.isArray(payload.chapters) ? payload.chapters : []).map((chapter) => applyRewriteOutcome(projectId, legacyChapter(record(chapter), categories)));
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
-            if (chapterId) chapterProjectIds.set(chapterId, projectId);
+            rememberChapterProject(chapterId, projectId);
           }
           return result({ chapters });
         }
         case "get_chapter": {
           const chapterId = stringValue(value.id ?? value.chapterId);
           if (!chapterId) throw new Error("章节 ID 不能为空");
-          let projectId = stringValue(value.projectId) || chapterProjectIds.get(chapterId) || "";
+          let projectId = resolveChapterProject(chapterId, stringValue(value.projectId));
           let payload: Record<string, unknown> | null = null;
           let rawChapter: Record<string, unknown> | null = null;
 
@@ -1088,9 +1106,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             payload = workspace;
           } else {
             // A status event can arrive before the navigation list has
-            // finished hydrating.  Resolve the chapter once as a fallback and
-            // cache the association for subsequent events.
+            // finished hydrating. Resolve the chapter once as a fallback and
+            // cache the association for subsequent events. If the same legacy
+            // id exists in multiple projects, fail explicitly instead of
+            // returning a chapter from an arbitrary project.
             const projects = await options.requestJson<{ projects?: unknown[] }>("/api/projects");
+            let ambiguousChapter = false;
             for (const rawProject of projects.projects ?? []) {
               const candidateId = stringValue(record(rawProject).id);
               if (!candidateId) continue;
@@ -1099,18 +1120,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
                 const candidate = chapters.find((chapter) => stringValue(chapter.id) === chapterId);
                 if (candidate) {
+                  if (projectId && projectId !== candidateId) {
+                    ambiguousChapter = true;
+                    break;
+                  }
                   projectId = candidateId;
                   payload = workspace;
                   rawChapter = candidate;
-                  break;
                 }
               } catch {
                 // Ignore projects that disappear while the list is refreshed.
               }
             }
+            if (ambiguousChapter) throw new Error("章节 ID 在多个工程中重复，请提供 projectId");
           }
           if (!payload || !rawChapter || !projectId) throw new Error("章节不存在");
-          chapterProjectIds.set(chapterId, projectId);
+          currentProjectId = projectId;
+          rememberChapterProject(chapterId, projectId);
           let categories: Record<string, unknown>[] = [];
           const snapshot = record(payload.snapshot);
           const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot);

@@ -1,40 +1,38 @@
 # Project Handoff
 
-Last updated: 2026-10-03 12:45 +08:00
+Last updated: 2026-10-03 13:08 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: ready_for_review
+Status: final PC build running; awaiting user acceptance
 
 ## Current Goal
-让本机 Tauri/Rust 构建在项目目录使用可用的 Rust 1.98.1，避免 `rust-toolchain.toml` 触发不完整的 1.97.1 安装。
+修复点击“开始总结”无反应、失败信息一闪而过、不同工程状态串线，并让 PC/Android 使用稳定的持久化数据库与最新工作台资源。
 
 ## Current Position
-`rust-toolchain.toml` 已改为 `stable`。通过项目本地 `.codex/toolchains/env.ps1` 时，Rustup 使用 `stable-x86_64-pc-windows-msvc`，实际版本为 `rustc/cargo 1.98.1`。项目本地的残缺 1.97.1/1.98.1 版本目录已清理；没有向 C 盘安装新工具链。
+前端工作台已按 `projectId` 隔离运行状态、活动章节和错误；`start_pipeline` 会识别失败 DTO，工程错误会保留到重试或关闭。章节读取始终传递工程 ID；旧调用在章节 ID 跨工程重复时明确报错，不会随机读错工程。静态 workbench 资源已同步 cache-bust。
 
-## Recent Actions
-- 停止了针对残缺 1.97.1 的本地修复下载。
-- 尝试安装精确的本地 1.98.1；网络下载无进度后终止，并清理了残缺目录。
-- 将工具链固定文件从 `1.97.1` 改为 `stable`，与已验证的本地 1.98.1 对齐。
-- 通过 `cargo fmt --all -- --check`。
+PC 端此前失败的真实原因是 SQLite 返回 `database disk image is malformed`，发生在创建总结运行之前，因此没有进入模型调用。已停止旧进程，用 SQLite 官方恢复工具从原库恢复出可校验副本；原库及验证期间副本留在用户应用数据目录中作为备份。恢复后 API 健康、项目/模型/模板读取和总结运行创建均成功；一次受控 API 烟测实际触发了模型处理，随后已清理并重新安装烟测前的干净恢复副本。最终 PC EXE 已启动运行，等待用户点击开始验收。
+
+模板软删除、项目跨重启持久化、SQLite `synchronous=FULL` 和单实例锁竞态修复已在历史提交中完成。用户选择不恢复旧模板/模型内容；当前数据库只保留恢复库中的现有记录，后续可由用户重新配置。
 
 ## Changed / Relevant Files
-- `rust-toolchain.toml`: 使用 `stable`，当前本地解析为 Rust 1.98.1。
-- `.codex/toolchains/env.ps1`: 项目本地 Rustup/Cargo 路径和 stable 覆盖配置。
-- `apps/ui/**`: 另一个窗口留下的未提交 UI 工作树改动，未由本次工具链修复处理。
+- `apps/ui/src/workbench-bridge.ts`: 工程级章节映射与歧义保护。
+- `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`: 工程级运行/错误状态，失败 DTO 不再被当成成功。
+- `apps/ui/public/workbench/assets/project-CxYZdS6r.js`: 刷新项目时保留本地错误，直到重试/关闭。
+- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`: 章节 API 调用带 `projectId`。
+- `apps/ui/public/workbench/index.html`, `apps/ui/src/workbench-frontend.tsx`: 静态资源缓存版本更新。
+- `apps/ui/test/ui-baseline.test.mjs`: 跨工程、失败持久化和 projectId 断言。
+- `crates/storage/src/lib.rs`, `crates/templates/src/lib.rs`: 重启持久化、软删除模板和 SQLite durability。
+- `apps/native/src-tauri/src/host.rs`: 保留单实例锁路径，避免旧/新进程竞态。
+- `rust-toolchain.toml`: 使用已安装且包含 Cargo 的 stable toolchain。
 
 ## Validation
-- `. .codex\\toolchains\\env.ps1; rustc --version; cargo --version` -> `1.98.1`。
-- `. .codex\\toolchains\\env.ps1; cargo fmt --all -- --check` -> PASS。
-- `cargo check --workspace --all-targets` -> 未通过；在 `simd-adler32` 编译阶段失败，单包复现暴露 Cargo 特性解析 panic，属于独立依赖/缓存问题，不是 1.97.1 工具链拦截。
-
-## Blockers / Risks
-- `cargo check` 的 `simd-adler32`/Cargo 特性解析问题尚未处理；此前项目已有完整测试和构建记录。
-- 精确版本 1.98.1 的重复安装因下载无进度终止；项目本地 stable 已实际提供 1.98.1。
+- UI typecheck、静态 bundle `node --check`、UI 单元测试 **19/19**、contracts 检查通过。
+- Rust fmt check 通过；storage **34/34**、templates **11/11**、server **16/16**、native instance-lock 测试通过。
+- 恢复数据库 `PRAGMA integrity_check` 和 `quick_check` 均为 `ok`；PC `/api/health` 返回正常；总结运行创建接口返回 201，受控处理实际完成了若干章节后可停止。
+- Windows EXE：`target/release/renovel-native.exe`，SHA-256 `D5D1CAA73D3D189221369164C1EAEB4FA25FA11B9B3320DC2DFE8C9E27B040E9`；当前已启动。
+- Android arm64 debug APK：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`，SHA-256 `39CF79BBC7FE3AEC5D9FE97A5725529BA0EABCCA376925AD214572E0E4105523`。已安装到 `emulator-5554`，启动、`RUNNING_LOW`、强停后重启通过，近期日志无崩溃标记。
+- 标准 Tauri Android wrapper 的 Windows symlink 限制仍存在；本次交付使用直接 Gradle arm64 APK。
 
 ## Next Steps
-1. 使用 `. .codex\\toolchains\\env.ps1` 后执行 Tauri 构建或继续排查 `cargo check` 依赖错误。
-2. 用户验收 `rust-toolchain.toml` 的 stable 选择。
-
-## Notes For Next Session
-- 不要把 `.codex/toolchains` 下的本地运行时目录加入 Git；它通过 `.git/info/exclude` 忽略。
-- 不要恢复 1.97.1；它在本机曾是缺少 manifest/cargo 组件的残缺安装。
+用户在当前已启动的 PC 窗口点击“开始总结”验收；若模型提供方本身不可达，界面会保留具体工程错误而不会闪回成 0/10。
