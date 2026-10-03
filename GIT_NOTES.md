@@ -19,7 +19,7 @@ release as ready when one of the two first-release platforms was not built.
 
 ## Current Baseline
 
-- Latest intentional commit: `f001eb1` (`chore: use project-local stable rust toolchain`). Standalone-workbench/model-preview feature commits `0a843ef`, `32a7d84`, `4d6f2f5`, and `6ddce69` are pushed to `origin/main`; the working tree contains pre-existing UI workbench edits.
+- Latest intentional toolchain commit: `bf0a065` (`chore: use project-local stable rust toolchain`). Standalone-workbench/model-preview feature commits `0a843ef`, `32a7d84`, `4d6f2f5`, and `6ddce69` are pushed to `origin/main`; the working tree contains pre-existing UI workbench edits.
 - Android acceptance: arm64 debug APK was packaged through direct Gradle, installed on `emulator-5554`, and exercised at `1080x2400` (20:9) across the project, model, and prompt routes.
 - Validation for the mobile UI fix: UI lint/typecheck/build/unit/contracts and task diff checks pass; root Rust lint remains blocked by pre-existing formatting in `apps/server/src/lib.rs`.
 
