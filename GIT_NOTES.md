@@ -30,9 +30,10 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
   SHA256 3804644C4DA0D1924271F3C0C47B4ACAAEAE4FD9CAC7530864C251172BA60F5
 - Full Tauri Android compilation produced the latest Rust .so and UI; Windows symlink creation was unavailable, so the generated Gradle project received equivalent file copies before a successful arm64 Gradle build. APK embedded .so hash matched the Rust target.
 - Native computer-use acceptance reopened project test, verified first chapter status/word-count labels, saved and reopened the GCLI model binding, and confirmed completed progress remained visible. No rewrite text was evaluated.
+- Prompt-chain investigation (2026-10-03): static comparison and native UI regeneration showed reNovel's systemPrompt is already first in the system message, while FleshOut adds a separate execution core, different category assembly, and an anchor/expanded output contract. reNovel regeneration remained neutral; FleshOut's existing chapter-4 result contained adult expansion. No raw prompt, credential, or rewrite text was added to Git.
 
 ## Latest task state
 
-Source, tests, tracked frontend bundles, and handoff are committed. .codex/HANDOFF.md contains the current status, validation commands, and artifact paths/hashes.
+Source, tests, tracked frontend bundles, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment remains intentionally unstaged.
 
 

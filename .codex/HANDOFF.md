@@ -1,42 +1,35 @@
 # Project Handoff
 
-Last updated: 2026-10-03 21:17 +08:00
+Last updated: 2026-10-03 22:05 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: fixes validated; Windows and Android artifacts rebuilt; source committed
+Status: prompt-chain investigation validated; no source changes made
 
 ## Current goal
 
-修复统一工作台中的净增字数误判、保存模型不生效、保存项目配置后已完成章节丢失，并用同一套 Web/Windows/Android 前端行为完成验证。
+对比 reNovel 与 D:\FleshOut 的第四章改写链路，确认 system/破甲、模板内容、类别规则、输出协议和模型参数的实际差异。
 
 ## Current position
 
-- 字数口径统一为 Rust/前端共享的 `GraphemeNonWhitespaceV1`：Unicode grapheme、Unicode 空白过滤、结果减原文的净增；999/1000/1001 边界已覆盖。服务端 workspace 返回同一质量评估，章节状态、右侧统计和列表使用该结果。
-- 项目配置保存通过 CAS 写入 AI 模型稳定 ID、策略目标/并发和模板副本；新运行使用保存后的 effective execution snapshot，旧运行继续使用自己的不可变快照。模型切换会清除旧绑定元数据，服务端从选中模型记录冻结协议、地址和凭据引用，日志/测试不输出凭据。
-- 保存配置不会删除当前 rewrite 指针或结果；存储层在重开数据库后保留已完成章节，workspace DTO 返回当前改写与质量评估。前端保存成功后重新读取 workspace，并以 snapshot.modelId 水合配置界面，避免旧项目行覆盖新模型。
-- 只改代码逻辑、状态流转、持久化、模型链路和统计口径；未修改模板、原文或改写文本。
+- reNovel 的 `generate_rewrite` 已将模板 `systemPrompt` 放入最高优先级 `system` 字段，并按 `systemPrompt -> commonPrompt -> selected category prompts` 拼接；因此单纯移动“破甲”位置不能解释尺度差异。
+- FleshOut 的有效请求还包含额外的静态执行协议/核心改写规则，并使用 `anchor/expanded` 局部扩写契约；reNovel 使用 `replacements[]`、窗口外原文冻结和净增目标，天然更保守。
+- 原生 UI 验证：reNovel 第四章重新生成后约 2,171 -> 4,709 字，仍是中性/场景扩写；FleshOut 现有第四章约 2,100 -> 3,585 字，含成人露骨扩写。FleshOut 重新生成被批量任务卡在 1/6 后停止，未把停止结果当作新样本。
+- 尚未修改源代码；若要“完全跟 FleshOut 一致”，需要先决定是只统一通用拼接器，还是连输出契约和 FleshOut 的静态执行协议一起迁移。后者会改变 reNovel 当前声明的中性、源文窗口约束设计。
 
 ## Relevant files
 
-- `crates/application/src/rewrite_quality.rs`: authoritative metric and quality boundary tests.
-- `crates/application/src/settings.rs`: effective snapshot/model binding and saved-model regression test.
-- `crates/storage/src/lib.rs`: settings invalidation and rewrite pointer persistence regression.
-- `apps/server/src/lib.rs`: effective snapshot use, workspace quality projection, fake-provider model assertion.
-- `packages/contracts/src/quality.ts`, `apps/ui/src/workbench-bridge.ts`: shared metric and durable workspace/model hydration.
-- `apps/ui/src/workbench.tsx` and tracked `apps/ui/public/workbench/assets/*`: shared stage/stat behavior.
-- `apps/ui/test/quality.test.mjs`, `apps/ui/test/workbench.test.mjs`: boundary, bundle, save/refresh, and model hydration contracts.
+- `apps/server/src/lib.rs`: `rewrite_system_prompt`, `rewrite_prompt`, `generate_rewrite`。
+- `crates/templates/src/lib.rs`: `breakthroughTemplate -> systemPrompt` 兼容映射。
+- `crates/providers/src/lib.rs`: chat-completions 与 Responses 的 system/参数适配。
+- `D:\FleshOut\reconstructed\src-tauri\src\ai_pipeline.rs`: 打包应用改写指令构造。
+- `D:\FleshOut\tools\run_gaz_rewrite_via_api.py`: 第四章实测 AI2API 请求构造。
+- `D:\FleshOut\_e2e-validation\pre-opt-20260927\text-ch04-r1\20260927-173559-live-current-request.json`: 已保存的有效请求快照（未复制密钥或原始凭据）。
 
 ## Validation
 
-- `node scripts/run-cargo.mjs fmt --all -- --check`: passed.
-- `npm.cmd run test:contracts`: passed.
-- `npm.cmd run test:unit`: Rust workspace passed (including server 17, storage 35, runtime-core 72 plus integration tests); UI 25/25 passed.
-- `npm.cmd --prefix apps/ui run typecheck`: passed.
-- `npm.cmd run build:ui`: passed.
-- `git diff --check`: passed (only Git LF/CRLF warnings).
-- Fake provider server test asserts the request body model ID without exposing credentials.
-- Native computer use on rebuilt Windows executable: opened project `test`; first chapter showed AI 改写, 已完成, 3.5k字, and no error/暂无内容/字数不达标 label. Saved GCLI model, received 配置已保存, reopened settings showing GCLI / 抗截断-gemini-3.8-flash, returned to workspace and retained 最终合并 100% with first chapter AI 改写 and 3.5k字. No rewrite text was analyzed.
-- Full Tauri Android build compiled latest UI and Rust, then hit Windows symbolic-link restriction. Equivalent copy path was used: latest `.so` from `target/aarch64-linux-android/debug` and latest `apps/ui/dist` copied into generated Android project before Gradle. Gradle arm64 debug APK succeeded; embedded Rust `.so` hash matched the source `.so`.
+- 静态代码审阅：已确认两条链路的消息角色、模板段落、类别筛选、输出 JSON 契约与 provider 参数差异。
+- 原生 Windows 电脑使用：已在 reNovel 和 FleshOut 的 `test` 项目触发第四章重写；reNovel 批量任务完成，FleshOut 批量任务在 1/6 后停止。
+- 已检查 FleshOut 的第四章 AI2API 请求快照，system/user 长度和成人执行规则均与 reNovel 不同。
 
 ## Build artifacts
 
@@ -47,6 +40,6 @@ Status: fixes validated; Windows and Android artifacts rebuilt; source committed
 
 ## Git and next step
 
-Do not stage generated `target`, `apps/native/src-tauri/gen`, databases, novel files, credentials, or temporary build helpers. The temporary Android helper files and an out-of-scope prompt experiment were moved outside the project. The source, tests, tracked frontend bundles, handoff and Git notes are committed. Keep generated artifacts and the remaining untracked prompt experiment outside Git.
+Do not stage generated `target`, databases, novel files, credentials, raw prompts, or temporary request dumps. The existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.md` predates this investigation and was not modified. Next step, if requested: implement a centralized, redacted prompt assembler and regression tests after the user chooses whether to preserve reNovel's `replacements[]` contract or adopt FleshOut's expansion contract.
 
 
