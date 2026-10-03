@@ -19,7 +19,7 @@ release as ready when one of the two first-release platforms was not built.
 
 ## Current Baseline
 
-- Standalone-workbench/model-preview feature commits `0a843ef`, `32a7d84`, `4d6f2f5`, and `6ddce69` are pushed to `origin/main`; the working tree is clean.
+- Latest intentional commit: `f001eb1` (`chore: use project-local stable rust toolchain`). Standalone-workbench/model-preview feature commits `0a843ef`, `32a7d84`, `4d6f2f5`, and `6ddce69` are pushed to `origin/main`; the working tree contains pre-existing UI workbench edits.
 - Android acceptance: arm64 debug APK was packaged through direct Gradle, installed on `emulator-5554`, and exercised at `1080x2400` (20:9) across the project, model, and prompt routes.
 - Validation for the mobile UI fix: UI lint/typecheck/build/unit/contracts and task diff checks pass; root Rust lint remains blocked by pre-existing formatting in `apps/server/src/lib.rs`.
 
@@ -125,3 +125,4 @@ Schema migration 12 is additive and adds append-only export snapshots bound to i
 - 2026-10-03: Project creation no longer creates a global prompt template from wizard edits. The selected global document is copied into each project's `project_settings.strategyJson.templateDocument`; project reads, edits, invalidation, and runtime summary/rewrite loading use that copy. Server local-copy regression, workspace Clippy, Rust/UI tests, Windows desktop rebuild, direct Gradle Android arm64 APK rebuild, and strict release check pass. Commit `bd46d14`; no push. Final artifact hashes: Windows EXE `F8E3A916E4BFBAF5BC62D2DAB2A9AB7DA8088FAFD21490D5A886CDB54D26E228`; Android APK `E81C5BDB2C2699B846DB6D50D5F89138F7D49C3F095B1F4184A74358AC6DA2C4`.
 
 - 2026-10-03: Commit `df367c8` fixes same-base model catalog isolation and exact credentialRef matching, protocol-specific Custom labels, and template import handling for soft-deleted unique rows. UI 17/17, templates 11/11, storage 32/32, server 16/16, UI build/typecheck, Rust fmt, and diff checks pass. The two templates in `D:\workspace\reNovel\模板` were imported through the final EXE API and remained visible after restart. Final Windows EXE SHA-256: `2ADCE2A20667A6EBEF07B36F870041D5D0A93E6C3934DB4109E82FAA7955650A`; final Android arm64 debug APK SHA-256: `5E39F1E1DCBFC65A272F3ADA5FAA8248D2CD057AD245B61FDF5B5E7285CA5705`. No credentials or prompt secrets were recorded.
+- 2026-10-03: Changed `rust-toolchain.toml` from incomplete `1.97.1` to project-local `stable`, verified as Rust `1.98.1`; `cargo fmt --all -- --check` passes. Workspace `cargo check` remains blocked by an independent `simd-adler32`/Cargo resolver failure. No C-drive toolchain installation was performed.
