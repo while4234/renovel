@@ -103,7 +103,6 @@ struct SessionRecord {
 /// recoverable without trusting a stale PID file.
 pub struct InstanceLock {
     file: File,
-    path: PathBuf,
     process_key: PathBuf,
 }
 
@@ -150,18 +149,17 @@ impl InstanceLock {
             })
             .map_err(|error| NativeHostError::InstanceLock(error.to_string()))?;
         process_locks.insert(process_key.clone());
-        Ok(Self {
-            file,
-            path,
-            process_key,
-        })
+        Ok(Self { file, process_key })
     }
 }
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
         let _ = self.file.unlock();
-        let _ = fs::remove_file(&self.path);
+        // Keep the lock path in place after releasing the OS lock.  Removing
+        // it creates a race where a second process can lock the old inode and
+        // a third process can then create a new inode at the same path,
+        // resulting in two native instances using one database.
         if let Some(process_locks) = PROCESS_LOCKS.get() {
             let mut process_locks = process_locks
                 .lock()
@@ -656,6 +654,7 @@ mod tests {
             Err(NativeHostError::AlreadyRunning)
         ));
         drop(first);
+        assert!(path.is_file(), "the lock path remains stable after release");
         let _second = InstanceLock::acquire(&path).expect("lock after release");
     }
 
