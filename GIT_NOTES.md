@@ -31,7 +31,7 @@ release as ready when one of the two first-release platforms was not built.
 
 - 2026-10-03: The standalone RENovel workbench now presents Anthropic as `Custom (Anthropic Compatible)` while retaining the internal Anthropic Messages protocol. Model-list discovery and connection tests accept the current unsaved form through non-persistent preview endpoints, including temporary credential cleanup. The change is shared by Windows and Android; Windows EXE SHA-256 is `14CF993562CBABACD65943671BA3FE4973348C99D45C906165C1020D3332281C`, and Android arm64 debug APK SHA-256 is `7BA5611091543735C46DE892FE39E389C68389516E47846436E8436A10910FFB`. The standalone workbench uses the `workbench` paths; no external project is a runtime dependency.
 
-- 2026-10-03: Completed standalone naming cleanup and splitter regression coverage for repeated source headings and source-site noise. `renovel-text` 25/25 tests and workspace formatter check pass; commit `1d71256`, no push performed.
+- 2026-10-03: Completed standalone naming cleanup and splitter regression coverage for repeated source headings and source-site noise. `renovel-text` 25/25 tests and workspace formatter check pass; commit `32a7d84`, no push performed.
 
 - 2026-10-03: Fixed the standalone reNovel Android layout. The mobile compatibility layer hides desktop window controls, reserves the system-safe top area, turns the collapsed sidebar into a labeled horizontal route bar, suppresses touch-sticky tooltips, and keeps management pages scrollable. Direct Gradle APK packaging and 20:9 emulator route acceptance passed. Feature commit: `86d6706`; no push performed.
 
