@@ -53,4 +53,12 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - Template ID/revision/snapshot stayed `c85816e1-a9e7-4000-8981-e21cc0da9b1e` / 5 / `6e62d915-2a94-4778-b6a6-fae16c71d4ef`; project settings were not edited.
 - Validation after the change: `npm.cmd run test:unit`, `npm.cmd run test:contracts`, `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run build:desktop` passed. The build emitted only the existing PDB filename-collision warning.
 
+## Full chapter live validation and packaging audit (2026-10-04)
+
+- Exercised all 10 chapters of the `test` project through the production request shape: one model request per approved window, aggregate `replacements[]`, then one chapter publication. Eight chapters had windows; two were correctly skipped because no approved scene could be located.
+- The live result matrix is recorded in `.codex/HANDOFF.md`. Seven newly tested chapters were rejected by the existing `too_short` quality gate; the previously passed `chapter-3` publication returned HTTP 400 twice and its old passed revision remained active. No template or source text was modified.
+- Rebuilt Windows portable EXE from the current source: `target/release/renovel-native.exe`, SHA-256 `E495968F083E82E7F12CE7FA7B8E24EE262186BCCF3D32099E649AEF66FC9B12`.
+- Android current-source Rust/UI compilation reached the generated project, but Windows symlink privilege prevented the standard Tauri packaging step. Direct Gradle packaging also hit a JVM loopback connection error, including `--no-daemon`; the only APK currently present predates this source build and must not be reported as current-source verified.
+- Validation after this audit: `npm.cmd run test:unit` (Rust workspace plus UI, all passing), `npm.cmd run test:contracts`, `cargo fmt --all -- --check`, and `git diff --check` passed. The JVM loopback failure was recorded as a reusable self-evolution error lesson.
+
 
