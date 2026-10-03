@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-04 01:20 +08:00
+Last updated: 2026-10-04 02:31 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: implemented and live-validated; changes ready to commit
+Status: implemented, live-validated, and ready to commit
 
 ## Current goal
 
@@ -15,14 +15,15 @@ Status: implemented and live-validated; changes ready to commit
 - `rewrite_prompt` 保留章节只读上下文、窗口边界、目标净增和窗口外冻结，并明确调用方可以按窗口分别请求。
 - `apps/ui/src/workbench-bridge.ts` 的自动改写链路为每个批准窗口建立独立 plan/request，按窗口目标调用 `/api/rewrite/generate`，校验窗口 ID/数量/重复/空响应后，再用聚合章节 plan 发布一次。
 - `apps/ui/src/workbench.tsx` 的旧工作台改写链路也按窗口独立请求，仍使用原章节 plan 发布，未改变前后端数据契约。
-- 未编辑模板、模板 revision、项目模板副本、场景识别、窗口边界、质量门槛或历史结果。
+- `crates/application/src/summary.rs` 在每个识别分块后增加一次有界、独立的 `IdentificationAudit` 覆盖复核；审计结果只并入可重新定位的证据，失败时保留主识别结果。
+- `apps/server/src/lib.rs` 为主识别、审计和定位修复增加通用覆盖协议，明确扫描当前/过去/回忆/事后事实并保留不连续窗口；没有加入成人专用规则。
+- 未编辑模板、模板 revision 或项目模板副本；原有场景定位、窗口边界、质量门槛和历史保留契约继续有效。
 
 ## Evidence and acceptance
 
-- 静态对比确认：原始 FleshOut 有额外通用执行协议和 `anchor/expanded` 单锚点契约；reNovel 原先把多个窗口共用一个章节净增目标和一次生成请求，容易出现注意力/输出预算被窗口间争用。合并调用不是必然不能生成成人内容：使用当前模板、当前 AI2API 和当前 generic core 的真实模拟请求已返回两个合法窗口的显式 replacement，因此根因是请求结构和随机性/预算分配，不是模型或模板绝对拒绝。
-- 当前 `test` 项目 UI 显示的“第四章：紫色花学院”对应 `chapter-3`。它的识别面板显示 5/5 个匹配项，但当前 `approvedSceneSet` 实际只批准了 1 个“同睡场景”窗口；多窗口验证样本是 API `chapter-4`（界面“第五章：那家伙不会死了吧？”），有 2 个“私密接触场景规则”批准窗口。
-- 通过原生 UI 的“重试字数不达标章节”触发新链路后，多窗口章节从 `too_short` 变为 `passed`：净增 `2765 / 2500`，结果长度约 `5168`，历史版本由 3 增至 4；内容检测到多个直接身体术语（未将原文正文写入本交接文件）。质量评估 `exportAllowed=true`，说明窗口补丁和窗口外冻结校验通过。
-- 随后通过章节卡片的“重新改写”真实重跑 UI 第四章：`chapter-3` 从旧版本更新为 `passed`，净增 `2544 / 2500`，结果约 `4715` 字，历史版本由 5 增至 6；没有直接身体术语。这不是模型调用失败，而是批准窗口类别只有同睡，未把识别面板中的私密接触候选送入改写计划。
+- 静态和真实请求对比确认：原始 FleshOut 有额外通用执行协议和 `anchor/expanded` 单锚点契约；reNovel 原先把多个窗口共用一次生成请求，且识别单次扫描会随机漏掉不连续过去事实。根因是识别覆盖不足叠加窗口间预算/注意力竞争，不是模型或模板绝对拒绝。
+- 当前 `test` 项目 UI 的“第四章：紫色花学院”对应 `chapter-3`。新增审计后，真实识别结果稳定得到两个可定位的“私密接触场景规则”窗口：1808–2056 与 5794–6473；两窗口分别真实调用模型，第一轮因净增不足被质量门拒绝，第二轮通过。
+- 最终真实发布结果：`chapter-3` `passed`，净增 `2808 / 2500`，结果 grapheme 计数 `4979`，API 返回非零直接身体术语计数，历史版本保留 8 条；重启后的原生 UI 显示约 5.0k 字并能滚动看到扩写窗口。
 - 模板验收前后均为：template ID `c85816e1-a9e7-4000-8981-e21cc0da9b1e`、revision `5`、snapshot ID `6e62d915-2a94-4778-b6a6-fae16c71d4ef`、文档 SHA-256 `19afaf81bc7f5bb1460dc1424f3dd3e2bf4ea2d36da3390a28f19032d540bfd2`。
 
 ## Relevant files
@@ -46,6 +47,5 @@ Status: implemented and live-validated; changes ready to commit
 
 ## Risks and next steps
 
-- Model output remains stochastic; per-window calls isolate budgets and improve coverage but do not guarantee every sample has the same wording or intensity.
-- The live UI “第四章” itself has one approved same-sleep window, so it passing without explicit terms is expected under the no-new-adult-rule constraint. If explicit output is required for that title, the next work belongs in scene review/approval-set construction, not in the generic core or model-call loop. The two-window behavior is already exercised by the adjacent API chapter with the same template/model snapshot.
-- Before final response, run self-evolution `dev-finish`, update `GIT_NOTES.md`, stage only intentional source/tests/handoff changes, and commit. Do not stage generated artifacts, secrets, raw prompts, raw rewrite text, or the pre-existing untracked prompt experiment.
+- Model output remains stochastic; per-window calls isolate budgets and the identification audit improves coverage but do not guarantee identical wording on every run. The no-new-adult-rule constraint remains in force; explicitness came from the existing template category/common prompts.
+- Before final response, run self-evolution `dev-finish`, stage only intentional source/tests/handoff changes, and commit. Do not stage generated artifacts, secrets, raw prompts, raw rewrite text, or the pre-existing untracked prompt experiment.

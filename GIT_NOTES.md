@@ -44,4 +44,13 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - The UI-labeled fourth chapter was also rerun and passed at 2544/2500, but stayed non-explicit because its approved set contains only one same-sleep window; the visible 5/5 scene annotation is not the same as five approved rewrite windows.
 - Do not stage `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`; it predates this task and is unrelated.
 
+## Identification coverage audit (2026-10-04)
+
+- Added one bounded, independent `IdentificationAudit` call per identification chunk. The audit receives prior candidates only as a deduplication reference, re-scans the immutable numbered source, and unions only evidence that can be located; malformed/refused audits are best-effort failures and do not discard the primary result.
+- Added generic coverage wording to the identification prompt for current, past, recalled, and aftermath facts and separate discontinuous windows. It does not add adult rules; enabled template categories remain the only category-specific source.
+- Real `test` project evidence improved the UI-labeled fourth chapter (`chapter-3`) from one approved private-contact candidate in the previous run to two independently located private-contact candidates at byte ranges 1808–2056 and 5794–6473.
+- After two per-window generation attempts (the first was correctly rejected as too short), the current chapter revision passed at actual net delta 2808/2500. Direct-term inspection found nonzero counts for `乳房`, `乳头`, `阴道`, `阴部`, `阴茎`, and `插入`; the UI was refreshed and visibly showed the expanded window content. Eight rewrite history entries remain available.
+- Template ID/revision/snapshot stayed `c85816e1-a9e7-4000-8981-e21cc0da9b1e` / 5 / `6e62d915-2a94-4778-b6a6-fae16c71d4ef`; project settings were not edited.
+- Validation after the change: `npm.cmd run test:unit`, `npm.cmd run test:contracts`, `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run build:desktop` passed. The build emitted only the existing PDB filename-collision warning.
+
 

@@ -67,7 +67,9 @@ impl SummaryModel for ReleaseModel {
                 "plot": body,
             })
             .to_string(),
-            SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => json!({
+            SummaryTaskKind::Identification
+            | SummaryTaskKind::IdentificationAudit
+            | SummaryTaskKind::RepairIdentification => json!({
                 "scenes": [{
                     "categoryId": "neutral",
                     "startParagraphId": "p2",

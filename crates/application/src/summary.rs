@@ -117,6 +117,7 @@ pub struct SummaryPlan {
 pub enum SummaryTaskKind {
     Summary,
     Identification,
+    IdentificationAudit,
     RepairSummary,
     RepairIdentification,
 }
@@ -182,7 +183,9 @@ impl SummaryModel for DeterministicSummaryModel {
                 })
                 .to_string()
             }
-            SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
+            SummaryTaskKind::Identification
+            | SummaryTaskKind::IdentificationAudit
+            | SummaryTaskKind::RepairIdentification => {
                 serde_json::json!({ "scenes": [] }).to_string()
             }
         };
@@ -868,11 +871,8 @@ impl SummaryService {
                 }
                 Err(error) => return Err(error),
             };
-            match parse_identification_output(&output, options.max_output_chars) {
-                Ok(assessment) => {
-                    scenes.extend(assessment.scenes.clone());
-                    chunk_assessments.push(assessment);
-                }
+            let assessment = match parse_identification_output(&output, options.max_output_chars) {
+                Ok(assessment) => assessment,
                 Err(first) => {
                     let repair_input = SummaryModelInput {
                         task: SummaryTaskKind::RepairIdentification,
@@ -900,10 +900,7 @@ impl SummaryService {
                         }
                     };
                     match parse_identification_output(&repaired, options.max_output_chars) {
-                        Ok(assessment) => {
-                            scenes.extend(assessment.scenes.clone());
-                            chunk_assessments.push(assessment);
-                        }
+                        Ok(assessment) => assessment,
                         Err(second) => {
                             let _ = self.storage.record_summary_attempt(
                                 task.id,
@@ -919,8 +916,21 @@ impl SummaryService {
                         }
                     }
                 }
+            };
+            scenes.extend(assessment.scenes.clone());
+            chunk_assessments.push(assessment.clone());
+
+            // A single exhaustive pass is prone to returning only the first
+            // salient category in long chapters.  Run one bounded, independent
+            // coverage pass and union only evidence that can still be located
+            // against the immutable source.  The audit is best-effort: a
+            // refusal or malformed response must not discard a valid primary
+            // identification result.
+            if let Some(audit) = self.audit_identification(task.id, &input, &assessment, options)? {
+                scenes.extend(audit.scenes);
             }
         }
+        deduplicate_scene_evidence(&mut scenes);
         let located = locate_scenes(&chapter.text, scenes, &chapter.source_hash);
         let mut final_located = located;
         let unresolved_before_retry = unresolved_scene_count(&final_located);
@@ -1031,6 +1041,67 @@ impl SummaryService {
             status.to_owned(),
             None,
         ))
+    }
+
+    fn audit_identification(
+        &self,
+        task_id: EntityId,
+        input: &SummaryModelInput,
+        previous: &SceneAssessment,
+        options: &SummaryOptions,
+    ) -> Result<Option<SceneAssessment>, SummaryError> {
+        let candidate_json =
+            serde_json::to_string(previous).map_err(|error| SummaryError::Output {
+                kind: SummaryFailureKind::SchemaError,
+                message: format!("identification audit serialization failed: {error}"),
+            })?;
+        let audit_input = SummaryModelInput {
+            task: SummaryTaskKind::IdentificationAudit,
+            candidate_json: Some(candidate_json),
+            validation_error: Some(
+                "覆盖复核：上一轮候选仅作去重参考，不代表完整结果。请重新逐段、逐类检查整块原文，补充上一轮遗漏的所有有证据场景；保留当前/过去/回忆/事后语义，不能合并不连续窗口。".to_owned(),
+            ),
+            ..input.clone()
+        };
+        let _ = self
+            .storage
+            .record_summary_attempt(task_id, "identification", "started", None)?;
+        let result = match self.generate_checked(&audit_input, options) {
+            Ok(output) => match parse_identification_output(&output, options.max_output_chars) {
+                Ok(assessment) => {
+                    let _ = self.storage.record_summary_attempt(
+                        task_id,
+                        "identification",
+                        "succeeded",
+                        None,
+                    )?;
+                    Some(assessment)
+                }
+                Err(error) => {
+                    let _ = self.storage.record_summary_attempt(
+                        task_id,
+                        "identification",
+                        "failed",
+                        Some(error.kind.as_str()),
+                    )?;
+                    None
+                }
+            },
+            Err(error) => {
+                let kind = match &error {
+                    SummaryError::Output { kind, .. } => kind.as_str(),
+                    _ => SummaryFailureKind::ProviderError.as_str(),
+                };
+                let _ = self.storage.record_summary_attempt(
+                    task_id,
+                    "identification",
+                    "failed",
+                    Some(kind),
+                )?;
+                None
+            }
+        };
+        Ok(result)
     }
 
     fn generate_checked(
@@ -1255,6 +1326,19 @@ fn format_location_validation_error(count: usize) -> String {
     format!(
         "上一轮输出有 {count} 个场景无法唯一绑定到原文。请重新检查章节范围内的 [pN] 段落编号与逐字引用；startQuote 和 endQuote 必须分别出现在对应段落，无法确认时不要猜测。"
     )
+}
+
+fn deduplicate_scene_evidence(scenes: &mut Vec<SceneEvidence>) {
+    let mut seen = HashSet::new();
+    scenes.retain(|scene| {
+        seen.insert((
+            scene.category_id.clone(),
+            scene.start_paragraph_id.clone(),
+            scene.end_paragraph_id.clone(),
+            scene.start_quote.clone(),
+            scene.end_quote.clone(),
+        ))
+    });
 }
 
 fn paragraphs(text: &str) -> Vec<(String, usize, usize)> {
@@ -1514,7 +1598,7 @@ mod tests {
                         refusal: None,
                     })
                 }
-                SummaryTaskKind::Identification => {
+                SummaryTaskKind::Identification | SummaryTaskKind::IdentificationAudit => {
                     let call = self.identification_calls.fetch_add(1, Ordering::SeqCst);
                     if call == 0 {
                         Ok(SummaryModelOutput {
@@ -1553,7 +1637,7 @@ mod tests {
                 SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
                     r#"{"characters":["林舟"],"keyEvents":["整理地图"],"plot":"剧情"}"#
                 }
-                SummaryTaskKind::Identification => {
+                SummaryTaskKind::Identification | SummaryTaskKind::IdentificationAudit => {
                     r#"{"scenes":[{"categoryId":"cat","startParagraphId":"p99","endParagraphId":"p99","startQuote":"不存在","endQuote":"不存在","evidence":"待定位"}]}"#
                 }
                 SummaryTaskKind::RepairIdentification => {
@@ -1606,13 +1690,13 @@ mod tests {
                         refusal: None,
                     })
                 }
-                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
-                    Ok(SummaryModelOutput {
-                        text: r#"{"scenes": []}"#.to_owned(),
-                        finish_reason: Some("stop".to_owned()),
-                        refusal: None,
-                    })
-                }
+                SummaryTaskKind::Identification
+                | SummaryTaskKind::IdentificationAudit
+                | SummaryTaskKind::RepairIdentification => Ok(SummaryModelOutput {
+                    text: r#"{"scenes": []}"#.to_owned(),
+                    finish_reason: Some("stop".to_owned()),
+                    refusal: None,
+                }),
             }
         }
     }
@@ -1636,9 +1720,9 @@ mod tests {
                 SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
                     r#"{"characters":[],"keyEvents":["事件"],"plot":"剧情"}"#
                 }
-                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
-                    r#"{"scenes":[]}"#
-                }
+                SummaryTaskKind::Identification
+                | SummaryTaskKind::IdentificationAudit
+                | SummaryTaskKind::RepairIdentification => r#"{"scenes":[]}"#,
             };
             Ok(SummaryModelOutput {
                 text: text.to_owned(),
@@ -1670,9 +1754,9 @@ mod tests {
                 SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
                     r#"{"characters":[],"keyEvents":["事件"],"plot":"剧情"}"#
                 }
-                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
-                    r#"{"scenes":[]}"#
-                }
+                SummaryTaskKind::Identification
+                | SummaryTaskKind::IdentificationAudit
+                | SummaryTaskKind::RepairIdentification => r#"{"scenes":[]}"#,
             };
             Ok(SummaryModelOutput {
                 text: text.to_owned(),
@@ -1693,7 +1777,9 @@ mod tests {
             if input.chapter_id == "chapter-0"
                 && matches!(
                     input.task,
-                    SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification
+                    SummaryTaskKind::Identification
+                        | SummaryTaskKind::IdentificationAudit
+                        | SummaryTaskKind::RepairIdentification
                 )
             {
                 return Err(SummaryModelError::Transport(
@@ -1704,9 +1790,9 @@ mod tests {
                 SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
                     r#"{"characters":[],"keyEvents":["事件"],"plot":"剧情"}"#
                 }
-                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
-                    r#"{"scenes":[]}"#
-                }
+                SummaryTaskKind::Identification
+                | SummaryTaskKind::IdentificationAudit
+                | SummaryTaskKind::RepairIdentification => r#"{"scenes":[]}"#,
             };
             Ok(SummaryModelOutput {
                 text: text.to_owned(),
@@ -1744,9 +1830,9 @@ mod tests {
                 SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
                     r#"{"characters":["林舟"],"keyEvents":["整理地图"],"plot":"剧情"}"#
                 }
-                SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
-                    r#"{"scenes":[]}"#
-                }
+                SummaryTaskKind::Identification
+                | SummaryTaskKind::IdentificationAudit
+                | SummaryTaskKind::RepairIdentification => r#"{"scenes":[]}"#,
             };
             Ok(SummaryModelOutput {
                 text: text.to_owned(),
@@ -2182,7 +2268,7 @@ mod tests {
         assert_eq!(second.summary_status, "succeeded");
         assert_eq!(second.identification_status, "succeeded");
         assert_eq!(model.summary_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(model.identification_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(model.identification_calls.load(Ordering::SeqCst), 3);
         assert_eq!(
             storage
                 .list_summary_revisions(first.id)

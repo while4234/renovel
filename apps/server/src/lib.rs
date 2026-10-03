@@ -2031,12 +2031,15 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
     let task = match input.task {
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => "章节总结",
         SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => "原文场景识别",
+        SummaryTaskKind::IdentificationAudit => "原文场景覆盖复核",
     };
     let schema = match input.task {
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
             r#"{"characters":["..."],"keyEvents":["..."],"plot":"..."}"#
         }
-        SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => {
+        SummaryTaskKind::Identification
+        | SummaryTaskKind::IdentificationAudit
+        | SummaryTaskKind::RepairIdentification => {
             r#"{"scenes":[{"categoryId":"...","startParagraphId":"p...","endParagraphId":"p...","startQuote":"...","endQuote":"...","evidence":"..."}]}"#
         }
     };
@@ -2044,7 +2047,9 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
             template.summary_prompt.clone()
         }
-        SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => template
+        SummaryTaskKind::Identification
+        | SummaryTaskKind::IdentificationAudit
+        | SummaryTaskKind::RepairIdentification => template
             .identification
             .categories
             .iter()
@@ -2063,6 +2068,18 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
         .as_deref()
         .map(|error| format!("\n上一次输出校验失败，请修复：{error}"))
         .unwrap_or_default();
+    let identification_protocol = match input.task {
+        SummaryTaskKind::Identification => {
+            "\n执行协议：先逐类穷举整块原文中所有有直接证据的场景，再输出 JSON；每个不连续时间或地点窗口分别列出，不要只返回第一处。正文、章节总结或叙述中明确出现的当前、过去、回忆、事后事实都按对应启用分类保留，不能因为不是当前动作而省略。每个候选必须使用对应 [pN] 段落的逐字 startQuote/endQuote，并说明证据。"
+        }
+        SummaryTaskKind::IdentificationAudit => {
+            "\n执行协议：这是独立的覆盖复核，不是对上一轮候选的复述。把上一轮候选仅作去重参考，重新逐段、逐类扫描整块原文，补充所有遗漏的有直接证据场景；每个不连续时间或地点窗口分别列出，当前、过去、回忆、事后事实均按启用分类保留。不得凭空添加，所有候选必须用对应 [pN] 段落的逐字引用绑定。"
+        }
+        SummaryTaskKind::RepairIdentification => {
+            "\n执行协议：修复格式或定位时仍要重新检查整块原文的覆盖范围；不要只修正已有候选而遗漏其他启用分类，保留当前、过去、回忆、事后事实，并为每个不连续窗口提供对应 [pN] 段落的逐字引用。"
+        }
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => "",
+    };
     let previous = input
         .summary_json
         .as_deref()
@@ -2070,7 +2087,9 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
         .map(|value| format!("\n上一次候选：{value}"))
         .unwrap_or_default();
     let source = match input.task {
-        SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => format!(
+        SummaryTaskKind::Identification
+        | SummaryTaskKind::IdentificationAudit
+        | SummaryTaskKind::RepairIdentification => format!(
             "段落编号以原文中的 [pN] 标签为准，章节标题也占一段。使用给定编号，不要自行重新计数。startQuote 和 endQuote 必须逐字引用对应段落，不能包含编号标签。\n{}",
             input.numbered_source_text
         ),
@@ -2079,11 +2098,12 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
     (
         template.system_prompt.clone(),
         format!(
-            "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{repair}{previous}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
+            "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{identification_protocol}{repair}{previous}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
             input.chapter_id,
             input.chunk_index + 1,
             input.chunk_count,
-            source
+            source,
+            identification_protocol = identification_protocol,
         ),
     )
 }
