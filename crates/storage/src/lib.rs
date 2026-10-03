@@ -5445,7 +5445,13 @@ impl Storage {
 }
 
 fn configure_connection(connection: &Connection) -> Result<(), StorageError> {
-    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+    // Keep every committed mutation durable across a process restart or an
+    // abrupt mobile/desktop shutdown.  SQLite's default is FULL today, but
+    // setting it explicitly prevents a build/runtime default from silently
+    // weakening the guarantee for the shared app database.
+    connection.execute_batch(
+        "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;",
+    )?;
     let mut last_error = None;
     for _ in 0..50 {
         match connection.execute_batch("PRAGMA journal_mode = WAL;") {
@@ -6355,6 +6361,67 @@ mod tests {
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
         assert_eq!(storage.schema_version().expect("schema version"), 13);
+    }
+
+    #[test]
+    fn soft_deleted_template_stays_hidden_after_database_reopen() {
+        let directory = TempDir::new().expect("temporary directory");
+        let db = directory.path().join("renovel.db");
+        let blobs = directory.path().join("blobs");
+        let template_id = {
+            let storage = Storage::open(&db, &blobs).expect("first open");
+            let (template, revision) = storage
+                .create_template_with_revision(
+                    "deleted after restart",
+                    Some("deleted-after-restart"),
+                    br#"{}"#,
+                )
+                .expect("template");
+            storage
+                .soft_delete_template(template.id, revision.revision)
+                .expect("soft delete");
+            assert!(
+                storage
+                    .list_templates(false)
+                    .expect("active templates")
+                    .is_empty()
+            );
+            assert!(storage.template_is_deleted(template.id).expect("deleted"));
+            template.id
+        };
+
+        let reopened = Storage::open(&db, &blobs).expect("reopen");
+        assert!(
+            reopened
+                .list_templates(false)
+                .expect("active templates after reopen")
+                .is_empty()
+        );
+        let history = reopened
+            .list_templates(true)
+            .expect("template history after reopen");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, template_id);
+        assert!(reopened.template_is_deleted(template_id).expect("deleted"));
+    }
+
+    #[test]
+    fn project_catalog_survives_database_reopen() {
+        let directory = TempDir::new().expect("temporary directory");
+        let db = directory.path().join("renovel.db");
+        let blobs = directory.path().join("blobs");
+        let project = {
+            let storage = Storage::open(&db, &blobs).expect("first open");
+            storage
+                .create_project("persisted project")
+                .expect("project")
+        };
+
+        let reopened = Storage::open(&db, &blobs).expect("reopen");
+        let projects = reopened.list_projects().expect("projects after reopen");
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].id, project.id);
+        assert_eq!(projects[0].name, "persisted project");
     }
 
     #[test]

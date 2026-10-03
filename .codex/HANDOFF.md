@@ -17,12 +17,13 @@ Status: complete; awaiting user acceptance
 - `apps/ui/src/workbench-bridge.ts`: native credential hydration, exact model connection matching, preview routing, import validation and refresh.
 - `apps/ui/public/workbench/assets/ModelManagement-CGJkAAxC.js`: passes protocol and opaque credentialRef through legacy model UI.
 - `apps/ui/public/workbench/provider-labels.js`, `apps/ui/public/workbench/index.html`: protocol-specific labels and cache bust.
-- `crates/storage/src/lib.rs`, `crates/templates/src/lib.rs`: soft-deleted template lookup and conflict-safe import.
+- `crates/storage/src/lib.rs`, `crates/templates/src/lib.rs`: soft-deleted template lookup and conflict-safe import; deleted rows are never restored by import, and restart durability/project persistence are covered by file-backed tests.
 - `apps/native/tauri-plugin-android-bridge/android/src/main/java/com/while4234/renovel/mobilebridge/RenovelMobileBridgePlugin.kt`: durable credential writes/deletes.
 
 ## Validation
 - UI typecheck/build pass; UI unit tests 17/17 pass.
 - `renovel-templates` 11/11, storage 32/32, server 16/16; Rust fmt check and diff check pass.
+- Follow-up storage/template tests: 34 storage tests and 11 template tests pass; explicit SQLite `synchronous=FULL` is configured for restart durability.
 - Windows EXE: `target/release/renovel-native.exe`, SHA-256 `2ADCE2A20667A6EBEF07B36F870041D5D0A93E6C3934DB4109E82FAA7955650A`.
 - Android arm64 debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `5E39F1E1DCBFC65A272F3ADA5FAA8248D2CD057AD245B61FDF5B5E7285CA5705`; built with direct Gradle after copying the rebuilt Rust arm64 library.
 - The standard Tauri Android wrapper still hits the Windows symlink privilege limitation; direct Gradle packaging succeeds.
