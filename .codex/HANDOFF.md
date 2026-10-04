@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-04 18:45 +08:00
+Last updated: 2026-10-05 07:30 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: Independent summary/rewrite model roles are implemented, legacy settings persistence is guarded, and a fresh desktop build plus real chapter acceptance passed.
+Status: Independent summary/rewrite model roles are implemented, legacy settings persistence is guarded, and fresh desktop plus Android arm64 packages were built and validated.
 
 ## Current goal
 
@@ -46,6 +46,10 @@ The pre-existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.
 - `npm.cmd run test:contracts`, `npm.cmd run build`, and `npm.cmd run lint:ui` passed.
 - Final desktop build passed: `D:\workspace\reNovel\target\release\renovel-native.exe`.
 - Final EXE SHA-256: `DF3E61C30D38096BED7AC43165217B43D7278C21C9F49B969DF6F2A2AF3F76A3`; size 21,297,664 bytes; built 2026-10-04 18:40 +08:00.
+- Android arm64 release compilation reached the generated Gradle project successfully; the standard Tauri CLI packaging step still cannot create Windows JNI symlinks, so the equivalent Gradle package uses ordinary copied `.so` files.
+- Current-source Android arm64 debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `B9769F693DADC5C5823DA2ED67CD93CDCC18615B3A6D91F2FD1705891EF240DD`, size 256,927,823 bytes.
+- Current-source Android arm64 release APK (unsigned): `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk`, SHA-256 `3A87DFBE0507FCE33DBCE154CDB425C2906F2E4A080A0B5BB80334A9CE6AAA78`, size 27,375,736 bytes.
+- APK inspection confirmed `lib/arm64-v8a/librenovel_native.so`, `assets/index.html`, `assets/workbench/index.html`, and `AndroidManifest.xml` are embedded. `npm.cmd run release:check -- --strict` copied the current debug APK into `artifacts/private/renovel-0.1.0/android/renovel-arm64.apk` and passed.
 
 ## Real acceptance evidence
 
@@ -58,6 +62,6 @@ The pre-existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.
 
 ## Remaining risks / next steps
 
-- Android packaging was not rebuilt in this turn; run the Android toolchain separately if the user requests a new mobile artifact.
+- The Android artifact is arm64 and debug-signed for direct installation; the release APK remains unsigned until a user-provided signing configuration is supplied.
 - The bundled legacy workbench is still a compatibility layer; future UI bundle changes should keep the project-name fallback and the modelId-only overwrite guard.
 - Never put credentials, `.env` values, raw prompts, or generated chapter text in this file.

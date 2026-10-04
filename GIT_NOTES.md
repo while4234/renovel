@@ -100,3 +100,10 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - Creation/settings snapshots retain role-specific model revisions and sanitized configs inside the existing immutable `configJson`; no database schema migration or template mutation is needed. Summary/scene identification and multi-window budget allocation resolve the summary role; replacement generation resolves the rewrite role.
 - Multi-window chapters make one concise allocation call (only when there is more than one approved window), validate complete coverage/exact budget/adjacency, then make one grouped replacement call per accepted group. Single-window chapters skip allocation. Publication still uses the original source-bound plan and `replacements[]` contract.
 - Added compatibility tests for independent frozen endpoints/protocols, wizard role IDs, allocation validation, prompt ordering, and grouped UI generation. No automatic word-count retry or adult-specific backend rule was added.
+
+## Android repackage (2026-10-05)
+
+- Rebuilt the current source/UI for Android arm64. Tauri Rust release compilation succeeded, but Windows symlink privileges still block the CLI JNI-link step; the generated Gradle project was completed with ordinary `.so` copies and `assembleArm64Release`/`assembleArm64Debug` succeeded.
+- Current installable debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `B9769F693DADC5C5823DA2ED67CD93CDCC18615B3A6D91F2FD1705891EF240DD`, 256,927,823 bytes.
+- Current unsigned release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk`, SHA-256 `3A87DFBE0507FCE33DBCE154CDB425C2906F2E4A080A0B5BB80334A9CE6AAA78`, 27,375,736 bytes.
+- `npm.cmd run release:check -- --strict` passed and copied the current debug APK into the ignored release bundle. APK contents include the arm64 Rust library and both main/workbench UI entry assets.
