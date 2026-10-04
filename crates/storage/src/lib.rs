@@ -1001,12 +1001,35 @@ impl Storage {
                         "templateRevision": snapshot.template_revision,
                     })
                     .to_string(),
-                    serde_json::json!({
-                        "modelId": snapshot.model_id,
-                        "modelRevision": snapshot.model_revision,
-                        "modelConfig": serde_json::from_str::<serde_json::Value>(&snapshot.model_config_json).unwrap_or(serde_json::Value::Null),
-                    })
-                    .to_string(),
+                    {
+                        let mut ai = serde_json::Map::new();
+                        ai.insert("modelId".to_owned(), serde_json::json!(snapshot.model_id));
+                        ai.insert(
+                            "modelRevision".to_owned(),
+                            serde_json::json!(snapshot.model_revision),
+                        );
+                        ai.insert(
+                            "modelConfig".to_owned(),
+                            serde_json::from_str::<serde_json::Value>(&snapshot.model_config_json)
+                                .unwrap_or(serde_json::Value::Null),
+                        );
+                        let config =
+                            serde_json::from_str::<serde_json::Value>(&snapshot.config_json)
+                                .unwrap_or_else(|_| serde_json::json!({}));
+                        for key in [
+                            "rewriteModelId",
+                            "rewriteModelRevision",
+                            "rewriteModelConfig",
+                            "summaryModelId",
+                            "summaryModelRevision",
+                            "summaryModelConfig",
+                        ] {
+                            if let Some(value) = config.get(key) {
+                                ai.insert(key.to_owned(), value.clone());
+                            }
+                        }
+                        serde_json::Value::Object(ai).to_string()
+                    },
                     serde_json::json!({
                         "mode": snapshot.mode,
                         "concurrency": snapshot.concurrency,
@@ -1016,7 +1039,14 @@ impl Storage {
                     snapshot.config_json,
                 )
             })
-            .unwrap_or_else(|| ("{}".to_owned(), "{}".to_owned(), "{}".to_owned(), "{}".to_owned()));
+            .unwrap_or_else(|| {
+                (
+                    "{}".to_owned(),
+                    "{}".to_owned(),
+                    "{}".to_owned(),
+                    "{}".to_owned(),
+                )
+            });
         let connection = self.lock()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
@@ -3934,6 +3964,95 @@ impl Storage {
                 entity: "model",
                 id: request.model_id.to_string(),
             })?;
+        // `model_id` remains the legacy/rewrite binding.  New clients may
+        // carry an independent summaryModelId in config_json; keep both role
+        // bindings in the immutable snapshot without adding database columns.
+        let mut snapshot_config = serde_json::from_str::<serde_json::Value>(&request.config_json)
+            .map_err(|error| {
+            StorageError::InvalidPipelineConfig(format!(
+                "project config snapshot JSON is invalid: {error}"
+            ))
+        })?;
+        let Some(snapshot_object) = snapshot_config.as_object_mut() else {
+            return Err(StorageError::InvalidPipelineConfig(
+                "project config snapshot must be a JSON object".to_owned(),
+            ));
+        };
+        let rewrite_model_id_value = snapshot_object
+            .get("rewriteModelId")
+            .or_else(|| snapshot_object.get("rewrite_model_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let rewrite_model_id = match rewrite_model_id_value {
+            Some(value) => Uuid::parse_str(&value).map_err(|_| {
+                StorageError::InvalidPipelineConfig(
+                    "rewriteModelId must be a valid model ID".to_owned(),
+                )
+            })?,
+            None => request.model_id,
+        };
+        if rewrite_model_id != request.model_id {
+            return Err(StorageError::InvalidPipelineConfig(
+                "rewriteModelId must match modelId".to_owned(),
+            ));
+        }
+        let summary_model_id_value = snapshot_object
+            .get("summaryModelId")
+            .or_else(|| snapshot_object.get("summary_model_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let summary_model_id = match summary_model_id_value {
+            Some(value) => Uuid::parse_str(&value).map_err(|_| {
+                StorageError::InvalidPipelineConfig(
+                    "summaryModelId must be a valid model ID".to_owned(),
+                )
+            })?,
+            None => request.model_id,
+        };
+        let (summary_model_revision, summary_model_config_json): (i64, String) = transaction
+            .query_row(
+                "SELECT revision, config_json FROM models WHERE id = ?1",
+                [summary_model_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary model",
+                id: summary_model_id.to_string(),
+            })?;
+        snapshot_object.insert(
+            "modelId".to_owned(),
+            serde_json::Value::String(request.model_id.to_string()),
+        );
+        snapshot_object.insert(
+            "rewriteModelId".to_owned(),
+            serde_json::Value::String(request.model_id.to_string()),
+        );
+        snapshot_object.insert(
+            "rewriteModelRevision".to_owned(),
+            serde_json::Value::from(model_revision),
+        );
+        snapshot_object.insert(
+            "rewriteModelConfig".to_owned(),
+            serde_json::from_str(&model_config_json).unwrap_or(serde_json::Value::Null),
+        );
+        snapshot_object.insert(
+            "summaryModelId".to_owned(),
+            serde_json::Value::String(summary_model_id.to_string()),
+        );
+        snapshot_object.insert(
+            "summaryModelRevision".to_owned(),
+            serde_json::Value::from(summary_model_revision),
+        );
+        snapshot_object.insert(
+            "summaryModelConfig".to_owned(),
+            serde_json::from_str(&summary_model_config_json).unwrap_or(serde_json::Value::Null),
+        );
+        let snapshot_config_json = serde_json::to_string(&snapshot_config).map_err(|error| {
+            StorageError::InvalidPipelineConfig(format!(
+                "project config snapshot is invalid: {error}"
+            ))
+        })?;
         let template_blob_hash: String = transaction
             .query_row(
                 "SELECT blob_hash FROM template_revisions WHERE template_id = ?1 AND revision = ?2",
@@ -3985,7 +4104,7 @@ impl Storage {
         )?;
         transaction.execute(
             "INSERT INTO project_snapshots(id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-            params![snapshot_id.to_string(), project_id.to_string(), request.source_id.to_string(), request.source_revision, request.split_revision, request.model_id.to_string(), model_revision, model_config_json, request.template_id.to_string(), request.template_revision, template_snapshot_id.to_string(), request.mode, request.concurrency, request.target_characters, request.config_json, request.idempotency_key, timestamp],
+            params![snapshot_id.to_string(), project_id.to_string(), request.source_id.to_string(), request.source_revision, request.split_revision, request.model_id.to_string(), model_revision, model_config_json, request.template_id.to_string(), request.template_revision, template_snapshot_id.to_string(), request.mode, request.concurrency, request.target_characters, snapshot_config_json, request.idempotency_key, timestamp],
         )?;
         if let Some(draft_id) = promoted_draft_id {
             transaction.execute("DELETE FROM wizard_drafts WHERE id = ?1", [draft_id])?;
@@ -4006,7 +4125,7 @@ impl Storage {
             mode: request.mode.clone(),
             concurrency: request.concurrency,
             target_characters: request.target_characters,
-            config_json: request.config_json.clone(),
+            config_json: snapshot_config_json,
             idempotency_key: request.idempotency_key.clone(),
             created_at: timestamp,
         })

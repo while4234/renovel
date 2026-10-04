@@ -87,11 +87,34 @@ impl SettingsService {
         let mut snapshot = self.storage.get_project_snapshot(project_id)?;
         let settings = self.get(project_id)?;
         let ai = parse_group("ai", &settings.ai_json)?;
-        if let Some(binding) = model_binding(&self.storage, &ai)? {
+        if let Some(binding) = role_model_binding(&self.storage, &ai, "rewrite")? {
             snapshot.model_id = binding.model_id;
             snapshot.model_revision = binding.model_revision;
             snapshot.model_config_json = binding.model_config_json;
         }
+        // Keep role-specific model bindings inside the immutable config JSON
+        // so existing project snapshot columns and older clients remain
+        // compatible.  Summary/scene planning and final rewrite requests can
+        // then resolve different frozen providers from one run snapshot.
+        let mut config = serde_json::from_str::<Value>(&snapshot.config_json)
+            .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
+        let Some(config_object) = config.as_object_mut() else {
+            return Err(SettingsError::InvalidJson {
+                group: "config".to_owned(),
+                message: "project snapshot config must be a JSON object".to_owned(),
+            });
+        };
+        if let Some(binding) = role_model_binding(&self.storage, &ai, "rewrite")? {
+            insert_role_snapshot(config_object, "rewrite", &binding);
+        }
+        if let Some(binding) = role_model_binding(&self.storage, &ai, "summary")? {
+            insert_role_snapshot(config_object, "summary", &binding);
+        }
+        snapshot.config_json =
+            serde_json::to_string(&config).map_err(|error| SettingsError::InvalidJson {
+                group: "config".to_owned(),
+                message: error.to_string(),
+            })?;
 
         // Strategy settings are also mutable, but invalid values must not
         // silently replace the valid creation limits used by the snapshot.
@@ -322,9 +345,11 @@ fn canonical_ai_json(storage: &Storage, ai: Value) -> Result<String, SettingsErr
             });
         }
     };
-    let Some(model_id_value) = object
+    let Some(rewrite_model_id_value) = object
         .get("modelId")
         .or_else(|| object.get("model_id"))
+        .or_else(|| object.get("rewriteModelId"))
+        .or_else(|| object.get("rewrite_model_id"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -336,37 +361,79 @@ fn canonical_ai_json(storage: &Storage, ai: Value) -> Result<String, SettingsErr
             }
         });
     };
-    let model_id = model_id_value
+    let rewrite_model_id =
+        rewrite_model_id_value
+            .parse::<EntityId>()
+            .map_err(|_| SettingsError::InvalidJson {
+                group: "ai".to_owned(),
+                message: "rewriteModelId must be a saved model ID".to_owned(),
+            })?;
+    let summary_model_id = object
+        .get("summaryModelId")
+        .or_else(|| object.get("summary_model_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(rewrite_model_id_value)
         .parse::<EntityId>()
         .map_err(|_| SettingsError::InvalidJson {
             group: "ai".to_owned(),
-            message: "modelId must be a saved model ID".to_owned(),
+            message: "summaryModelId must be a saved model ID".to_owned(),
         })?;
-    let record = storage.get_model_record(model_id)?;
-    // Connection metadata belongs to the selected catalog record. Taking it
-    // from the record here prevents a legacy client that sends only a new
-    // modelId from carrying the previous model's endpoint or credential into
-    // the next run.
-    let config = frozen_model_config(&record, None);
-    object.insert("modelId".to_owned(), Value::String(model_id.to_string()));
+    let rewrite_record = storage.get_model_record(rewrite_model_id)?;
+    let summary_record = storage.get_model_record(summary_model_id)?;
+    // Connection metadata belongs to the selected catalog records. Taking it
+    // from those records prevents a client that changes one role from carrying
+    // the other role's endpoint or credential into the next run.
+    object.insert(
+        "modelId".to_owned(),
+        Value::String(rewrite_model_id.to_string()),
+    );
+    object.insert(
+        "rewriteModelId".to_owned(),
+        Value::String(rewrite_model_id.to_string()),
+    );
+    object.insert(
+        "summaryModelId".to_owned(),
+        Value::String(summary_model_id.to_string()),
+    );
     object.insert(
         "modelRevision".to_owned(),
-        Value::from(record.model.revision),
+        Value::from(rewrite_record.model.revision),
     );
     object.insert(
         "provider".to_owned(),
-        Value::String(record.model.provider.clone()),
+        Value::String(rewrite_record.model.provider.clone()),
     );
     object.insert(
         "modelName".to_owned(),
-        Value::String(record.model.model_id.clone()),
+        Value::String(rewrite_record.model.model_id.clone()),
     );
     object.insert(
         "displayName".to_owned(),
-        Value::String(record.model.display_name.clone()),
+        Value::String(rewrite_record.model.display_name.clone()),
     );
-    object.insert("modelConfig".to_owned(), config);
-    if let Some(reference) = record.credential_ref.as_deref() {
+    object.insert(
+        "modelConfig".to_owned(),
+        frozen_model_config(&rewrite_record, None),
+    );
+    object.insert(
+        "rewriteModelRevision".to_owned(),
+        Value::from(rewrite_record.model.revision),
+    );
+    object.insert(
+        "rewriteModelConfig".to_owned(),
+        frozen_model_config(&rewrite_record, None),
+    );
+    object.insert(
+        "summaryModelRevision".to_owned(),
+        Value::from(summary_record.model.revision),
+    );
+    object.insert(
+        "summaryModelConfig".to_owned(),
+        frozen_model_config(&summary_record, None),
+    );
+    if let Some(reference) = rewrite_record.credential_ref.as_deref() {
         object.insert(
             "credentialRef".to_owned(),
             Value::String(reference.to_owned()),
@@ -380,10 +447,12 @@ fn canonical_ai_json(storage: &Storage, ai: Value) -> Result<String, SettingsErr
     })
 }
 
-fn model_binding(storage: &Storage, ai: &Value) -> Result<Option<ModelBinding>, SettingsError> {
-    let Some(model_id_value) = ai
-        .get("modelId")
-        .or_else(|| ai.get("model_id"))
+fn role_model_binding(
+    storage: &Storage,
+    ai: &Value,
+    role: &str,
+) -> Result<Option<ModelBinding>, SettingsError> {
+    let Some(model_id_value) = role_model_id_value(ai, role)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -394,18 +463,19 @@ fn model_binding(storage: &Storage, ai: &Value) -> Result<Option<ModelBinding>, 
         .parse::<EntityId>()
         .map_err(|_| SettingsError::InvalidJson {
             group: "ai".to_owned(),
-            message: "modelId must be a saved model ID".to_owned(),
+            message: format!("{role}ModelId must be a saved model ID"),
         })?;
     let record = storage.get_model_record(model_id)?;
-    let model_config = frozen_model_config(&record, ai.get("modelConfig"));
+    let model_config = frozen_model_config(
+        &record,
+        compatible_saved_model_config(&record, role_model_config_value(ai, role)),
+    );
     let model_config_json =
         serde_json::to_string(&model_config).map_err(|error| SettingsError::InvalidJson {
             group: "ai".to_owned(),
             message: error.to_string(),
         })?;
-    let model_revision = ai
-        .get("modelRevision")
-        .or_else(|| ai.get("model_revision"))
+    let model_revision = role_model_revision_value(ai, role)
         .and_then(Value::as_i64)
         .filter(|revision| *revision > 0)
         .unwrap_or(record.model.revision);
@@ -414,6 +484,117 @@ fn model_binding(storage: &Storage, ai: &Value) -> Result<Option<ModelBinding>, 
         model_revision,
         model_config_json,
     }))
+}
+
+fn role_model_id_value<'a>(ai: &'a Value, role: &str) -> Option<&'a Value> {
+    explicit_role_model_id_value(ai, role).or_else(|| {
+        (role == "summary")
+            .then(|| ai.get("modelId").or_else(|| ai.get("model_id")))
+            .flatten()
+    })
+}
+
+fn explicit_role_model_id_value<'a>(ai: &'a Value, role: &str) -> Option<&'a Value> {
+    match role {
+        "summary" => ai
+            .get("summaryModelId")
+            .or_else(|| ai.get("summary_model_id")),
+        _ => ai
+            .get("rewriteModelId")
+            .or_else(|| ai.get("rewrite_model_id"))
+            .or_else(|| ai.get("modelId"))
+            .or_else(|| ai.get("model_id")),
+    }
+}
+
+fn role_model_config_value<'a>(ai: &'a Value, role: &str) -> Option<&'a Value> {
+    let role_config = match role {
+        "summary" => ai
+            .get("summaryModelConfig")
+            .or_else(|| ai.get("summary_model_config")),
+        _ => ai
+            .get("rewriteModelConfig")
+            .or_else(|| ai.get("rewrite_model_config")),
+    };
+    role_config.or_else(|| {
+        // A legacy `modelConfig` is safe only when both roles still point to
+        // the same model.  Otherwise it is the rewrite role's endpoint and
+        // must not leak into an independently selected summary binding.
+        if role == "summary" && roles_use_different_models(ai) {
+            None
+        } else {
+            ai.get("modelConfig")
+        }
+    })
+}
+
+fn roles_use_different_models(ai: &Value) -> bool {
+    let rewrite = role_model_id_value(ai, "rewrite")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let summary = explicit_role_model_id_value(ai, "summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    summary.is_some_and(|summary| rewrite.is_some_and(|rewrite| summary != rewrite))
+}
+
+fn compatible_saved_model_config<'a>(
+    record: &renovel_storage::ModelRecord,
+    saved_config: Option<&'a Value>,
+) -> Option<&'a Value> {
+    let saved_config = saved_config?;
+    let object = saved_config.as_object()?;
+    let model_name = object
+        .get("modelName")
+        .or_else(|| object.get("model_name"))
+        .or_else(|| object.get("modelId"))
+        .or_else(|| object.get("model_id"))
+        .and_then(Value::as_str)?;
+    (model_name == record.model.model_id).then_some(saved_config)
+}
+
+fn role_model_revision_value<'a>(ai: &'a Value, role: &str) -> Option<&'a Value> {
+    let role_revision = match role {
+        "summary" => ai
+            .get("summaryModelRevision")
+            .or_else(|| ai.get("summary_model_revision")),
+        _ => ai
+            .get("rewriteModelRevision")
+            .or_else(|| ai.get("rewrite_model_revision")),
+    };
+    role_revision.or_else(|| {
+        if role == "summary" && roles_use_different_models(ai) {
+            None
+        } else {
+            ai.get("modelRevision")
+        }
+    })
+}
+
+fn insert_role_snapshot(
+    object: &mut serde_json::Map<String, Value>,
+    role: &str,
+    binding: &ModelBinding,
+) {
+    let prefix = if role == "summary" {
+        "summary"
+    } else {
+        "rewrite"
+    };
+    object.insert(
+        format!("{prefix}ModelId"),
+        Value::String(binding.model_id.to_string()),
+    );
+    object.insert(
+        format!("{prefix}ModelRevision"),
+        Value::from(binding.model_revision),
+    );
+    object.insert(
+        format!("{prefix}ModelConfig"),
+        serde_json::from_str(&binding.model_config_json).unwrap_or(Value::Null),
+    );
 }
 
 fn frozen_model_config(
@@ -452,6 +633,9 @@ fn frozen_model_config(
             "credentialRef".to_owned(),
             Value::String(reference.to_owned()),
         );
+    } else {
+        object.remove("credentialRef");
+        object.remove("credential_ref");
     }
     config
 }
@@ -792,5 +976,119 @@ mod tests {
         // settings must never mutate the model used by an already-started run.
         assert_eq!(creation_snapshot.model_id, old_model.id);
         assert_eq!(creation_snapshot.model_id != effective.model_id, true);
+    }
+
+    #[test]
+    fn summary_and_rewrite_bindings_are_frozen_independently() {
+        let directory = TempDir::new().expect("directory");
+        let storage =
+            Arc::new(Storage::open_in_memory(directory.path().join("blobs")).expect("storage"));
+        let project = storage
+            .create_project("independent roles")
+            .expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"fixture chapter", "UTF-8")
+            .expect("source revision");
+        let split_revision = storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "independent-roles-split",
+                "{}",
+                br#"{"nodes":[{"kind":"chapter","title":"fixture","text":"fixture chapter","byte_start":0,"byte_end":15,"chapter_index":0}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let rewrite_model = storage
+            .create_model(
+                "mock",
+                "rewrite-wire-model",
+                "Rewrite model",
+                r#"{"baseUrl":"http://127.0.0.1:3","protocol":"openai_chat_completions","temperature":0.4}"#,
+            )
+            .expect("rewrite model");
+        let summary_model = storage
+            .create_model(
+                "mock",
+                "summary-wire-model",
+                "Summary model",
+                r#"{"baseUrl":"http://127.0.0.1:4","protocol":"openai_responses","maxTokens":2048}"#,
+            )
+            .expect("summary model");
+        let (template, template_revision) = storage
+            .create_template_with_revision("independent roles", None, br#"{"prompt":"fixture"}"#)
+            .expect("template");
+        let creation_snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "independent roles snapshot".to_owned(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split_revision.revision,
+                model_id: rewrite_model.id,
+                template_id: template.id,
+                template_revision: template_revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 2,
+                target_characters: 500,
+                config_json: serde_json::json!({
+                    "modelId": rewrite_model.id,
+                    "rewriteModelId": rewrite_model.id,
+                    "summaryModelId": summary_model.id,
+                })
+                .to_string(),
+                idempotency_key: "independent-role-snapshot".to_owned(),
+            })
+            .expect("creation snapshot");
+        let service = SettingsService::new(Arc::clone(&storage));
+        let current = service.get(creation_snapshot.project_id).expect("settings");
+        let mut ai = parse_group("ai", &current.ai_json).expect("ai");
+        ai["modelId"] = Value::String(rewrite_model.id.to_string());
+        ai["rewriteModelId"] = Value::String(rewrite_model.id.to_string());
+        ai["summaryModelId"] = Value::String(summary_model.id.to_string());
+        service
+            .save(
+                creation_snapshot.project_id,
+                &ProjectSettingsPayload {
+                    expected_revision: current.revision,
+                    base_json: current.base_json.clone(),
+                    ai_json: serde_json::to_string(&ai).expect("ai json"),
+                    strategy_json: current.strategy_json.clone(),
+                    config_json: current.config_json.clone(),
+                },
+            )
+            .expect("save independent roles");
+
+        let effective = service
+            .execution_snapshot(creation_snapshot.project_id)
+            .expect("effective snapshot");
+        assert_eq!(effective.model_id, rewrite_model.id);
+        let rewrite_config: Value =
+            serde_json::from_str(&effective.model_config_json).expect("rewrite config");
+        assert_eq!(rewrite_config["modelName"], "rewrite-wire-model");
+        assert_eq!(rewrite_config["baseUrl"], "http://127.0.0.1:3");
+        let snapshot_config: Value =
+            serde_json::from_str(&effective.config_json).expect("snapshot config");
+        assert_eq!(
+            snapshot_config["rewriteModelId"],
+            rewrite_model.id.to_string()
+        );
+        assert_eq!(
+            snapshot_config["summaryModelId"],
+            summary_model.id.to_string()
+        );
+        assert_eq!(
+            snapshot_config["summaryModelConfig"]["modelName"],
+            "summary-wire-model"
+        );
+        assert_eq!(
+            snapshot_config["summaryModelConfig"]["baseUrl"],
+            "http://127.0.0.1:4"
+        );
+        assert_eq!(
+            snapshot_config["summaryModelConfig"]["protocol"],
+            "openai_responses"
+        );
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     convert::Infallible,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -250,6 +250,7 @@ fn base_router() -> Router<AppState> {
             get(approved_scene_set_history),
         )
         .route("/api/rewrite/plan", post(build_rewrite_plan))
+        .route("/api/rewrite/allocate", post(allocate_rewrite))
         .route("/api/rewrite/generate", post(generate_rewrite))
         .route("/api/rewrite/publish", post(publish_rewrite))
         .route(
@@ -813,6 +814,46 @@ struct RewriteGenerationRequest {
     chapters: Vec<RewriteGenerationChapter>,
 }
 
+/// A model-produced planning result is deliberately separate from the source
+/// bound rewrite plan.  The model may suggest grouping and budgets, but it
+/// never owns coordinates, source text, or window identity.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RewriteAllocationRequest {
+    project_id: EntityId,
+    source_id: EntityId,
+    source_revision: i64,
+    split_revision: i64,
+    plan: RewritePlan,
+    chapters: Vec<RewriteGenerationChapter>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RewriteAllocationBudget {
+    window_id: String,
+    target_delta: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RewriteAllocationGroup {
+    window_ids: Vec<String>,
+    budgets: Vec<RewriteAllocationBudget>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RewriteAllocationModelResponse {
+    groups: Vec<RewriteAllocationGroup>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RewriteAllocationResponse {
+    groups: Vec<RewriteAllocationGroup>,
+}
+
 /// Generation carries the immutable chapter contract plus the read-only
 /// summary/identification context that the model needs to understand how the
 /// individual windows fit into the chapter.  The planner and publisher keep
@@ -849,6 +890,169 @@ const FLESHOUT_REWRITE_CORE: &str = r#"你是一名专业的小说定点扩写�
 只输出一个 JSON 对象，不要 Markdown 或前言：
 {"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}
 每个 windowId 必须来自已批准窗口且只出现一次；replacement 必须是该窗口的完整替换内容，窗口外正文由程序逐字保留。"#;
+
+/// This protocol is intentionally short and adult-neutral.  It is injected by
+/// the application only for multi-window chapters; editable templates remain
+/// the source of style and content rules.
+const REWRITE_ALLOCATION_CORE: &str = r#"本次只做改写规划，不写正文。仅对已批准窗口分组和分配本章总净增：重叠、端点相接且属于同一连续事件的窗口才可合并，其余保持独立；按剧情重要性、信息密度和原文长度分配预算，避免单一分组无理由占用大部分。每个窗口都必须有一个正整数预算，预算总和必须等于本章目标。"#;
+
+/// Plan multi-window chapters with one short provider call.  The response is
+/// validated against the immutable deterministic plan before the UI can use
+/// any grouping or budget.  Single-window chapters can skip this route.
+async fn allocate_rewrite(
+    State(state): State<AppState>,
+    Json(request): Json<RewriteAllocationRequest>,
+) -> Response {
+    if request.plan.windows.len() <= 1 {
+        return (
+            StatusCode::OK,
+            Json(RewriteAllocationResponse {
+                groups: default_rewrite_allocation(&request.plan),
+            }),
+        )
+            .into_response();
+    }
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "rewrite storage is not configured"})),
+        )
+            .into_response();
+    };
+    let storage = wizard.storage();
+    let snapshot = if let Some(settings) = state.service.settings() {
+        match settings.execution_snapshot(request.project_id) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return settings_error_response(error).into_response(),
+        }
+    } else {
+        match storage.get_project_snapshot(request.project_id) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return storage_error_response(error).into_response(),
+        }
+    };
+    if snapshot.source_id != request.source_id
+        || snapshot.source_revision != request.source_revision
+        || snapshot.split_revision != request.split_revision
+        || request.plan.source_revision != request.source_revision
+        || request.plan.split_revision != request.split_revision
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "rewrite request does not match the project snapshot"})),
+        )
+            .into_response();
+    }
+    // Scene grouping/budget allocation belongs to the summary model role;
+    // only the subsequent replacement call uses the rewrite role.
+    let summary_model_id = snapshot_role_model_id(&snapshot, "summary");
+    let summary_model_config = snapshot_role_model_config(&snapshot, "summary");
+    let summary_config_for_provider = summary_model_config.as_deref().or_else(|| {
+        (!snapshot_role_is_explicit(&snapshot, "summary")).then_some(&snapshot.model_config_json)
+    });
+    let record = match storage.get_model_record(summary_model_id) {
+        Ok(record) => record,
+        Err(error) => return storage_error_response(error).into_response(),
+    };
+    let client = match provider_client_for_record_with_config(
+        &record,
+        &state.secrets,
+        summary_config_for_provider,
+    ) {
+        Ok(client) => Arc::new(client),
+        Err(error) => return provider_error_response(error).into_response(),
+    };
+    let snapshot_value = match serde_json::to_value(&snapshot) {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("snapshot serialization failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    let template = match load_snapshot_template(storage, &snapshot_value) {
+        Ok(template) => template,
+        Err(error) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": error})),
+            )
+                .into_response();
+        }
+    };
+    // A newly-created snapshot normally carries the immutable role config.
+    // If an older/manual snapshot has only an explicit summary model ID, use
+    // that catalog record's config instead of accidentally borrowing the
+    // rewrite role's endpoint and model name.
+    let model_config_json =
+        summary_config_for_provider.unwrap_or(record.model.config_json.as_str());
+    let model_config =
+        serde_json::from_str::<serde_json::Value>(model_config_json).unwrap_or_else(|_| json!({}));
+    let protocol = client.config().protocol;
+    let configured_max_tokens = model_config
+        .get("maxTokens")
+        .or_else(|| model_config.get("max_tokens"))
+        .and_then(serde_json::Value::as_u64)
+        .map(|value| value.clamp(1, 128_000) as u32)
+        .unwrap_or(12_000);
+    let configured_temperature = model_config
+        .get("temperature")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|value| (0.0..=2.0).contains(value))
+        .map(|value| value as f32);
+    let system_prompt = rewrite_allocation_system_prompt(&template, &request.plan);
+    let prompt = rewrite_allocation_prompt(&request.plan, &request.chapters);
+    let provider_request = ProviderRequest {
+        model: frozen_model_name_from_config(model_config_json)
+            .unwrap_or_else(|| record.model.model_id.clone()),
+        system: Some(system_prompt),
+        messages: vec![Message {
+            role: MessageRole::User,
+            content: prompt,
+        }],
+        max_tokens: Some(configured_max_tokens),
+        temperature: (protocol != Protocol::OpenAiResponses)
+            .then_some(configured_temperature)
+            .flatten(),
+        reasoning_effort: (protocol == Protocol::OpenAiResponses).then_some(ReasoningEffort::High),
+        response_format: None,
+    };
+    let allocation_plan_id = format!("{}:allocation", request.plan.plan_id);
+    let generation = match state.rewrite_requests.begin(&allocation_plan_id) {
+        Ok(generation) => generation,
+        Err(error) => return (StatusCode::CONFLICT, Json(json!({"error": error}))).into_response(),
+    };
+    let response = match client.complete(provider_request, &generation.token).await {
+        Ok(response) => response,
+        Err(error) => return provider_error_response(error).into_response(),
+    };
+    let parsed = match parse_rewrite_allocation_response(&response.text) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
+            )
+                .into_response();
+        }
+    };
+    if let Err(error) = validate_rewrite_allocation(&request.plan, &request.chapters, &parsed) {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(RewriteAllocationResponse {
+            groups: parsed.groups,
+        }),
+    )
+        .into_response()
+}
 
 /// Generate strict replacement text for a source-bound plan with the model
 /// frozen in the project snapshot.  Coordinates remain owned by the plan and
@@ -888,14 +1092,19 @@ async fn generate_rewrite(
         )
             .into_response();
     }
-    let record = match storage.get_model_record(snapshot.model_id) {
+    let rewrite_model_id = snapshot_role_model_id(&snapshot, "rewrite");
+    let rewrite_model_config = snapshot_role_model_config(&snapshot, "rewrite");
+    let record = match storage.get_model_record(rewrite_model_id) {
         Ok(record) => record,
         Err(error) => return storage_error_response(error).into_response(),
     };
+    let rewrite_config_for_provider = rewrite_model_config.as_deref().or_else(|| {
+        (!snapshot_role_is_explicit(&snapshot, "rewrite")).then_some(&snapshot.model_config_json)
+    });
     let client = match provider_client_for_record_with_config(
         &record,
         &state.secrets,
-        Some(&snapshot.model_config_json),
+        rewrite_config_for_provider,
     ) {
         Ok(client) => Arc::new(client),
         Err(error) => return provider_error_response(error).into_response(),
@@ -920,8 +1129,10 @@ async fn generate_rewrite(
                 .into_response();
         }
     };
-    let model_config = serde_json::from_str::<serde_json::Value>(&snapshot.model_config_json)
-        .unwrap_or_else(|_| json!({}));
+    let model_config_json =
+        rewrite_config_for_provider.unwrap_or(record.model.config_json.as_str());
+    let model_config =
+        serde_json::from_str::<serde_json::Value>(model_config_json).unwrap_or_else(|_| json!({}));
     let protocol = client.config().protocol;
     let configured_max_tokens = model_config
         .get("maxTokens")
@@ -937,7 +1148,7 @@ async fn generate_rewrite(
     let system_prompt = rewrite_system_prompt(&template, &request.plan);
     let prompt = rewrite_prompt(&request.plan, &request.chapters);
     let provider_request = ProviderRequest {
-        model: frozen_model_name_from_config(&snapshot.model_config_json)
+        model: frozen_model_name_from_config(model_config_json)
             .unwrap_or_else(|| record.model.model_id.clone()),
         system: Some(system_prompt),
         messages: vec![Message {
@@ -1011,6 +1222,251 @@ async fn generate_rewrite(
         .into_response()
 }
 
+fn default_rewrite_allocation(plan: &RewritePlan) -> Vec<RewriteAllocationGroup> {
+    plan.windows
+        .iter()
+        .map(|window| RewriteAllocationGroup {
+            window_ids: vec![window.window_id.clone()],
+            budgets: vec![RewriteAllocationBudget {
+                window_id: window.window_id.clone(),
+                target_delta: window.target_delta,
+            }],
+        })
+        .collect()
+}
+
+fn rewrite_allocation_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> String {
+    let mut sections = Vec::new();
+    if !template.system_prompt.trim().is_empty() {
+        sections.push(template.system_prompt.trim().to_owned());
+    }
+    sections.push(format!("## 内置场景规划协议\n{REWRITE_ALLOCATION_CORE}"));
+    if !template.rewriting.common_prompt.trim().is_empty() {
+        sections.push(format!(
+            "## 通用改写规则（项目模板）\n{}",
+            template.rewriting.common_prompt.trim()
+        ));
+    }
+    let mut category_ids = plan
+        .windows
+        .iter()
+        .flat_map(|window| window.category_ids.iter().cloned())
+        .collect::<Vec<_>>();
+    category_ids.sort();
+    category_ids.dedup();
+    for category_id in category_ids {
+        if let Some(prompt) = template.rewriting.category_prompts.get(&category_id)
+            && !prompt.trim().is_empty()
+        {
+            sections.push(format!("## 场景分类规则：{category_id}\n{}", prompt.trim()));
+        }
+    }
+    sections.join("\n\n")
+}
+
+fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> String {
+    let chapter_context = chapters
+        .iter()
+        .map(|chapter| {
+            let title = if chapter.title.trim().is_empty() {
+                chapter.chapter.chapter_id.as_str()
+            } else {
+                chapter.title.trim()
+            };
+            let summary = if chapter.summary.is_null() {
+                "（无章节总结）".to_owned()
+            } else {
+                serde_json::to_string_pretty(&chapter.summary)
+                    .unwrap_or_else(|_| chapter.summary.to_string())
+            };
+            let reasons = if chapter.rewrite_reason.is_null() {
+                "（无场景识别结果）".to_owned()
+            } else {
+                serde_json::to_string_pretty(&chapter.rewrite_reason)
+                    .unwrap_or_else(|_| chapter.rewrite_reason.to_string())
+            };
+            format!(
+                "章节标题：{title}\n章节总结（只读）：\n{summary}\n场景识别结果（只读）：\n{reasons}\n章节完整原文（只读）：\n{}",
+                chapter.chapter.text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n=== CHAPTER CONTEXT ===\n\n");
+    let windows = plan
+        .windows
+        .iter()
+        .map(|window| {
+            let categories = window
+                .category_rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .map(|rule| format!("{}: {}", rule.name, rule.rule))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "窗口 ID：{}\n字节范围：{}-{}\n原文窗口：\n{}\n前文上下文：\n{}\n后文上下文：\n{}\n场景分类：{}\n场景规则：\n{}",
+                window.window_id,
+                window.start_byte,
+                window.end_byte,
+                window.original_text,
+                window.preceding_context,
+                window.following_context,
+                window.category_ids.join(", "),
+                categories,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n--- WINDOW ---\n\n");
+    format!(
+        "这是一次只做规划的章节调用，不要写改写正文。\n\n本章总净增目标：{}\n\n## 章节上下文\n{}\n\n## 已批准窗口\n{}\n\n## 输出协议\n只输出合法 JSON，不要 Markdown 或解释：{{\"groups\":[{{\"windowIds\":[\"窗口 ID\"],\"budgets\":[{{\"windowId\":\"窗口 ID\",\"targetDelta\":整数}}]}}]}}。所有窗口 ID 必须恰好出现一次；每个 budgets 必须覆盖所属 group 的全部窗口；所有 targetDelta 必须为正整数且总和必须等于本章目标。",
+        plan.total_target_delta, chapter_context, windows,
+    )
+}
+
+fn parse_rewrite_allocation_response(
+    response: &str,
+) -> Result<RewriteAllocationModelResponse, String> {
+    if response.len() > 1_000_000 {
+        return Err("allocation response is too large".to_owned());
+    }
+    let trimmed = response.trim();
+    if let Ok(value) = serde_json::from_str::<RewriteAllocationModelResponse>(trimmed) {
+        return Ok(value);
+    }
+    let bytes = trimmed.as_bytes();
+    for start in 0..bytes.len() {
+        if bytes[start] != b'{' {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for end in start..bytes.len() {
+            let byte = bytes[end];
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Ok(value) = serde_json::from_slice::<RewriteAllocationModelResponse>(
+                            &bytes[start..=end],
+                        ) {
+                            return Ok(value);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Err("response is not a valid allocation JSON object".to_owned())
+}
+
+fn validate_rewrite_allocation(
+    plan: &RewritePlan,
+    chapters: &[RewriteGenerationChapter],
+    response: &RewriteAllocationModelResponse,
+) -> Result<(), String> {
+    if response.groups.is_empty() {
+        return Err("groups is empty".to_owned());
+    }
+    let known = plan
+        .windows
+        .iter()
+        .map(|window| (window.window_id.as_str(), window))
+        .collect::<HashMap<_, _>>();
+    let chapter_ids = chapters
+        .iter()
+        .map(|chapter| chapter.chapter.chapter_id.as_str())
+        .collect::<HashSet<_>>();
+    let mut seen_windows = HashSet::new();
+    let mut total_budget = 0usize;
+    for group in &response.groups {
+        if group.window_ids.is_empty() || group.budgets.len() != group.window_ids.len() {
+            return Err("each group must contain matching windowIds and budgets".to_owned());
+        }
+        let mut group_ids = HashSet::new();
+        for window_id in &group.window_ids {
+            let window = known
+                .get(window_id.as_str())
+                .ok_or_else(|| format!("unknown windowId {window_id}"))?;
+            if !group_ids.insert(window_id.as_str()) || !seen_windows.insert(window_id.as_str()) {
+                return Err(format!("duplicate windowId {window_id}"));
+            }
+            if !chapter_ids.contains(window.chapter_id.as_str()) {
+                return Err(format!("window {window_id} has no chapter context"));
+            }
+        }
+        let mut budget_ids = HashSet::new();
+        for budget in &group.budgets {
+            if !group_ids.contains(budget.window_id.as_str())
+                || !budget_ids.insert(budget.window_id.as_str())
+            {
+                return Err(format!(
+                    "budget does not match group window {0}",
+                    budget.window_id
+                ));
+            }
+            if budget.target_delta == 0 {
+                return Err(format!("window {0} has zero budget", budget.window_id));
+            }
+            total_budget = total_budget.saturating_add(budget.target_delta);
+        }
+        if budget_ids.len() != group_ids.len() {
+            return Err("group budgets do not cover every window".to_owned());
+        }
+        if group.window_ids.len() > 1 {
+            let mut ranges = group
+                .window_ids
+                .iter()
+                .map(|id| {
+                    let window = known[id.as_str()];
+                    (
+                        window.chapter_id.as_str(),
+                        window.start_byte,
+                        window.end_byte,
+                    )
+                })
+                .collect::<Vec<_>>();
+            ranges.sort_by_key(|(_, start, _)| *start);
+            for pair in ranges.windows(2) {
+                let (left_chapter, _, left_end) = pair[0];
+                let (right_chapter, right_start, _) = pair[1];
+                if left_chapter != right_chapter || right_start > left_end {
+                    return Err(
+                        "only overlapping or directly adjacent windows may be grouped".to_owned(),
+                    );
+                }
+            }
+        }
+    }
+    if seen_windows.len() != known.len() {
+        return Err("allocation must cover every planned window exactly once".to_owned());
+    }
+    if total_budget != plan.total_target_delta {
+        return Err(format!(
+            "allocated {total_budget}, expected {}",
+            plan.total_target_delta
+        ));
+    }
+    Ok(())
+}
+
 fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> String {
     let target_delta = plan.total_target_delta.max(plan.target_delta);
     let chapter_context = chapters
@@ -1072,7 +1528,7 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
         .collect::<Vec<_>>()
         .join("\n\n--- WINDOW ---\n\n");
     format!(
-        "这是一次定点扩写调用，只处理下面列出的已批准窗口，不要整体重写章节；调用方可以按窗口分别发起请求，最终由程序合并 replacement。请按照系统中的项目模板规则和通用定点扩写协议完成小说改写。\n\n## 字数要求\n所有列出 replacement 合并并替换回本章原文后，本章相对原文的净增字符必须至少达到 {target_delta} 个；当本次只列出一个窗口时，该目标就是这个窗口本次调用的最低净增目标。请在不删减窗口事实的前提下，围绕列出的窗口充分扩写，确保达到目标。\n\n## 输出协议\n只输出合法 JSON，格式必须是 {{\"replacements\":[{{\"windowId\":\"窗口 ID\",\"replacement\":\"完整替换文本\"}}]}}，不得输出 Markdown、解释、坐标或其它字段。每个列出的窗口都必须返回且只能返回一个非空 replacement。replacement 是该窗口的完整替换正文；窗口外正文由程序逐字保留。保留事实、人物、叙事顺序和场景边界。\n\n## 章节级只读上下文\n{chapter_context}\n\n## 待改写场景窗口\n{windows}",
+        "这是一次定点扩写调用，只处理下面列出的已批准窗口，不要整体重写章节；本次请求中的每个窗口都必须返回一个 replacement，最终由程序按窗口合并。请按照系统中的项目模板规则和通用定点扩写协议完成小说改写。\n\n## 字数要求\n所有列出 replacement 合并并替换回本章原文后，本章相对原文的净增字符必须至少达到 {target_delta} 个；当本次只列出一个窗口时，该目标就是这个窗口本次调用的最低净增目标。请在不删减窗口事实的前提下，围绕列出的窗口充分扩写，确保达到目标。\n\n## 输出协议\n只输出合法 JSON，格式必须是 {{\"replacements\":[{{\"windowId\":\"窗口 ID\",\"replacement\":\"完整替换文本\"}}]}}，不得输出 Markdown、解释、坐标或其它字段。每个列出的窗口都必须返回且只能返回一个非空 replacement。replacement 是该窗口的完整替换正文；窗口外正文由程序逐字保留。保留事实、人物、叙事顺序和场景边界。\n\n## 章节级只读上下文\n{chapter_context}\n\n## 待改写场景窗口\n{windows}",
         target_delta = target_delta,
         chapter_context = chapter_context,
         windows = windows,
@@ -1892,12 +2348,14 @@ fn summary_model_for_run(
                 "summary snapshot is invalid: {error}"
             )))
         })?;
-    let Some(model_id) = snapshot
-        .get("modelId")
-        .or_else(|| snapshot.get("model_id"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(|value| value.parse::<EntityId>().ok())
-    else {
+    let model_id = snapshot_json_role_model_id(&snapshot, "summary").or_else(|| {
+        snapshot
+            .get("modelId")
+            .or_else(|| snapshot.get("model_id"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<EntityId>().ok())
+    });
+    let Some(model_id) = model_id else {
         return Ok(None);
     };
     let record = summary
@@ -1908,27 +2366,60 @@ fn summary_model_for_run(
                 "summary model is unavailable: {error}"
             )))
         })?;
-    let model_config_json = snapshot
-        .get("modelConfigJson")
-        .or_else(|| snapshot.get("model_config_json"))
-        .and_then(serde_json::Value::as_str);
-    let client = provider_client_for_record_with_config(&record, secrets, model_config_json)
-        .map_err(|error| SummaryError::Model(SummaryModelError::Transport(error.safe_summary())))?;
+    let summary_role_is_explicit = snapshot_json_role_model_id(&snapshot, "summary").is_some();
+    let model_config_json = snapshot_json_role_model_config(&snapshot, "summary").or_else(|| {
+        (!summary_role_is_explicit)
+            .then(|| {
+                snapshot
+                    .get("modelConfigJson")
+                    .or_else(|| snapshot.get("model_config_json"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .flatten()
+    });
+    let client =
+        provider_client_for_record_with_config(&record, secrets, model_config_json.as_deref())
+            .map_err(|error| {
+                SummaryError::Model(SummaryModelError::Transport(error.safe_summary()))
+            })?;
+    let summary_config = model_config_json
+        .as_deref()
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+        .unwrap_or_else(|| json!({}));
+    let max_tokens = summary_config
+        .get("maxTokens")
+        .or_else(|| summary_config.get("max_tokens"))
+        .and_then(serde_json::Value::as_u64)
+        .map(|value| value.clamp(1, 128_000) as u32)
+        .unwrap_or(4096);
+    let temperature = summary_config
+        .get("temperature")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|value| (0.0..=2.0).contains(value))
+        .map(|value| value as f32);
     let model_name = model_config_json
+        .as_deref()
         .and_then(frozen_model_name_from_config)
         .or_else(|| {
-            snapshot
-                .get("modelName")
-                .or_else(|| snapshot.get("model_name"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_owned)
+            (!summary_role_is_explicit)
+                .then(|| {
+                    snapshot
+                        .get("modelName")
+                        .or_else(|| snapshot.get("model_name"))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .flatten()
         })
         .unwrap_or_else(|| record.model.model_id.clone());
     Ok(Some(Arc::new(ProviderSummaryModel {
         storage: Arc::clone(summary.storage()),
         client: Arc::new(client),
         model_name,
+        max_tokens,
+        temperature,
         snapshot,
     })))
 }
@@ -1937,6 +2428,8 @@ struct ProviderSummaryModel {
     storage: Arc<Storage>,
     client: Arc<ProviderClient<PlatformSecretStore>>,
     model_name: String,
+    max_tokens: u32,
+    temperature: Option<f32>,
     snapshot: serde_json::Value,
 }
 
@@ -1953,10 +2446,12 @@ impl SummaryModel for ProviderSummaryModel {
                 role: MessageRole::User,
                 content: user,
             }],
-            max_tokens: Some(4096),
+            max_tokens: Some(self.max_tokens),
             // AI2API and several reasoning-compatible gateways reject an
             // explicit temperature field on their completion endpoint.
-            temperature: None,
+            temperature: (self.client.config().protocol != Protocol::OpenAiResponses)
+                .then_some(self.temperature)
+                .flatten(),
             // Anthropic's Messages API has a different thinking contract;
             // only the Responses adapter receives the OpenAI reasoning field.
             reasoning_effort: (self.client.config().protocol == Protocol::OpenAiResponses)
@@ -3440,6 +3935,96 @@ fn frozen_model_name_from_config(config_json: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Resolve a role-specific model from the immutable project config. Older
+/// snapshots only have `model_id`/`model_config_json`; those remain the
+/// rewrite (and summary) fallback so existing projects keep working.
+fn snapshot_role_model_id(snapshot: &ProjectSnapshot, role: &str) -> EntityId {
+    let (key, legacy_key) = if role == "summary" {
+        ("summaryModelId", "summary_model_id")
+    } else {
+        ("rewriteModelId", "rewrite_model_id")
+    };
+    serde_json::from_str::<serde_json::Value>(&snapshot.config_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get(key)
+                .or_else(|| value.get(legacy_key))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|value| value.parse::<EntityId>().ok())
+        })
+        .unwrap_or(snapshot.model_id)
+}
+
+fn snapshot_role_is_explicit(snapshot: &ProjectSnapshot, role: &str) -> bool {
+    let (key, legacy_key) = if role == "summary" {
+        ("summaryModelId", "summary_model_id")
+    } else {
+        ("rewriteModelId", "rewrite_model_id")
+    };
+    serde_json::from_str::<serde_json::Value>(&snapshot.config_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get(key)
+                .or_else(|| value.get(legacy_key))
+                .and_then(serde_json::Value::as_str)
+                .map(|value| !value.trim().is_empty())
+        })
+        .unwrap_or(false)
+}
+
+fn snapshot_role_model_config(snapshot: &ProjectSnapshot, role: &str) -> Option<String> {
+    let (key, legacy_key) = if role == "summary" {
+        ("summaryModelConfig", "summary_model_config")
+    } else {
+        ("rewriteModelConfig", "rewrite_model_config")
+    };
+    let value = serde_json::from_str::<serde_json::Value>(&snapshot.config_json)
+        .ok()
+        .and_then(|value| value.get(key).or_else(|| value.get(legacy_key)).cloned());
+    value
+        .filter(|value| value.is_object())
+        .and_then(|value| serde_json::to_string(&value).ok())
+        .or_else(|| (role != "summary").then(|| snapshot.model_config_json.clone()))
+}
+
+fn snapshot_json_role_model_id(snapshot: &serde_json::Value, role: &str) -> Option<EntityId> {
+    let (key, legacy_key) = if role == "summary" {
+        ("summaryModelId", "summary_model_id")
+    } else {
+        ("rewriteModelId", "rewrite_model_id")
+    };
+    let config = snapshot
+        .get("configJson")
+        .or_else(|| snapshot.get("config_json"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())?;
+    config
+        .get(key)
+        .or_else(|| config.get(legacy_key))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.parse::<EntityId>().ok())
+}
+
+fn snapshot_json_role_model_config(snapshot: &serde_json::Value, role: &str) -> Option<String> {
+    let (key, legacy_key) = if role == "summary" {
+        ("summaryModelConfig", "summary_model_config")
+    } else {
+        ("rewriteModelConfig", "rewrite_model_config")
+    };
+    let config = snapshot
+        .get("configJson")
+        .or_else(|| snapshot.get("config_json"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())?;
+    config
+        .get(key)
+        .or_else(|| config.get(legacy_key))
+        .filter(|value| value.is_object())
+        .and_then(|value| serde_json::to_string(value).ok())
+}
+
 fn provider_client_for_record_with_config(
     record: &renovel_storage::ModelRecord,
     secrets: &Arc<PlatformSecretStore>,
@@ -4655,6 +5240,87 @@ mod tests {
     }
 
     #[test]
+    fn allocation_prompt_is_short_ordered_and_adult_neutral() {
+        let template = prompt_test_template();
+        let mut plan = prompt_test_plan(&["cat_z", "cat_a"]);
+        plan.total_target_delta = 20;
+        plan.target_delta = 20;
+        for (index, window) in plan.windows.iter_mut().enumerate() {
+            window.target_delta = 10;
+            window.start_byte = index * 6;
+            window.end_byte = index * 6 + 6;
+        }
+        let system = rewrite_allocation_system_prompt(&template, &plan);
+        assert!(system.find("SYSTEM").unwrap() < system.find("## 内置场景规划协议").unwrap());
+        assert!(system.find("## 内置场景规划协议").unwrap() < system.find("COMMON").unwrap());
+        assert!(system.find("COMMON").unwrap() < system.find("CATEGORY A").unwrap());
+        assert!(!REWRITE_ALLOCATION_CORE.contains("成人"));
+        assert!(!REWRITE_ALLOCATION_CORE.contains("色情"));
+        let prompt = rewrite_allocation_prompt(
+            &plan,
+            &[RewriteGenerationChapter {
+                chapter: RewriteChapter {
+                    chapter_id: "chapter-4".to_owned(),
+                    text: "完整章节".to_owned(),
+                    protected_ranges: Vec::new(),
+                    preceding_context: String::new(),
+                    following_context: String::new(),
+                },
+                title: "第四章".to_owned(),
+                summary: json!({"plot": "只读"}),
+                rewrite_reason: json!({"scenes": []}),
+            }],
+        );
+        assert!(prompt.contains("window-0"));
+        assert!(prompt.contains("window-1"));
+        assert!(prompt.contains("targetDelta"));
+        assert!(prompt.contains("总和必须等于本章目标"));
+    }
+
+    #[test]
+    fn allocation_validation_accepts_adjacent_groups_and_rejects_gaps() {
+        let mut plan = prompt_test_plan(&["cat_a", "cat_z"]);
+        plan.total_target_delta = 20;
+        plan.target_delta = 20;
+        for (index, window) in plan.windows.iter_mut().enumerate() {
+            window.target_delta = 10;
+            window.start_byte = index * 6;
+            window.end_byte = index * 6 + 6;
+        }
+        let chapters = vec![RewriteGenerationChapter {
+            chapter: RewriteChapter {
+                chapter_id: "chapter-4".to_owned(),
+                text: "完整章节".to_owned(),
+                protected_ranges: Vec::new(),
+                preceding_context: String::new(),
+                following_context: String::new(),
+            },
+            title: "第四章".to_owned(),
+            summary: serde_json::Value::Null,
+            rewrite_reason: serde_json::Value::Null,
+        }];
+        let adjacent = RewriteAllocationModelResponse {
+            groups: vec![RewriteAllocationGroup {
+                window_ids: vec!["window-0".to_owned(), "window-1".to_owned()],
+                budgets: vec![
+                    RewriteAllocationBudget {
+                        window_id: "window-0".to_owned(),
+                        target_delta: 12,
+                    },
+                    RewriteAllocationBudget {
+                        window_id: "window-1".to_owned(),
+                        target_delta: 8,
+                    },
+                ],
+            }],
+        };
+        assert!(validate_rewrite_allocation(&plan, &chapters, &adjacent).is_ok());
+        plan.windows[1].start_byte = 8;
+        let gap = validate_rewrite_allocation(&plan, &chapters, &adjacent);
+        assert!(gap.is_err());
+    }
+
+    #[test]
     fn rewrite_prompt_keeps_window_contract_and_chapter_context() {
         let plan = prompt_test_plan(&["cat_a"]);
         let chapter = RewriteGenerationChapter {
@@ -4673,8 +5339,8 @@ mod tests {
         let prompt = rewrite_prompt(&plan, &[chapter]);
 
         assert!(prompt.contains("定点扩写调用"));
-        assert!(prompt.contains("调用方可以按窗口分别发起请求"));
-        assert!(!prompt.contains("不要把不同窗口拆成额外请求"));
+        assert!(prompt.contains("本次请求中的每个窗口都必须返回一个 replacement"));
+        assert!(!prompt.contains("调用方可以按窗口分别发起请求"));
         assert!(prompt.contains("replacements"));
         assert!(prompt.contains("窗口外正文由程序逐字保留"));
         assert!(prompt.contains("章节完整原文"));

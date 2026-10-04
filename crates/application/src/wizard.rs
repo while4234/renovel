@@ -68,6 +68,8 @@ impl ProjectWizardService {
             source_id: None,
             source_revision: None,
             split_revision: None,
+            summary_model_id: None,
+            rewrite_model_id: None,
             model_id: None,
             template_id: None,
             template_revision: None,
@@ -162,20 +164,22 @@ impl ProjectWizardService {
             errors.push("source and split revision are required".to_owned());
         }
 
-        let model_name = match draft.model_id {
-            Some(model_id) => match self.storage.get_model(model_id) {
-                Ok(model) => Some(model.display_name),
-                Err(StorageError::NotFound { .. }) => {
-                    errors.push("model is missing; add or select a model".to_owned());
-                    None
-                }
-                Err(error) => return Err(error.into()),
-            },
-            None => {
-                errors.push("model is required".to_owned());
-                None
+        let rewrite_model_id = draft.rewrite_model_id.or(draft.model_id);
+        let summary_model_id = draft.summary_model_id.or(rewrite_model_id);
+        let mut model_names = Vec::new();
+        for (role, model_id) in [("rewrite", rewrite_model_id), ("summary", summary_model_id)] {
+            match model_id {
+                Some(model_id) => match self.storage.get_model(model_id) {
+                    Ok(model) => model_names.push(format!("{role}: {}", model.display_name)),
+                    Err(StorageError::NotFound { .. }) => {
+                        errors.push(format!("{role} model is missing; add or select a model"));
+                    }
+                    Err(error) => return Err(error.into()),
+                },
+                None => errors.push(format!("{role} model is required")),
             }
-        };
+        }
+        let model_name = (!model_names.is_empty()).then(|| model_names.join(" / "));
 
         let template_name = match (draft.template_id, draft.template_revision) {
             (Some(template_id), Some(template_revision)) if template_revision >= 1 => {
@@ -221,7 +225,14 @@ impl ProjectWizardService {
         let source_id = draft.source_id.expect("validated source id");
         let source_revision = draft.source_revision.expect("validated source revision");
         let split_revision = draft.split_revision.expect("validated split revision");
-        let model_id = draft.model_id.expect("validated model id");
+        let rewrite_model_id = draft
+            .rewrite_model_id
+            .or(draft.model_id)
+            .expect("validated rewrite model id");
+        let summary_model_id = draft
+            .summary_model_id
+            .or(Some(rewrite_model_id))
+            .expect("validated summary model id");
         let template_id = draft.template_id.expect("validated template id");
         let template_revision = draft
             .template_revision
@@ -241,7 +252,12 @@ impl ProjectWizardService {
             "targetCharacters": draft.target_characters,
             "sourceRevision": source_revision,
             "splitRevision": split_revision,
-            "modelId": model_id,
+            // Keep modelId as the legacy alias for the rewrite role.  The
+            // role-specific IDs/configurations below are immutable snapshot
+            // input and let old clients continue to read the project.
+            "modelId": rewrite_model_id,
+            "rewriteModelId": rewrite_model_id,
+            "summaryModelId": summary_model_id,
             "templateId": template_id,
             "templateRevision": template_revision,
         }))
@@ -253,7 +269,7 @@ impl ProjectWizardService {
                 source_id,
                 source_revision,
                 split_revision,
-                model_id,
+                model_id: rewrite_model_id,
                 template_id,
                 template_revision,
                 mode: "automatic".to_owned(),
@@ -299,7 +315,16 @@ fn derive_idempotency_key(draft: &ProjectWizardDraft) -> String {
     hasher.update(draft.split_revision.unwrap_or_default().to_le_bytes());
     hasher.update(
         draft
-            .model_id
+            .rewrite_model_id
+            .or(draft.model_id)
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    );
+    hasher.update(
+        draft
+            .summary_model_id
+            .or(draft.rewrite_model_id)
+            .or(draft.model_id)
             .map(|value| value.to_string())
             .unwrap_or_default(),
     );
@@ -363,6 +388,14 @@ mod tests {
         let model = storage
             .create_model("mock", "writer", "Mock writer", r#"{"temperature":0.2}"#)
             .expect("model");
+        let summary_model = storage
+            .create_model(
+                "mock",
+                "summarizer",
+                "Mock summarizer",
+                r#"{"temperature":0.1}"#,
+            )
+            .expect("summary model");
         let (_template, template_revision) = storage
             .create_template_with_revision("Summary", None, br#"{"prompt":"neutral"}"#)
             .expect("template");
@@ -370,6 +403,8 @@ mod tests {
         draft.source_revision = Some(1);
         draft.split_revision = Some(split.revision);
         draft.model_id = Some(model.id);
+        draft.rewrite_model_id = Some(model.id);
+        draft.summary_model_id = Some(summary_model.id);
         draft.template_id = Some(template_revision.template_id);
         draft.template_revision = Some(template_revision.revision);
         draft.step = LAST_STEP;
@@ -383,6 +418,13 @@ mod tests {
                 .expect("snapshot")
                 .model_revision,
             1
+        );
+        let snapshot_config: serde_json::Value =
+            serde_json::from_str(&created.snapshot.config_json).expect("snapshot config");
+        assert_eq!(snapshot_config["rewriteModelId"], model.id.to_string());
+        assert_eq!(
+            snapshot_config["summaryModelId"],
+            summary_model.id.to_string()
         );
         storage
             .append_template_revision(template_revision.template_id, 1, br#"{"prompt":"changed"}"#)

@@ -21,18 +21,20 @@ test("long text workbench keeps the five source-bound stages and both retry lane
   assert.doesNotMatch(source, /set(?:Interval|Timeout)\(/);
 });
 
-test("rewrite generation isolates every approved scene window before one chapter publication", async () => {
+test("rewrite generation allocates multi-window chapters before grouped publication", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const workbench = await read("apps/ui/src/workbench.tsx");
 
   for (const source of [bridge, workbench]) {
-    assert.match(source, /for \(const window of (?:job|response\.plan)\.windows\)/);
-    assert.match(source, /windows: \[window\]/);
-    assert.match(source, /totalTargetDelta: window(?:Target|\.targetDelta)/);
+    assert.match(source, /\/api\/rewrite\/allocate/);
+    assert.match(source, /groupWindows/);
+    assert.match(source, /totalTargetDelta: groupTarget/);
+    assert.match(source, /windows: groupWindows/);
   }
   assert.match(bridge, /generatedResponses\.flatMap/);
   assert.match(bridge, /plan: childPlan/);
   assert.match(bridge, /duplicateWindowCount/);
+  assert.match(bridge, /groupPlanId/);
 });
 
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {
@@ -127,7 +129,9 @@ test("model discovery honors the unsaved key before any saved same-endpoint mode
 test("project settings save binds the selected model and refreshes the durable workspace", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /const writeProjectSettings = async|async function writeProjectSettings/);
-  assert.match(bridge, /ai\.modelId = patch\.modelId/);
+  assert.match(bridge, /ai\.modelId = rewriteModelId/);
+  assert.match(bridge, /ai\.summaryModelId = patch\.summaryModelId/);
+  assert.match(bridge, /rewriteModelId: stringValue\(data\.rewriteModelId\)/);
   assert.match(bridge, /strategy\.targetCharacters = patch\.targetCharacters/);
   assert.match(bridge, /strategy\.concurrency = patch\.concurrency/);
   assert.match(bridge, /modelId: stringValue\(data\.modelId\)\.trim\(\) \|\| undefined/);
@@ -140,6 +144,18 @@ test("project hydration shows the effective snapshot model after a settings swit
   assert.match(bridge, /const effectiveModelId = stringValue\(frozenSnapshot\.modelId \?\? frozenSnapshot\.model_id/);
   assert.match(bridge, /modelId: effectiveModelId/);
   assert.match(bridge, /settings dialog aligned with the model used by the next run/);
+});
+
+test("project creation and settings expose independent summary and rewrite model roles", async () => {
+  const app = await read("apps/ui/src/App.tsx");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(app, /总结模型/);
+  assert.match(app, /改写模型/);
+  assert.match(app, /summaryModelId/);
+  assert.match(app, /rewriteModelId/);
+  assert.match(bridge, /summaryModelId: draft\.summaryModelId/);
+  assert.match(bridge, /rewriteModelId: draft\.rewriteModelId/);
+  assert.match(bridge, /\/api\/rewrite\/allocate/);
 });
 
 test("only quality-short candidates enter the legacy rewrite queue", async () => {

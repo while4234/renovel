@@ -93,3 +93,10 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - Stop now updates the UI immediately and uses a cancellation fence. Storage/application recovery requeues in-flight chapter stages and pauses the run after the worker drains, allowing Continue to retry without a stale `stopping` lock.
 - Validation passed: `npm.cmd run test:unit`, `npm.cmd run test:contracts`, `npm.cmd run typecheck`, `git diff --check`, and `npm.cmd run build:desktop`.
 - Native Computer Use acceptance completed project `test`: the UI reached `识别进度 10/10 章已完成`, the prior `第九章：红温` processing item became `需改写`, and SQLite confirmed the run is `completed` with all 10 summary and identification stages `succeeded`.
+
+## Independent summary/rewrite models and multi-window allocation (2026-10-04)
+
+- Project wizard drafts and project-local AI settings now accept `summaryModelId` and `rewriteModelId`; legacy `modelId` remains the rewrite alias and is the fallback for both roles when the new fields are absent.
+- Creation/settings snapshots retain role-specific model revisions and sanitized configs inside the existing immutable `configJson`; no database schema migration or template mutation is needed. Summary/scene identification and multi-window budget allocation resolve the summary role; replacement generation resolves the rewrite role.
+- Multi-window chapters make one concise allocation call (only when there is more than one approved window), validate complete coverage/exact budget/adjacency, then make one grouped replacement call per accepted group. Single-window chapters skip allocation. Publication still uses the original source-bound plan and `replacements[]` contract.
+- Added compatibility tests for independent frozen endpoints/protocols, wizard role IDs, allocation validation, prompt ordering, and grouped UI generation. No automatic word-count retry or adult-specific backend rule was added.

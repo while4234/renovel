@@ -1,31 +1,53 @@
 # Project Handoff
 
-Last updated: 2026-10-04 13:44 +08:00
+Last updated: 2026-10-04 16:48 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: Prompt/window-size investigation completed with read-only live model simulations; no source, template, database, or rewrite result was changed in this turn.
+Status: Independent summary/rewrite model roles and validated multi-window allocation are implemented and verified; intentional changes are ready to commit.
 
 ## Current goal
 
-Determine why the generic GPT template produces less explicit adult detail and why Gemini 3.8 Flash often undershoots the requested character increase, while keeping prompts concise and leaving retries user-controlled.
+Let each project configure a summary model (chapter summary, scene identification, and multi-scene budget planning) independently from a rewrite model (final replacement正文), while preserving old projects, immutable snapshots, existing prompt/template contracts, and user-controlled quality retries.
 
-## Findings
+## Implemented
 
-- Generic and pairing templates share the same category prompts. The pairing template's materially longer common prompt adds stronger execution requirements for past/incomplete scenes and concrete body/action detail; the generic system also contains broad permission to summarize or fade out. This is the primary prompt-level difference.
-- The rewrite bridge already sends one provider request per approved window (`apps/ui/src/workbench-bridge.ts`), not one merged multi-scene request.
-- For `test` chapter-0, a 1,000-character chapter target was allocated as windows 939 and 61; a 2,000-character target was allocated as 1,877 and 123. Read-only live GCLI/Gemini simulations showed the larger target produced longer, target-reaching replacements and concrete anatomy/action markers in both windows in that sample. This is evidence for a per-window budget effect, not a guarantee.
-- Quality evaluation is chapter-level after patches are merged and uses a 90% lower bound; it does not enforce each window's allocated target. A short window can therefore be masked by another window's surplus.
-- Direct simulations used one provider call per variant and did not publish. The existing server's separate invalid-JSON retry was not exercised by these simulations; no word-count retry was added.
+- Added optional `summaryModelId` and `rewriteModelId` to wizard drafts. Legacy `modelId` remains the rewrite alias and fallback for old clients.
+- Project creation and settings canonicalization freeze role-specific model revisions/configs in existing `configJson`; no database schema or template record changes were introduced.
+- Summary processing/regeneration and scene-planning allocation resolve the summary role. Final rewrite generation resolves the rewrite role. Missing role config falls back to that role's catalog record, never to the other role's endpoint.
+- Multi-window rewrite flow performs one validated allocation request only when there are multiple windows, then one grouped replacement request per accepted group. Single-window chapters skip allocation. Publication continues using the original source-bound plan and `replacements[]`.
+- Allocation validation enforces full window coverage, positive exact total budget, and only overlapping/directly adjacent same-chapter grouping. No automatic word-count retry or adult-specific backend rule was added.
+- UI wizard and project settings expose separate role selectors; old settings transparently show the same model for both roles until changed.
 
-## Validation evidence
+## Relevant files
 
-- Template snapshot used for `test`: generic revision 5, immutable blob `0b91796f...`; pairing comparison revision 3, blob `98c0e6f...`.
-- Live target comparison used model `抗截断-gemini-3.8-flash`, chapter-0, identical source/windows/assembler, target totals 1,000 vs 2,000; response statistics and hashes were recorded without retaining raw generated prose in this handoff.
-- Parallel word-count analysis confirmed the concise system-rule experiment improved one first draft's net increase but still did not guarantee the target; current backend lower bounds are `ceil(target*0.9)` and user-triggered quality retry remains separate.
-- `git status` remains unchanged except for the pre-existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`.
+- `crates/domain/src/lib.rs`
+- `crates/application/src/wizard.rs`
+- `crates/application/src/settings.rs`
+- `crates/storage/src/lib.rs`
+- `apps/server/src/lib.rs`
+- `apps/ui/src/App.tsx`
+- `apps/ui/src/workbench-bridge.ts`
+- `apps/ui/src/workbench.tsx`
+- `apps/ui/test/workbench.test.mjs`
 
-## Next step
+The pre-existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.md` is unrelated and must remain unstaged.
 
-Before code changes, decide whether to change only prompt assembly, change per-window target allocation (for example a minimum floor), or raise the default chapter target. Any implementation should remain minimal, avoid adult-specific rules outside the template, and add focused tests before rebuilding.
+## Validation completed
+
+- `cargo check --workspace` passed after the latest role-fallback changes.
+- `cargo test -p runtime-core --no-fail-fast` passed (74 unit/integration tests plus release-flow tests).
+- `cargo test -p renovel-storage --no-fail-fast` passed (36 tests).
+- `cargo test -p renovel-server --no-fail-fast` passed (22 library tests and 3 binary tests).
+- `cargo test --workspace --no-fail-fast` passed (all workspace unit, integration, and doc tests).
+- `npm.cmd --prefix apps/ui run typecheck` passed.
+- `npm.cmd --prefix apps/ui run test:unit` passed (29 tests).
+- `npm.cmd run test:contracts`, `npm.cmd run build`, and `npm.cmd run lint:ui` passed.
+- `npm.cmd run build:desktop` passed after the final robustness guard; current artifact is `target/release/renovel-native.exe` (SHA-256 `3E52D4EF16C85A472DE4700ACB7C7FBF275E2EB477E956A9A789E14B72BC04D9`).
+- Focused tests prove distinct frozen model endpoints/protocols and wizard role IDs; prompt tests prove template ordering and adult-neutral built-in allocation text.
+
+## Remaining steps
+
+1. Keep the pre-existing experiment document unstaged; the intentional source changes are committed as `09e7b2d`.
+2. If packaging is requested, build desktop/Android separately and report any host toolchain blockers; do not claim a stale artifact is current-source verified.
 
 Never place credentials, `.env` values, raw prompts, or generated chapter text in this file.

@@ -46,6 +46,46 @@ function numberValue(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+type RewriteAllocationBudget = { windowId: string; targetDelta: number };
+type RewriteAllocationGroup = { windowIds: string[]; budgets: RewriteAllocationBudget[] };
+
+function defaultRewriteAllocation(plan: Record<string, unknown>, windows: Record<string, unknown>[]): RewriteAllocationGroup[] {
+  return windows.map((window) => {
+    const windowId = stringValue(window.windowId);
+    return { windowIds: [windowId], budgets: [{ windowId, targetDelta: numberValue(window.targetDelta, numberValue(plan.totalTargetDelta ?? plan.targetDelta, 0)) }] };
+  });
+}
+
+/** Validate the provider's grouping result against the source-bound plan. */
+function parseRewriteAllocation(plan: Record<string, unknown>, windows: Record<string, unknown>[], payload: unknown): RewriteAllocationGroup[] {
+  const rawGroups = record(payload).groups;
+  if (!Array.isArray(rawGroups) || rawGroups.length === 0) throw new Error("场景字数规划响应为空");
+  const known = new Map(windows.map((window) => [stringValue(window.windowId), window]));
+  const seen = new Set<string>();
+  let total = 0;
+  const groups = rawGroups.map((raw, index) => {
+    const item = record(raw);
+    const ids = Array.isArray(item.windowIds) ? item.windowIds.map((value) => stringValue(value)).filter(Boolean) : [];
+    const rawBudgets = Array.isArray(item.budgets) ? item.budgets.map(record) : [];
+    if (!ids.length || rawBudgets.length !== ids.length) throw new Error(`场景字数规划第 ${index + 1} 组窗口与预算数量不一致`);
+    const local = new Set<string>();
+    const budgets = rawBudgets.map((budget) => {
+      const windowId = stringValue(budget.windowId);
+      const targetDelta = numberValue(budget.targetDelta, -1);
+      if (!known.has(windowId) || local.has(windowId) || seen.has(windowId)) throw new Error(`场景字数规划包含重复或未知窗口：${windowId}`);
+      if (!Number.isInteger(targetDelta) || targetDelta <= 0) throw new Error(`场景字数规划窗口 ${windowId} 的预算无效`);
+      local.add(windowId); seen.add(windowId); total += targetDelta;
+      return { windowId, targetDelta };
+    });
+    if (local.size !== ids.length || ids.some((windowId) => !local.has(windowId))) throw new Error(`场景字数规划第 ${index + 1} 组未覆盖自身窗口`);
+    return { windowIds: ids, budgets };
+  });
+  if (seen.size !== windows.length) throw new Error("场景字数规划没有覆盖全部已批准窗口");
+  const target = numberValue(plan.totalTargetDelta ?? plan.targetDelta, 0);
+  if (total !== target) throw new Error(`场景字数规划总预算 ${total} 与章节目标 ${target} 不一致`);
+  return groups;
+}
+
 function utf8RangeText(text: string, startValue: unknown, endValue: unknown): string {
   const start = numberValue(startValue, -1);
   const end = numberValue(endValue, -1);
@@ -188,6 +228,8 @@ async function writeProjectTemplateDocument(
 
 type ProjectSettingsPatch = {
   modelId?: string;
+  summaryModelId?: string;
+  rewriteModelId?: string;
   concurrency?: number;
   targetCharacters?: number;
   templateDocument?: Record<string, unknown>;
@@ -200,14 +242,23 @@ async function writeProjectSettings(
 ): Promise<ProjectSettingsResponse["settings"]> {
   const settings = await readProjectSettings(requestJson, projectId);
   const ai = parseJson(settings.aiJson);
-  if (patch.modelId) {
-    const previousModelId = stringValue(ai.modelId ?? ai.model_id).trim();
-    ai.modelId = patch.modelId;
-    if (previousModelId !== patch.modelId) {
+  const rewriteModelId = patch.rewriteModelId || patch.modelId;
+  if (rewriteModelId) {
+    const previousModelId = stringValue(ai.rewriteModelId ?? ai.rewrite_model_id ?? ai.modelId ?? ai.model_id).trim();
+    ai.modelId = rewriteModelId;
+    ai.rewriteModelId = rewriteModelId;
+    if (previousModelId !== rewriteModelId) {
       // The rest of the binding belongs to the selected catalog record. Do
       // not let the previous model's endpoint/protocol/credential metadata
       // survive a model switch and get frozen into the next run.
-      for (const key of ["modelRevision", "modelConfig", "provider", "modelName", "displayName", "credentialRef"]) delete ai[key];
+      for (const key of ["modelRevision", "modelConfig", "provider", "modelName", "displayName", "credentialRef", "rewriteModelRevision", "rewriteModelConfig"]) delete ai[key];
+    }
+  }
+  if (patch.summaryModelId) {
+    const previousSummaryModelId = stringValue(ai.summaryModelId ?? ai.summary_model_id ?? ai.modelId ?? ai.model_id).trim();
+    ai.summaryModelId = patch.summaryModelId;
+    if (previousSummaryModelId !== patch.summaryModelId) {
+      for (const key of ["summaryModelRevision", "summaryModelConfig"]) delete ai[key];
     }
   }
   const strategy = parseJson(settings.strategyJson);
@@ -825,6 +876,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         sourceRevision: draft.sourceRevision ?? null,
         splitRevision: draft.splitRevision ?? null,
         modelId: draft.modelId ?? null,
+        summaryModelId: draft.summaryModelId ?? draft.modelId ?? null,
+        rewriteModelId: draft.rewriteModelId ?? draft.modelId ?? null,
         templateId: draft.templateId ?? null,
         templateRevision: draft.templateRevision ?? null,
         mode: "automatic",
@@ -845,7 +898,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (!file) throw new Error("所选文件已失效，请重新选择原文文件");
     await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
       method: "PUT",
-      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 3, targetCharacters: 1000, idempotencyKey: `renovel-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
+      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, summaryModelId: null, rewriteModelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 3, targetCharacters: 1000, idempotencyKey: `renovel-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
     });
     const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source`, {
       method: "POST",
@@ -1378,11 +1431,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // global template is only the immutable starting point; never create
           // a new global template as a side effect of project creation.
           const projectTemplateDocument = templateDocument(template, Object.keys(custom).length ? custom : undefined);
-          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId, templateId: template.id, templateRevision: template.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
+          const summaryModelId = stringValue(data.summaryModelId, modelId);
+          const rewriteModelId = stringValue(data.rewriteModelId, modelId);
+          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId: rewriteModelId, summaryModelId, rewriteModelId, templateId: template.id, templateRevision: template.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
           await saveDraft(draft);
-          const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
+          const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           if (!validation.valid) throw new Error((validation.errors ?? []).join("; ") || "项目配置校验失败");
-          const created = await options.requestJson<{ project?: unknown; snapshot?: unknown }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
+          const created = await options.requestJson<{ project?: unknown; snapshot?: unknown }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           const project = legacyProject(record(created.project), record(created.snapshot), record(data.metadata));
           const projectId = stringValue(project.id);
           if (!projectId) throw new Error("项目创建响应缺少项目 ID");
@@ -1408,6 +1463,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const nextDocument = Object.keys(custom).length ? templateDocument(legacyTemplate(currentDocument), custom) : currentDocument;
           await writeProjectSettings(options.requestJson, projectId, {
             modelId: stringValue(data.modelId).trim() || undefined,
+            summaryModelId: stringValue(data.summaryModelId).trim() || undefined,
+            rewriteModelId: stringValue(data.rewriteModelId).trim() || undefined,
             concurrency: numberValue(data.concurrency, NaN),
             targetCharacters: numberValue(data.expandWordCount, NaN),
             templateDocument: nextDocument,
@@ -2202,24 +2259,52 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           emitProgress();
           try {
-            // Give every approved window its own provider call.  The chapter
-            // plan remains the publication contract, but a scene can no longer
-            // lose its share of the prompt and output budget to a neighbouring
-            // scene in the same generation request.
+            // Multi-window chapters get one short planning call first.  It may
+            // merge only overlapping/directly adjacent continuous windows and
+            // must allocate the full chapter budget.  The deterministic child
+            // plan remains the publication contract; provider output never
+            // receives authority over coordinates or source text.
+            let allocationGroups = defaultRewriteAllocation(childPlan, job.windows);
+            if (job.windows.length > 1) {
+              const allocationPlanId = `${childPlanId}:allocation`;
+              execution.planIds.add(allocationPlanId);
+              try {
+                const allocation = await request<Record<string, unknown>>("/api/rewrite/allocate", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    projectId,
+                    sourceId: source.id,
+                    sourceRevision: numberValue(source.revision),
+                    splitRevision: numberValue(split.revision),
+                    plan: childPlan,
+                    chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+                  }),
+                });
+                allocationGroups = parseRewriteAllocation(childPlan, job.windows, allocation);
+              } finally {
+                execution.planIds.delete(allocationPlanId);
+              }
+            }
             const generatedResponses: Record<string, unknown>[] = [];
-            for (const window of job.windows) {
+            const windowsById = new Map(job.windows.map((window) => [stringValue(window.windowId), window]));
+            for (const [groupIndex, group] of allocationGroups.entries()) {
               ensureActive();
-              const windowId = stringValue(window.windowId);
-              const windowPlanId = `${childPlanId}:${windowId}`;
-              const windowTarget = numberValue(window.targetDelta, chapterTarget);
-              const windowPlan: Record<string, unknown> = {
+              const budgetById = new Map(group.budgets.map((budget) => [budget.windowId, budget.targetDelta]));
+              const groupWindows = group.windowIds.map((windowId) => {
+                const window = windowsById.get(windowId);
+                if (!window) throw new Error(`场景字数规划引用了未知窗口：${windowId}`);
+                return { ...window, targetDelta: budgetById.get(windowId) ?? numberValue(window.targetDelta, 0) };
+              });
+              const groupTarget = group.budgets.reduce((sum, budget) => sum + budget.targetDelta, 0);
+              const groupPlanId = `${childPlanId}:group:${groupIndex}`;
+              const groupPlan: Record<string, unknown> = {
                 ...childPlan,
-                planId: windowPlanId,
-                targetDelta: windowTarget,
-                totalTargetDelta: windowTarget,
-                windows: [window],
+                planId: groupPlanId,
+                targetDelta: groupTarget,
+                totalTargetDelta: groupTarget,
+                windows: groupWindows,
               };
-              execution.planIds.add(windowPlanId);
+              execution.planIds.add(groupPlanId);
               try {
                 generatedResponses.push(await request<Record<string, unknown>>("/api/rewrite/generate", {
                   method: "POST",
@@ -2228,12 +2313,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     sourceId: source.id,
                     sourceRevision: numberValue(source.revision),
                     splitRevision: numberValue(split.revision),
-                    plan: windowPlan,
+                    plan: groupPlan,
                     chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
                   }),
                 }));
               } finally {
-                execution.planIds.delete(windowPlanId);
+                execution.planIds.delete(groupPlanId);
               }
             }
             ensureActive();

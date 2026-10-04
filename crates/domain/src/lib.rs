@@ -215,6 +215,14 @@ pub struct ProjectWizardDraft {
     pub source_id: Option<EntityId>,
     pub source_revision: Option<i64>,
     pub split_revision: Option<i64>,
+    /// Model used for the summary/scene-identification stage.  `None` keeps
+    /// old drafts compatible; the wizard falls back to `model_id`.
+    #[serde(default)]
+    pub summary_model_id: Option<EntityId>,
+    /// Model used for the final rewrite stage.  `None` keeps old drafts
+    /// compatible; the wizard falls back to `model_id`.
+    #[serde(default)]
+    pub rewrite_model_id: Option<EntityId>,
     pub model_id: Option<EntityId>,
     pub template_id: Option<EntityId>,
     pub template_revision: Option<i64>,

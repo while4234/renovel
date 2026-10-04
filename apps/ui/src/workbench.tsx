@@ -96,6 +96,36 @@ const stageItems: Array<{ id: Stage; label: string; description: string }> = [
 const rowHeight = 62;
 const newId = () => globalThis.crypto?.randomUUID?.() ?? `workbench-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
+type RewriteAllocationBudget = { windowId: string; targetDelta: number };
+type RewriteAllocationGroup = { windowIds: string[]; budgets: RewriteAllocationBudget[] };
+
+function readRewriteAllocation(plan: RewritePlan, windows: RewritePlan["windows"], payload: unknown): RewriteAllocationGroup[] {
+  const groups = Array.isArray((payload as JsonRecord | null)?.groups) ? ((payload as JsonRecord).groups as unknown[]) : [];
+  if (!groups.length) throw new Error("场景字数规划响应为空");
+  const known = new Set(windows.map((window) => window.windowId));
+  const seen = new Set<string>();
+  let total = 0;
+  const result = groups.map((raw, index) => {
+    const item = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as JsonRecord : {};
+    const ids = Array.isArray(item.windowIds) ? item.windowIds.filter((value): value is string => typeof value === "string" && Boolean(value)) : [];
+    const rawBudgets = Array.isArray(item.budgets) ? item.budgets : [];
+    if (!ids.length || rawBudgets.length !== ids.length) throw new Error(`场景字数规划第 ${index + 1} 组格式无效`);
+    const local = new Set<string>();
+    const budgets = rawBudgets.map((rawBudget) => {
+      const budget = rawBudget && typeof rawBudget === "object" && !Array.isArray(rawBudget) ? rawBudget as JsonRecord : {};
+      const windowId = typeof budget.windowId === "string" ? budget.windowId : "";
+      const targetDelta = typeof budget.targetDelta === "number" ? budget.targetDelta : -1;
+      if (!known.has(windowId) || local.has(windowId) || seen.has(windowId) || !Number.isInteger(targetDelta) || targetDelta <= 0) throw new Error(`场景字数规划窗口无效：${windowId}`);
+      local.add(windowId); seen.add(windowId); total += targetDelta;
+      return { windowId, targetDelta };
+    });
+    if (local.size !== ids.length || ids.some((windowId) => !local.has(windowId))) throw new Error(`场景字数规划第 ${index + 1} 组未覆盖窗口`);
+    return { windowIds: ids, budgets };
+  });
+  if (seen.size !== windows.length || total !== plan.totalTargetDelta) throw new Error(`场景字数规划总预算 ${total} 与章节目标 ${plan.totalTargetDelta} 不一致`);
+  return result;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("content-type", "application/json");
@@ -513,15 +543,28 @@ export function Workbench({ projectId }: { projectId: string }) {
       const generated = new Map<string, string>();
       if (!response.plan.skipped && response.plan.windows.length) {
         const runId = newId();
-        for (const window of response.plan.windows) {
-          const windowPlan: RewritePlan = {
+        let groups: RewriteAllocationGroup[] = response.plan.windows.map((window) => ({ windowIds: [window.windowId], budgets: [{ windowId: window.windowId, targetDelta: window.targetDelta }] }));
+        if (response.plan.windows.length > 1) {
+          const allocation = await requestJson<{ groups?: unknown[] }>("/api/rewrite/allocate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: response.plan, chapters: [{ chapterId: chapter.id, title: chapter.title ?? chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
+          groups = readRewriteAllocation(response.plan, response.plan.windows, allocation);
+        }
+        const windowsById = new Map(response.plan.windows.map((window) => [window.windowId, window]));
+        for (const [groupIndex, group] of groups.entries()) {
+          const budgets = new Map(group.budgets.map((budget) => [budget.windowId, budget.targetDelta]));
+          const groupWindows = group.windowIds.map((windowId) => {
+            const window = windowsById.get(windowId);
+            if (!window) throw new Error(`场景字数规划引用了未知窗口：${windowId}`);
+            return { ...window, targetDelta: budgets.get(windowId) ?? window.targetDelta };
+          });
+          const groupTarget = group.budgets.reduce((sum, budget) => sum + budget.targetDelta, 0);
+          const groupPlan: RewritePlan = {
             ...response.plan,
-            planId: `${response.plan.planId}:${runId}:${window.windowId}`,
-            targetDelta: window.targetDelta,
-            totalTargetDelta: window.targetDelta,
-            windows: [window],
+            planId: `${response.plan.planId}:${runId}:group:${groupIndex}`,
+            targetDelta: groupTarget,
+            totalTargetDelta: groupTarget,
+            windows: groupWindows,
           };
-          const generatedResponse = await requestJson<{ replacements: Array<{ windowId: string; replacement: string }> }>("/api/rewrite/generate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: windowPlan, chapters: [{ chapterId: chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
+          const generatedResponse = await requestJson<{ replacements: Array<{ windowId: string; replacement: string }> }>("/api/rewrite/generate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: groupPlan, chapters: [{ chapterId: chapter.id, title: chapter.title ?? chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
           for (const replacement of generatedResponse.replacements) generated.set(replacement.windowId, replacement.replacement);
         }
       }
