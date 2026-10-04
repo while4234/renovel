@@ -31,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
 
 const CREDENTIAL_SERVICE: &str = "com.while4234.renovel";
+#[cfg(target_os = "windows")]
+const WINDOWS_DATA_DIR_NAME: &str = ".renovel-data";
 
 static PROCESS_LOCKS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
@@ -291,14 +293,76 @@ pub struct NativeAppState {
     _instance_lock: InstanceLock,
 }
 
+#[cfg(target_os = "windows")]
+fn copy_directory_if_missing(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        if source_path.is_dir() {
+            copy_directory_if_missing(&source_path, &destination_path)?;
+        } else if source_path.is_file() && !destination_path.exists() {
+            fs::copy(source_path, destination_path)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn migrate_legacy_data_dir(target: &Path, legacy: &Path) -> io::Result<bool> {
+    let legacy_db = legacy.join("renovel.db");
+    if !legacy_db.is_file() {
+        return Ok(false);
+    }
+    fs::create_dir_all(target)?;
+    for name in [
+        "renovel.db",
+        "renovel.db-wal",
+        "renovel.db-shm",
+        "web-auth.json",
+    ] {
+        let source = legacy.join(name);
+        let destination = target.join(name);
+        if source.is_file() && !destination.exists() {
+            fs::copy(source, destination)?;
+        }
+    }
+    let source_blobs = legacy.join("blobs");
+    if source_blobs.is_dir() {
+        copy_directory_if_missing(&source_blobs, &target.join("blobs"))?;
+    }
+    Ok(true)
+}
+
+fn native_data_dir<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<PathBuf, NativeHostError> {
+    #[cfg(target_os = "windows")]
+    {
+        let target = app
+            .path()
+            .home_dir()
+            .map_err(|error| NativeHostError::AppData(error.to_string()))?
+            .join(WINDOWS_DATA_DIR_NAME);
+        let legacy = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| NativeHostError::AppData(error.to_string()))?;
+        migrate_legacy_data_dir(&target, &legacy)
+            .map_err(|error| NativeHostError::AppData(error.to_string()))?;
+        return Ok(target);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    app.path()
+        .app_data_dir()
+        .map_err(|error| NativeHostError::AppData(error.to_string()))
+}
+
 impl NativeAppState {
     pub fn initialize<R: tauri::Runtime>(
         app: &tauri::App<R>,
     ) -> Result<Option<Self>, NativeHostError> {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| NativeHostError::AppData(error.to_string()))?;
+        let data_dir = native_data_dir(app)?;
         fs::create_dir_all(&data_dir)
             .map_err(|error| NativeHostError::AppData(error.to_string()))?;
         let instance_lock = match InstanceLock::acquire(data_dir.join("instance.lock")) {
@@ -739,5 +803,42 @@ mod tests {
     fn invalid_directory_does_not_spawn_a_process() {
         let missing = PathBuf::from("this-directory-does-not-exist-for-renovel");
         assert!(open_directory(&missing).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn legacy_data_migration_preserves_existing_target_files() {
+        let legacy = TempDir::new().expect("legacy directory");
+        let target = TempDir::new().expect("target directory");
+        fs::create_dir_all(legacy.path().join("blobs")).expect("legacy blobs");
+        fs::write(legacy.path().join("renovel.db"), b"legacy").expect("legacy db");
+        fs::write(legacy.path().join("blobs/item"), b"blob").expect("legacy blob");
+        assert!(migrate_legacy_data_dir(target.path(), legacy.path()).expect("migration"));
+        assert_eq!(
+            fs::read(target.path().join("renovel.db")).expect("db"),
+            b"legacy"
+        );
+        assert_eq!(
+            fs::read(target.path().join("blobs/item")).expect("blob"),
+            b"blob"
+        );
+
+        fs::write(target.path().join("renovel.db"), b"new").expect("new db");
+        assert!(migrate_legacy_data_dir(target.path(), legacy.path()).expect("repeat"));
+        assert_eq!(
+            fs::read(target.path().join("renovel.db")).expect("db"),
+            b"new"
+        );
+        fs::write(target.path().join("blobs/item"), b"new blob").expect("new blob");
+        fs::write(legacy.path().join("blobs/second"), b"second blob").expect("second blob");
+        assert!(migrate_legacy_data_dir(target.path(), legacy.path()).expect("third migration"));
+        assert_eq!(
+            fs::read(target.path().join("blobs/item")).expect("existing blob"),
+            b"new blob"
+        );
+        assert_eq!(
+            fs::read(target.path().join("blobs/second")).expect("new blob"),
+            b"second blob"
+        );
     }
 }

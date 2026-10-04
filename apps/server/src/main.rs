@@ -11,16 +11,17 @@ use runtime_core::RuntimeService;
 
 const APP_IDENTIFIER: &str = "com.while4234.renovel";
 const LEGACY_TEMP_DIR_NAME: &str = "renovel-web";
+const WINDOWS_DATA_DIR_NAME: &str = ".renovel-data";
 
 /// Resolve the standalone web host's data directory without tying it to the
 /// current directory or the operating system's cleanup-managed temp folder.
-/// The path intentionally matches the Tauri app-data identifier so switching
-/// between the packaged desktop host and the web host does not create a second
-/// empty template catalog.
+/// On Windows, the native and standalone hosts share a stable per-user
+/// directory outside the AppData virtualization scope, so switching between
+/// packaged desktop and web launches does not create a second empty catalog.
 fn default_data_dir() -> PathBuf {
     #[cfg(windows)]
-    if let Some(root) = env::var_os("APPDATA") {
-        return PathBuf::from(root).join(APP_IDENTIFIER);
+    if let Some(root) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+        return PathBuf::from(root).join(WINDOWS_DATA_DIR_NAME);
     }
 
     #[cfg(target_os = "macos")]
@@ -103,9 +104,22 @@ fn resolve_data_dir() -> io::Result<PathBuf> {
         return absolute_path(PathBuf::from(configured));
     }
     let target = default_data_dir();
-    let legacy = env::temp_dir().join(LEGACY_TEMP_DIR_NAME);
-    let _ = migrate_legacy_data_dir(&target, &legacy)?;
+    for legacy in legacy_data_dirs() {
+        if migrate_legacy_data_dir(&target, &legacy)? {
+            break;
+        }
+    }
     absolute_path(target)
+}
+
+fn legacy_data_dirs() -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    #[cfg(windows)]
+    if let Some(root) = env::var_os("APPDATA") {
+        directories.push(PathBuf::from(root).join(APP_IDENTIFIER));
+    }
+    directories.push(env::temp_dir().join(LEGACY_TEMP_DIR_NAME));
+    directories
 }
 
 #[tokio::main]
@@ -167,5 +181,14 @@ mod tests {
     #[test]
     fn default_data_dir_is_not_the_cleanup_managed_temp_directory() {
         assert!(!default_data_dir().starts_with(env::temp_dir()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_default_data_dir_is_outside_appdata_virtualization_scope() {
+        let path = default_data_dir();
+        let app_data = env::var_os("APPDATA").map(PathBuf::from);
+        assert!(path.ends_with(WINDOWS_DATA_DIR_NAME));
+        assert_ne!(path, app_data.unwrap_or_default().join(APP_IDENTIFIER));
     }
 }

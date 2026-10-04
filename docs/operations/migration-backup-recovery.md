@@ -13,6 +13,25 @@ The Web data directory (`RENOVEL_DATA_DIR`) contains:
 Keep these entries together. A database without its blob directory is not a
 recoverable project; a blob directory without its database has no references.
 
+## Windows desktop persistence
+
+The packaged native desktop build uses `%USERPROFILE%\\.renovel-data` on
+Windows. The standalone Web host uses the same directory by default, and
+`RENOVEL_DATA_DIR` still overrides it when an operator intentionally selects a
+different location. This directory is outside the AppData package/Explorer
+virtualization boundary, so launching `renovel-native.exe` from Explorer,
+starting it from a shell, and rebuilding the executable all reuse the same
+SQLite database and blob store.
+
+On first launch after this change, the native host copies missing files from
+the former Tauri AppData directory into `%USERPROFILE%\\.renovel-data` without
+deleting or overwriting either side. The standalone host also recognizes the
+old AppData directory and the legacy temporary Web directory. After the
+migration, new imports and template revisions are written directly to the
+stable directory; later launches only reopen that directory and do not repeat a
+destructive copy. Keep the database, WAL/SHM files, `web-auth.json`, and
+`blobs/` together when backing it up.
+
 ## Planned backup on Windows
 
 Stop new work and stop the Web process gracefully before copying a backup. A

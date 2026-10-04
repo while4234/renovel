@@ -6428,6 +6428,52 @@ mod tests {
     }
 
     #[test]
+    fn template_import_and_edit_survive_database_reopen() {
+        let directory = TempDir::new().expect("temporary directory");
+        let db = directory.path().join("renovel.db");
+        let blobs = directory.path().join("blobs");
+        let template_id = {
+            let storage = Storage::open(&db, &blobs).expect("first open");
+            let (template, initial_revision) = storage
+                .create_template_with_revision(
+                    "neutral persistence fixture",
+                    Some("codex-persistence-fixture"),
+                    br#"{"version":1,"prompt":"initial"}"#,
+                )
+                .expect("imported template");
+            let edited_revision = storage
+                .append_template_revision_with_name(
+                    template.id,
+                    initial_revision.revision,
+                    "neutral persistence fixture edited",
+                    br#"{"version":2,"prompt":"edited"}"#,
+                )
+                .expect("edited template");
+            assert_eq!(edited_revision.revision, 2);
+            template.id
+        };
+
+        let reopened = Storage::open(&db, &blobs).expect("reopen");
+        let template = reopened
+            .get_template(template_id)
+            .expect("template after reopen");
+        assert_eq!(template.name, "neutral persistence fixture edited");
+        assert_eq!(template.current_revision, 2);
+        assert_eq!(
+            reopened
+                .read_template_revision(template_id, 1)
+                .expect("initial revision after reopen"),
+            br#"{"version":1,"prompt":"initial"}"#
+        );
+        assert_eq!(
+            reopened
+                .read_template_revision(template_id, 2)
+                .expect("edited revision after reopen"),
+            br#"{"version":2,"prompt":"edited"}"#
+        );
+    }
+
+    #[test]
     fn project_catalog_survives_database_reopen() {
         let directory = TempDir::new().expect("temporary directory");
         let db = directory.path().join("renovel.db");

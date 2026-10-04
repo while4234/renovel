@@ -75,4 +75,13 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - Android already uses Tauri app-private storage under the stable package identifier; normal updates retain data, while uninstall/clear-data intentionally removes it.
 - Validation: full workspace/UI tests (27 UI tests), contract checks, formatting/diff checks, release server build, desktop rebuild, and desktop launch/close/relaunch template-count smoke passed. Android cross-check was blocked in the current shell by missing `aarch64-linux-android-clang`; existing Windows Gradle packaging blockers remain.
 
+## Stable Windows data-root repair (2026-10-04)
+
+- Explorer right-click/Open evidence showed that `%APPDATA%\\com.while4234.renovel` could be presented through a different virtualized filesystem view than a shell-launched process. A referenced template blob was therefore invisible even though the SQLite row existed.
+- Windows native and standalone hosts now share `%USERPROFILE%\\.renovel-data`, outside that virtualization boundary. First launch copies missing legacy database/WAL/SHM/auth/blob files from the old AppData and temporary locations without deleting or overwriting source or target data.
+- The target directory contains the migrated 3.2 MiB database and 163 blobs. A neutral storage test creates a template, appends a renamed revision, closes/reopens storage, and reads both revision blobs. A native migration test proves new target content is not overwritten while missing legacy blobs are still copied.
+- The rebuilt `target/release/renovel-native.exe` SHA-256 is `4EB7C1AB768BE640D6D552E6A2D824B014B7ADCC7E2BC3A01AA0130BA6AA9344`.
+- Exact release validation used Explorer's real right-click/Open path twice with no arguments. The second launch showed `提示词管理` and `共 4 个模板` with all four original names; the process parent was `explorer.exe` and the active data root was `.renovel-data`.
+- Commit containing this section: `54fb0d9d164b7322a9f42728dc545af0b814aca4`.
+
 
