@@ -82,6 +82,6 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - The target directory contains the migrated 3.2 MiB database and 163 blobs. A neutral storage test creates a template, appends a renamed revision, closes/reopens storage, and reads both revision blobs. A native migration test proves new target content is not overwritten while missing legacy blobs are still copied.
 - The rebuilt `target/release/renovel-native.exe` SHA-256 is `4EB7C1AB768BE640D6D552E6A2D824B014B7ADCC7E2BC3A01AA0130BA6AA9344`.
 - Exact release validation used Explorer's real right-click/Open path twice with no arguments. The second launch showed `提示词管理` and `共 4 个模板` with all four original names; the process parent was `explorer.exe` and the active data root was `.renovel-data`.
-- Commit containing this section: `54fb0d9d164b7322a9f42728dc545af0b814aca4`.
+- Commit containing the source changes: `bc33107e5e326653e7e4d0c679552a9ee772d89b`.
 
 
