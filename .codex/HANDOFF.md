@@ -1,24 +1,25 @@
 # Project Handoff
 
-Last updated: 2026-10-04 16:48 +08:00
+Last updated: 2026-10-04 18:45 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: Independent summary/rewrite model roles and validated multi-window allocation are implemented and verified; intentional changes are ready to commit.
+Status: Independent summary/rewrite model roles are implemented, legacy settings persistence is guarded, and a fresh desktop build plus real chapter acceptance passed.
 
 ## Current goal
 
-Let each project configure a summary model (chapter summary, scene identification, and multi-scene budget planning) independently from a rewrite model (final replacement正文), while preserving old projects, immutable snapshots, existing prompt/template contracts, and user-controlled quality retries.
+Keep summary work (chapter summary, scene identification, and multi-scene budget allocation) independently configurable from final rewrite generation, without changing template records or losing existing project data.
 
 ## Implemented
 
-- Added optional `summaryModelId` and `rewriteModelId` to wizard drafts. Legacy `modelId` remains the rewrite alias and fallback for old clients.
-- Project creation and settings canonicalization freeze role-specific model revisions/configs in existing `configJson`; no database schema or template record changes were introduced.
-- Summary processing/regeneration and scene-planning allocation resolve the summary role. Final rewrite generation resolves the rewrite role. Missing role config falls back to that role's catalog record, never to the other role's endpoint.
-- Multi-window rewrite flow performs one validated allocation request only when there are multiple windows, then one grouped replacement request per accepted group. Single-window chapters skip allocation. Publication continues using the original source-bound plan and `replacements[]`.
-- Allocation validation enforces full window coverage, positive exact total budget, and only overlapping/directly adjacent same-chapter grouping. No automatic word-count retry or adult-specific backend rule was added.
-- UI wizard and project settings expose separate role selectors; old settings transparently show the same model for both roles until changed.
+- Project wizard/settings and execution snapshots persist `summaryModelId` and `rewriteModelId`; legacy `modelId` remains the rewrite alias/fallback.
+- Summary and multi-window allocation resolve the summary role; `/api/rewrite/generate` resolves the rewrite role.
+- Multi-window chapters use one allocation call and grouped rewrite calls; single-window chapters skip allocation. Publication remains source-bound and uses `replacements[]`.
+- Legacy bundled workbench shows separate role selectors and enriches create/update payloads.
+- A modelId-only legacy refresh/update no longer overwrites explicit role bindings.
+- Role loading also resolves a project by the settings-dialog project name when the legacy iframe route has no project UUID.
+- No adult-specific backend rule, template edit, schema migration, or automatic quality retry was added.
 
-## Relevant files
+## Relevant files and commits
 
 - `crates/domain/src/lib.rs`
 - `crates/application/src/wizard.rs`
@@ -28,26 +29,35 @@ Let each project configure a summary model (chapter summary, scene identificatio
 - `apps/ui/src/App.tsx`
 - `apps/ui/src/workbench-bridge.ts`
 - `apps/ui/src/workbench.tsx`
+- `apps/ui/public/workbench/bridge.js`
 - `apps/ui/test/workbench.test.mjs`
+- Role feature: commit `afd9b67`.
+- Legacy persistence/UI compatibility: commit `4ba1e64`.
 
 The pre-existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.md` is unrelated and must remain unstaged.
 
-## Validation completed
+## Validation
 
-- `cargo check --workspace` passed after the latest role-fallback changes.
-- `cargo test -p runtime-core --no-fail-fast` passed (74 unit/integration tests plus release-flow tests).
-- `cargo test -p renovel-storage --no-fail-fast` passed (36 tests).
-- `cargo test -p renovel-server --no-fail-fast` passed (22 library tests and 3 binary tests).
-- `cargo test --workspace --no-fail-fast` passed (all workspace unit, integration, and doc tests).
+- `cargo fmt --all -- --check` passed.
+- `cargo check --workspace` passed.
+- `cargo test --workspace --no-fail-fast` passed (all workspace, integration, and doc tests).
 - `npm.cmd --prefix apps/ui run typecheck` passed.
-- `npm.cmd --prefix apps/ui run test:unit` passed (29 tests).
+- `npm.cmd --prefix apps/ui run test:unit` passed (29/29 after the final compatibility patch).
 - `npm.cmd run test:contracts`, `npm.cmd run build`, and `npm.cmd run lint:ui` passed.
-- `npm.cmd run build:desktop` passed after the final robustness guard; current artifact is `target/release/renovel-native.exe` (SHA-256 `3E52D4EF16C85A472DE4700ACB7C7FBF275E2EB477E956A9A789E14B72BC04D9`).
-- Focused tests prove distinct frozen model endpoints/protocols and wizard role IDs; prompt tests prove template ordering and adult-neutral built-in allocation text.
+- Final desktop build passed: `D:\workspace\reNovel\target\release\renovel-native.exe`.
+- Final EXE SHA-256: `DF3E61C30D38096BED7AC43165217B43D7278C21C9F49B969DF6F2A2AF3F76A3`; size 21,297,664 bytes; built 2026-10-04 18:40 +08:00.
 
-## Remaining steps
+## Real acceptance evidence
 
-1. Keep the pre-existing experiment document unstaged; the intentional source changes are committed as `09e7b2d`.
-2. If packaging is requested, build desktop/Android separately and report any host toolchain blockers; do not claim a stale artifact is current-source verified.
+- Test project settings revision 8 still binds distinct roles: summary model `AI2API`, rewrite model `GCLI`; this survived closing/reopening the desktop app.
+- The final EXE UI, opened from the project list's Edit dialog, visibly shows the two distinct role selections.
+- A fresh fourth-chapter request used the multi-window path: 3 allocation groups, 3 valid replacements, publication succeeded, quality `passed`, measured original 2,171, result 3,445, net delta 1,274 against target 1,000 (lower bound 900).
+- The acceptance response contained 8 matches from a private adult-content marker set; raw generated prose is intentionally not recorded here.
+- Chapter history retained prior revisions; the previous result remains available as a stale historical revision.
+- Project template snapshot ID/revision remained unchanged during the rewrite.
 
-Never place credentials, `.env` values, raw prompts, or generated chapter text in this file.
+## Remaining risks / next steps
+
+- Android packaging was not rebuilt in this turn; run the Android toolchain separately if the user requests a new mobile artifact.
+- The bundled legacy workbench is still a compatibility layer; future UI bundle changes should keep the project-name fallback and the modelId-only overwrite guard.
+- Never put credentials, `.env` values, raw prompts, or generated chapter text in this file.
