@@ -14,6 +14,150 @@
     return value;
   }
 
+  // The bundled workbench is intentionally kept backward-compatible with
+  // older project dialogs.  Newer backend snapshots have two independent
+  // model roles, so expose the small role selector here instead of relying on
+  // a second generated bundle.  The controls are ordinary DOM elements and
+  // are only used to enrich the existing create/update payloads.
+  var roleModelCache = null;
+  var roleModelLoad = null;
+
+  function roleProjectId() {
+    var hash = String(location.hash || "");
+    var route = hash + " " + String(location.pathname || "") + " " + String(location.href || "");
+    var uuid = route.match(/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i);
+    if (uuid) return decodeURIComponent(uuid[0]);
+    var match = hash.match(/#\/(?:progress|manual)\/([^/?]+)/);
+    return match ? decodeURIComponent(match[1]) : "";
+  }
+
+  function roleProjectName() {
+    var subtitle = document.querySelector(".ped-subtitle");
+    var value = roleText(subtitle);
+    var separator = value.lastIndexOf("·");
+    return (separator >= 0 ? value.slice(separator + 1) : value).trim();
+  }
+
+  function resolveRoleProjectId() {
+    var direct = roleProjectId();
+    if (direct) return Promise.resolve(direct);
+    var name = roleProjectName();
+    if (!name) return Promise.resolve("");
+    return Promise.resolve(bridge().invoke("list_projects", {})).then(function (response) {
+      var projects = response && response.success && response.data && Array.isArray(response.data.projects) ? response.data.projects : [];
+      var match = projects.find(function (project) { return String(project && project.name || "").trim() === name; });
+      return match && match.id ? String(match.id) : "";
+    }).catch(function () { return ""; });
+  }
+
+  function roleText(element) {
+    return String(element && (element.textContent || "")).replace(/\s+/g, " ").trim();
+  }
+
+  function roleModelList() {
+    if (roleModelCache) return Promise.resolve(roleModelCache);
+    if (roleModelLoad) return roleModelLoad;
+    roleModelLoad = Promise.resolve(bridge().invoke("list_ai_models", {})).then(function (response) {
+      var models = response && response.success && response.data && Array.isArray(response.data.models) ? response.data.models : [];
+      roleModelCache = models;
+      return models;
+    }).catch(function () { return []; }).finally(function () { roleModelLoad = null; });
+    return roleModelLoad;
+  }
+
+  function roleSelect(label, className) {
+    var wrapper = document.createElement("label");
+    wrapper.className = "renovel-model-role-field";
+    wrapper.style.cssText = "display:flex;flex-direction:column;gap:6px;margin:12px 0;padding:10px 12px;border:1px solid rgba(148,163,184,.22);border-radius:8px;background:rgba(15,23,42,.22);";
+    var title = document.createElement("span");
+    title.textContent = label;
+    title.style.cssText = "font-size:13px;font-weight:600;color:#dbeafe;";
+    var select = document.createElement("select");
+    select.className = className;
+    select.style.cssText = "min-height:34px;padding:6px 9px;border-radius:6px;border:1px solid rgba(148,163,184,.35);background:#111827;color:#e5e7eb;";
+    wrapper.appendChild(title);
+    wrapper.appendChild(select);
+    return { wrapper: wrapper, select: select };
+  }
+
+  function roleCurrentLegacyModel() {
+    var candidate = document.querySelector(".ped select, select.ped-select, .select-trigger");
+    if (!candidate) return "";
+    if (candidate.value) return candidate.value;
+    return candidate.getAttribute("data-model-id") || "";
+  }
+
+  function roleInsertControls() {
+    if (document.querySelector(".renovel-model-role-panel")) return;
+    var labels = Array.prototype.slice.call(document.querySelectorAll(".label,.select-label"));
+    var modelLabel = labels.find(function (element) { return roleText(element).indexOf("选择 AI 模型") >= 0; });
+    if (!modelLabel || !modelLabel.parentNode) return;
+    var panel = document.createElement("div");
+    panel.className = "renovel-model-role-panel";
+    panel.style.cssText = "margin:0 0 12px;padding:12px;border:1px solid rgba(96,165,250,.35);border-radius:10px;background:rgba(30,41,59,.55);";
+    var heading = document.createElement("div");
+    heading.textContent = "阶段模型（独立配置）";
+    heading.style.cssText = "font-size:14px;font-weight:700;color:#bfdbfe;margin-bottom:4px;";
+    var hint = document.createElement("div");
+    hint.textContent = "总结模型负责总结、场景识别和多场景字数规划；改写模型只负责生成正文。";
+    hint.style.cssText = "font-size:12px;line-height:1.5;color:#cbd5e1;margin-bottom:8px;";
+    panel.appendChild(heading);
+    panel.appendChild(hint);
+    var summary = roleSelect("总结模型", "renovel-summary-model");
+    var rewrite = roleSelect("改写模型", "renovel-rewrite-model");
+    panel.appendChild(summary.wrapper);
+    panel.appendChild(rewrite.wrapper);
+    modelLabel.parentNode.insertBefore(panel, modelLabel);
+
+    Promise.all([
+      roleModelList(),
+      resolveRoleProjectId().then(function (projectId) {
+        return projectId ? bridge().invoke("get_project_settings", { id: projectId }) : null;
+      }),
+    ]).then(function (values) {
+      var models = values[0] || [];
+      var settings = values[1];
+      var summaryId = settings && settings.success && settings.data ? settings.data.summaryModelId : "";
+      var rewriteId = settings && settings.success && settings.data ? settings.data.rewriteModelId : "";
+      var legacy = roleCurrentLegacyModel();
+      if (!rewriteId) rewriteId = legacy;
+      if (!summaryId) summaryId = rewriteId;
+      [summary.select, rewrite.select].forEach(function (select, index) {
+        models.forEach(function (model) {
+          var option = document.createElement("option");
+          option.value = String(model.id || "");
+          option.textContent = String(model.name || model.model || model.id || "");
+          select.appendChild(option);
+        });
+        select.value = index === 0 ? summaryId : rewriteId;
+      });
+      if (!summary.select.value && models[0]) summary.select.value = String(models[0].id || "");
+      if (!rewrite.select.value && models[0]) rewrite.select.value = String(models[0].id || "");
+    });
+  }
+
+  function rolePayload(command, args) {
+    if (!args || typeof args !== "object") return args;
+    var summary = document.querySelector(".renovel-summary-model");
+    var rewrite = document.querySelector(".renovel-rewrite-model");
+    if (!summary || !rewrite || !summary.value || !rewrite.value) return args;
+    if (command === "update_project" && args.data && typeof args.data === "object") {
+      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewrite.value, summaryModelId: summary.value, rewriteModelId: rewrite.value }) });
+    }
+    if (command === "create_project" && args.data && typeof args.data === "object") {
+      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewrite.value, summaryModelId: summary.value, rewriteModelId: rewrite.value }) });
+    }
+    return args;
+  }
+
+  function startRoleControls() {
+    try {
+      var observer = new MutationObserver(function () { roleInsertControls(); });
+      observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
+      roleInsertControls();
+    } catch (_) {}
+  }
+
   function invoke(command, args, options) {
     if (command === "plugin:event|listen") {
       var eventName = args && args.event;
@@ -48,7 +192,7 @@
     if (command === "plugin:fs|write_text_file") {
       return Promise.resolve(bridge().fsWrite(args, options));
     }
-    return Promise.resolve(bridge().invoke(command, args || {}, options));
+    return Promise.resolve(bridge().invoke(command, rolePayload(command, args || {}), options));
   }
 
   function openIframeFile(options) {
@@ -189,6 +333,8 @@
     } catch (_) {}
   }
   window.setInterval(installShim, 250);
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startRoleControls, { once: true });
+  else startRoleControls();
   var unregisterListener = function (_event, eventId) { listeners.delete(eventId); };
   try {
     Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
@@ -227,7 +373,11 @@
   }
 
   function currentProjectId() {
-    var match = String(location.hash || "").match(/#\/(?:progress|manual)\/([^/?]+)/);
+    var hash = String(location.hash || "");
+    var route = hash + " " + String(location.pathname || "") + " " + String(location.href || "");
+    var uuid = route.match(/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i);
+    if (uuid) return decodeURIComponent(uuid[0]);
+    var match = hash.match(/#\/(?:progress|manual)\/([^/?]+)/);
     return match ? decodeURIComponent(match[1]) : "";
   }
 

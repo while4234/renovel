@@ -230,6 +230,14 @@ type ProjectSettingsPatch = {
   modelId?: string;
   summaryModelId?: string;
   rewriteModelId?: string;
+  /**
+   * The legacy bundled workbench sometimes sends a modelId-only project
+   * update while it is merely refreshing/resetting a stage.  Once a project
+   * has explicit role bindings, that compatibility field must not silently
+   * overwrite the rewrite role.  A real role edit still sends one of the
+   * explicit fields and bypasses this guard.
+   */
+  preserveExplicitRolesOnLegacyModel?: boolean;
   concurrency?: number;
   targetCharacters?: number;
   templateDocument?: Record<string, unknown>;
@@ -242,7 +250,12 @@ async function writeProjectSettings(
 ): Promise<ProjectSettingsResponse["settings"]> {
   const settings = await readProjectSettings(requestJson, projectId);
   const ai = parseJson(settings.aiJson);
-  const rewriteModelId = patch.rewriteModelId || patch.modelId;
+  const hasExplicitRoleBindings = Boolean(
+    stringValue(ai.rewriteModelId ?? ai.rewrite_model_id).trim()
+      || stringValue(ai.summaryModelId ?? ai.summary_model_id).trim(),
+  );
+  const rewriteModelId = patch.rewriteModelId
+    || (!patch.preserveExplicitRolesOnLegacyModel || !hasExplicitRoleBindings ? patch.modelId : undefined);
   if (rewriteModelId) {
     const previousModelId = stringValue(ai.rewriteModelId ?? ai.rewrite_model_id ?? ai.modelId ?? ai.model_id).trim();
     ai.modelId = rewriteModelId;
@@ -1291,6 +1304,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           });
           return result({ project, chapters });
         }
+        case "get_project_settings": {
+          const projectId = stringValue(value.id);
+          if (!projectId) throw new Error("项目 ID 不能为空");
+          const settings = await readProjectSettings(options.requestJson, projectId);
+          const ai = parseJson(settings.aiJson);
+          const rewriteModelId = stringValue(ai.rewriteModelId ?? ai.rewrite_model_id ?? ai.modelId ?? ai.model_id).trim();
+          const summaryModelId = stringValue(ai.summaryModelId ?? ai.summary_model_id ?? rewriteModelId).trim();
+          return result({
+            settings,
+            summaryModelId: summaryModelId || null,
+            rewriteModelId: rewriteModelId || null,
+          });
+        }
         case "list_chapters": {
           const projectId = stringValue(value.projectId);
           currentProjectId = projectId;
@@ -1461,10 +1487,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const currentDocument = await fetchProjectTemplateDocument(projectId, record(workspace.snapshot));
           const custom = record(data.customPrompts);
           const nextDocument = Object.keys(custom).length ? templateDocument(legacyTemplate(currentDocument), custom) : currentDocument;
+          const hasExplicitRoleUpdate = Boolean(
+            stringValue(data.summaryModelId).trim() || stringValue(data.rewriteModelId).trim(),
+          );
           await writeProjectSettings(options.requestJson, projectId, {
             modelId: stringValue(data.modelId).trim() || undefined,
             summaryModelId: stringValue(data.summaryModelId).trim() || undefined,
             rewriteModelId: stringValue(data.rewriteModelId).trim() || undefined,
+            preserveExplicitRolesOnLegacyModel: !hasExplicitRoleUpdate,
             concurrency: numberValue(data.concurrency, NaN),
             targetCharacters: numberValue(data.expandWordCount, NaN),
             templateDocument: nextDocument,

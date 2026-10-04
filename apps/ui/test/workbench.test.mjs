@@ -149,6 +149,7 @@ test("project hydration shows the effective snapshot model after a settings swit
 test("project creation and settings expose independent summary and rewrite model roles", async () => {
   const app = await read("apps/ui/src/App.tsx");
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const legacyBridge = await read("apps/ui/public/workbench/bridge.js");
   assert.match(app, /总结模型/);
   assert.match(app, /改写模型/);
   assert.match(app, /summaryModelId/);
@@ -156,6 +157,18 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(bridge, /summaryModelId: draft\.summaryModelId/);
   assert.match(bridge, /rewriteModelId: draft\.rewriteModelId/);
   assert.match(bridge, /\/api\/rewrite\/allocate/);
+  assert.match(bridge, /case "get_project_settings"/);
+  assert.match(bridge, /preserveExplicitRolesOnLegacyModel/);
+  assert.match(bridge, /hasExplicitRoleUpdate/);
+  assert.match(legacyBridge, /renovel-summary-model/);
+  assert.match(legacyBridge, /renovel-rewrite-model/);
+  assert.match(legacyBridge, /get_project_settings/);
+  assert.match(legacyBridge, /summaryModelId: summary.value/);
+  assert.match(legacyBridge, /rewriteModelId: rewrite.value/);
+  assert.match(legacyBridge, /\[0-9a-f\]\{8\}-\[0-9a-f\]\{4\}/i);
+  assert.match(legacyBridge, /location\.pathname/);
+  assert.match(legacyBridge, /resolveRoleProjectId/);
+  assert.match(legacyBridge, /list_projects/);
 });
 
 test("only quality-short candidates enter the legacy rewrite queue", async () => {
