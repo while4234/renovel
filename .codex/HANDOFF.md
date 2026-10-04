@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-04 09:30 +08:00
+Last updated: 2026-10-04 09:45 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: persistence and quality-gate fixes implemented; desktop rebuild and reopen smoke passed
+Status: persistence and quality-gate fixes implemented; exact release-EXE Computer Use acceptance passed
 
 ## Current goal
 
@@ -16,6 +16,7 @@ Keep imported templates and rewrite results across packaged desktop/server resta
 - The legacy workbench bridge now keeps `too_short` candidates in the rewrite queue, so the existing “重试字数不达标章节” action is visible and targets those chapters. Over-generated candidates are usable and are not placed in the quality retry lane.
 - Rust quality evaluation now uses a 90% lower bound (rounded up) and does not emit new `too_long` failures. A target of 1,500 therefore accepts a 2,000-character net increase; old `too_long` rows remain exportable for compatibility.
 - Android host storage already uses Tauri app-private `app_data_dir()` with stable package identifier `com.while4234.renovel`; normal APK updates retain the database. Uninstall/clear-data remains platform-defined data removal.
+- Exact packaged UI reproduction: closed the existing `renovel-native.exe`, then launched `D:\workspace\reNovel\target\release\renovel-native.exe` through native Computer Use with no command-line arguments or environment overrides. After clicking the prompt-management sidebar icon and waiting for the iframe to finish loading, the screen showed `提示词管理` and `共 4 个模板`; the four active entries were visible. A blank first frame was only the transient iframe load state.
 
 ## Relevant files
 
@@ -37,6 +38,7 @@ Keep imported templates and rewrite results across packaged desktop/server resta
 - `cargo fmt --all -- --check` and `git diff --check` passed.
 - `npm.cmd run build:desktop` passed and rebuilt `target/release/renovel-native.exe` from current source; only the existing Cargo PDB filename-collision warning appeared.
 - Release desktop EXE launch/query/close/relaunch/query passed; both queries returned 4 active templates.
+- Native Computer Use acceptance from the exact release path passed: close, no-argument relaunch, open `提示词管理`, and screenshot confirmed the four-template list.
 - `cargo build -p renovel-server --release` passed.
 - `cargo check -p renovel-native --target aarch64-linux-android` was not runnable in this shell because the Android NDK compiler `aarch64-linux-android-clang`/`clang.exe` is unavailable. The previously recorded Windows Gradle symlink/JVM-loopback packaging blockers remain; no current-source APK is claimed.
 

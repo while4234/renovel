@@ -36,6 +36,12 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 Source, tests, tracked frontend bundles, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment remains intentionally unstaged.
 
+## Exact release executable acceptance (2026-10-04)
+
+- Closed the running packaged desktop window and reopened `D:\workspace\reNovel\target\release\renovel-native.exe` through native Computer Use with no extra command-line arguments.
+- The prompt-management screen loaded after the initial iframe paint and visibly showed `共 4 个模板` with the active template list. The transient blank frame immediately after navigation is not an empty data response.
+- The pre-existing `docs/rebuild-plan/rewrite-quality-prompt-experiment.md` remains intentionally unstaged.
+
 ## Prompt assembly and multi-window rewrite (2026-10-04)
 
 - Added the adult-neutral FleshOut generic execution protocol to the server prompt assembler after the template system/common sections and before selected sorted category rules; kept `replacements[]`, source-bound windows, provider capability handling, and template snapshots unchanged.
