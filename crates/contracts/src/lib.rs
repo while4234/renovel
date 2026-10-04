@@ -283,7 +283,7 @@ impl Default for QualityToleranceResponse {
 }
 
 const fn default_tolerance_percent() -> u8 {
-    20
+    10
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

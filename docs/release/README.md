@@ -16,6 +16,14 @@ modify a remote service. It does not include `renovel.db`, `blobs/`,
 `web-auth.json`, provider credentials, or novel text. Keep the artifact bundle
 and its checksum file together when moving it between review systems.
 
+The standalone `web/renovel-server.exe` defaults to the same persistent
+per-user data directory as the desktop host (`%APPDATA%\com.while4234.renovel`
+on Windows). It no longer uses `%TEMP%\renovel-web`; an explicit
+`RENOVEL_DATA_DIR` still overrides the default and is resolved to an absolute
+path. On first startup, a legacy `%TEMP%\renovel-web` database is copied into
+the persistent directory only when that directory has no database, and the
+legacy files are left intact.
+
 Build the portable Windows executable with the repository's Tauri wrapper:
 
 ```powershell

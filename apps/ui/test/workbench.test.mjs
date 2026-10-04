@@ -123,3 +123,11 @@ test("project hydration shows the effective snapshot model after a settings swit
   assert.match(bridge, /modelId: effectiveModelId/);
   assert.match(bridge, /settings dialog aligned with the model used by the next run/);
 });
+
+test("only quality-short candidates enter the legacy rewrite queue", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const qualityRequiresRewrite = qualityStatus === "too_short"/);
+  assert.match(bridge, /const needsRewrite = qualityRequiresRewrite \|\| \(hasSummary/);
+  assert.match(bridge, /\["passed", "too_long", "no_scene_skipped"\]\.includes\(qualityStatus\)/);
+  assert.match(bridge, /qualityStatus: qualityStatus \|\| null/);
+});

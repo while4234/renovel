@@ -410,9 +410,6 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
   const hasRewriteReason = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes.length > 0 : Object.keys(rewriteReason).length > 0;
   // A fresh chapter has no rewrite decision yet. Keep the badge clear until
   // summary and scene identification have supplied an explicit decision.
-  const needsRewrite = hasSummary
-    ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
-    : false;
   const qualityEvaluation = record(rewrite.qualityEvaluation ?? rewrite.quality_evaluation ?? rewrite.evaluation ?? rewrite.quality);
   const qualityStatus = stringValue(qualityEvaluation.status ?? rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
   const originalCount = numberValue(qualityEvaluation.originalCount ?? qualityEvaluation.original_count, countGraphemesNonWhitespace(original));
@@ -422,6 +419,14 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
   const qualityMetric = stringValue(qualityEvaluation.metricVersion ?? qualityEvaluation.metric_version, qualityMetricVersion);
   const rewriteStatus = stringValue(rewrite.status).toLowerCase();
   const rewriteError = stringValue(rewrite.error ?? rewrite.errorInfo ?? rewrite.error_info);
+  // A quality-rejected candidate is still a rewrite task that must remain in
+  // the legacy queue. The bundle hides chapters without needsRewrite, so
+  // deriving this only from scene identification made too-short candidates
+  // disappear from the badge, statistics, and bulk retry action.
+  const qualityRequiresRewrite = qualityStatus === "too_short";
+  const needsRewrite = qualityRequiresRewrite || (hasSummary
+    ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
+    : false);
   const categoryById = new Map(categories.map((category) => [stringValue(category.id), category]));
   const scenes = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes : [];
   const markers = scenes.map((scene) => {
@@ -1548,7 +1553,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const rewritten = stringValue(rewrite.text);
               const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
               const usable = Boolean(rewritten && rewritten !== original)
-                && ["passed", "no_scene_skipped", "skipped_no_scene"].includes(qualityStatus);
+                && ["passed", "too_long", "no_scene_skipped", "skipped_no_scene"].includes(qualityStatus);
               if (!usable) requestedIds.add(chapterId);
             }
           } catch {
@@ -1989,7 +1994,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const original = stringValue(chapter.text);
         const rewritten = stringValue(currentRewrite.text);
         const qualityStatus = stringValue(currentRewrite.qualityStatus ?? currentRewrite.quality_status).toLowerCase();
-        const rewriteIsUsable = qualityStatus === "passed" || qualityStatus === "no_scene_skipped";
+        const rewriteIsUsable = ["passed", "too_long", "no_scene_skipped"].includes(qualityStatus);
         if (!chapterId || (rewritten && rewritten !== original && rewriteIsUsable && !execution.chapterIds?.has(chapterId))) continue;
         if (execution.chapterIds && !execution.chapterIds.has(chapterId)) continue;
         const chapterScenes = approvedScenes.filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId);
@@ -2145,7 +2150,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               .find((item) => stringValue(item.chapterId ?? item.chapter_id) === job.chapterId);
             const evaluation = record(quality?.evaluation);
             const qualityStatus = stringValue(evaluation.status ?? quality?.status).toLowerCase();
-            if (qualityStatus && !["passed", "no_scene_skipped"].includes(qualityStatus)) qualityFailures += 1;
+            if (qualityStatus && !["passed", "too_long", "no_scene_skipped"].includes(qualityStatus)) qualityFailures += 1;
             completedCount += 1;
             projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
             emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });

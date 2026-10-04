@@ -61,4 +61,12 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - Android current-source Rust/UI compilation reached the generated project, but Windows symlink privilege prevented the standard Tauri packaging step. Direct Gradle packaging also hit a JVM loopback connection error, including `--no-daemon`; the only APK currently present predates this source build and must not be reported as current-source verified.
 - Validation after this audit: `npm.cmd run test:unit` (Rust workspace plus UI, all passing), `npm.cmd run test:contracts`, `cargo fmt --all -- --check`, and `git diff --check` passed. The JVM loopback failure was recorded as a reusable self-evolution error lesson.
 
+## Persistence and quality-gate repair (2026-10-04)
+
+- Root cause evidence: the native Tauri database at `%APPDATA%\\com.while4234.renovel\\renovel.db` contained the durable template catalog, while the standalone server's old default `%TEMP%\\renovel-web\\renovel.db` had zero template rows. The old default could therefore show an empty library after restart or temp cleanup even though the desktop catalog was intact.
+- `apps/server/src/main.rs` now uses the stable per-user app-data directory by default, shares the desktop identifier, makes `RENOVEL_DATA_DIR` absolute, and performs a non-destructive one-time copy from the legacy temp directory only when the target has no database.
+- Quality evaluation now rejects only a net increase below 90% of the target; over-generation is accepted. The legacy bridge exposes the existing too-short badge and bulk retry action, while old `too_long` rows remain exportable for compatibility.
+- Android already uses Tauri app-private storage under the stable package identifier; normal updates retain data, while uninstall/clear-data intentionally removes it.
+- Validation: full workspace/UI tests (27 UI tests), contract checks, formatting/diff checks, release server build, desktop rebuild, and desktop launch/close/relaunch template-count smoke passed. Android cross-check was blocked in the current shell by missing `aarch64-linux-android-clang`; existing Windows Gradle packaging blockers remain.
+
 

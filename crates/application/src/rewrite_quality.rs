@@ -14,7 +14,9 @@ use unicode_segmentation::UnicodeSegmentation;
 pub const QUALITY_METRIC_VERSION: &str = "GraphemeNonWhitespaceV1";
 pub const MIN_TARGET_DELTA: usize = 500;
 pub const MAX_TARGET_DELTA: usize = 20_000;
-pub const DEFAULT_TOLERANCE_PERCENT: u8 = 20;
+/// A candidate is only considered short when it misses at least ten percent
+/// of the requested net growth. Over-generation remains valid prose output.
+pub const DEFAULT_TOLERANCE_PERCENT: u8 = 10;
 pub const MAX_QUALITY_REPAIR_ROUNDS: u8 = 2;
 
 /// The quality status is deliberately separate from request/transport state.
@@ -62,17 +64,19 @@ impl QualityStatus {
     }
 
     pub const fn is_quality_retryable(self) -> bool {
-        matches!(self, Self::TooShort | Self::TooLong)
+        matches!(self, Self::TooShort)
     }
 
     pub const fn is_exportable_by_default(self) -> bool {
-        matches!(self, Self::Passed | Self::NoSceneSkipped)
+        // `TooLong` is retained for old database rows, but is no longer
+        // produced by the evaluator and remains exportable if encountered.
+        matches!(self, Self::Passed | Self::TooLong | Self::NoSceneSkipped)
     }
 }
 
-/// A user-configurable upper tolerance.  The lower bound is always the target
-/// itself: deleting text must reduce the measured net delta and cannot be
-/// hidden by only counting inserted replacement text.
+/// A user-configurable shortfall tolerance. The lower bound is the target
+/// minus this percentage (rounded up). The historical upper-bound field stays
+/// in the DTO for compatibility, but it is informational only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QualityTolerance {
@@ -108,6 +112,16 @@ impl QualityTolerance {
             / 100;
         let upper = (target_delta as u128).saturating_add(extra);
         usize::try_from(upper).map_err(|_| QualityError::TargetOverflow(target_delta))
+    }
+
+    pub fn lower_bound(self, target_delta: usize) -> Result<usize, QualityError> {
+        self.validate()?;
+        let retained_percent = 100u128.saturating_sub(self.upper_percent as u128);
+        let lower = (target_delta as u128)
+            .saturating_mul(retained_percent)
+            .saturating_add(99)
+            / 100;
+        usize::try_from(lower).map_err(|_| QualityError::TargetOverflow(target_delta))
     }
 }
 
@@ -146,7 +160,7 @@ pub fn quality_bounds_with_tolerance(
     Ok(QualityBounds {
         metric_version: QUALITY_METRIC_VERSION.to_owned(),
         target_delta,
-        lower_bound: target_delta,
+        lower_bound: tolerance.lower_bound(target_delta)?,
         upper_bound: tolerance.upper_bound(target_delta)?,
         tolerance_percent: tolerance.upper_percent,
     })
@@ -242,14 +256,6 @@ pub fn evaluate_quality_with_tolerance(
             Some(format!(
                 "net delta {actual_delta} is below target {}",
                 bounds.lower_bound
-            )),
-        )
-    } else if actual_delta > bounds.upper_bound as i64 {
-        (
-            QualityStatus::TooLong,
-            Some(format!(
-                "net delta {actual_delta} exceeds upper bound {}",
-                bounds.upper_bound
             )),
         )
     } else {
@@ -348,7 +354,7 @@ pub struct RetrySets {
 /// in the technical retry list.
 pub fn select_retry_sets(
     states: &[ChapterRetryState],
-    repair_too_long: &HashSet<String>,
+    _repair_too_long: &HashSet<String>,
 ) -> RetrySets {
     let mut technical = BTreeSet::new();
     let mut quality = BTreeSet::new();
@@ -365,9 +371,7 @@ pub fn select_retry_sets(
         }
         if state.current_revision_valid
             && state.quality_repair_round < MAX_QUALITY_REPAIR_ROUNDS
-            && (state.quality_status == QualityStatus::TooShort
-                || (state.quality_status == QualityStatus::TooLong
-                    && repair_too_long.contains(&state.chapter_id)))
+            && state.quality_status == QualityStatus::TooShort
         {
             quality.insert(state.chapter_id.clone());
         }
@@ -527,27 +531,39 @@ mod tests {
         assert!(quality_bounds(MIN_TARGET_DELTA - 1).is_err());
         assert!(quality_bounds(MAX_TARGET_DELTA + 1).is_err());
         let bounds = quality_bounds(MAX_TARGET_DELTA).expect("upper bound");
-        assert_eq!(bounds.upper_bound, 24_000);
+        assert_eq!(bounds.lower_bound, 18_000);
+        assert_eq!(bounds.upper_bound, 22_000);
     }
 
     #[test]
-    fn evaluation_uses_net_delta_and_marks_short_or_long() {
+    fn evaluation_uses_net_delta_and_marks_only_shortfall() {
         let original = "a".repeat(1000);
-        let short = evaluate_quality(&original, &"b".repeat(1499), 500).expect("short");
-        assert_eq!(short.actual_delta, 499);
+        let short = evaluate_quality(&original, &"b".repeat(1449), 500).expect("short");
+        assert_eq!(short.actual_delta, 449);
         assert_eq!(short.status, QualityStatus::TooShort);
         let passed = evaluate_quality(&original, &"b".repeat(1500), 500).expect("passed");
         assert_eq!(passed.status, QualityStatus::Passed);
-        let long = evaluate_quality(&original, &"b".repeat(1601), 500).expect("long");
-        assert_eq!(long.actual_delta, 601);
-        assert_eq!(long.status, QualityStatus::TooLong);
+        let over = evaluate_quality(&original, &"b".repeat(2000), 500).expect("over");
+        assert_eq!(over.actual_delta, 1000);
+        assert_eq!(over.status, QualityStatus::Passed);
+    }
+
+    #[test]
+    fn over_generation_is_valid_when_target_is_1500() {
+        let original = "原".repeat(1000);
+        let candidate = format!("{}{}", original, "增".repeat(2000));
+        let evaluation = evaluate_quality(&original, &candidate, 1500).expect("quality");
+        assert_eq!(evaluation.actual_delta, 2000);
+        assert_eq!(evaluation.lower_bound, 1350);
+        assert_eq!(evaluation.status, QualityStatus::Passed);
     }
 
     #[test]
     fn exact_target_boundary_uses_net_delta_for_999_1000_1001() {
         let original = "原".repeat(1200);
         for (added, expected_status) in [
-            (999usize, QualityStatus::TooShort),
+            (899usize, QualityStatus::TooShort),
+            (900usize, QualityStatus::Passed),
             (1000usize, QualityStatus::Passed),
             (1001usize, QualityStatus::Passed),
         ] {
@@ -611,19 +627,19 @@ mod tests {
         too_long.insert("long".to_owned());
         let sets = select_retry_sets(&states, &too_long);
         assert_eq!(sets.technical_failure_chapter_ids, vec!["tech"]);
-        assert_eq!(sets.quality_chapter_ids, vec!["long", "short"]);
+        assert_eq!(sets.quality_chapter_ids, vec!["short"]);
     }
 
     #[test]
     fn deficit_is_allocated_without_accumulating_original_target() {
         let passed = evaluate_quality("a", &"b".repeat(501), 500).expect("quality");
         assert!(quality_adjustment(&passed).is_none());
-        let evaluation = evaluate_quality("a", &"b".repeat(493), 500).expect("quality");
+        let evaluation = evaluate_quality("a", &"b".repeat(442), 500).expect("quality");
         let adjustment = quality_adjustment(&evaluation).expect("short adjustment");
         let allocation =
             allocate_adjustment(&adjustment, &[("a".to_owned(), 1), ("b".to_owned(), 2)]);
-        assert_eq!(allocation.values().sum::<usize>(), 8);
-        assert_eq!(allocation["a"] + allocation["b"], 8);
+        assert_eq!(allocation.values().sum::<usize>(), 59);
+        assert_eq!(allocation["a"] + allocation["b"], 59);
     }
 
     #[test]

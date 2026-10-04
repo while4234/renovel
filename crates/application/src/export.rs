@@ -657,7 +657,13 @@ fn render_selected_scope(
 }
 
 fn is_exportable_quality(status: &str) -> bool {
-    matches!(status, "passed" | "skipped_no_scene" | "no_scene_skipped")
+    // `too_long` is a legacy status retained for old revisions. New quality
+    // evaluation only rejects a material shortfall, so an over-generated
+    // candidate remains exportable.
+    matches!(
+        status,
+        "passed" | "too_long" | "skipped_no_scene" | "no_scene_skipped"
+    )
 }
 
 type PendingArtifact = (ExportFileManifest, Vec<u8>);
