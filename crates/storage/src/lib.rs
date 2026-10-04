@@ -2716,6 +2716,31 @@ impl Storage {
         self.get_summary_run(run_id)
     }
 
+    /// Called only after the summary worker pool has drained. Preserve
+    /// published stages and put interrupted stages back in the retry queue.
+    pub fn settle_summary_stop(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let timestamp = now();
+        transaction.execute(
+            "UPDATE summary_chapters SET
+                summary_status = CASE WHEN summary_status IN ('processing', 'running') THEN 'queued' ELSE summary_status END,
+                identification_status = CASE WHEN identification_status IN ('processing', 'running') THEN 'queued' ELSE identification_status END,
+                status = CASE WHEN status IN ('processing', 'running') THEN 'queued' ELSE status END,
+                updated_at = ?1
+             WHERE run_id = ?2 AND EXISTS (SELECT 1 FROM summary_runs WHERE id = ?2 AND stop_requested = 1)",
+            params![timestamp, run_id.to_string()],
+        )?;
+        transaction.execute(
+            "UPDATE summary_runs SET status = 'paused', updated_at = ?1, revision = revision + 1 WHERE id = ?2 AND stop_requested = 1",
+            params![timestamp, run_id.to_string()],
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        self.get_summary_run(run_id)
+    }
+
     pub fn continue_summary_run(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
         let connection = self.lock()?;
         let transaction =

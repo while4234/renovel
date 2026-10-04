@@ -434,6 +434,12 @@ impl SummaryService {
                 });
             }
         });
+        // A stop can arrive while a model call is in flight. The worker
+        // deliberately fences that late result with `Stopped`; still settle
+        // the durable run before returning so continue can retry its stage.
+        if self.storage.get_summary_run(run_id)?.stop_requested {
+            return self.result(self.storage.settle_summary_stop(run_id)?);
+        }
         if let Ok(mut error) = first_error.lock()
             && let Some(error) = error.take()
         {
@@ -458,7 +464,11 @@ impl SummaryService {
             &format!("single chapter summary is running: {chapter_id}"),
             1,
         )?;
-        self.process_chapter_with_mode(run_id, chapter_id, false)
+        let result = self.process_chapter_with_mode(run_id, chapter_id, false);
+        if self.storage.get_summary_run(run_id)?.stop_requested {
+            self.storage.settle_summary_stop(run_id)?;
+        }
+        result
     }
 
     fn process_chapter_with_mode(
@@ -661,6 +671,9 @@ impl SummaryService {
             return Err(SummaryError::SourceChanged);
         }
         let result = self.process_chapter_with_mode(run_id, chapter_id, true);
+        if self.storage.get_summary_run(run_id)?.stop_requested {
+            self.storage.settle_summary_stop(run_id)?;
+        }
         if result.is_ok() {
             self.storage
                 .invalidate_approved_scene_sets_for_chapter(run_id, chapter_id)?;

@@ -85,3 +85,11 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - Commit containing the source changes: `bc33107e5e326653e7e4d0c679552a9ee772d89b`.
 
 
+
+## Summary pipeline recovery and stage visibility (2026-10-04)
+
+- Fixed the text-project summary workflow so content summary (stage 2) and scene identification (stage 3) emit distinct `stageName`/`operation` metadata in bridge events.
+- Added per-stage failure chapter IDs/details to workspace progress and retryable error payloads; the legacy workbench now shows failed chapter names, stage, message, and a retry button. The identification panel shows true 10/10 completion and names unfinished chapters separately from rewrite counts.
+- Stop now updates the UI immediately and uses a cancellation fence. Storage/application recovery requeues in-flight chapter stages and pauses the run after the worker drains, allowing Continue to retry without a stale `stopping` lock.
+- Validation passed: `npm.cmd run test:unit`, `npm.cmd run test:contracts`, `npm.cmd run typecheck`, `git diff --check`, and `npm.cmd run build:desktop`.
+- Native Computer Use acceptance completed project `test`: the UI reached `识别进度 10/10 章已完成`, the prior `第九章：红温` processing item became `需改写`, and SQLite confirmed the run is `completed` with all 10 summary and identification stages `succeeded`.

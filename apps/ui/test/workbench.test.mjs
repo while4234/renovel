@@ -75,6 +75,24 @@ test("summary failures cannot advance the legacy pipeline", async () => {
   assert.match(bridge, /code: stage === 2 \? "SUMMARY_INCOMPLETE" : "IDENTIFICATION_INCOMPLETE"/);
 });
 
+test("summary and identification failures expose chapter details and distinct events", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  assert.match(bridge, /failedChapterIds/);
+  assert.match(bridge, /failureDetails/);
+  assert.match(bridge, /stageName: stage === 2 \? "内容总结" : "场景识别"/);
+  assert.match(bridge, /operation: "summary"/);
+  assert.match(bridge, /operation: "identification"/);
+  assert.match(bridge, /chapterIds: progressError\?\.chapterIds/);
+  assert.match(bridge, /summaryExecutions/);
+  assert.match(bridge, /cancelRequested/);
+  assert.match(progress, /失败章节/);
+  assert.match(progress, /SUMMARY_INCOMPLETE/);
+  assert.match(pipeline, /Promise\.race/);
+  assert.match(pipeline, /stageName:e\.payload\.stageName/);
+});
+
 test("native workbench hydrates saved credentials before legacy model calls", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /loadNativeCredential/);
