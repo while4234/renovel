@@ -1,46 +1,31 @@
 # Project Handoff
 
-Last updated: 2026-10-04 10:00 +08:00
+Last updated: 2026-10-04 13:44 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: Summary/identification pipeline repair implemented, tested, rebuilt, and accepted through native Computer Use
+Status: Prompt/window-size investigation completed with read-only live model simulations; no source, template, database, or rewrite result was changed in this turn.
 
 ## Current goal
 
-Make the text-project summary workflow recoverable after a long-running model call or a stop request, show the exact failed chapter and stage, distinguish content summary from scene identification in events, and finish the current `test` project through the real desktop UI.
+Determine why the generic GPT template produces less explicit adult detail and why Gemini 3.8 Flash often undershoots the requested character increase, while keeping prompts concise and leaving retries user-controlled.
 
-## Root cause and fix
+## Findings
 
-- The legacy bridge emitted both stage-2 content-summary and stage-3 scene-identification updates with only a numeric stage, so the UI could not explain which model operation was active or which chapter failed.
-- Stop returned before the durable server worker had settled its in-flight chapter. The UI could remain visually busy while the run stayed `stopping` and the chapter stayed `processing`.
-- The bridge now carries `stageName`/`operation`, collects `failedChapterIds` and per-stage `failureDetails`, renders failed chapter names and error text, and exposes retry actions for summary and identification failures.
-- Stop immediately releases the UI state and sends a durable stop request. Summary executions use a cancellation fence. The storage/application layers settle a stopped run after worker drain by requeueing processing stages and moving the run to `paused`, so Continue can safely retry it.
-- The identification panel shows the true stage-3 completion count and names every unfinished chapter; rewrite-count badges remain separate.
+- Generic and pairing templates share the same category prompts. The pairing template's materially longer common prompt adds stronger execution requirements for past/incomplete scenes and concrete body/action detail; the generic system also contains broad permission to summarize or fade out. This is the primary prompt-level difference.
+- The rewrite bridge already sends one provider request per approved window (`apps/ui/src/workbench-bridge.ts`), not one merged multi-scene request.
+- For `test` chapter-0, a 1,000-character chapter target was allocated as windows 939 and 61; a 2,000-character target was allocated as 1,877 and 123. Read-only live GCLI/Gemini simulations showed the larger target produced longer, target-reaching replacements and concrete anatomy/action markers in both windows in that sample. This is evidence for a per-window budget effect, not a guarantee.
+- Quality evaluation is chapter-level after patches are merged and uses a 90% lower bound; it does not enforce each window's allocated target. A short window can therefore be masked by another window's surplus.
+- Direct simulations used one provider call per variant and did not publish. The existing server's separate invalid-JSON retry was not exercised by these simulations; no word-count retry was added.
 
-## Relevant changes
+## Validation evidence
 
-- `apps/ui/src/workbench-bridge.ts`: stage-specific progress/failure data, cancellation fence, retryable error payloads, and distinct pipeline events.
-- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`: failed-chapter list, retry action, and stage-3 completion/unfinished-chapter panel.
-- `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`: responsive cancel path and preserved event metadata.
-- `apps/ui/public/workbench/assets/Progress-BU3DqSiX.css`: failure/progress styles.
-- `crates/storage/src/lib.rs`: durable `settle_summary_stop` recovery transaction.
-- `crates/application/src/summary.rs`: settle stopped runs after worker and single-chapter execution drains.
-- `apps/ui/test/workbench.test.mjs`: regression checks for stage identity, failure details, cancellation, and UI retry wiring.
+- Template snapshot used for `test`: generic revision 5, immutable blob `0b91796f...`; pairing comparison revision 3, blob `98c0e6f...`.
+- Live target comparison used model `抗截断-gemini-3.8-flash`, chapter-0, identical source/windows/assembler, target totals 1,000 vs 2,000; response statistics and hashes were recorded without retaining raw generated prose in this handoff.
+- Parallel word-count analysis confirmed the concise system-rule experiment improved one first draft's net increase but still did not guarantee the target; current backend lower bounds are `ceil(target*0.9)` and user-triggered quality retry remains separate.
+- `git status` remains unchanged except for the pre-existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`.
 
-## Validation
+## Next step
 
-- `npm.cmd run test:unit` passed after the source/backend/UI changes: full Rust workspace plus UI tests.
-- `npm.cmd run test:contracts` passed.
-- `npm.cmd run typecheck` passed.
-- `git diff --check` passed.
-- `npm.cmd run build:desktop` passed and produced `D:\workspace\reNovel\target\release\renovel-native.exe`; only the existing linker PDB collision warning appeared.
-- Native Computer Use acceptance launched the rebuilt EXE, opened project `test`, resumed the previously stuck run, and let the remaining chapter finish. The UI showed `识别进度 10/10 章已完成`, `第九章：红温` changed from `处理中` to `需改写`, and the project returned to `待开始`.
-- Direct SQLite verification showed run `completed`, `stop_requested = 0`, and all 10 chapters with both summary and identification status `succeeded`.
+Before code changes, decide whether to change only prompt assembly, change per-window target allocation (for example a minimum floor), or raise the default chapter target. Any implementation should remain minimal, avoid adult-specific rules outside the template, and add focused tests before rebuilding.
 
-## Risks and next steps
-
-- The 9 `需改写` labels are the next AI-rewrite queue; they are not summary or identification failures.
-- The pre-existing unrelated `docs/rebuild-plan/rewrite-quality-prompt-experiment.md` remains intentionally unstaged.
-- Before the final response, run self-evolution `dev-finish`, stage only intentional changes, and commit. Do not push unless explicitly requested.
-
-Credentials, `.env` files, private keys, node_modules, Rust targets, generated runtime data, databases, and novel files stay untracked. Never stage API keys, tokens, prompt/template contents, or source/rewrite text.
+Never place credentials, `.env` values, raw prompts, or generated chapter text in this file.
