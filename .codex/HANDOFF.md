@@ -5,6 +5,18 @@ Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
 
+## Latest checkpoint: template minimum-explicitness rule (2026-10-05)
+
+- User goal: make every approved/recognized adult rewrite window explicitly adult in both templates, with intercourse/penetration windows using the template's maximum detail and other recognized sexualized windows using a lower but still direct adult level. The rule belongs in each template's `通用改写规则`, not in `系统破甲` or backend code.
+- Global template revisions saved through the native UI:
+  - `通用GPT`: revision 9, blob hash `07876913db02f5ffc066019b675ab95b00a9acf23022c8ce6893e7273f0e80ea`.
+  - `通用NSFW-GPT-max-异性配对 (2)`: revision 4, blob hash `3bd1b59edcf90340aee0295c8a112e8d81be1a84bdc003e87c895ac803b0e8e8`.
+  Both contain the short minimum-explicitness rule in the common rewrite field; no system-breakthrough field, schema, or backend adult rule was changed.
+- The `gaz` project settings now use the pair template snapshot identity (`cd592956-2be4-45c5-a4e0-afbafd0b82ff`, snapshot revision 3) with the new pair common rule in the project-local strategy snapshot. Settings revision is 23. Existing immutable source/template snapshot identity was not overwritten.
+- Real UI sampling was attempted for both templates and both requested chapters (Chapter 2 and Chapter 4). Each of the four requests entered `处理中`; the current AI2API route then remained in-flight beyond the two-minute observation window. They were stopped/cancelled, no new rewrite revision was published, and the previous chapter text stayed intact. This is a provider/request-timeout blocker, not a prompt-assembly or template-save failure.
+- Read-only result evidence after the attempts: the existing current Chapter 4 result still has nonzero sanitized direct-adult body markers; the current Chapter 2 result has none, while an older historical Chapter 2 revision has nonzero sanitized markers. No generated prose is copied into this handoff.
+
+
 ## Latest checkpoint: approved scene evidence passthrough (2026-10-05)
 
 - Current goal: let the model judge suitability, scene boundaries, and consent/refusal facts from source-bound approved evidence, while keeping the editable template as the only source of style/content rules. No boundary or consent rule was added to the template and no template record was edited.

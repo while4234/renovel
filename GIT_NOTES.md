@@ -158,3 +158,9 @@ Latest commits: `644c479` `fix: persist default scene approvals on stage entry`,
 - Desktop validation with the rebuilt EXE reran gaz Chapter 2 successfully (`7,953 → 9,494`, `+1,541`, 0 failures, 0 shortfall failures). The latest result passed quality but had no direct-adult marker terms; this is recorded as provider/template stochastic behavior rather than a missing evidence path.
 - A second manual desktop retry remained at 50% on the second window for over two minutes and was stopped from the UI; no candidate was published, so the previous passed revision remained the current result.
 - Validation: `cargo fmt --all -- --check`; `cargo test -p runtime-core -p renovel-server`; `npm.cmd run build:desktop`.
+
+## 2026-10-05 — template minimum explicitness rule
+
+- Updated both global templates through the native Prompt Management UI, in the common rewrite-rule field only. The short rule requires every approved/recognized adult window to remain an explicit adult passage; intercourse/penetration uses the selected scene rule's maximum, while other recognized sexualized windows require a concrete adult body reference, a sexualized contact path, and a bodily response. No backend adult vocabulary, system-breakthrough rule, schema, or scene-boundary logic was added.
+- Global revisions: generic template revision 9 (`07876913db02f5ffc066019b675ab95b00a9acf23022c8ce6893e7273f0e80ea`); heterosexual-pair template revision 4 (`3bd1b59edcf90340aee0295c8a112e8d81be1a84bdc003e87c895ac803b0e8e8`).
+- Native UI sampling attempted Chapter 2 and Chapter 4 with each template. All four requests reached model processing but the current AI2API route did not return within the two-minute observation window; cancellation preserved the previous revisions. Existing result marker counts were checked read-only; raw prompts and prose were not recorded.
