@@ -1825,6 +1825,30 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           return result({ success: true });
         }
+        case "update_chapter": {
+          // The bundled legacy workbench uses this command only to toggle its
+          // local "needs rewrite" badge.  RENovel does not persist a mutable
+          // chapter flag; executable rewrite scope comes from the immutable,
+          // source-bound approved scene set. A chapter with no candidates must
+          // therefore fail explicitly instead of pretending that a toggle can
+          // authorize a full-chapter rewrite.
+          const chapterId = stringValue(value.id ?? value.chapterId).trim();
+          const requestedProjectId = stringValue(value.projectId).trim();
+          const projectId = resolveChapterProject(chapterId, requestedProjectId);
+          const data = record(value.data);
+          const wantsRewrite = data.needsRewrite === true || numberValue(data.needsRewrite, 0) === 1;
+          if (!chapterId || !projectId) throw new Error("章节或项目 ID 不能为空");
+          if (!wantsRewrite) return result({ id: chapterId, needsRewrite: false });
+          const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+          const runId = stringValue(record((runs.runs ?? []).at(-1)).id);
+          if (!runId) return failure("请先完成内容总结和场景识别", "SUMMARY_INCOMPLETE");
+          const candidates = await options.requestJson<{ candidates?: unknown[] }>(`/api/summary-runs/${encodeURIComponent(runId)}/scene-candidates?chapterIds%5B%5D=${encodeURIComponent(chapterId)}`);
+          const hasCandidate = (candidates.candidates ?? []).some((candidate) => stringValue(record(candidate).chapterId ?? record(candidate).chapter_id) === chapterId);
+          if (!hasCandidate) {
+            return failure("当前章节没有可批准的原文场景，不能仅靠“恢复改写”授权整章生成；请先重新生成或审核场景识别。", "NO_APPROVED_SCENE");
+          }
+          return result({ id: chapterId, needsRewrite: true });
+        }
         // The workbench bundle calls the Tauri window plugin for its
         // custom title-bar buttons. The iframe is intentionally isolated from
         // the host IPC object, so route these calls through explicit native

@@ -891,6 +891,14 @@ const FLESHOUT_REWRITE_CORE: &str = r#"你是一名专业的小说定点扩写�
 {"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}
 每个 windowId 必须来自已批准窗口且只出现一次；replacement 必须是该窗口的完整替换内容，窗口外正文由程序逐字保留。"#;
 
+/// Some imported FleshOut templates still contain the old `anchor/expanded`
+/// response contract.  reNovel publishes source-bound `replacements[]`
+/// patches instead, so put a short application-owned override after all
+/// editable template/category guidance.  This resolves the transport shape
+/// without adding adult-specific writing rules or changing the template.
+const RENOVEL_REWRITE_OUTPUT_OVERRIDE: &str = r#"【reNovel 输出协议覆盖】
+本次调用只接受并只返回 {"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}；模板中旧应用的 anchor/expanded 示例不适用于本次请求，不得返回 anchor/expanded，也不得增加其他字段。成人内容和文风仍完全遵循当前项目模板；窗口外原文继续逐字冻结。"#;
+
 /// This protocol is intentionally short and adult-neutral.  It is injected by
 /// the application only for multi-window chapters; editable templates remain
 /// the source of style and content rules.
@@ -1565,6 +1573,7 @@ fn rewrite_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> Str
             sections.push(format!("## 场景分类规则：{category_id}\n{}", prompt.trim()));
         }
     }
+    sections.push(RENOVEL_REWRITE_OUTPUT_OVERRIDE.to_owned());
     sections.join("\n\n")
 }
 
@@ -2565,21 +2574,30 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
         .unwrap_or_default();
     let identification_protocol = match input.task {
         SummaryTaskKind::Identification => {
-            "\n执行协议：先逐类穷举整块原文中所有有直接证据的场景，再输出 JSON；每个不连续时间或地点窗口分别列出，不要只返回第一处。正文、章节总结或叙述中明确出现的当前、过去、回忆、事后事实都按对应启用分类保留，不能因为不是当前动作而省略。每个候选必须使用对应 [pN] 段落的逐字 startQuote/endQuote，并说明证据。"
+            "\n执行协议：先逐类穷举整块原文中所有有直接证据的场景，再输出 JSON；每个不连续时间或地点窗口分别列出，不要只返回第一处。章节总结只作召回清单：总结中符合启用分类的事件必须回到本块原文定位后列出，不能把总结本身当作证据，也不能因为措辞委婉、属于过去、回忆或事后事实而省略。每个候选必须使用对应 [pN] 段落的逐字 startQuote/endQuote，并说明证据。"
         }
         SummaryTaskKind::IdentificationAudit => {
-            "\n执行协议：这是独立的覆盖复核，不是对上一轮候选的复述。把上一轮候选仅作去重参考，重新逐段、逐类扫描整块原文，补充所有遗漏的有直接证据场景；每个不连续时间或地点窗口分别列出，当前、过去、回忆、事后事实均按启用分类保留。不得凭空添加，所有候选必须用对应 [pN] 段落的逐字引用绑定。"
+            "\n执行协议：这是独立的覆盖复核，不是对上一轮候选的复述。章节总结作召回清单，上一轮场景候选只作去重参考；重新逐段、逐类扫描整块原文，补充总结已经提示且符合启用分类、但上一轮遗漏的场景。每个不连续时间或地点窗口分别列出，当前、过去、回忆、事后事实均按启用分类保留。不得凭空添加，所有候选必须用对应 [pN] 段落的逐字引用绑定。"
         }
         SummaryTaskKind::RepairIdentification => {
-            "\n执行协议：修复格式或定位时仍要重新检查整块原文的覆盖范围；不要只修正已有候选而遗漏其他启用分类，保留当前、过去、回忆、事后事实，并为每个不连续窗口提供对应 [pN] 段落的逐字引用。"
+            "\n执行协议：修复格式或定位时仍要重新检查整块原文的覆盖范围；同时参考章节总结与上一轮场景候选，不要只修正已有候选而遗漏总结已经提示且符合启用分类的场景。保留当前、过去、回忆、事后事实，并为每个不连续窗口提供对应 [pN] 段落的逐字引用。"
         }
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => "",
     };
-    let previous = input
-        .summary_json
+    let summary_context = match input.task {
+        SummaryTaskKind::Identification
+        | SummaryTaskKind::IdentificationAudit
+        | SummaryTaskKind::RepairIdentification => input
+            .summary_json
+            .as_deref()
+            .map(|value| format!("\n章节总结（仅作召回线索，必须回到原文逐字定位）：{value}"))
+            .unwrap_or_default(),
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => String::new(),
+    };
+    let candidate_context = input
+        .candidate_json
         .as_deref()
-        .or(input.candidate_json.as_deref())
-        .map(|value| format!("\n上一次候选：{value}"))
+        .map(|value| format!("\n上一次候选（仅作去重或修复参考）：{value}"))
         .unwrap_or_default();
     let source = match input.task {
         SummaryTaskKind::Identification
@@ -2593,7 +2611,7 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
     (
         template.system_prompt.clone(),
         format!(
-            "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{identification_protocol}{repair}{previous}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
+            "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{identification_protocol}{repair}{summary_context}{candidate_context}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
             input.chapter_id,
             input.chunk_index + 1,
             input.chunk_count,
@@ -5197,6 +5215,33 @@ mod tests {
     }
 
     #[test]
+    fn identification_prompt_keeps_summary_and_previous_candidates_distinct() {
+        let template = prompt_test_template();
+        let input = SummaryModelInput {
+            task: SummaryTaskKind::IdentificationAudit,
+            chapter_id: "chapter-1".to_owned(),
+            chunk_index: 0,
+            chunk_count: 1,
+            source_hash: "source-hash".to_owned(),
+            source_text: "原文".to_owned(),
+            numbered_source_text: "[p1] 原文".to_owned(),
+            summary_json: Some(r#"{"plot":"SUMMARY-HINT"}"#.to_owned()),
+            candidate_json: Some(r#"{"scenes":[{"evidence":"PREVIOUS-SCENE"}]}"#.to_owned()),
+            validation_error: None,
+            snapshot_json: "{}".to_owned(),
+        };
+
+        let (_system, user) = summary_prompt(&template, &input);
+
+        assert!(user.contains("章节总结（仅作召回线索，必须回到原文逐字定位）"));
+        assert!(user.contains("SUMMARY-HINT"));
+        assert!(user.contains("上一次候选（仅作去重或修复参考）"));
+        assert!(user.contains("PREVIOUS-SCENE"));
+        assert!(user.contains("总结已经提示且符合启用分类"));
+        assert!(user.contains("[p1] 原文"));
+    }
+
+    #[test]
     fn rewrite_system_prompt_uses_fleshout_order_and_only_generic_core() {
         let template = prompt_test_template();
         let plan = prompt_test_plan(&["cat_z", "cat_a", "cat_z"]);
@@ -5218,6 +5263,12 @@ mod tests {
         assert_eq!(system.matches("CATEGORY Z").count(), 1);
         assert!(system.contains("windowId"));
         assert!(system.contains("replacement"));
+        let override_position = system
+            .find("【reNovel 输出协议覆盖】")
+            .expect("reNovel output override");
+        assert!(category_z_position < override_position);
+        assert_eq!(system.matches("【reNovel 输出协议覆盖】").count(), 1);
+        assert!(system.contains("不得返回 anchor/expanded"));
         for marker in ["成人", "色情", "露骨", "乳房", "阴道", "explicit"] {
             assert!(
                 !FLESHOUT_REWRITE_CORE.contains(marker),
@@ -5237,6 +5288,7 @@ mod tests {
 
         assert!(system.starts_with("## 通用定点扩写执行协议"));
         assert!(system.contains("窗口外正文由程序逐字保留"));
+        assert!(system.ends_with(RENOVEL_REWRITE_OUTPUT_OVERRIDE));
     }
 
     #[test]

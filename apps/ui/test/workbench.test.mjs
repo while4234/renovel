@@ -189,3 +189,10 @@ test("only quality-short candidates enter the legacy rewrite queue", async () =>
   assert.match(bridge, /\["passed", "too_long", "no_scene_skipped"\]\.includes\(qualityStatus\)/);
   assert.match(bridge, /qualityStatus: qualityStatus \|\| null/);
 });
+
+test("legacy update_chapter cannot authorize a chapter without source-bound scenes", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /case "update_chapter"/);
+  assert.match(bridge, /scene-candidates\?chapterIds%5B%5D=/);
+  assert.match(bridge, /NO_APPROVED_SCENE/);
+});
