@@ -46,6 +46,22 @@ function numberValue(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+const USABLE_REWRITE_QUALITY = new Set(["passed", "too_long", "no_scene_skipped", "skipped_no_scene"]);
+
+function chapterRewriteIsUsable(chapter: Record<string, unknown>): boolean {
+  if (chapter.needsRewrite !== true) return true;
+  const original = stringValue(chapter.text);
+  const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+  const rewritten = stringValue(rewrite.text);
+  const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
+  return Boolean(rewritten && rewritten !== original && USABLE_REWRITE_QUALITY.has(qualityStatus));
+}
+
+function workspaceRewriteIsReady(workspace: Record<string, unknown>): boolean {
+  const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record);
+  return chapters.every(chapterRewriteIsUsable);
+}
+
 type RewriteAllocationBudget = { windowId: string; targetDelta: number };
 type RewriteAllocationGroup = { windowIds: string[]; budgets: RewriteAllocationBudget[] };
 
@@ -571,7 +587,7 @@ function legacyChapter(chapter: Record<string, unknown>, categories: Record<stri
     2: { status: stageCompleted(summaryStatus) && summaryStage === "completed" ? "completed" : summaryStage, ...(summaryStage === "error" && errorMessage ? { errorInfo: errorMessage, ...(errorKind ? { errorCode: errorKind } : {}) } : {}) },
     3: { status: unresolvedMarkers.length ? "error" : stageCompleted(identificationStatus) && identificationStage === "completed" ? "completed" : identificationStage, ...(locationError || identificationStage === "error" && errorMessage ? { errorInfo: locationError || errorMessage, errorCode: locationError ? "SCENE_LOCATION_REPAIR_REQUIRED" : errorKind } : {}) },
     4: {
-      status: text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
+      status: qualityRequiresRewrite ? "error" : text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
       ...(qualityStatus ? { qualityStatus } : {}),
       qualityMetricVersion: qualityMetric,
       originalCount,
@@ -1833,12 +1849,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectStatusOverrides.set(projectId, "running");
           projectStageOverrides.set(projectId, 4);
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
-          await executeRewrite(projectId, requestedIds.size ? requestedIds : undefined);
+          let rewriteReady = await executeRewrite(projectId, requestedIds.size ? requestedIds : undefined);
+          if (rewriteReady) {
+            try {
+              const refreshedWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+              rewriteReady = workspaceRewriteIsReady(refreshedWorkspace);
+            } catch {
+              // Keep the conservative stage-4 result when the post-run refresh
+              // cannot prove that every requested chapter passed the gate.
+              rewriteReady = false;
+            }
+          }
           const recoveryStage = rewriteRecoveryStages.get(projectId);
           rewriteRecoveryStages.delete(projectId);
-          projectStageOverrides.set(projectId, recoveryStage ?? 4);
+          const nextStage = recoveryStage ?? (rewriteReady ? 5 : 4);
+          projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: recoveryStage ?? 4 });
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
           return result(true);
         }
         case "cancel_pipeline": {

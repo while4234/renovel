@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node ../../scripts/patch-legacy-progress.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test:unit": "node --test test/contracts.test.mjs test/ui-baseline.test.mjs test/workbench.test.mjs test/quality.test.mjs"

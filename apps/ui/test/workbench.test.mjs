@@ -46,6 +46,17 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(bridge, /value\.cleanupAfter === true/);
   assert.match(bridge, /summary-runs\/\$\{encodeURIComponent\(runId\)\}\/stop/);
   assert.match(progress, /a\.value<=Ee\.value&&\(await E\.gotoStage/);
+  assert.match(bridge, /let rewriteReady = await executeRewrite\(projectId, requestedIds\.size \? requestedIds : undefined\)/);
+  assert.match(bridge, /const nextStage = recoveryStage \?\? \(rewriteReady \? 5 : 4\)/);
+  assert.match(bridge, /rewriteReady = workspaceRewriteIsReady\(refreshedWorkspace\)/);
+  assert.match(bridge, /const USABLE_REWRITE_QUALITY = new Set/);
+  assert.match(bridge, /status: qualityRequiresRewrite \? "error"/);
+  // A rollback can leave the selected stage at 4 with a pending project even
+  // though every chapter has a result. The legacy panel must expose Continue
+  // in that state; a too-short result must instead expose Start/Retry.
+  assert.match(progress, /Rt=S\(\(\)=>a\.value===k\.REWRITE/);
+  assert.match(progress, /M\.percentage===100&&M\.total>0/);
+  assert.match(progress, /isQualityTooShort\(g\.value,fe\)/);
 });
 
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {

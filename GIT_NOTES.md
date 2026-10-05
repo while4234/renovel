@@ -142,3 +142,10 @@ Latest commits: `644c479` `fix: persist default scene approvals on stage entry`,
 - Current Android arm64 unsigned release SHA-256: `DB79EA5C3D598DC5B1F6EE3631928460BF08657FB0258C7872E83AC9C3B47095`; debug SHA-256: `3E882492CDF85A050FB95AA6A5BEC32266EBA04313F256B2260096019190E3EA`. The Tauri CLI's Windows symlink step is unavailable, so Gradle assembled the APKs after copying the compiled `.so` and UI assets.
 - `provider returned HTTP 500` for the completed `gaz` project comes from its saved AI2API model route being unavailable (`provider model was not found`), not from opening the wrong project. The available LOVE-GPT `gpt-5.6-sol` route passed a connection test. No automatic model switch was made.
 - Do not stage `.codex/sim-data-20261005-0915/`, `.codex/sim-result-20261005.json`, the zero-byte `--` file, or `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`; they contain runtime/experiment material and remain outside this fix commit.
+
+## Template-rule execution and rewrite acceptance (2026-10-05)
+
+- Added one short application-owned conditional sentence after the selected category prompts: explicit adult wording is required only when the immutable template/category rules explicitly require it; otherwise the backend adds no adult content. This resolves the downgrade-to-implication conflict without adding a keyword list or editing the template.
+- Fixed the legacy rewrite retry state so a too-short result is visibly retryable and a completed rewrite advances only after every requested chapter is proven quality-usable. The build now reapplies the legacy bundle patch idempotently.
+- Native Computer Use rebuilt and opened the release EXE, rolled gaz to AI rewrite, and reran Chapter 4 through the UI. It completed 3/3 with 0 failures, 0 word-count failures, and 6,748 → 8,188 (+1,440); sanitized direct-adult marker counts were nonzero. Template revision/snapshot/hash remained unchanged.
+- Validation: server tests (23 library + 3 binary), UI build, 33 UI unit tests, formatting/diff checks, and `npm.cmd run build:desktop` passed. User-owned untracked experiment/plan files remain unstaged.

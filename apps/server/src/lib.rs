@@ -895,9 +895,10 @@ const FLESHOUT_REWRITE_CORE: &str = r#"你是一名专业的小说定点扩写�
 /// response contract.  reNovel publishes source-bound `replacements[]`
 /// patches instead, so put a short application-owned override after all
 /// editable template/category guidance.  This resolves the transport shape
-/// without adding adult-specific writing rules or changing the template.
+/// and prevents an explicit template rule from being silently downgraded,
+/// without adding adult vocabulary/content rules or changing the template.
 const RENOVEL_REWRITE_OUTPUT_OVERRIDE: &str = r#"【reNovel 输出协议覆盖】
-本次调用只接受并只返回 {"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}；模板中旧应用的 anchor/expanded 示例不适用于本次请求，不得返回 anchor/expanded，也不得增加其他字段。成人内容和文风仍完全遵循当前项目模板；窗口外原文继续逐字冻结。"#;
+本次调用只接受并只返回 {"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}；模板中旧应用的 anchor/expanded 示例不适用于本次请求，不得返回 anchor/expanded，也不得增加其他字段。成人内容和文风仍完全遵循当前项目模板；若当前模板或已选场景分类规则明确要求成人露骨表达，必须具体执行其要求，不得将该窗口降级为暧昧、环境描写或抽象概括；若规则未要求成人内容，则不额外添加。窗口外原文继续逐字冻结。"#;
 
 /// This protocol is intentionally short and adult-neutral.  It is injected by
 /// the application only for multi-window chapters; editable templates remain
@@ -5269,6 +5270,8 @@ mod tests {
         assert!(category_z_position < override_position);
         assert_eq!(system.matches("【reNovel 输出协议覆盖】").count(), 1);
         assert!(system.contains("不得返回 anchor/expanded"));
+        assert!(system.contains("明确要求成人露骨表达，必须具体执行其要求"));
+        assert!(system.contains("若规则未要求成人内容，则不额外添加"));
         for marker in ["成人", "色情", "露骨", "乳房", "阴道", "explicit"] {
             assert!(
                 !FLESHOUT_REWRITE_CORE.contains(marker),
