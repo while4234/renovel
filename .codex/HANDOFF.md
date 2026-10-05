@@ -1,9 +1,23 @@
 # Project Handoff
 
-Last updated: 2026-10-05 19:18 +08:00
+Last updated: 2026-10-05 20:46 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
+
+## Latest checkpoint: visible rollback from merge output (2026-10-05)
+
+- User reported that completed rewrite appeared to jump to `合并输出` and that the previous stage could not be reached. Native re-observation showed the stage gate itself was correct: a completed rewrite stayed at `AI改写` with `继续`; only explicit Continue entered merge.
+- The remaining UX/state defect was that `合并输出` had no visible rollback action, and the old icon tooltip (`回到当前阶段`) did not explain that it clears downstream data. Selecting `AI改写` first exposed only an icon, which made rollback appear broken.
+- `scripts/patch-legacy-progress.mjs` now patches the legacy bundle idempotently so merge output directly exposes `回退到AI改写`; the handler maps a merge-stage rollback to stage 4 before calling `goto_stage(..., cleanupAfter=true)`. Other selected stages retain their existing rollback behavior.
+- Native acceptance on the rebuilt executable: reopening `gaz` showed `AI改写` with `3/3` and `继续`; clicking `继续` entered `合并输出`; merge output visibly showed `回退到AI改写`; clicking it opened `确认回退到AI改写` with the correct stage-4 target. The confirmation was cancelled, so existing rewrite results were preserved.
+
+### Validation
+
+- `npm.cmd --prefix apps/ui run test:unit` -> 33 passed.
+- `npm.cmd --prefix apps/ui run build` -> passed.
+- `npm.cmd run build:desktop` -> passed; executable `D:\\workspace\\reNovel\\target\\release\\renovel-native.exe`, SHA256 `6A6979C1E54D653B1FBCA28768CB6918EE241A7FB50545386FC74CB3F7AF8347`.
+- `git diff --check` -> passed.
 
 ## Latest checkpoint: verified rewrite-stage gate after restart (2026-10-05)
 

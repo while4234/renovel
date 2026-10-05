@@ -36,6 +36,14 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 ## Latest task state
 
+### Visible merge-stage rollback (2026-10-05)
+
+- The stage fence already kept completed rewrites at `AI改写` until explicit `继续`; the remaining defect was discoverability. `合并输出` exposed no rollback action, and the old icon-only tooltip was `回到当前阶段`.
+- `scripts/patch-legacy-progress.mjs` now applies idempotent legacy-bundle patches that show `回退到AI改写` directly in merge output and route that action to stage 4 with cleanup. The confirmation text names the exact target and warns that later-stage data is cleared.
+- Added UI regression assertions for merge-stage rollback visibility, target mapping, and the explicit Chinese label.
+- Validation: 33 UI unit tests, UI build, desktop build, and `git diff --check` passed. Native Computer Use verified the new button and `确认回退到AI改写` dialog in the rebuilt `gaz` workbench; the dialog was cancelled to preserve existing results.
+- Release executable: `D:\workspace\reNovel\target\release\renovel-native.exe`, SHA256 `6A6979C1E54D653B1FBCA28768CB6918EE241A7FB50545386FC74CB3F7AF8347`.
+
 ### Rewrite-stage gate re-observation (2026-10-05)
 
 - Native Computer Use re-observed the current release executable without arguments. `gaz` remained at `AI改写` with `3/3`, `100%`, and a visible `继续` button; it did not enter `合并输出` until explicit Continue.

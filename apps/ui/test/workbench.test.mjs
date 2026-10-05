@@ -60,6 +60,12 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(progress, /Rt=S\(\(\)=>a\.value===k\.REWRITE/);
   assert.match(progress, /M\.percentage===100&&M\.total>0/);
   assert.match(progress, /isQualityTooShort\(g\.value,fe\)/);
+  // The merge stage itself must expose a visible rollback action. Selecting
+  // AI rewrite used to show the action only as an icon, while selecting merge
+  // exposed no rollback control at all.
+  assert.match(progress, /a\.value===k\.MERGE_BOOK&&V===k\.MERGE_BOOK/);
+  assert.match(progress, /回退到AI改写/);
+  assert.match(progress, /const M=a\.value===k\.MERGE_BOOK\?k\.REWRITE:a\.value/);
   // Continue calls update_project while refreshing the project DTO. That
   // response must retain the bridge-owned stage override, or stage 5 is
   // silently replaced by legacyProject's default stage 2 and rollback hides.
