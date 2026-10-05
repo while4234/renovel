@@ -36,6 +36,13 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 ## Latest task state
 
+### Android arm64 repackage from current source (2026-10-05)
+
+- Rebuilt the current UI/Rust source at commit `6083794` with the project-local Android SDK/NDK. Tauri's Windows JNI symlink step remains unavailable; Gradle packaged the freshly compiled `.so` copied into `gen/android` while excluding only the Rust rebuild task.
+- Debug APK: `D:\workspace\reNovel\apps\native\src-tauri\gen\android\app\build\outputs\apk\arm64\debug\app-arm64-debug.apk`, SHA256 `DBAFC6FA4B43E31E3ADA04AAD2FC6EAD3F08077B523449F606EAD5837239487C`, 58,675,329 bytes; APK v2 signature verified.
+- Unsigned release APK: `D:\workspace\reNovel\apps\native\src-tauri\gen\android\app\build\outputs\apk\arm64\release\app-arm64-release-unsigned.apk`, SHA256 `84D37ED94CEB64C639438432418EF38451A897DDBD09B0693F97F2F1550EE9E7`, 27,554,086 bytes.
+- Both APKs contain current `assets/index.html`, patched `Progress-DLX7DR-T.js`, and the new arm64 Rust library; `npm.cmd run release:check -- --strict` passed.
+
 ### Visible merge-stage rollback (2026-10-05)
 
 - The stage fence already kept completed rewrites at `AI改写` until explicit `继续`; the remaining defect was discoverability. `合并输出` exposed no rollback action, and the old icon-only tooltip was `回到当前阶段`.
@@ -64,7 +71,7 @@ Source, tests, and handoff are committed. The current prompt-chain handoff is in
 - Validation: UI unit tests 33/33, UI typecheck, `git diff --check`, and desktop rebuild passed. Native acceptance showed the rewrite `继续` gate, explicit transition to merge, and the stage-4 rollback confirmation.
 - Release executable: `D:\workspace\reNovel\target\release\renovel-native.exe` (SHA256 `BBCD0453DCFF24D98FD05110DEDF42DBE947CB0FBBCBC95122F6EA76EC182B5C`).
 
-Latest commits: `c5a6c07` `fix: pin rewrite stage before restart`, `7d4e184` `fix: preserve stage rollback across project refresh`, `644c479` `fix: persist default scene approvals on stage entry`, and `1e4f78a` `docs: record scene approval persistence validation`.
+Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` `fix: pin rewrite stage before restart`, `7d4e184` `fix: preserve stage rollback across project refresh`, and `644c479` `fix: persist default scene approvals on stage entry`.
 
 ## Default scene approval persistence (2026-10-05)
 

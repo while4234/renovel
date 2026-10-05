@@ -1,9 +1,26 @@
 # Project Handoff
 
-Last updated: 2026-10-05 20:46 +08:00
+Last updated: 2026-10-05 22:20 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
+
+## Latest checkpoint: Android arm64 repackage from current source (2026-10-05)
+
+- Rebuilt the current UI and Rust Android release with the project-local toolchain (`.codex/toolchains/env.ps1`); source commit is `6083794`.
+- The standard Tauri Android packaging step still cannot create the Windows JNI symlink. The freshly compiled Rust library was copied as an ordinary file into the generated Android project, then Gradle assembled both variants while excluding only `rustBuildArm64Debug` / `rustBuildArm64Release`.
+- Debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `DBAFC6FA4B43E31E3ADA04AAD2FC6EAD3F08077B523449F606EAD5837239487C`, 58,675,329 bytes. It verifies with APK Signature Scheme v2.
+- Unsigned release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk`, SHA-256 `84D37ED94CEB64C639438432418EF38451A897DDBD09B0693F97F2F1550EE9E7`, 27,554,086 bytes.
+- Both APKs contain the current `assets/index.html`, patched `workbench/assets/Progress-DLX7DR-T.js` (hash `6E7394599A29E01B45CF431A750A273D409245FA68CC639E1A53760310FCE6F8`), and the freshly compiled arm64 Rust library (hash `BC0A36902ED71356EC31A50D7E5C6D8B2A79CC19EE5C6BF6C040D67444D3A57D`).
+- `npm.cmd run release:check -- --strict` passed and copied the new debug APK into the ignored release evidence bundle.
+
+### Validation
+
+- `npx.cmd tauri android build --apk --split-per-abi --target aarch64 --ci` -> Rust/UI build passed; expected Windows JNI symlink limitation stopped the CLI packaging step.
+- `assembleArm64Debug --offline -x rustBuildArm64Debug` -> passed.
+- `assembleArm64Release --offline -x rustBuildArm64Release` -> passed.
+- `apksigner verify --verbose` -> debug passed; release correctly reported unsigned.
+- APK entry hashes match generated assets and `librenovel_native.so`.
 
 ## Latest checkpoint: visible rollback from merge output (2026-10-05)
 
