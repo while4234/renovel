@@ -1,9 +1,24 @@
 # Project Handoff
 
-Last updated: 2026-10-05 15:35 +08:00
+Last updated: 2026-10-05 18:08 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
+
+## Latest checkpoint: explicit Continue gate for merge output (2026-10-05)
+
+- Root cause: the legacy bridge inferred stage 5 from any persisted rewrite result, and the rewrite/retry command paths also set stage 5 immediately after successful generation. Therefore a completed rewrite could enter `合并输出` before the user clicked `继续`; reopening or rolling back could be re-promoted by the same inference.
+- Fix: rewrite, retry, and regenerate paths now always finish in stage 4 (`AI改写`). `inferProjectProgress` treats persisted rewrite data as work to review, not approval to merge. Only the explicit stage-4 `继续` action checks `workspaceRewriteIsReady` and advances to stage 5. Existing `goto_stage` rollback cleanup remains active, so stage 5 can return to stage 4 and stays there until another explicit Continue.
+- The server output-protocol override was also reduced to the structural `replacements[]`/window-freeze contract; it no longer injects adult-specific wording. Explicit adult style remains owned by the selected template's common/category rules.
+- Native acceptance on the rebuilt executable: gaz opened at `AI改写` with `3/3`, `100%`, and a visible `继续`; clicking it moved to `合并输出`; clicking `AI改写` rolled back and restored the same stage-4 `继续` state without auto-advancing.
+
+### Stage-gate validation
+
+- `npm.cmd --prefix apps/ui run test:unit` -> 33 passed.
+- `npm.cmd --prefix apps/ui run typecheck` -> passed.
+- `cargo fmt --all -- --check` -> passed.
+- `cargo test -p renovel-server` -> 23 server library + 3 binary tests passed.
+- `npm.cmd run build:desktop` -> passed; rebuilt executable: `D:\\workspace\\reNovel\\target\\release\\renovel-native.exe`.
 
 ## Latest checkpoint: template minimum-explicitness rule (2026-10-05)
 

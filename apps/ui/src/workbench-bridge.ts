@@ -847,15 +847,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const inferProjectProgress = (workspace: Record<string, unknown>): { stage: number; status: string } => {
     const summaryRun = record(workspace.summaryRun ?? workspace.summary_run);
     const runStatus = stringValue(summaryRun.status).toLowerCase();
-    const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
     const summaryProgress = inspectSummaryProgress(workspace);
-    const hasRewrite = chapters.some((chapter) => {
-      const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
-      const original = stringValue(chapter.text);
-      const rewritten = stringValue(rewrite.text);
-      return Boolean(rewritten && rewritten !== original);
-    });
-    if (hasRewrite && summaryProgress.identificationReady) return { stage: 5, status: "pending" };
+    // A persisted rewrite result means the rewrite stage has work to review;
+    // it does not mean the user has approved advancing to merge.  Stage 5 is
+    // intentionally entered only by the explicit Continue action, so a
+    // native restart cannot skip the rewrite checkpoint or remove rollback.
     if (["queued", "running", "processing", "paused", "stopping"].includes(runStatus)) {
       return { stage: summaryProgress.nextStage, status: runStatus === "processing" ? "running" : runStatus };
     }
@@ -1771,10 +1767,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           if (currentStage >= 4) {
             if (rewriteExecutions.has(projectId)) return result(true);
-            const rewriteReady = await executeRewrite(projectId);
+            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            if (workspaceRewriteIsReady(workspace)) {
+              projectStageOverrides.set(projectId, 5);
+              projectStatusOverrides.set(projectId, "pending");
+              emit("pipeline-project-status", { projectId, status: "pending", currentStage: 5 });
+              return result(true);
+            }
+            await executeRewrite(projectId);
             const recoveryStage = rewriteRecoveryStages.get(projectId);
             rewriteRecoveryStages.delete(projectId);
-            projectStageOverrides.set(projectId, recoveryStage ?? (rewriteReady ? 5 : 4));
+            // Completing generation leaves the project on rewrite.  The
+            // legacy Continue button calls start_pipeline again and advances
+            // to merge through the workspaceRewriteIsReady branch above.
+            projectStageOverrides.set(projectId, recoveryStage ?? 4);
             projectStatusOverrides.set(projectId, "pending");
             emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
             return result(true);
@@ -1793,10 +1799,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
           projectErrorOverrides.delete(projectId);
           const chapterIds = Array.isArray(value.chapterIds) ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean)) : undefined;
-          const rewriteReady = await executeRewrite(projectId, chapterIds?.size ? chapterIds : undefined);
+          await executeRewrite(projectId, chapterIds?.size ? chapterIds : undefined);
           const recoveryStage = rewriteRecoveryStages.get(projectId);
           rewriteRecoveryStages.delete(projectId);
-          const nextStage = recoveryStage ?? (rewriteReady ? 5 : 4);
+          // The rewrite command never advances automatically.  The legacy
+          // Continue button is the only transition into merge output.
+          const nextStage = recoveryStage ?? 4;
           projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
           emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
@@ -1862,7 +1870,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           const recoveryStage = rewriteRecoveryStages.get(projectId);
           rewriteRecoveryStages.delete(projectId);
-          const nextStage = recoveryStage ?? (rewriteReady ? 5 : 4);
+          // A successful retry is still a rewrite-stage result.  Only the
+          // user's explicit Continue action may enter merge output.
+          const nextStage = recoveryStage ?? 4;
           projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
           emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });

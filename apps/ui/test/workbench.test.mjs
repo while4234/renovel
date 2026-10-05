@@ -47,7 +47,10 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(bridge, /summary-runs\/\$\{encodeURIComponent\(runId\)\}\/stop/);
   assert.match(progress, /a\.value<=Ee\.value&&\(await E\.gotoStage/);
   assert.match(bridge, /let rewriteReady = await executeRewrite\(projectId, requestedIds\.size \? requestedIds : undefined\)/);
-  assert.match(bridge, /const nextStage = recoveryStage \?\? \(rewriteReady \? 5 : 4\)/);
+  assert.match(bridge, /const nextStage = recoveryStage \?\? 4/);
+  assert.match(bridge, /if \(workspaceRewriteIsReady\(workspace\)\)/);
+  assert.match(bridge, /currentStage: 5/);
+  assert.match(bridge, /explicit Continue action/);
   assert.match(bridge, /rewriteReady = workspaceRewriteIsReady\(refreshedWorkspace\)/);
   assert.match(bridge, /const USABLE_REWRITE_QUALITY = new Set/);
   assert.match(bridge, /status: qualityRequiresRewrite \? "error"/);
