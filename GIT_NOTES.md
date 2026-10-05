@@ -19,7 +19,9 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 ## Validation
 
-- Cargo format check, Rust workspace tests, server/storage/runtime integration tests, contracts, UI unit tests (25/25), and UI typecheck passed.
+- Latest fix validation: `cargo fmt --all -- --check`, `cargo test -p renovel-server` (23 library + 3 binary tests), UI typecheck, and UI unit tests (31/31) passed.
+- Latest desktop rebuild: `npm.cmd run build:desktop` passed and produced `D:\workspace\reNovel\target\release\renovel-native.exe`. Native Computer Use verified the no-scene guard message after clicking 恢复改写.
+- Cargo format check, Rust workspace tests, server/storage/runtime integration tests, contracts, UI unit tests, and UI typecheck passed across the current project history.
 - Fake provider regression checks the actual model ID in the request body without logging credentials.
 - Boundary regression covers net deltas 999, 1000, and 1001; persistence regression reopens storage after settings save.
 - Rebuilt PC executable:
@@ -34,9 +36,9 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 ## Latest task state
 
-Source, tests, tracked frontend bundles, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment remains intentionally unstaged.
+Source, tests, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment and gaz inspection JSON files remain intentionally unstaged.
 
-Latest commit: `e6e231d` `fix: recover legacy stage rollback and rewrite retry`.
+Latest commit: `75ca81b` `fix: preserve scene identification context and guard legacy rewrite`.
 
 ## Exact release executable acceptance (2026-10-04)
 
