@@ -1201,6 +1201,7 @@ mod tests {
             original_text: original.to_owned(),
             preceding_context: String::new(),
             following_context: String::new(),
+            approved_evidence: String::new(),
             fixed_facts: BTreeMap::new(),
             target_delta: 3,
             weight: 3,

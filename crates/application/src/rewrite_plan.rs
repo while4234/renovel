@@ -137,6 +137,7 @@ pub fn build_rewrite_plan(request: RewritePlanRequest) -> Result<RewritePlan, Re
             start,
             end,
             category_ids,
+            approved_evidence: scene.evidence.trim().to_owned(),
         });
     }
 
@@ -204,6 +205,7 @@ struct Candidate {
     start: usize,
     end: usize,
     category_ids: Vec<String>,
+    approved_evidence: String,
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +214,7 @@ struct MergedCandidate {
     start: usize,
     end: usize,
     category_ids: Vec<String>,
+    approved_evidence: String,
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +228,7 @@ struct WindowDraft {
     original_text: String,
     preceding_context: String,
     following_context: String,
+    approved_evidence: String,
     fixed_facts: BTreeMap<String, String>,
     target_delta: usize,
     weight: usize,
@@ -440,6 +444,17 @@ fn validate_category_conflicts(
     Ok(())
 }
 
+fn append_distinct_evidence(existing: &mut String, incoming: &str) {
+    let incoming = incoming.trim();
+    if incoming.is_empty() || existing.lines().any(|line| line == incoming) {
+        return;
+    }
+    if !existing.trim().is_empty() {
+        existing.push('\n');
+    }
+    existing.push_str(incoming);
+}
+
 fn merge_candidates(candidates: Vec<Candidate>) -> Vec<MergedCandidate> {
     let mut merged = Vec::new();
     for candidate in candidates {
@@ -449,6 +464,7 @@ fn merge_candidates(candidates: Vec<Candidate>) -> Vec<MergedCandidate> {
                 start: candidate.start,
                 end: candidate.end,
                 category_ids: candidate.category_ids,
+                approved_evidence: candidate.approved_evidence,
             });
             continue;
         };
@@ -457,12 +473,14 @@ fn merge_candidates(candidates: Vec<Candidate>) -> Vec<MergedCandidate> {
             last.category_ids.extend(candidate.category_ids);
             last.category_ids.sort();
             last.category_ids.dedup();
+            append_distinct_evidence(&mut last.approved_evidence, &candidate.approved_evidence);
         } else {
             merged.push(MergedCandidate {
                 chapter_id: candidate.chapter_id,
                 start: candidate.start,
                 end: candidate.end,
                 category_ids: candidate.category_ids,
+                approved_evidence: candidate.approved_evidence,
             });
         }
     }
@@ -531,13 +549,14 @@ fn make_window_draft(
         ))[..16]
     );
     let input_hash = digest(format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         request.source_hash,
         request.source_revision,
         request.split_revision,
         window_id,
         expected_original_hash,
         merged.category_ids.join(","),
+        merged.approved_evidence,
         estimated_input_tokens
     ));
     Ok(WindowDraft {
@@ -550,6 +569,7 @@ fn make_window_draft(
         original_text,
         preceding_context,
         following_context,
+        approved_evidence: merged.approved_evidence,
         fixed_facts: request.fixed_facts.clone(),
         target_delta: 0,
         weight,
@@ -572,6 +592,7 @@ fn finish_window(mut draft: WindowDraft) -> RewriteWindow {
         original_text: draft.original_text,
         preceding_context: draft.preceding_context,
         following_context: draft.following_context,
+        approved_evidence: draft.approved_evidence,
         fixed_facts: draft.fixed_facts,
         target_delta: draft.target_delta,
         weight: draft.weight,
@@ -856,6 +877,7 @@ mod tests {
         );
         assert_eq!(plan.windows[0].category_ids, vec!["plot"]);
         assert_eq!(plan.windows[0].category_rules[0].rule, "keep facts");
+        assert_eq!(plan.windows[0].approved_evidence, "fact");
         assert!(!plan.windows[0].expected_original_hash.is_empty());
         assert!(!plan.windows[0].input_hash.is_empty());
     }

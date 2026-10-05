@@ -714,6 +714,12 @@ pub struct RewriteWindow {
     pub original_text: String,
     pub preceding_context: String,
     pub following_context: String,
+    /// Evidence from the approved scene review that belongs only to this
+    /// window.  It is kept separate from editable template rules so the model
+    /// can judge the scene from the source-bound facts without changing the
+    /// project's style or content instructions.
+    #[serde(default)]
+    pub approved_evidence: String,
     pub fixed_facts: BTreeMap<String, String>,
     pub target_delta: usize,
     pub weight: usize,

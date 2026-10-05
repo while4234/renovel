@@ -1522,12 +1522,18 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
                 .map(|(key, value)| format!("{key}: {value}"))
                 .collect::<Vec<_>>()
                 .join("\n");
+            let approved_evidence = if window.approved_evidence.trim().is_empty() {
+                "（无已审核场景证据）"
+            } else {
+                window.approved_evidence.trim()
+            };
             format!(
-                "窗口 ID：{}\n本窗口建议净增字符：{}\n场景分类 ID（对应系统规则）：{}\n场景规则：{}\n前文上下文（只用于保持连贯，不要改写）：\n{}\n后文上下文（只用于保持连贯，不要改写）：\n{}\n固定事实：\n{}\n原文窗口（只改写这一段，窗口外正文由程序逐字保留）：\n{}",
+                "窗口 ID：{}\n本窗口建议净增字符：{}\n场景分类 ID（对应系统规则）：{}\n场景规则：{}\n已批准场景证据（只读，供模型判断本窗口；不是模板规则）：\n{}\n前文上下文（只用于保持连贯，不要改写）：\n{}\n后文上下文（只用于保持连贯，不要改写）：\n{}\n固定事实：\n{}\n原文窗口（只改写这一段，窗口外正文由程序逐字保留）：\n{}",
                 window.window_id,
                 window.target_delta,
                 window.category_ids.join(", "),
                 categories,
+                approved_evidence,
                 window.preceding_context,
                 window.following_context,
                 fixed_facts,
@@ -5191,6 +5197,7 @@ mod tests {
                 original_text: "原文窗口".to_owned(),
                 preceding_context: "前文".to_owned(),
                 following_context: "后文".to_owned(),
+                approved_evidence: "已审核证据".to_owned(),
                 fixed_facts: Default::default(),
                 target_delta: 10,
                 weight: 1,
@@ -5400,6 +5407,8 @@ mod tests {
         assert!(prompt.contains("窗口外正文由程序逐字保留"));
         assert!(prompt.contains("章节完整原文"));
         assert!(prompt.contains("原文窗口"));
+        assert!(prompt.contains("已批准场景证据（只读，供模型判断本窗口；不是模板规则）"));
+        assert!(prompt.contains("已审核证据"));
         assert!(prompt.contains("window-0"));
         assert!(prompt.contains("10"));
     }

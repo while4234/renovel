@@ -149,3 +149,11 @@ Latest commits: `644c479` `fix: persist default scene approvals on stage entry`,
 - Fixed the legacy rewrite retry state so a too-short result is visibly retryable and a completed rewrite advances only after every requested chapter is proven quality-usable. The build now reapplies the legacy bundle patch idempotently.
 - Native Computer Use rebuilt and opened the release EXE, rolled gaz to AI rewrite, and reran Chapter 4 through the UI. It completed 3/3 with 0 failures, 0 word-count failures, and 6,748 → 8,188 (+1,440); sanitized direct-adult marker counts were nonzero. Template revision/snapshot/hash remained unchanged.
 - Validation: server tests (23 library + 3 binary), UI build, 33 UI unit tests, formatting/diff checks, and `npm.cmd run build:desktop` passed. User-owned untracked experiment/plan files remain unstaged.
+## 2026-10-05 — approved scene evidence passthrough
+
+- The rewrite planner previously discarded `SceneReviewRecord.evidence` before prompt assembly. This left the model with only a chapter-level summary and category rules, so ambiguous windows could be conservatively rewritten even when the scene had been approved.
+- Added `RewriteWindow.approved_evidence` as a backward-compatible source-bound field. Overlapping candidates merge distinct evidence and include it in the deterministic window input hash.
+- The rewrite user prompt now labels this evidence read-only and explicitly separate from template rules. The editable template and system prompt order remain unchanged; no adult vocabulary, consent rule, or boundary rule was added to the template.
+- Prompt simulation used the same template and route with only the evidence block added. Results were stochastic: one conservative output and one output with direct-adult body markers. No simulated result was published.
+- Desktop validation with the rebuilt EXE reran gaz Chapter 2 successfully (`7,953 → 9,494`, `+1,541`, 0 failures, 0 shortfall failures). The latest result passed quality but had no direct-adult marker terms; this is recorded as provider/template stochastic behavior rather than a missing evidence path.
+- Validation: `cargo fmt --all -- --check`; `cargo test -p runtime-core -p renovel-server`; `npm.cmd run build:desktop`.
