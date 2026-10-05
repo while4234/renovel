@@ -36,6 +36,11 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 ## Latest task state
 
+### Rewrite-stage gate re-observation (2026-10-05)
+
+- Native Computer Use re-observed the current release executable without arguments. `gaz` remained at `AI改写` with `3/3`, `100%`, and a visible `继续` button; it did not enter `合并输出` until explicit Continue.
+- This was verification-only; no source behavior changed and the existing stage-fence implementation remains the accepted fix.
+
 ### Stage rollback refresh fix (2026-10-05)
 
 - Fixed the legacy `update_project` response path so `withProjectOverrides` preserves an explicit merge-stage checkpoint after project/settings refresh; this prevents the stage from falling back to the compatibility default stage 2 and hiding the rollback action.

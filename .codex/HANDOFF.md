@@ -1,9 +1,16 @@
 # Project Handoff
 
-Last updated: 2026-10-05 18:48 +08:00
+Last updated: 2026-10-05 19:18 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
+
+## Latest checkpoint: verified rewrite-stage gate after restart (2026-10-05)
+
+- Re-observed the currently running packaged executable `D:\workspace\reNovel\target\release\renovel-native.exe` through native Computer Use with no command-line arguments.
+- The `gaz` project is visibly at `AI改写`, shows `3/3` chapters and `100%`, and exposes the `继续` button; it is not in `合并输出` until that button is clicked.
+- The current source still contains the two stage fences: rewrite/retry completion sets stage 4, and only the explicit Continue path checks `workspaceRewriteIsReady` before setting stage 5. `update_project` and `start_rewrite_stage` preserve/pin the bridge-owned stage override.
+- This confirms the reported auto-advance/rollback symptom is covered by the latest packaged build. No source code was changed in this verification-only checkpoint.
 
 ## Latest checkpoint: pin rewrite stage before restart (2026-10-05)
 
