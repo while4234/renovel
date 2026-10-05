@@ -786,6 +786,48 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "pending" });
     }
   };
+  /**
+   * Clear the client-side execution fence before a legacy stage restart.
+   *
+   * The old workbench exposes stage rollback as a Tauri command, while the
+   * HTTP bridge owns the actual execution controllers.  Leaving these maps
+   * populated made a rollback look successful but allowed a late provider
+   * response or an old error to put the project back into the previous stage.
+   */
+  const resetProjectExecutionState = async (projectId: string, stage: number): Promise<void> => {
+    projectErrorOverrides.delete(projectId);
+    rewriteRecoveryStages.delete(projectId);
+
+    const rewriteExecution = rewriteExecutions.get(projectId);
+    if (rewriteExecution && stage <= 4) {
+      rewriteExecution.cancelRequested = true;
+      rewriteExecution.controller.abort();
+      resetRunningRewriteChapters(projectId);
+      await Promise.allSettled([...rewriteExecution.planIds].map((planId) => options.requestJson(
+        `/api/rewrite/plans/${encodeURIComponent(planId)}/cancel`,
+        { method: "POST" },
+      )));
+    }
+    rewriteChapterOutcomes.delete(projectId);
+
+    if (stage <= 3) {
+      const summaryExecution = summaryExecutions.get(projectId);
+      if (summaryExecution) summaryExecution.cancelRequested = true;
+      let runId = summaryExecution?.runId;
+      if (!runId) {
+        try {
+          const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const run = record(workspace.summaryRun ?? workspace.summary_run);
+          runId = stringValue(run.id);
+        } catch {
+          runId = undefined;
+        }
+      }
+      if (runId) {
+        await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" }).catch(() => undefined);
+      }
+    }
+  };
   const inferProjectProgress = (workspace: Record<string, unknown>): { stage: number; status: string } => {
     const summaryRun = record(workspace.summaryRun ?? workspace.summary_run);
     const runStatus = stringValue(summaryRun.status).toLowerCase();
@@ -1762,6 +1804,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.projectId ?? record(value.request).projectId);
           const stage = numberValue(value.stage ?? value.targetStage ?? record(value.request).stage, 0);
           if (projectId && stage > 0) {
+            if (value.cleanupAfter === true || record(value.request).cleanupAfter === true) {
+              await resetProjectExecutionState(projectId, stage);
+            }
             projectStageOverrides.set(projectId, stage);
             projectStatusOverrides.set(projectId, "pending");
             emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
@@ -1769,8 +1814,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result({ success: true });
         }
         case "cleanup_after_stage":
-        case "cleanup_current_stage":
+        case "cleanup_current_stage": {
+          const projectId = stringValue(value.projectId ?? record(value.request).projectId);
+          const stage = numberValue(value.targetStage ?? value.stage ?? record(value.request).stage, 0);
+          if (projectId && stage > 0) {
+            await resetProjectExecutionState(projectId, stage);
+            projectStageOverrides.set(projectId, stage);
+            projectStatusOverrides.set(projectId, "pending");
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
+          }
           return result({ success: true });
+        }
         // The workbench bundle calls the Tauri window plugin for its
         // custom title-bar buttons. The iframe is intentionally isolated from
         // the host IPC object, so route these calls through explicit native
@@ -2299,18 +2353,30 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const allocationPlanId = `${childPlanId}:allocation`;
               execution.planIds.add(allocationPlanId);
               try {
-                const allocation = await request<Record<string, unknown>>("/api/rewrite/allocate", {
-                  method: "POST",
-                  body: JSON.stringify({
-                    projectId,
-                    sourceId: source.id,
-                    sourceRevision: numberValue(source.revision),
-                    splitRevision: numberValue(split.revision),
-                    plan: childPlan,
-                    chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
-                  }),
-                });
-                allocationGroups = parseRewriteAllocation(childPlan, job.windows, allocation);
+                try {
+                  const allocation = await request<Record<string, unknown>>("/api/rewrite/allocate", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      projectId,
+                      sourceId: source.id,
+                      sourceRevision: numberValue(source.revision),
+                      splitRevision: numberValue(split.revision),
+                      plan: childPlan,
+                      chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+                    }),
+                  });
+                  allocationGroups = parseRewriteAllocation(childPlan, job.windows, allocation);
+                } catch (error) {
+                  // Allocation is an advisory grouping step.  A malformed
+                  // provider response (for example, a repeated windowId)
+                  // must not discard the source-bound rewrite plan.  Fall
+                  // back to one deterministic group per window; the final
+                  // generation and publication validators still enforce the
+                  // immutable coordinates and exact replacement contract.
+                  ensureActive();
+                  allocationGroups = defaultRewriteAllocation(childPlan, job.windows);
+                  console.warn("rewrite allocation fallback", error);
+                }
               } finally {
                 execution.planIds.delete(allocationPlanId);
               }

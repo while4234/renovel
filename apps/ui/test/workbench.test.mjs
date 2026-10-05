@@ -35,6 +35,17 @@ test("rewrite generation allocates multi-window chapters before grouped publicat
   assert.match(bridge, /plan: childPlan/);
   assert.match(bridge, /duplicateWindowCount/);
   assert.match(bridge, /groupPlanId/);
+  assert.match(bridge, /allocation fallback/);
+  assert.match(bridge, /defaultRewriteAllocation\(childPlan, job\.windows\)/);
+});
+
+test("legacy stage rollback clears execution fences and can advance after a backward click", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  assert.match(bridge, /resetProjectExecutionState/);
+  assert.match(bridge, /value\.cleanupAfter === true/);
+  assert.match(bridge, /summary-runs\/\$\{encodeURIComponent\(runId\)\}\/stop/);
+  assert.match(progress, /a\.value<=Ee\.value&&\(await E\.gotoStage/);
 });
 
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {

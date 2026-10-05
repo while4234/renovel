@@ -36,7 +36,7 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 Source, tests, tracked frontend bundles, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment remains intentionally unstaged.
 
-Latest documentation commit: `docs: record pair-template rewrite acceptance` (see `git log` for the current hash).
+Latest commit: `e6e231d` `fix: recover legacy stage rollback and rewrite retry`.
 
 ## Exact release executable acceptance (2026-10-04)
 
@@ -116,3 +116,10 @@ Latest documentation commit: `docs: record pair-template rewrite acceptance` (se
 - The saved project settings are revision 8; the system/common prompt hashes match the pair template exactly even though the legacy label remains `通用GPT`.
 - Chapter 4 quality passed at target delta 1,500 and actual delta 1,706. Sanitized adult-marker counts were nonzero; raw prompts and generated prose were not recorded.
 - `.codex/HANDOFF.md` records the detailed acceptance evidence. The pre-existing untracked prompt experiment remains intentionally unstaged.
+
+## Stage rollback and retry resilience (2026-10-05)
+
+- Fixed the legacy bridge's stage rollback cleanup and backward-stage Continue transition. Active rewrite plans are cancelled, summary runs are stopped for stage 2/3 rollback, and stale client-side errors/outcomes are cleared.
+- Multi-window allocation is now advisory in the bridge: malformed provider allocation (including duplicate `windowId`) falls back to deterministic one-window groups while source-bound generation/publication validation remains unchanged.
+- `npm.cmd --prefix apps/ui run typecheck`, `npm.cmd --prefix apps/ui run test:unit` (30/30), `npm.cmd run build`, and `npm.cmd run build:desktop` passed. The rebuilt EXE is `target/release/renovel-native.exe`, SHA-256 `A2C7143C7631910A09B8E22AFC3813B3E09ECFC0735F9FFDE805CCA4E7894692`.
+- Real desktop acceptance reran gaz Chapter 2 after a stage-4 reset: no duplicate-window failure; 7,953 → 9,141 (+1,188) with the expected manual `字数不达标` state against target 1,500. Sanitized direct-adult marker count was zero for the existing immutable generic summary snapshot. Stage-2 rollback followed by Continue reached scene identification and could return to AI改写.

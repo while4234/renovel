@@ -80,3 +80,13 @@ The pre-existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.
 - The Android artifact is arm64 and debug-signed for direct installation; the release APK remains unsigned until a user-provided signing configuration is supplied.
 - The bundled legacy workbench is still a compatibility layer; future UI bundle changes should keep the project-name fallback and the modelId-only overwrite guard.
 - Never put credentials, `.env` values, raw prompts, or generated chapter text in this file.
+
+## Stage rollback and Chapter 2 retry acceptance (2026-10-05)
+
+- Root cause of the Chapter 2 retry failure was confirmed in the legacy bridge: a provider allocation response containing a duplicate `windowId` was rejected before generation, so retrying repeated the same planning failure. The source-bound plan itself was valid.
+- `apps/ui/src/workbench-bridge.ts` now treats multi-window allocation as advisory. A malformed allocation response falls back to deterministic one-window groups; cancellation still aborts the request and the existing generation/publication validators remain authoritative.
+- Stage rollback now clears bridge error/recovery/outcome fences, cancels active rewrite plans, and stops an active summary run when rolling back to stages 2–3. The bundled workbench's Continue handler now sends stage advancement after a backward stage click instead of only changing local UI state.
+- UI unit tests increased to 30 passing; UI typecheck and `npm.cmd run build` passed. The rebuilt desktop executable is `D:\workspace\reNovel\target\release\renovel-native.exe`, SHA-256 `A2C7143C7631910A09B8E22AFC3813B3E09ECFC0735F9FFDE805CCA4E7894692`.
+- Native Computer Use opened the rebuilt executable from the project list without arguments, selected `gaz`, reset Chapter 2 from stage 4, and clicked `重新改写`. The request completed without the previous duplicate-window failure and produced a new Chapter 2 revision. UI metrics: 7,953 → 9,141 characters, net +1,188 against target 1,500; the UI showed `字数不达标` and the manual retry action.
+- Sanitized marker inspection of the real Chapter 2 result returned zero matches for the direct-adult marker set (`乳房`, `乳头`, `阴道`, `阴茎`, `插入`, `性交`, `精液`, `射精`, `高潮`, `强奸`, `性侵`). This is a real negative result, not a prompt success claim; the run used the existing immutable generic summary snapshot, so it does not prove the pair-template adult-scale path.
+- Native UI rollback validation: from the current stage-4 view, selecting 内容总结 and pressing 继续 advanced to 识别待处理; the stage can then be returned to AI改写 without the prior UI dead-end. The pre-existing untracked prompt experiment remains intentionally unstaged.
