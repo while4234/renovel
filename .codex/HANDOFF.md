@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-05 07:30 +08:00
+Last updated: 2026-10-05 08:35 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: Independent summary/rewrite model roles are implemented, legacy settings persistence is guarded, and fresh desktop plus Android arm64 packages were built and validated.
@@ -59,6 +59,21 @@ The pre-existing untracked `docs/rebuild-plan/rewrite-quality-prompt-experiment.
 - The acceptance response contained 8 matches from a private adult-content marker set; raw generated prose is intentionally not recorded here.
 - Chapter history retained prior revisions; the previous result remains available as a stale historical revision.
 - Project template snapshot ID/revision remained unchanged during the rewrite.
+
+## Prompt regression investigation (2026-10-05)
+
+- `gaz` Chapter 4 has one approved window, so multi-window allocation is not involved in its current scale regression.
+- The server still assembles rewrite system text as `template.system_prompt → commonPrompt → adult-neutral window core → selected category rules`; the word-count/window changes did not move the system breaker into the user message.
+- Current `gaz` settings revisions show the pair template was present at revisions 3–4, then was overwritten by the generic copy at revisions 5–6. Chapter 4's current rewrite was created after revision 6, so it used the generic project copy.
+- Non-publishing A/B provider calls with the same `gpt-5.6-sol` request showed the generic baseline stayed conservative, while the full pair template or pair common rules could produce direct adult-body markers. A single short generic hard-gate did not reliably reproduce that behavior; raw prompts and generated prose were not retained.
+- The legacy project editor stores only a copied `templateDocument` and does not persist a reliable source-template selection; its dropdown defaults to the global default when reopened. A later project save can therefore overwrite the project copy back to generic. This is a UI/data-binding risk to fix separately from prompt wording.
+- `apps/ui/src/workbench.tsx`'s legacy direct generation path still omits `summary` and `rewriteReason`; the newer `workbench-bridge.ts` path includes them. Verify which bundle is active before changing this compatibility path.
+
+## UI template-switch acceptance (2026-10-05)
+
+- In the desktop UI, the `gaz` project settings dialog was saved with the pair-template prompt body. The project settings revision advanced to 8; its system/common prompt lengths and SHA-256 hashes exactly match template `cd592956-2be4-45c5-a4e0-afbafd0b82ff` even though the dialog label still displays `通用GPT` (display/source-binding bug).
+- A real UI click on Chapter 4 `重新改写` completed the full 3/3 rewrite flow and published the result. The chapter quality evaluation is `passed`, target delta 1,500, measured delta 1,706; rewrite history count is 5.
+- The final text contains direct adult-body/action markers (sanitized counts only: 乳房 7, 乳头 1, 阴道 6, 阴茎 4, 强奸 3; no raw prose retained). This confirms the pair prompt body was active for the successful run.
 
 ## Remaining risks / next steps
 

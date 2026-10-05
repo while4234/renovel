@@ -36,6 +36,8 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 Source, tests, tracked frontend bundles, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment remains intentionally unstaged.
 
+Latest documentation commit: `docs: record pair-template rewrite acceptance` (see `git log` for the current hash).
+
 ## Exact release executable acceptance (2026-10-04)
 
 - Closed the running packaged desktop window and reopened `D:\workspace\reNovel\target\release\renovel-native.exe` through native Computer Use with no extra command-line arguments.
@@ -107,3 +109,10 @@ Source, tests, tracked frontend bundles, and handoff are committed. The current 
 - Current installable debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `B9769F693DADC5C5823DA2ED67CD93CDCC18615B3A6D91F2FD1705891EF240DD`, 256,927,823 bytes.
 - Current unsigned release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk`, SHA-256 `3A87DFBE0507FCE33DBCE154CDB425C2906F2E4A080A0B5BB80334A9CE6AAA78`, 27,375,736 bytes.
 - `npm.cmd run release:check -- --strict` passed and copied the current debug APK into the ignored release bundle. APK contents include the arm64 Rust library and both main/workbench UI entry assets.
+
+## UI template-switch acceptance (2026-10-05)
+
+- Desktop Computer Use saved the `gaz` project copy, then a real Chapter 4 `重新改写` run completed 3/3 and published successfully.
+- The saved project settings are revision 8; the system/common prompt hashes match the pair template exactly even though the legacy label remains `通用GPT`.
+- Chapter 4 quality passed at target delta 1,500 and actual delta 1,706. Sanitized adult-marker counts were nonzero; raw prompts and generated prose were not recorded.
+- `.codex/HANDOFF.md` records the detailed acceptance evidence. The pre-existing untracked prompt experiment remains intentionally unstaged.
