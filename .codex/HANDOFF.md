@@ -1,58 +1,55 @@
 # Project Handoff
 
-Last updated: 2026-10-05 12:00 +08:00
+Last updated: 2026-10-05 14:30 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
 
 ## Current Goal
 
-Fix the mismatch where a chapter summary mentions events but the legacy workbench shows no executable/approved scene, without bypassing source-bound scene authorization or changing templates.
+Ensure gaz scenes that were successfully identified are conservatively approved by default, and remain approved when the legacy workbench navigates back into identification or rewrite after a completed run.
 
 ## Current Position
 
-- Root cause found in `apps/server/src/lib.rs`: identification prompt assembly used `summary_json.or(candidate_json)`, so once a summary existed the previous candidate context was silently dropped. Summary and candidate context are now sent separately with distinct recall/deduplication instructions.
-- Root cause of the visible 400 during “恢复改写” was in `apps/ui/src/workbench-bridge.ts`: the backend query expects an array (`chapterIds[]=...`), while the compatibility handler sent a scalar (`chapterIds=...`). This is fixed.
-- The legacy `update_chapter` command now checks the current summary run and source-bound candidate set. A no-scene chapter returns `NO_APPROVED_SCENE` with a clear message; it cannot authorize a full-chapter rewrite by toggling a local badge.
-- Live gaz reruns for chapters 0, 1, and 3 completed summary + identification successfully but produced zero source-bound candidates. Their summaries contain context/investigation facts, not an in-scope scene window, so no rewrite model request was sent for them.
-- Existing gaz chapters 2, 4, and 5 remain the eligible rewrite set. Candidate identification and approval are separate: candidates may be `unreviewed` until the review/Continue action persists the approved scene set. This is intentional source-bound gating, not a summary failure.
+- `apps/ui/src/workbench-bridge.ts` now has `persistDefaultSceneReview`, which persists decisions for every source-bound candidate after identification completes. Valid uniquely located candidates are approved; unresolved anchors and disabled categories are rejected.
+- The summary completion path persists the review before advancing. The summary regeneration path re-applies decisions only for regenerated chapters while retaining existing decisions for other chapters.
+- `goto_stage` now restores the default review whenever the target is identification/rewrite-or-later and the latest summary run is terminal with durable identification results. If persistence fails, navigation stops with `SCENE_APPROVAL_FAILED` instead of silently entering rewrite with no approval.
+- Existing rewrite execution still validates candidates and posts its own review request, so this change does not bypass source-bound authorization or change the `replacements[]` contract.
 
-## Recent Actions
+## Live Acceptance
 
-- Added a regression test proving summary and previous candidates both remain in the identification prompt.
-- Added a regression test for `update_chapter` array-query handling and `NO_APPROVED_SCENE` behavior.
-- Rebuilt `D:\workspace\reNovel\target\release\renovel-native.exe` after the UI fix.
-- Native Computer Use reopened the rebuilt executable, entered gaz, selected the 引子 chapter, and clicked 恢复改写. The UI now shows the explicit no-approved-scene message instead of `请求失败 (400)` or `UNSUPPORTED_COMMAND`.
-- No template revision, template snapshot, project settings, source text, or rewrite result was modified by this fix.
+- Rebuilt and opened `D:\workspace\reNovel\target\release\renovel-native.exe` through native Computer Use with no command-line arguments.
+- In gaz, summary/identification showed `6/6` chapters complete, `3` chapters needing rewrite, and the UI displayed two identified scene markers for Chapter 2.
+- Navigating from the completed summary stage to identification through the packaged UI created approved-scene revision 8. Read-only SQLite verification showed the current set contains all eligible chapters (`chapter-2`, `chapter-4`, `chapter-5`), 11 approved records, and no rejected records. The prior partial revision was superseded.
+- No template revision, template snapshot, project settings, source text, or rewrite output was edited by this fix.
 
 ## Changed / Relevant Files
 
-- `apps/server/src/lib.rs`: keeps the reNovel output override adult-neutral; separates summary/candidate prompt context and adds tests.
-- `apps/ui/src/workbench-bridge.ts`: handles legacy `update_chapter` safely and uses `chapterIds[]`.
-- `apps/ui/test/workbench.test.mjs`: compatibility regression coverage.
-- `apps/ui/public/workbench/`: bundled legacy UI consumed by the desktop build; source bridge changes are included by `build:desktop`.
+- `apps/ui/src/workbench-bridge.ts`: default review persistence and stage-navigation guard.
+- `apps/ui/test/workbench.test.mjs`: regression coverage for completion and stage-navigation approval persistence.
+- `.codex/HANDOFF.md`: this checkpoint.
 
 ## Validation
 
-- `cargo fmt --all -- --check` -> passed.
-- `cargo test -p renovel-server` -> 23 library tests, 3 binary tests, doc tests passed.
 - `npm.cmd --prefix apps/ui run typecheck` -> passed.
-- `npm.cmd --prefix apps/ui run test:unit` -> 31 tests passed.
+- `npm.cmd --prefix apps/ui run test:unit` -> 33 tests passed.
+- `cargo fmt --all -- --check` -> passed.
+- `cargo test -p renovel-server` -> 23 library tests, 3 binary tests, and doc tests passed.
+- `git diff --check` -> passed.
 - `npm.cmd run build:desktop` -> passed; output `target/release/renovel-native.exe`.
-- Native UI acceptance -> passed for the corrected no-scene guard; no model rewrite was triggered for chapters without candidates.
+- Native Computer Use acceptance -> passed for the real gaz stage transition and durable approval-set verification.
 
 ## Blockers / Risks
 
-- The three remaining gaz chapters have no source-bound candidate windows after live identification. Generating adult text for them would require a separate product decision to allow full-chapter rewriting without approved source anchors; do not silently add that behavior.
+- Chapters with no source-bound candidates remain intentionally excluded; this fix does not authorize full-chapter rewriting.
 - Existing untracked files (`.codex/gaz-ch4-plan.json`, `.codex/scene-candidates.json`, and `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`) are user-owned/pre-existing and must not be staged.
 
 ## Next Steps
 
-1. If the user wants eligible chapters rewritten, use the identification Continue/review action so the approved scene set is persisted, then run the rewrite stage.
-2. If the user wants no-scene chapters rewritten anyway, get an explicit decision on relaxing the source-bound contract before changing code.
-3. Keep `GIT_NOTES.md` current after committing the two source files and the UI test.
+1. Commit the bridge, regression test, and handoff update.
+2. Update `GIT_NOTES.md` with the new commit and validation evidence.
 
 ## Notes For Next Session
 
 - Do not store credentials, raw prompts, or generated chapter prose here.
-- The direct HTTP query form for scene filtering is `scene-candidates?chapterIds%5B%5D=<chapter-id>`; a scalar query returns HTTP 400.
+- Stable runtime data is under `C:\Users\RondleLiu\.renovel-data`; read it read-only for verification.

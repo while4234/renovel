@@ -196,3 +196,20 @@ test("legacy update_chapter cannot authorize a chapter without source-bound scen
   assert.match(bridge, /scene-candidates\?chapterIds%5B%5D=/);
   assert.match(bridge, /NO_APPROVED_SCENE/);
 });
+
+test("completed identification persists default scene approvals before rewrite", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const persistDefaultSceneReview = async/);
+  assert.match(bridge, /approved-scenes/);
+  assert.match(bridge, /await persistDefaultSceneReview\(projectId, stringValue\(run\.id\)\)/);
+  assert.match(bridge, /await persistDefaultSceneReview\(projectId, runId, new Set\(chapterIds\)\)/);
+  assert.match(bridge, /SCENE_APPROVAL_FAILED/);
+});
+
+test("stage navigation restores default scene approvals after identification", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /case "goto_stage":/);
+  assert.match(bridge, /if \(stage >= 3\)/);
+  assert.match(bridge, /progress\.identificationReady/);
+  assert.match(bridge, /await persistDefaultSceneReview\(projectId, stringValue\(run\.id\)\)/);
+});

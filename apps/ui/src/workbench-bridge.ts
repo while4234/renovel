@@ -896,6 +896,91 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return fetchDocument(templateId, init);
   };
 
+  /**
+   * Persist the conservative default review for the legacy automatic flow.
+   *
+   * The summary/identification stage already produces source-bound candidates;
+   * leaving them as `unreviewed` until the rewrite button is pressed made a
+   * completed identification stage look as if its scenes had disappeared.
+   * Valid, uniquely located candidates are approved by default, while
+   * candidates requiring manual source repair or disabled categories remain
+   * rejected. The explicit review screen can still replace these decisions.
+   */
+  const persistDefaultSceneReview = async (
+    projectId: string,
+    runId: string,
+    selectedChapterIds?: Set<string>,
+    init?: RequestInit,
+  ): Promise<{ candidateCount: number; approvedCount: number }> => {
+    const workspace = await options.requestJson<Record<string, unknown>>(
+      `/api/projects/${encodeURIComponent(projectId)}/workspace`,
+      init,
+    );
+    const snapshot = record(workspace.snapshot);
+    const source = record(workspace.source);
+    const split = record(workspace.split);
+    const candidatesPayload = await options.requestJson<{ candidates?: unknown[] }>(
+      `/api/summary-runs/${encodeURIComponent(runId)}/scene-candidates`,
+      init,
+    );
+    let categories: Record<string, unknown>[] = [];
+    try {
+      const document = await fetchProjectTemplateDocument(projectId, snapshot, init);
+      const identification = record(document.identification);
+      categories = (Array.isArray(identification.categories) ? identification.categories : [])
+        .map((category) => {
+          const item = record(category);
+          const categoryId = stringValue(item.id).trim();
+          const categoryName = stringValue(item.name, categoryId || "场景识别").trim();
+          const rule = stringValue(item.rule ?? item.conditions, "按原文证据范围进行安全改写").trim();
+          return { id: categoryId, name: categoryName, rule: rule || "按原文证据范围进行安全改写", enabled: item.enabled !== false };
+        })
+        .filter((category) => stringValue(category.id));
+    } catch {
+      categories = [];
+    }
+    const categoryIds = new Set(categories.map((category) => stringValue(category.id)));
+    const categoryEnabled = new Map(categories.map((category) => [stringValue(category.id), category.enabled !== false]));
+    const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : [])
+      .map(record)
+      .filter((chapter) => !selectedChapterIds || selectedChapterIds.has(stringValue(chapter.id)));
+    const candidates = (candidatesPayload.candidates ?? [])
+      .map(record)
+      .filter((candidate) => !selectedChapterIds || selectedChapterIds.has(stringValue(candidate.chapterId ?? candidate.chapter_id)));
+    const decisions = candidates.map((candidate) => {
+      const sourceRecord = record(candidate.source);
+      const categoryId = stringValue(sourceRecord.categoryId ?? sourceRecord.category_id).trim() || "default";
+      if (categoryId && !categoryIds.has(categoryId)) {
+        categories.push({ id: categoryId, name: categoryId, rule: "按原文证据范围进行安全改写", enabled: true });
+        categoryIds.add(categoryId);
+        categoryEnabled.set(categoryId, true);
+      }
+      const reviewRequired = Boolean(candidate.reviewRequired ?? candidate.review_required);
+      return {
+        candidateId: stringValue(candidate.id),
+        action: reviewRequired || categoryEnabled.get(categoryId) === false ? "reject" : "approve",
+        ...(categoryId ? { categoryId } : {}),
+      };
+    });
+    if (chapters.length > 0) {
+      await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/approved-scenes`, {
+        ...init,
+        method: "POST",
+        body: JSON.stringify({
+          sourceRevision: numberValue(source.revision),
+          splitRevision: numberValue(split.revision),
+          chapterIds: chapters.map((chapter) => stringValue(chapter.id)),
+          categories,
+          decisions,
+        }),
+      });
+    }
+    return {
+      candidateCount: candidates.length,
+      approvedCount: decisions.filter((decision) => decision.action === "approve").length,
+    };
+  };
+
   const ensureSelectedTemplate = async (): Promise<LegacyTemplate> => {
     if (state.selectedTemplateId) {
       const cached = templates.get(state.selectedTemplateId);
@@ -1612,6 +1697,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 throw new Error(message);
               }
             }
+            await persistDefaultSceneReview(projectId, runId, new Set(chapterIds));
             return result(true);
           } finally {
             const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
@@ -1806,6 +1892,38 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (projectId && stage > 0) {
             if (value.cleanupAfter === true || record(value.request).cleanupAfter === true) {
               await resetProjectExecutionState(projectId, stage);
+            }
+            // Stage navigation is also a valid entry point after a native
+            // restart or a completed rewrite.  Do not make approval a hidden
+            // side effect of the later rewrite call: once identification is
+            // durable, entering identification/rewrite must restore the
+            // conservative default review for every eligible chapter.
+            if (stage >= 3) {
+              try {
+                const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+                const progress = inspectSummaryProgress(workspace);
+                const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+                const run = record((runs.runs ?? []).at(-1));
+                const runStatus = stringValue(run.status).toLowerCase();
+                const terminal = ["completed", "completed_with_issues", "succeeded", "succeeded_with_review"].includes(runStatus);
+                if (terminal && progress.identificationReady && stringValue(run.id)) {
+                  await persistDefaultSceneReview(projectId, stringValue(run.id));
+                }
+              } catch (error) {
+                const detail = {
+                  projectId,
+                  stage,
+                  code: "SCENE_APPROVAL_FAILED",
+                  message: `场景识别已完成，但阶段跳转前默认审核结果保存失败：${error instanceof Error ? error.message : String(error)}`,
+                  retryable: true,
+                  timestamp: new Date().toISOString(),
+                };
+                projectErrorOverrides.set(projectId, detail);
+                projectStatusOverrides.set(projectId, "pending");
+                emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
+                emit("pipeline-error", detail);
+                return failure(detail.message, detail.code);
+              }
             }
             projectStageOverrides.set(projectId, stage);
             projectStatusOverrides.set(projectId, "pending");
@@ -2116,6 +2234,34 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       emit("pipeline-error", detail);
       summaryExecutions.delete(projectId);
       return stage;
+    }
+    if (summaryExecution.cancelRequested) {
+      summaryExecutions.delete(projectId);
+      return latestProgress.nextStage;
+    }
+    try {
+      // Persist the default review before the UI advances to the rewrite
+      // stage. This makes an identified scene remain approved across stage
+      // navigation and native restarts, instead of relying on the rewrite
+      // button to create the approval as a side effect.
+      await persistDefaultSceneReview(projectId, stringValue(run.id));
+    } catch (error) {
+      const detail = {
+        projectId,
+        stage: 3,
+        code: "SCENE_APPROVAL_FAILED",
+        message: `场景识别已完成，但默认审核结果保存失败：${error instanceof Error ? error.message : String(error)}`,
+        retryable: true,
+        chapterIds: latestProgress.failedChapterIds,
+        timestamp: new Date().toISOString(),
+      };
+      projectErrorOverrides.set(projectId, detail);
+      projectStageOverrides.set(projectId, 3);
+      projectStatusOverrides.set(projectId, "pending");
+      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+      emit("pipeline-error", detail);
+      summaryExecutions.delete(projectId);
+      return 3;
     }
     emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
     emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
