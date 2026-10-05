@@ -1,9 +1,21 @@
 # Project Handoff
 
-Last updated: 2026-10-05 08:35 +08:00
+Last updated: 2026-10-05 10:00 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: Independent summary/rewrite model roles are implemented, legacy settings persistence is guarded, and fresh desktop plus Android arm64 packages were built and validated.
+Status: Chapter 5 summary/scene identification now accepts legacy display metadata, the Computer Use retry completed 6/6 chapters, and fresh desktop plus Android arm64 packages were built and inspected.
+
+## Chapter 5 retry, provider diagnosis, and packaging (2026-10-05)
+
+- Root cause of the repeated Chapter 5 failure was a legacy workbench display field being copied into the strict scene-identification JSON contract. `categoryName` was the first reported field; the retry exposed the same issue for `expandDescription` and `description`.
+- `crates/application/src/summary.rs` now removes only those three presentation fields from scene objects before deserialization. The domain `deny_unknown_fields` contract remains active, and a regression test proves an unrelated unexpected field still fails.
+- Native Computer Use opened the rebuilt desktop app, retried `卷一 白蛇妖仙 第五章 白蛇异冢`, and observed `6/6 章已完成`; Chapter 5 content summary and scene identification both ended `succeeded` in run `e2a98116-49e7-4480-b950-8b90218eb3f8`.
+- Desktop artifact: `target/release/renovel-native.exe`, SHA-256 `F1945C62AB3B100FE2A8EFF245F73765D8A65744EF47739C640488102217B6EE`.
+- Android arm64 artifacts were produced through the generated Gradle project after the Windows Tauri JNI symlink step reported insufficient symlink permission. Release unsigned APK SHA-256: `DB79EA5C3D598DC5B1F6EE3631928460BF08657FB0258C7872E83AC9C3B47095`; debug APK SHA-256: `3E882492CDF85A050FB95AA6A5BEC32266EBA04313F256B2260096019190E3EA`. Both contain the current arm64 Rust library and UI assets.
+- The later `provider returned HTTP 500` report is a provider/model configuration issue, not a wrong project opening. The saved `gaz` AI2API route uses `openai-codex-oauth:gpt-5.6-sol`, and its connection test returns `provider model was not found`; the available LOVE-GPT `gpt-5.6-sol` route passes its connection test. No project model binding was changed automatically.
+- Validation: targeted identification tests, prior full workspace/UI/contract/type checks, desktop build, Computer Use acceptance, and APK ZIP/hash inspection passed. The standard Android Tauri CLI remains limited by Windows symlink policy; the Gradle fallback completed successfully.
+
+Untracked simulation data, the zero-byte `--` file, and the pre-existing prompt experiment remain intentionally unstaged. Do not stage them without inspecting and explicitly authorizing their contents.
 
 ## Current goal
 

@@ -1187,14 +1187,35 @@ fn parse_identification_output(
     max_output_chars: usize,
 ) -> Result<SceneAssessment, OutputFailure> {
     classify_response(output, max_output_chars)?;
-    let value: Value = parse_json_document(&output.text).map_err(|error| OutputFailure {
+    let mut value: Value = parse_json_document(&output.text).map_err(|error| OutputFailure {
         kind: SummaryFailureKind::JsonError,
         message: error.to_string(),
     })?;
+    // The legacy workbench enriches scene rows with display-only category and
+    // evidence labels. Some providers copy those fields back into their JSON
+    // response, even though the model contract only needs categoryId and
+    // source-bound evidence. Strip that presentation metadata before strict
+    // schema validation so it cannot make an otherwise valid candidate
+    // unretryable. Keep `deny_unknown_fields` on the domain type for every
+    // other unexpected field, which still catches genuine contract drift.
+    drop_identification_display_fields(&mut value);
     serde_json::from_value(value).map_err(|error| OutputFailure {
         kind: SummaryFailureKind::SchemaError,
         message: error.to_string(),
     })
+}
+
+fn drop_identification_display_fields(value: &mut Value) {
+    let Some(scenes) = value.get_mut("scenes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for scene in scenes {
+        if let Some(object) = scene.as_object_mut() {
+            for field in ["categoryName", "expandDescription", "description"] {
+                object.remove(field);
+            }
+        }
+    }
 }
 
 fn classify_response(
@@ -1984,6 +2005,35 @@ mod tests {
         };
         let parsed = parse_summary_output(&output, 500).expect("embedded JSON");
         assert_eq!(parsed.key_events, vec!["事件"]);
+    }
+
+    #[test]
+    fn identification_ignores_legacy_display_category_name() {
+        let output = SummaryModelOutput {
+            text: r#"{"scenes":[{"categoryId":"cat","categoryName":"展示名称","expandDescription":"展示证据","description":"旧版描述","startParagraphId":"p1","endParagraphId":"p1","startQuote":"第一段","endQuote":"第一段","evidence":"原文证据"}]}"#.to_owned(),
+            finish_reason: Some("stop".to_owned()),
+            refusal: None,
+        };
+        let parsed =
+            parse_identification_output(&output, 1_000).expect("display metadata is ignored");
+        assert_eq!(parsed.scenes.len(), 1);
+        assert_eq!(parsed.scenes[0].category_id, "cat");
+    }
+
+    #[test]
+    fn identification_still_rejects_unrecognized_contract_fields() {
+        let output = SummaryModelOutput {
+            text: r#"{"scenes":[{"categoryId":"cat","startParagraphId":"p1","endParagraphId":"p1","startQuote":"第一段","endQuote":"第一段","evidence":"原文证据","unexpected":"不要接受"}]}"#.to_owned(),
+            finish_reason: Some("stop".to_owned()),
+            refusal: None,
+        };
+        assert!(matches!(
+            parse_identification_output(&output, 1_000),
+            Err(OutputFailure {
+                kind: SummaryFailureKind::SchemaError,
+                ..
+            })
+        ));
     }
 
     #[test]

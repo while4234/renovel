@@ -123,3 +123,13 @@ Latest commit: `e6e231d` `fix: recover legacy stage rollback and rewrite retry`.
 - Multi-window allocation is now advisory in the bridge: malformed provider allocation (including duplicate `windowId`) falls back to deterministic one-window groups while source-bound generation/publication validation remains unchanged.
 - `npm.cmd --prefix apps/ui run typecheck`, `npm.cmd --prefix apps/ui run test:unit` (30/30), `npm.cmd run build`, and `npm.cmd run build:desktop` passed. The rebuilt EXE is `target/release/renovel-native.exe`, SHA-256 `A2C7143C7631910A09B8E22AFC3813B3E09ECFC0735F9FFDE805CCA4E7894692`.
 - Real desktop acceptance reran gaz Chapter 2 after a stage-4 reset: no duplicate-window failure; 7,953 → 9,141 (+1,188) with the expected manual `字数不达标` state against target 1,500. Sanitized direct-adult marker count was zero for the existing immutable generic summary snapshot. Stage-2 rollback followed by Continue reached scene identification and could return to AI改写.
+
+## Chapter 5 legacy identification compatibility and packaging (2026-10-05)
+
+- Chapter 5 failed because the legacy workbench copied display-only scene fields (`categoryName`, `expandDescription`, and `description`) into provider JSON, while the strict identification contract rejects unknown fields.
+- `crates/application/src/summary.rs` now strips only those display fields before deserialization. A regression test covers the compatibility case and another test confirms unrelated unknown contract fields still fail.
+- Computer Use retried `卷一 白蛇妖仙 第五章 白蛇异冢` in the rebuilt desktop app. The run completed with 6/6 chapters done; Chapter 5 summary and scene identification both succeeded.
+- Current desktop SHA-256: `F1945C62AB3B100FE2A8EFF245F73765D8A65744EF47739C640488102217B6EE`.
+- Current Android arm64 unsigned release SHA-256: `DB79EA5C3D598DC5B1F6EE3631928460BF08657FB0258C7872E83AC9C3B47095`; debug SHA-256: `3E882492CDF85A050FB95AA6A5BEC32266EBA04313F256B2260096019190E3EA`. The Tauri CLI's Windows symlink step is unavailable, so Gradle assembled the APKs after copying the compiled `.so` and UI assets.
+- `provider returned HTTP 500` for the completed `gaz` project comes from its saved AI2API model route being unavailable (`provider model was not found`), not from opening the wrong project. The available LOVE-GPT `gpt-5.6-sol` route passed a connection test. No automatic model switch was made.
+- Do not stage `.codex/sim-data-20261005-0915/`, `.codex/sim-result-20261005.json`, the zero-byte `--` file, or `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`; they contain runtime/experiment material and remain outside this fix commit.
