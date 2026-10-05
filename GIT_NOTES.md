@@ -38,7 +38,14 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 Source, tests, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment and gaz inspection JSON files remain intentionally unstaged.
 
-Latest commit: `75ca81b` `fix: preserve scene identification context and guard legacy rewrite`.
+Latest commit: `644c479` `fix: persist default scene approvals on stage entry`.
+
+## Default scene approval persistence (2026-10-05)
+
+- Added a shared UI bridge helper that persists conservative default decisions for all source-bound scene candidates after identification completes; valid located candidates are approved and unresolved/disabled candidates are rejected.
+- Summary regeneration re-applies the helper only to regenerated chapters, while the server retains approved decisions for other chapters. Stage navigation into identification/rewrite also restores the full current approval set after a terminal identification run and blocks navigation with `SCENE_APPROVAL_FAILED` if persistence fails.
+- Native Computer Use acceptance on the packaged desktop traversed gaz from completed summary to identification. Read-only SQLite verification produced current approved-scene revision 8 with 11 approved records across chapters 2, 4, and 5; no rejected records and no template/settings/source mutations were observed.
+- Validation: UI typecheck, 33 UI unit tests, `cargo fmt --all -- --check`, `cargo test -p renovel-server` (23 library + 3 binary tests), `git diff --check`, and `npm.cmd run build:desktop` passed.
 
 ## Exact release executable acceptance (2026-10-04)
 
