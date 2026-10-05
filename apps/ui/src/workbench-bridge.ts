@@ -1800,6 +1800,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
           if (rewriteExecutions.has(projectId)) return result(true);
+          // A rewrite can be restarted after the user has already visited
+          // merge output. Pin the bridge-owned stage back to rewrite before
+          // any refresh or provider request can observe the old stage-5
+          // checkpoint. Otherwise a concurrent chapter refresh can make the
+          // completed run appear to have advanced to merge automatically.
+          projectStageOverrides.set(projectId, 4);
           projectStatusOverrides.set(projectId, "running");
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
           projectErrorOverrides.delete(projectId);

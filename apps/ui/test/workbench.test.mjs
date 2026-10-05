@@ -64,6 +64,9 @@ test("legacy stage rollback clears execution fences and can advance after a back
   // response must retain the bridge-owned stage override, or stage 5 is
   // silently replaced by legacyProject's default stage 2 and rollback hides.
   assert.match(bridge, /return result\(\{ \.\.\.withProjectOverrides\(project\), customPrompts/);
+  // Restarting from a previously reached merge checkpoint must pin stage 4
+  // before the first refresh/provider request, not only after completion.
+  assert.match(bridge, /case "start_rewrite_stage": \{[\s\S]*?projectStageOverrides\.set\(projectId, 4\);[\s\S]*?projectStatusOverrides\.set\(projectId, "running"\)/);
 });
 
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {

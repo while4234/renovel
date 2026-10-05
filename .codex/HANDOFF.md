@@ -5,6 +5,19 @@ Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
 
+## Latest checkpoint: pin rewrite stage before restart (2026-10-05)
+
+- Root cause refinement: `start_rewrite_stage` left a stale bridge-owned stage-5 override in place until the provider request completed. A concurrent project/chapter refresh could therefore display merge output during a restart from the rewrite page and hide the rollback/continue controls.
+- Fix: pin `projectStageOverrides` to stage 4 before emitting the running event or starting the rewrite execution. The existing explicit Continue gate remains the only path to stage 5.
+- Native acceptance on the rebuilt executable: opening `gaz` after restart shows `AI改写`, `3/3`, `100%`, and `继续`; clicking `继续` enters `合并输出`, selecting `AI改写` returns to stage 4, and the circular `回到当前阶段` control opens the expected confirmation dialog. The confirmation was cancelled to preserve existing results.
+
+### Validation
+
+- `npm.cmd --prefix apps/ui run test:unit` -> 33 passed.
+- `npm.cmd --prefix apps/ui run typecheck` -> passed.
+- `git diff --check` -> passed.
+- `npm.cmd run build:desktop` -> passed; current executable `D:\workspace\reNovel\target\release\renovel-native.exe`, SHA256 `BBCD0453DCFF24D98FD05110DEDF42DBE947CB0FBBCBC95122F6EA76EC182B5C`.
+
 ## Latest checkpoint: preserve rollback stage across project refresh (2026-10-05)
 
 - Root cause: after the explicit stage-4 Continue entered merge output, the legacy workbench refreshed the project through `update_project`. That command rebuilt the DTO with `legacyProject`, whose compatibility defaults are stage 2 / pending, and returned it without the bridge-owned stage/status overrides. The selected UI stage appeared to be 5, but the project state was silently reset; selecting AI rewrite therefore had no rollback control.
