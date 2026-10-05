@@ -38,7 +38,7 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 Source, tests, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment and gaz inspection JSON files remain intentionally unstaged.
 
-Latest commit: `644c479` `fix: persist default scene approvals on stage entry`.
+Latest commits: `644c479` `fix: persist default scene approvals on stage entry`, `1e4f78a` `docs: record scene approval persistence validation`, and `a3100f3` `docs: checkpoint scene approval fix`.
 
 ## Default scene approval persistence (2026-10-05)
 
