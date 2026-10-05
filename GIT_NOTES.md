@@ -51,7 +51,7 @@ Source, tests, and handoff are committed. The current prompt-chain handoff is in
 - Validation: UI unit tests 33/33, UI typecheck, `git diff --check`, and desktop rebuild passed. Native acceptance showed the rewrite `继续` gate, explicit transition to merge, and the stage-4 rollback confirmation.
 - Release executable: `D:\workspace\reNovel\target\release\renovel-native.exe` (SHA256 `BBCD0453DCFF24D98FD05110DEDF42DBE947CB0FBBCBC95122F6EA76EC182B5C`).
 
-Latest commits: `77cadf8` `fix: pin rewrite stage before restart`, `7d4e184` `fix: preserve stage rollback across project refresh`, `644c479` `fix: persist default scene approvals on stage entry`, and `1e4f78a` `docs: record scene approval persistence validation`.
+Latest commits: `c5a6c07` `fix: pin rewrite stage before restart`, `7d4e184` `fix: preserve stage rollback across project refresh`, `644c479` `fix: persist default scene approvals on stage entry`, and `1e4f78a` `docs: record scene approval persistence validation`.
 
 ## Default scene approval persistence (2026-10-05)
 
