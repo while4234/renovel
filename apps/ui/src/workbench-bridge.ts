@@ -1644,7 +1644,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // snapshot the exact binding used by the next run.
           const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const project = legacyProject(record(refreshed.project), record(refreshed.snapshot), { title: stringValue(record(refreshed.project).name), totalChapters: Array.isArray(refreshed.chapters) ? refreshed.chapters.length : 0, totalWords: 0 });
-          return result({ ...project, customPrompts: customPromptsFromDocument(nextDocument) });
+          // Settings refreshes are also issued immediately after the legacy
+          // stage-5 Continue action. Keep the in-memory stage/status override
+          // on the returned DTO; otherwise legacyProject's compatibility
+          // defaults (stage 2 / pending) erase the explicit merge checkpoint
+          // and make the previous-stage rollback control disappear.
+          return result({ ...withProjectOverrides(project), customPrompts: customPromptsFromDocument(nextDocument) });
         }
         case "delete_project": {
           const projectId = stringValue(value.id);

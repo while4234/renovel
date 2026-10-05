@@ -60,6 +60,10 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(progress, /Rt=S\(\(\)=>a\.value===k\.REWRITE/);
   assert.match(progress, /M\.percentage===100&&M\.total>0/);
   assert.match(progress, /isQualityTooShort\(g\.value,fe\)/);
+  // Continue calls update_project while refreshing the project DTO. That
+  // response must retain the bridge-owned stage override, or stage 5 is
+  // silently replaced by legacyProject's default stage 2 and rollback hides.
+  assert.match(bridge, /return result\(\{ \.\.\.withProjectOverrides\(project\), customPrompts/);
 });
 
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {

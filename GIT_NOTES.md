@@ -36,6 +36,12 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 ## Latest task state
 
+### Stage rollback refresh fix (2026-10-05)
+
+- Fixed the legacy `update_project` response path so `withProjectOverrides` preserves an explicit merge-stage checkpoint after project/settings refresh; this prevents the stage from falling back to the compatibility default stage 2 and hiding the rollback action.
+- Validation: UI unit tests 33/33, UI typecheck, `git diff --check`, and desktop build passed. Native acceptance reached the stage-4 rollback confirmation from merge output; confirmation was cancelled to preserve existing results.
+- Release executable: `D:\workspace\reNovel\target\release\renovel-native.exe` (SHA256 `3D673A55956B9C17FD9D896367ED271D49ACFB94E06B9BA4C931ED195E87CB1E`).
+
 Source, tests, and handoff are committed. The current prompt-chain handoff is in `.codex/HANDOFF.md`; the pre-existing untracked prompt experiment and gaz inspection JSON files remain intentionally unstaged.
 
 Latest commits: `644c479` `fix: persist default scene approvals on stage entry`, `1e4f78a` `docs: record scene approval persistence validation`, and `a3100f3` `docs: checkpoint scene approval fix`.

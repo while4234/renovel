@@ -1,9 +1,22 @@
 # Project Handoff
 
-Last updated: 2026-10-05 18:08 +08:00
+Last updated: 2026-10-05 18:48 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
+
+## Latest checkpoint: preserve rollback stage across project refresh (2026-10-05)
+
+- Root cause: after the explicit stage-4 Continue entered merge output, the legacy workbench refreshed the project through `update_project`. That command rebuilt the DTO with `legacyProject`, whose compatibility defaults are stage 2 / pending, and returned it without the bridge-owned stage/status overrides. The selected UI stage appeared to be 5, but the project state was silently reset; selecting AI rewrite therefore had no rollback control.
+- Fix: `update_project` now wraps its refreshed DTO with `withProjectOverrides(project)`, preserving the explicit merge checkpoint and any rollback stage through settings/project refreshes. No database schema or rewrite result data changed.
+- Native acceptance on the rebuilt executable: completed gaz rewrite opened at stage 4 with `3/3` and `继续`; Continue moved to merge output; selecting AI rewrite exposed the circular `回到当前阶段` control and its stage-4 confirmation dialog. The destructive confirmation was cancelled, leaving results intact.
+
+### Validation
+
+- `npm.cmd --prefix apps/ui run test:unit` -> 33 passed.
+- `npm.cmd --prefix apps/ui run typecheck` -> passed.
+- `git diff --check` -> passed.
+- `npm.cmd run build:desktop` -> passed; current executable `D:\workspace\reNovel\target\release\renovel-native.exe`, SHA256 `3D673A55956B9C17FD9D896367ED271D49ACFB94E06B9BA4C931ED195E87CB1E`.
 
 ## Latest checkpoint: explicit Continue gate for merge output (2026-10-05)
 
