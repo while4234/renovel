@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-05 14:30 +08:00
+Last updated: 2026-10-05 14:45 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
@@ -44,10 +44,10 @@ Ensure gaz scenes that were successfully identified are conservatively approved 
 - Chapters with no source-bound candidates remain intentionally excluded; this fix does not authorize full-chapter rewriting.
 - Existing untracked files (`.codex/gaz-ch4-plan.json`, `.codex/scene-candidates.json`, and `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`) are user-owned/pre-existing and must not be staged.
 
-## Next Steps
+## Commits
 
-1. Commit the bridge, regression test, and handoff update.
-2. Update `GIT_NOTES.md` with the new commit and validation evidence.
+- `644c479` `fix: persist default scene approvals on stage entry`
+- `1e4f78a` `docs: record scene approval persistence validation`
 
 ## Notes For Next Session
 
