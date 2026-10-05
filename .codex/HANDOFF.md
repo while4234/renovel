@@ -48,6 +48,7 @@ Make the real rewrite path honor explicit adult rules already present in the sel
 
 ## Commits
 
+- `c93ea1c` `fix: preserve template adult execution intent`
 - `644c479` `fix: persist default scene approvals on stage entry`
 - `1e4f78a` `docs: record scene approval persistence validation`
 
