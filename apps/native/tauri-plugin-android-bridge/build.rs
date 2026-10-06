@@ -7,6 +7,7 @@ fn main() {
         "mobile_set_credential",
         "mobile_get_credential",
         "mobile_delete_credential",
+        "mobile_sync_multicast_lock",
         "mobile_bridge_available",
     ])
     .android_path("android")

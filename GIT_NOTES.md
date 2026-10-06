@@ -270,3 +270,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Added desktop/Android Rust `SyncCoordinator` with mDNS discovery, 6-digit pairing, Noise XXpsk3 encrypted sessions, 1 MiB resumable transfer records, platform secret storage, Tauri commands, and the rebuildable `同步中心` workbench entry.
 - Added `scripts/sync-simulation.mjs` and real two-host tests marked Desktop/Android. Validation passed: workspace tests, format check, server sync tests (2), simulation, native/mobile bridge check, UI build/typecheck, and 41 UI unit tests.
 - No credentials, API keys, cookies, raw novel text, or runtime screenshots were staged. Android emulator UI pairing remains optional follow-up; the required dual-process TCP/Noise simulation passed.
+
+## 2026-10-06 — current sync packages
+
+- Rebuilt current source desktop executable: `target/release/renovel-native.exe`, SHA-256 `7027C53C4F22C948A08DE72FA435032B7943ED211837C183DB5FC2EF906338DD`.
+- Fixed the Android bridge build script to register `mobile_sync_multicast_lock` in generated Tauri ACL permissions. Standard Android CLI then reached only the known Windows JNI symlink restriction; copying the current arm64 `.so` and running direct Gradle `:app:assembleArm64Debug -x :app:rustBuildArm64Debug` passed.
+- Current Android arm64 debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `C791D3B84BC559B9FFBFE713A0069E7362FEC6A31D1C97C38246FDD8473DD68D`; APK contains `assets/workbench/sync-center.js` and `lib/arm64-v8a/librenovel_native.so`.
