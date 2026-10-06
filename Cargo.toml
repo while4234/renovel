@@ -5,6 +5,7 @@ members = [
   "crates/domain",
   "crates/capabilities",
   "crates/providers",
+  "crates/sync",
   "crates/storage",
   "crates/text",
   "crates/templates",
@@ -23,10 +24,13 @@ repository = "https://github.com/while4234/renovel"
 
 [workspace.dependencies]
 axum = { version = "0.8.4", default-features = false, features = ["json", "tokio", "http1", "query"] }
+base64 = "0.22.1"
 argon2 = "0.5.3"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 sha2 = "0.10.9"
+snow = "0.10.0"
+mdns-sd = "0.21.5"
 encoding_rs = "0.8.35"
 tauri = { version = "2.5.1", features = [] }
 thiserror = "2.0.12"

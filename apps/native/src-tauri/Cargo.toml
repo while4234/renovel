@@ -17,6 +17,7 @@ axum.workspace = true
 renovel-server = { path = "../../server" }
 runtime-contracts = { path = "../../../crates/contracts" }
 runtime-core = { path = "../../../crates/application" }
+reqwest.workspace = true
 renovel-storage = { path = "../../../crates/storage" }
 renovel-domain = { path = "../../../crates/domain" }
 renovel-providers = { path = "../../../crates/providers" }

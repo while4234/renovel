@@ -45,6 +45,12 @@ use tokio_util::sync::CancellationToken;
 mod auth;
 use auth::AuthError;
 pub use auth::WebAuth;
+mod sync;
+pub use sync::sync_identity_reference;
+use sync::{
+    sync_cancel, sync_execute, sync_list_devices, sync_pair, sync_preview, sync_revoke, sync_start,
+    sync_state, sync_stop,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -53,6 +59,7 @@ pub struct AppState {
     destination_policy: DestinationPolicy,
     secrets: Arc<PlatformSecretStore>,
     rewrite_requests: Arc<RewriteRequests>,
+    sync: Option<Arc<sync::SyncCoordinator>>,
 }
 
 /// Connect the stop route to the provider transport, including cancellation
@@ -119,6 +126,7 @@ impl AppState {
             destination_policy: DestinationPolicy::new(std::iter::empty::<&str>(), false),
             secrets: Arc::new(PlatformSecretStore::default()),
             rewrite_requests: Arc::new(RewriteRequests::default()),
+            sync: None,
         }
     }
 
@@ -129,6 +137,7 @@ impl AppState {
             destination_policy: configured_destination_policy(),
             secrets: Arc::new(PlatformSecretStore::default()),
             rewrite_requests: Arc::new(RewriteRequests::default()),
+            sync: None,
         }
     }
 }
@@ -176,6 +185,18 @@ fn base_router() -> Router<AppState> {
         )
         .route("/api/health", get(health))
         .route("/api/runtime", get(runtime))
+        .route("/api/sync/state", get(sync_state))
+        .route("/api/sync/devices", get(sync_list_devices))
+        .route("/api/sync/discovery/start", post(sync_start))
+        .route("/api/sync/discovery/stop", post(sync_stop))
+        .route("/api/sync/cancel", post(sync_cancel))
+        .route("/api/sync/pair", post(sync_pair))
+        .route("/api/sync/preview", post(sync_preview))
+        .route("/api/sync/execute", post(sync_execute))
+        .route(
+            "/api/sync/devices/{device_id}",
+            axum::routing::delete(sync_revoke),
+        )
         .route("/api/projects", get(list_projects))
         .route(
             "/api/projects/{project_id}",
@@ -360,8 +381,24 @@ pub fn router_with_storage_and_secrets(
     secrets: Arc<PlatformSecretStore>,
 ) -> Router {
     let state = AppState::new(RuntimeService::with_storage(service.host(), storage));
+    let sync = state
+        .service
+        .wizard()
+        .and_then(|wizard| {
+            sync::SyncCoordinator::with_secrets(
+                Arc::clone(wizard.storage()),
+                Arc::clone(&secrets),
+                "RENovel".to_owned(),
+            )
+            .ok()
+        })
+        .map(Arc::new);
     base_router()
-        .with_state(AppState { secrets, ..state })
+        .with_state(AppState {
+            secrets,
+            sync,
+            ..state
+        })
         .layer(middleware::from_fn(native_cors_middleware))
 }
 
@@ -412,7 +449,9 @@ fn add_native_cors_headers(response: &mut Response, origin: &str) {
     );
     headers.insert(
         "access-control-allow-headers",
-        HeaderValue::from_static("content-type,authorization,x-csrf-token,x-file-name,x-file-name-encoding"),
+        HeaderValue::from_static(
+            "content-type,authorization,x-csrf-token,x-file-name,x-file-name-encoding",
+        ),
     );
     headers.insert("vary", HeaderValue::from_static("Origin"));
 }

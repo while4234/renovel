@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -62,6 +63,7 @@ class CredentialArgs {
 @TauriPlugin
 class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activity) {
     private val executor = Executors.newSingleThreadExecutor()
+    private var syncMulticastLock: WifiManager.MulticastLock? = null
     private val memoryCallbacks = object : ComponentCallbacks2 {
         override fun onConfigurationChanged(newConfig: Configuration) = Unit
         override fun onLowMemory() = emitLifecycle("low_memory")
@@ -239,10 +241,39 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
         }
     }
 
+    @Command
+    fun acquireSyncMulticastLock(invoke: Invoke) {
+        try {
+            val wifi = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if (syncMulticastLock?.isHeld != true) {
+                syncMulticastLock = wifi.createMulticastLock("renovel-sync").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+            invoke.resolve(JSObject().apply { put("held", true) })
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "unable to acquire Wi-Fi multicast lock")
+        }
+    }
+
+    @Command
+    fun releaseSyncMulticastLock(invoke: Invoke) {
+        try {
+            syncMulticastLock?.takeIf { it.isHeld }?.release()
+            syncMulticastLock = null
+            invoke.resolve(JSObject().apply { put("held", false) })
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "unable to release Wi-Fi multicast lock")
+        }
+    }
+
     override fun onPause() = emitLifecycle("background")
     override fun onResume() = emitLifecycle("foreground")
     override fun onStop() = emitLifecycle("background")
     override fun onDestroy() {
+        syncMulticastLock?.takeIf { it.isHeld }?.release()
+        syncMulticastLock = null
         activity.application.unregisterComponentCallbacks(memoryCallbacks)
         executor.shutdown()
         super.onDestroy()

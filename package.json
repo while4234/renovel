@@ -20,6 +20,7 @@
     "lint": "npm run lint:rust && npm run lint:ui && npm run test:contracts",
     "typecheck": "npm --prefix apps/ui run typecheck",
     "test:unit": "node scripts/run-cargo.mjs test --workspace && npm --prefix apps/ui run test:unit",
+    "test:sync-simulation": "node scripts/sync-simulation.mjs",
     "test:contracts": "node scripts/generate-contracts.mjs --check && node scripts/contract-test.mjs",
     "test:pr23": "node scripts/pr23-regression.mjs",
     "test:pr24-flow": "node scripts/run-cargo.mjs test -p runtime-core --test pr24_release_flow -- --nocapture",

@@ -155,10 +155,12 @@
       var observer = new MutationObserver(function () {
         roleInsertControls();
         transferInsertControls();
+        syncInsertNavigation();
       });
       observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
       roleInsertControls();
       transferInsertControls();
+      syncInsertNavigation();
     } catch (_) {}
   }
 
@@ -212,6 +214,20 @@
       panel.appendChild(transferAction("导出配置", "export_desktop_bundle", "导出中…"));
       root.insertBefore(panel, root.firstChild);
     });
+  }
+
+  // The legacy workbench owns the original three-item navigation. Keep the
+  // synchronization entry beside those items without editing its hashed Vue
+  // bundle; sync-center.js owns the route and page contents.
+  function syncInsertNavigation() {
+    var menu = document.querySelector(".menu-items");
+    if (!menu || menu.querySelector(".renovel-sync-nav")) return;
+    var anchor = document.createElement("a");
+    anchor.className = "menu-item renovel-sync-nav";
+    anchor.href = "#/sync-center";
+    anchor.setAttribute("aria-label", "同步中心");
+    anchor.innerHTML = '<div class="menu-icon" aria-hidden="true">⇄</div><span class="renovel-sync-nav-label">同步中心</span>';
+    menu.appendChild(anchor);
   }
 
   function invoke(command, args, options) {

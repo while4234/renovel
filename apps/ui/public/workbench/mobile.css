@@ -333,6 +333,64 @@
   margin: 0;
 }
 
+/* LAN synchronization extension. It is intentionally outside the hashed
+   legacy bundle so desktop and Android share the same page implementation. */
+.renovel-sync-nav-label { display: inline-block; margin-left: 6px; }
+.renovel-sync-center { position: fixed; z-index: 30; inset: 0; overflow: auto; background: #f5f7fb; color: #182230; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.renovel-sync-shell { box-sizing: border-box; width: min(1120px, 100%); margin: 0 auto; padding: 36px 42px 72px; }
+.renovel-sync-header, .renovel-sync-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.renovel-sync-header { margin-bottom: 24px; }
+.renovel-sync-eyebrow { margin: 0 0 8px; color: #6d7787; font-size: 12px; letter-spacing: .08em; }
+.renovel-sync-header h1, .renovel-sync-card h2 { margin: 0; }
+.renovel-sync-header h1 { font-size: 30px; }
+.renovel-sync-card h2 { font-size: 18px; }
+.renovel-sync-description, .renovel-sync-card p { color: #6d7787; line-height: 1.6; }
+.renovel-sync-description { margin: 8px 0 0; }
+.renovel-sync-status { padding: 7px 12px; border-radius: 999px; color: #6d7787; background: #e7ebf2; font-size: 13px; white-space: nowrap; }
+.renovel-sync-status.is-online { color: #136a45; background: #dff5e8; }
+.renovel-sync-card { margin: 16px 0; padding: 22px; border: 1px solid #dfe4ec; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgb(36 54 75 / 5%); }
+.renovel-sync-card-heading p { margin: 6px 0 0; font-size: 13px; }
+.renovel-sync-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.renovel-sync-button { min-height: 36px; padding: 0 14px; border: 1px solid #cdd5e1; border-radius: 8px; background: #fff; color: #273548; cursor: pointer; font: inherit; }
+.renovel-sync-button:hover { border-color: #5b8def; }
+.renovel-sync-button:disabled { opacity: .55; cursor: default; }
+.renovel-sync-button.primary { border-color: #3269d7; background: #3269d7; color: #fff; }
+.renovel-sync-button.secondary { border-color: #7a9fe5; background: #eef4ff; color: #234b9b; }
+.renovel-sync-button.ghost, .renovel-sync-button.quiet { background: transparent; }
+.renovel-sync-details { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 22px 0 0; }
+.renovel-sync-details div { min-width: 0; }
+.renovel-sync-details dt { margin-bottom: 5px; color: #7b8797; font-size: 12px; }
+.renovel-sync-details dd { margin: 0; overflow: hidden; color: #273548; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.renovel-sync-code { color: #3269d7 !important; font-size: 20px !important; font-weight: 700; letter-spacing: .18em; }
+.renovel-sync-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; margin-top: 16px; }
+.renovel-sync-form label { display: grid; gap: 6px; color: #536174; font-size: 12px; }
+.renovel-sync-form input, .renovel-sync-form select { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid #cdd5e1; border-radius: 8px; background: #fff; color: #182230; font: inherit; }
+.renovel-sync-form .renovel-sync-button { width: 100%; }
+.renovel-sync-devices { display: grid; gap: 8px; margin-top: 14px; }
+.renovel-sync-device { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid #e2e7ef; border-radius: 9px; background: #fbfcfe; }
+.renovel-sync-device strong, .renovel-sync-device span { display: block; }
+.renovel-sync-device span { margin-top: 3px; color: #7b8797; font-size: 12px; }
+.renovel-sync-scopes { display: flex; flex-wrap: wrap; gap: 16px; margin: 18px 0; color: #354358; font-size: 14px; }
+.renovel-sync-scopes label { display: flex; align-items: center; gap: 7px; min-height: 36px; }
+.renovel-sync-plan { max-height: 300px; margin-top: 16px; overflow: auto; border-top: 1px solid #e5e9f0; }
+.renovel-sync-plan p { margin: 14px 0 8px; font-size: 13px; }
+.renovel-sync-plan-item { padding: 7px 0; border-bottom: 1px solid #eef1f5; color: #596679; font-size: 12px; }
+.renovel-sync-notice { min-height: 20px; margin: 8px 0; color: #256347; font-size: 13px; }
+.renovel-sync-notice.is-danger { color: #b42318; }
+.renovel-sync-empty { margin: 0; color: #8893a3; font-size: 13px; }
+
+@media (max-width: 720px) {
+  .renovel-sync-shell { padding: 22px 14px 92px; }
+  .renovel-sync-header, .renovel-sync-card-heading { display: grid; gap: 12px; }
+  .renovel-sync-header h1 { font-size: 25px; }
+  .renovel-sync-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .renovel-sync-form { grid-template-columns: 1fr; }
+  .renovel-sync-card { padding: 16px; border-radius: 12px; }
+  .renovel-sync-actions { width: 100%; }
+  .renovel-sync-actions .renovel-sync-button { flex: 1 1 auto; }
+  .renovel-sync-nav-label { display: none; }
+}
+
 .prompt-management .warning-banner {
   box-sizing: border-box;
   min-height: 38px;

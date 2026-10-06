@@ -180,6 +180,28 @@ fn mobile_delete_credential<R: Runtime>(
 }
 
 #[tauri::command]
+fn mobile_sync_multicast_lock<R: Runtime>(app: AppHandle<R>, acquire: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let bridge = app.state::<MobileBridge<R>>();
+        if acquire {
+            bridge
+                .acquire_sync_multicast_lock()
+                .map_err(|error| error.to_string())
+        } else {
+            bridge
+                .release_sync_multicast_lock()
+                .map_err(|error| error.to_string())
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, acquire);
+        unavailable()
+    }
+}
+
+#[tauri::command]
 fn mobile_bridge_available<R: Runtime>(app: AppHandle<R>) -> bool {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -212,7 +234,44 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             mobile_set_credential,
             mobile_get_credential,
             mobile_delete_credential,
+            mobile_sync_multicast_lock,
             mobile_bridge_available,
         ])
         .build()
+}
+
+/// Native-host bootstrap adapters. They let the Rust server hydrate its
+/// process secret store before the local API starts, without exposing a
+/// credential through a WebView return value.
+pub fn host_get_credential<R: Runtime>(
+    app: &AppHandle<R>,
+    credential_ref: &str,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .get_credential(credential_ref)
+        .map_err(|error| error.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, credential_ref);
+        unavailable()
+    }
+}
+
+pub fn host_set_credential<R: Runtime>(
+    app: &AppHandle<R>,
+    credential_ref: &str,
+    secret: &str,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .set_credential(credential_ref, secret)
+        .map_err(|error| error.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, credential_ref, secret);
+        unavailable()
+    }
 }

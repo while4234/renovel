@@ -53,6 +53,26 @@ test("the novel workbench uses protocol-specific custom provider labels", async 
   assert.doesNotMatch(bridge, /请先保存当前配置/);
 });
 
+test("sync center is exposed as a rebuildable sibling navigation extension", async () => {
+  const index = await read("apps/ui/public/workbench/index.html");
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const extension = await read("apps/ui/public/workbench/sync-center.js");
+  const typedSource = await read("apps/ui/src/sync-center.ts");
+  const rustBridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(index, /sync-center\.js\?v=/);
+  assert.match(bridge, /href = "#\/sync-center"/);
+  assert.match(extension, /sync_start_discovery/);
+  assert.match(extension, /sync_preview/);
+  assert.match(extension, /sync_execute/);
+  assert.match(extension, /project_templates/);
+  assert.match(extension, /models/);
+  assert.match(extension, /projects/);
+  assert.match(typedSource, /SYNC_CENTER_ROUTE/);
+  for (const command of ["sync_state", "sync_pair", "sync_preview", "sync_execute", "sync_revoke_device"]) {
+    assert.match(rustBridge, new RegExp(command));
+  }
+});
+
 test("Android model dialog keeps the custom name field usable", async () => {
   const mobileCss = await read("apps/ui/public/workbench/mobile.css");
   assert.match(mobileCss, /\.model-dialog \.form-row[\s\S]*grid-template-columns:\s*minmax\(0, 1fr\)/);

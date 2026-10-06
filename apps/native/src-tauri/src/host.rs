@@ -382,6 +382,14 @@ impl NativeAppState {
         }
         let service = RuntimeService::with_storage(HostKind::Native, Arc::clone(&storage));
         let secrets = Arc::new(PlatformSecretStore::default());
+        let sync_identity_ref = renovel_server::sync_identity_reference(
+            &storage
+                .sync_device_id()
+                .map_err(|error| NativeHostError::Storage(error.to_string()))?,
+        );
+        if let Ok(Some(identity)) = get_credential(&sync_identity_ref) {
+            let _ = secrets.put_sync_secret(&sync_identity_ref, SecretValue::new(identity));
+        }
         if let Ok(records) = storage.list_model_records() {
             for record in records {
                 let Some(reference) = record.credential_ref.as_deref() else {
@@ -401,8 +409,14 @@ impl NativeAppState {
             .map_err(|error| NativeHostError::Storage(error.to_string()))?;
         let shutdown = CancellationToken::new();
         let shutdown_signal = shutdown.clone();
-        let api_router =
-            renovel_server::router_with_storage_and_secrets(service.clone(), storage, secrets);
+        let api_router = renovel_server::router_with_storage_and_secrets(
+            service.clone(),
+            storage,
+            Arc::clone(&secrets),
+        );
+        if let Ok(Some(identity)) = secrets.get_sync_secret(&sync_identity_ref) {
+            let _ = set_credential(&sync_identity_ref, identity.as_str());
+        }
         tauri::async_runtime::spawn(async move {
             let _ = axum::serve(listener, api_router)
                 .with_graceful_shutdown(shutdown_signal.cancelled_owned())

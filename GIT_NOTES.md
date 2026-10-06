@@ -263,3 +263,10 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Revalidated one正文 TXT from each user-provided multi-part archive plus the full `复活帝国` source through the native split preview endpoint: 9/9 samples produced chapters (10, 12, 5, 11, 13, 14, 12, 10, and 689 respectively).
 - Repeated real UI checks on the release desktop package and installed Android arm64 debug package. Desktop `诡案组_001.txt` showed 4 chapters; Android showed the same 4 chapters and separately showed 10 chapters for the `我无限回档` sample.
 - No additional parser change was required after this audit; the existing shared Rust splitter and Android/desktop bridge fix cover the supplied samples.
+
+## 2026-10-06 — LAN synchronization center
+
+- Added the shared `crates/sync` contract, schema-14 sync metadata, logical project packages, Blob integrity checks, tombstones, device trust, model/template/project manifests, and atomic import.
+- Added desktop/Android Rust `SyncCoordinator` with mDNS discovery, 6-digit pairing, Noise XXpsk3 encrypted sessions, 1 MiB resumable transfer records, platform secret storage, Tauri commands, and the rebuildable `同步中心` workbench entry.
+- Added `scripts/sync-simulation.mjs` and real two-host tests marked Desktop/Android. Validation passed: workspace tests, format check, server sync tests (2), simulation, native/mobile bridge check, UI build/typecheck, and 41 UI unit tests.
+- No credentials, API keys, cookies, raw novel text, or runtime screenshots were staged. Android emulator UI pairing remains optional follow-up; the required dual-process TCP/Noise simulation passed.

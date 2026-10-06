@@ -310,6 +310,13 @@ impl SecretValue {
     fn expose(&self) -> &str {
         self.0.as_str()
     }
+
+    /// Borrow the secret only at the platform adapter boundary.  Callers must
+    /// never serialize or log this value; it exists so the encrypted LAN
+    /// session can hand a credential to the peer's secure store.
+    pub fn as_str(&self) -> &str {
+        self.expose()
+    }
 }
 
 impl Clone for SecretValue {
@@ -336,6 +343,39 @@ pub trait SecretStore: Send + Sync {
 #[derive(Clone, Default)]
 pub struct PlatformSecretStore {
     values: Arc<RwLock<HashMap<String, Zeroizing<String>>>>,
+}
+
+impl PlatformSecretStore {
+    /// Synchronous adapter used during native host bootstrap before an async
+    /// runtime is available.  Values remain wrapped in `SecretValue` and are
+    /// never included in a serializable model or sync manifest.
+    pub fn get_sync_secret(
+        &self,
+        reference: &str,
+    ) -> Result<Option<SecretValue>, SecretStoreError> {
+        validate_secret_reference(reference)?;
+        let values = self
+            .values
+            .read()
+            .map_err(|_| SecretStoreError::Unavailable)?;
+        Ok(values
+            .get(reference)
+            .map(|value| SecretValue::new(value.as_str())))
+    }
+
+    pub fn put_sync_secret(
+        &self,
+        reference: &str,
+        value: SecretValue,
+    ) -> Result<(), SecretStoreError> {
+        validate_secret_reference(reference)?;
+        let mut values = self
+            .values
+            .write()
+            .map_err(|_| SecretStoreError::Unavailable)?;
+        values.insert(reference.to_owned(), value.0);
+        Ok(())
+    }
 }
 
 #[async_trait]

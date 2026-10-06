@@ -103,4 +103,24 @@ impl<R: Runtime> MobileBridge<R> {
             .map_err(|e| BridgeError::Failed(e.to_string()))?;
         Ok(())
     }
+
+    pub fn acquire_sync_multicast_lock(&self) -> Result<(), BridgeError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "acquireSyncMulticastLock",
+                serde_json::json!({}),
+            )
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+
+    pub fn release_sync_multicast_lock(&self) -> Result<(), BridgeError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "releaseSyncMulticastLock",
+                serde_json::json!({}),
+            )
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
 }

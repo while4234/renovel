@@ -8,5 +8,6 @@ permissions = [
   "allow-mobile-set-credential",
   "allow-mobile-get-credential",
   "allow-mobile-delete-credential",
+  "allow-mobile-sync-multicast-lock",
   "allow-mobile-bridge-available"
 ]

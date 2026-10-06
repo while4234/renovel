@@ -1,53 +1,50 @@
 # Project Handoff
 
-Last updated: 2026-10-06 20:25 +08:00
+Last updated: 2026-10-06 20:48 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: complete
 
 ## Current Goal
 
-统一桌面端与 Android 端 TXT 上传、章节预览和工程创建逻辑，让用户提供的小说 TXT 在两个端都能正确识别章节并完成切分；重新生成两端包并完成真实创建工程验收。
+实现 RENovel 桌面端与 Android 端的局域网同步中心：同 Wi-Fi 发现、配对、加密传输、模板/模型/完整项目三类范围、双向预览确认和可恢复提交。
 
 ## Current Position
 
-实现与双端验收已完成，本次章节识别修复已提交，双端包已生成并完成真实验收。Android 向导与桌面兼容工作台现在共用服务端 Rust 拆分器和统一的文件名上传协议；Android 快速选文件造成的草稿保存竞态已修复。本轮按用户提供的每个压缩包抽取一份正文 TXT 做了覆盖审计，未发现仍然无法识别的样本。
+同步中心实现已完成，Rust 同步服务由桌面端和 Android 端共用。存储迁移为 schema 14，新增设备信任、实体版本、关联、传输进度、模板和墓碑数据；完整项目使用逻辑包和 Blob 校验后事务导入。桌面与 Android UI 均增加“同步中心”入口和手动同步流程。
 
 ## Changes
 
-- `crates/text/src/split.rs`: 去除文件边界 BOM 后再规范化标题，并增加 BOM 回归测试。
-- `apps/ui/src/source-upload.ts`: 用 percent-UTF8 传输 Unicode TXT 文件名。
-- `apps/server/src/lib.rs`: 解码上传文件名并允许新 CORS header；添加服务端回归测试。
-- `apps/ui/src/App.tsx`: 上传前先持久化草稿，避免 Android DocumentsUI 选择完成后竞态上传。
-- `apps/ui/src/workbench-bridge.ts`: 扩展旧工作台本地兼容识别规则、自动拆分预览回退、统一上传 header，并修正虚拟文件路径映射。
-- `apps/ui/src/wizard-split.tsx`: 自定义规则得到 0 章时回退到自动规则。
-- `apps/ui/test/ui-baseline.test.mjs`: 覆盖双端 Unicode 文件名上传路径。
+- `crates/sync/`: 同步契约、版本比较、配对、manifest/plan/report 类型与冲突规则。
+- `crates/storage/src/sync_package.rs`、`crates/storage/src/lib.rs`: schema 14、同步元数据、模板、逻辑项目包、Blob 校验、原子导入、墓碑与设备信任。
+- `apps/server/src/sync.rs`、`apps/server/src/lib.rs`: mDNS、TCP、Noise XXpsk3、6 位配对码、分块传输、断点记录、密钥安全存储、HTTP API 与双端集成测试。
+- `apps/native/src-tauri/` 与 Android bridge: Tauri 命令、Windows/Android 身份与密钥适配、Android Wi-Fi multicast 权限/锁。
+- `apps/ui/public/workbench/sync-center.js`、`apps/ui/src/sync-center.ts`、`workbench-bridge.ts`、`bridge.js`、`mobile.css`: 可重建“同步中心”侧边栏、配对、预览、执行、取消和报告 UI。
+- `scripts/sync-simulation.mjs`、`docs/adr/0008-lan-sync.md`、`docs/platform/android-lan-sync.md`: 双进程验收脚本与设计文档。
 
 ## Validation
 
-- `renovel-text` library tests: 26 passed.
-- UI typecheck: passed; UI unit tests: 40 passed.
-- Server percent-UTF8 filename test: passed; contract tests: passed.
-- 8 个用户 ZIP 解压后的 730 个 TXT 输入完成章节预览回归。
-- 桌面端真实创建工程：`诡案组_001.txt` 识别 4 章并创建成功。
-- Android emulator `emulator-5554` 真实创建工程：`诡案组_001.txt` 预览显示 4 章，工程创建后 workspace 返回 4 章、UTF-8、sourceRevision=2、splitRevision=1。
-- 当前包的原生服务端逐个抽样验证：`我真没想当救世主啊` 10 章、`重生之小玩家` 12 章、`诡案组` 5 章、`女主从书里跑出来` 11 章、`上城之下` 13 章、`我的超能力每周更新` 14 章、`我无限回档，洞悉所有底牌` 12 章、`我无限回档` 10 章、整本 `复活帝国` 689 章；9/9 均通过。
-- Android emulator 真实向导复测：中文文件名 `诡案组_001.txt` 显示 4 章；用户此前失败的 `我无限回档` 内容抽样以 `wuxian.txt` 导入，预览显示 10 章（第482章至第491章）。
-- Desktop release 真实向导复测：中文文件名 `诡案组_001.txt` 预览显示 4 章，标题包含卷、引子和第1–3章。
-- Desktop executable: `target/release/renovel-native.exe`, SHA-256 `84634FB380ED0ADB137BB3458AFE2BE9F240936274955DFDDB39A9F2A72541E2`.
-- Android arm64 debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `B7165D2ACAC4EA7635D16CA8F8BDAFDBA44EDF32E84C7121165ECE1B64F32010`.
+- `cargo test --workspace --offline`: passed.
+- `cargo fmt --all -- --check`: passed.
+- `cargo test -p renovel-server sync::tests --offline -- --nocapture`: 2 passed，覆盖 Desktop/Android 双向真实 TCP、Noise、配对、分块和密钥隔离。
+- `node scripts/sync-simulation.mjs`: passed，标记两端为 Desktop 与 Android。
+- `cargo check -p renovel-native -p renovel-mobile-bridge --offline`: passed。
+- `npm.cmd --prefix apps/ui run typecheck`: passed。
+- `npm.cmd --prefix apps/ui run build`: passed。
+- `npm.cmd --prefix apps/ui run test:unit`: 41 passed。
 
 ## Blockers / Risks
 
-- The normal Tauri Android CLI reaches Rust/UI compilation but cannot create the generated JNI symlink under current Windows privileges. The final APK was assembled by copying the compiled `librenovel_native.so` into `jniLibs` and running Gradle; the APK was installed and tested on the emulator.
-- Full workspace lint/format checks currently see unrelated pre-existing sync feature edits (`apps/server/src/sync.rs`, `crates/sync/`, and related files); targeted chapter/upload checks and both package builds pass. Those unrelated files remain outside this commit.
+- 尚未在本机 Android 模拟器中执行原生 APK 的真实 UI 配对；强制的 Rust 双进程、双数据目录真实 TCP 验收已通过。后续若提供可用模拟器，可补跑 UI 层验收。
+- `SyncCoordinator::new` 仅由测试使用，编译时有一个 dead-code warning，不影响构建或测试。
+- 配对前的短预握手只携带设备 ID 和一次性配对码；Noise 会话建立后所有 manifest、模型配置和 Blob 数据均加密，API Key 仅通过会话写入平台安全存储。
 
 ## Next Steps
 
-1. Deliver the two package paths and validation results.
-2. Keep unrelated sync/experiment files outside future commits unless explicitly requested.
+1. 交付本次提交并在需要时补跑 Android 原生 UI 配对。
+2. 后续修复 dead-code warning 或扩展同步范围时，继续复用 `crates/sync` 契约和双进程模拟脚本。
 
 ## Notes For Next Session
 
-- Preserve untracked runtime screenshots/JSON and unrelated sync work.
-- Do not record API keys, cookies, credentials, or raw prompt/novel text.
+- 不要提交 `.codex/` 下的运行截图/JSON 或其他已有实验文件。
+- 不要在交接记录、日志、同步包或普通 JSON 中写入 API Key、Cookie、令牌或原文。

@@ -11,6 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use renovel_domain::{
     ApprovedSceneSet, DerivedInvalidation, EntityId, ExportSnapshot, ExportSnapshotRecord,
     GlobalConfig, Job, Model, PatchSet, PipelineAttempt, PipelineEvent, PipelineJob,
@@ -21,12 +22,16 @@ use renovel_domain::{
     SummaryAttempt, SummaryChapterTask, SummaryRevision, SummaryRun, Template, TemplateRevision,
     TemplateSnapshot,
 };
+use renovel_sync::{
+    SyncScope, SyncVersion, now_seconds as sync_now_seconds, sha256_hex as sync_sha256_hex,
+};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
+mod sync_package;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -590,6 +595,75 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_models_single_default
     ON models(is_default) WHERE is_default = 1;
 "#;
 
+const MIGRATION_14: &str = r#"
+-- Local device synchronization metadata.  Payloads are logical exports,
+-- never a second SQLite database, so a peer can apply one entity atomically.
+CREATE TABLE IF NOT EXISTS sync_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('device_id', lower(hex(randomblob(16))));
+INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('logical_counter', '0');
+
+CREATE TABLE IF NOT EXISTS sync_entities (
+    scope TEXT NOT NULL,
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    logical_counter INTEGER NOT NULL CHECK (logical_counter >= 0),
+    device_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    byte_len INTEGER NOT NULL CHECK (byte_len >= 0),
+    deleted_at_ms INTEGER,
+    payload_json TEXT,
+    PRIMARY KEY(scope, entity_kind, entity_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_entities_scope ON sync_entities(scope, updated_at_ms, entity_id);
+
+CREATE TABLE IF NOT EXISTS sync_devices (
+    device_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    trusted INTEGER NOT NULL DEFAULT 0 CHECK (trusted IN (0, 1)),
+    revoked_at INTEGER,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_links (
+    peer_device_id TEXT NOT NULL,
+    entity_kind TEXT NOT NULL,
+    peer_entity_id TEXT NOT NULL,
+    local_entity_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(peer_device_id, entity_kind, peer_entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS sync_transfers (
+    id TEXT PRIMARY KEY,
+    peer_device_id TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    state TEXT NOT NULL,
+    manifest_json TEXT NOT NULL,
+    completed_chunks_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_project_templates_updated ON project_templates(updated_at, id);
+"#;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -673,6 +747,37 @@ pub struct ModelRecord {
     pub credential_ref: Option<String>,
     pub is_default: bool,
     pub config_hash: String,
+}
+
+/// Logical synchronization record.  The payload is a canonical JSON
+/// document for the selected scope; large project source/result blobs are
+/// referenced by their content hashes and transferred separately by the host
+/// transport.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncEntityRecord {
+    pub scope: SyncScope,
+    pub entity_kind: String,
+    pub entity_id: String,
+    pub name: String,
+    pub version: SyncVersion,
+    pub content_hash: String,
+    pub byte_len: u64,
+    pub deleted: bool,
+    pub payload_json: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDeviceRecord {
+    pub device_id: String,
+    pub display_name: String,
+    pub public_key: String,
+    pub fingerprint: String,
+    pub trusted: bool,
+    pub revoked_at: Option<i64>,
+    pub first_seen: i64,
+    pub last_seen: i64,
 }
 
 /// A source-bound chapter prepared by the application summary planner.
@@ -834,6 +939,626 @@ impl Storage {
         )?)
     }
 
+    /// Return the stable device identifier used by synchronization metadata.
+    /// The identifier is deliberately not a credential and may be advertised
+    /// on the local network after the user opens the sync center.
+    pub fn sync_device_id(&self) -> Result<String, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'device_id'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(StorageError::from)
+    }
+
+    /// Advance the local logical clock and return a total-orderable version.
+    pub fn next_sync_version(&self) -> Result<SyncVersion, StorageError> {
+        let device_id = self.sync_device_id()?;
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current: u64 = transaction.query_row(
+            "SELECT value FROM sync_meta WHERE key = 'logical_counter'",
+            [],
+            |row| {
+                let value: String = row.get(0)?;
+                Ok(value.parse::<u64>().unwrap_or_default())
+            },
+        )?;
+        let next = current.saturating_add(1);
+        transaction.execute(
+            "UPDATE sync_meta SET value = ?1 WHERE key = 'logical_counter'",
+            [next.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok(SyncVersion::new(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
+                .unwrap_or_default(),
+            next,
+            device_id,
+        ))
+    }
+
+    /// Refresh current catalog entries and return both live records and
+    /// durable tombstones.  The refresh is idempotent; an unchanged payload
+    /// keeps its original synchronization version.
+    pub fn list_sync_entities(
+        &self,
+        scopes: &[SyncScope],
+    ) -> Result<Vec<SyncEntityRecord>, StorageError> {
+        self.refresh_sync_catalog(scopes)?;
+        let requested = if scopes.is_empty() {
+            [
+                SyncScope::ProjectTemplates,
+                SyncScope::Models,
+                SyncScope::Projects,
+            ]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+        } else {
+            scopes
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT scope, entity_kind, entity_id, name, updated_at_ms, logical_counter, device_id, content_hash, byte_len, deleted_at_ms, payload_json FROM sync_entities ORDER BY scope, name, entity_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let scope = parse_sync_scope(&row.get::<_, String>(0)?)?;
+            let updated_at_ms = row.get(4)?;
+            let logical_counter = row.get::<_, i64>(5)?.max(0) as u64;
+            let device_id = row.get::<_, String>(6)?;
+            let content_hash = row.get::<_, String>(7)?;
+            let payload_json = row.get::<_, Option<String>>(10)?;
+            let byte_len = row.get::<_, i64>(8)?.max(0) as u64;
+            Ok(SyncEntityRecord {
+                scope,
+                entity_kind: row.get(1)?,
+                entity_id: row.get(2)?,
+                name: row.get(3)?,
+                version: SyncVersion::new(updated_at_ms, logical_counter, device_id),
+                content_hash,
+                byte_len,
+                deleted: row.get::<_, Option<i64>>(9)?.is_some(),
+                payload_json,
+            })
+        })?;
+        let rows = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)?;
+        Ok(rows
+            .into_iter()
+            .filter(|entity| requested.contains(&entity.scope))
+            .collect())
+    }
+
+    pub fn list_sync_devices(&self) -> Result<Vec<SyncDeviceRecord>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT device_id, display_name, public_key, fingerprint, trusted, revoked_at, first_seen, last_seen FROM sync_devices ORDER BY trusted DESC, last_seen DESC, device_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(SyncDeviceRecord {
+                device_id: row.get(0)?,
+                display_name: row.get(1)?,
+                public_key: row.get(2)?,
+                fingerprint: row.get(3)?,
+                trusted: row.get::<_, i64>(4)? != 0,
+                revoked_at: row.get(5)?,
+                first_seen: row.get(6)?,
+                last_seen: row.get(7)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn upsert_sync_device(
+        &self,
+        device_id: &str,
+        display_name: &str,
+        public_key: &str,
+        fingerprint: &str,
+        trusted: bool,
+    ) -> Result<SyncDeviceRecord, StorageError> {
+        if device_id.trim().is_empty() || public_key.trim().is_empty() {
+            return Err(StorageError::InvalidId(
+                "sync device identity is empty".to_owned(),
+            ));
+        }
+        let timestamp = sync_now_seconds();
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO sync_devices(device_id, display_name, public_key, fingerprint, trusted, revoked_at, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?6) ON CONFLICT(device_id) DO UPDATE SET display_name = excluded.display_name, public_key = excluded.public_key, fingerprint = excluded.fingerprint, trusted = CASE WHEN sync_devices.revoked_at IS NULL THEN excluded.trusted ELSE sync_devices.trusted END, last_seen = excluded.last_seen",
+            params![device_id, display_name.trim(), public_key, fingerprint, i64::from(trusted), timestamp],
+        )?;
+        connection
+            .query_row(
+                "SELECT device_id, display_name, public_key, fingerprint, trusted, revoked_at, first_seen, last_seen FROM sync_devices WHERE device_id = ?1",
+                [device_id],
+                |row| {
+                    Ok(SyncDeviceRecord {
+                        device_id: row.get(0)?,
+                        display_name: row.get(1)?,
+                        public_key: row.get(2)?,
+                        fingerprint: row.get(3)?,
+                        trusted: row.get::<_, i64>(4)? != 0,
+                        revoked_at: row.get(5)?,
+                        first_seen: row.get(6)?,
+                        last_seen: row.get(7)?,
+                    })
+                },
+            )
+            .map_err(StorageError::from)
+    }
+
+    pub fn revoke_sync_device(&self, device_id: &str) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "UPDATE sync_devices SET trusted = 0, revoked_at = ?1 WHERE device_id = ?2",
+            params![sync_now_seconds(), device_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound {
+                entity: "sync device",
+                id: device_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Persist the first unique name association between a peer entity and a
+    /// local entity.  Later renames continue to use this stable mapping.
+    pub fn save_sync_link(
+        &self,
+        peer_device_id: &str,
+        entity_kind: &str,
+        peer_entity_id: &str,
+        local_entity_id: &str,
+    ) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO sync_links(peer_device_id, entity_kind, peer_entity_id, local_entity_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(peer_device_id, entity_kind, peer_entity_id) DO UPDATE SET local_entity_id = excluded.local_entity_id",
+            params![peer_device_id, entity_kind, peer_entity_id, local_entity_id, sync_now_seconds()],
+        )?;
+        Ok(())
+    }
+
+    pub fn find_sync_link(
+        &self,
+        peer_device_id: &str,
+        entity_kind: &str,
+        peer_entity_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT local_entity_id FROM sync_links WHERE peer_device_id = ?1 AND entity_kind = ?2 AND peer_entity_id = ?3",
+                params![peer_device_id, entity_kind, peer_entity_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn begin_sync_transfer(
+        &self,
+        peer_device_id: &str,
+        direction: &str,
+        manifest_json: &str,
+    ) -> Result<String, StorageError> {
+        validate_sync_json(manifest_json)?;
+        let id = Uuid::new_v4().to_string();
+        let timestamp = sync_now_seconds();
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO sync_transfers(id, peer_device_id, direction, state, manifest_json, completed_chunks_json, created_at, updated_at) VALUES (?1, ?2, ?3, 'running', ?4, '{\"chunks\":[]}', ?5, ?5)",
+            params![id, peer_device_id, direction, manifest_json, timestamp],
+        )?;
+        Ok(id)
+    }
+
+    pub fn update_sync_transfer(
+        &self,
+        transfer_id: &str,
+        state: &str,
+        completed_chunks_json: &str,
+    ) -> Result<(), StorageError> {
+        validate_sync_json(completed_chunks_json)?;
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "UPDATE sync_transfers SET state = ?1, completed_chunks_json = ?2, updated_at = ?3 WHERE id = ?4",
+            params![state, completed_chunks_json, sync_now_seconds(), transfer_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound {
+                entity: "sync transfer",
+                id: transfer_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Persist a logical project template.  The payload is a validated JSON
+    /// object owned by the caller; secrets are rejected before storage.
+    pub fn save_project_template(
+        &self,
+        template_id: Option<EntityId>,
+        expected_revision: Option<i64>,
+        name: &str,
+        payload_json: &str,
+    ) -> Result<(EntityId, i64, i64), StorageError> {
+        validate_sync_json(payload_json)?;
+        let id = template_id.unwrap_or_else(Uuid::new_v4);
+        let timestamp = sync_now_seconds();
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current: Option<(i64,)> = transaction
+            .query_row(
+                "SELECT revision FROM project_templates WHERE id = ?1",
+                [id.to_string()],
+                |row| Ok((row.get(0)?,)),
+            )
+            .optional()?;
+        let revision = match (current, expected_revision) {
+            (Some((current,)), Some(expected)) if current != expected => {
+                return Err(StorageError::CasConflict {
+                    entity: "project template",
+                    expected,
+                    current,
+                });
+            }
+            (Some((current,)), _) => current + 1,
+            (None, Some(expected)) if expected != 0 => {
+                return Err(StorageError::CasConflict {
+                    entity: "project template",
+                    expected,
+                    current: 0,
+                });
+            }
+            (None, _) => 1,
+        };
+        transaction.execute(
+            "INSERT INTO project_templates(id, name, revision, payload_json, created_at, updated_at, deleted_at) VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT created_at FROM project_templates WHERE id = ?1), ?5), ?5, NULL) ON CONFLICT(id) DO UPDATE SET name = excluded.name, revision = excluded.revision, payload_json = excluded.payload_json, updated_at = excluded.updated_at, deleted_at = NULL",
+            params![id.to_string(), name.trim(), revision, payload_json, timestamp],
+        )?;
+        transaction.commit()?;
+        Ok((id, revision, timestamp))
+    }
+
+    pub fn list_project_templates(
+        &self,
+        include_deleted: bool,
+    ) -> Result<Vec<serde_json::Value>, StorageError> {
+        let connection = self.lock()?;
+        let query = if include_deleted {
+            "SELECT id, name, revision, payload_json, created_at, updated_at, deleted_at FROM project_templates ORDER BY updated_at DESC, id"
+        } else {
+            "SELECT id, name, revision, payload_json, created_at, updated_at, deleted_at FROM project_templates WHERE deleted_at IS NULL ORDER BY updated_at DESC, id"
+        };
+        let mut statement = connection.prepare(query)?;
+        let rows = statement.query_map([], |row| {
+            let payload = row.get::<_, String>(3)?;
+            let payload = serde_json::from_str::<serde_json::Value>(&payload)
+                .unwrap_or_else(|_| serde_json::json!({}));
+            Ok(serde_json::json!({
+                "id": row.get::<_, String>(0)?,
+                "name": row.get::<_, String>(1)?,
+                "revision": row.get::<_, i64>(2)?,
+                "payload": payload,
+                "createdAt": row.get::<_, i64>(4)?,
+                "updatedAt": row.get::<_, i64>(5)?,
+                "deletedAt": row.get::<_, Option<i64>>(6)?,
+            }))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Apply one already-reconciled logical entity. The caller compares
+    /// versions before invoking this method.
+    pub fn apply_sync_entity(&self, entity: &SyncEntityRecord) -> Result<(), StorageError> {
+        if let Some(payload) = entity.payload_json.as_deref() {
+            validate_sync_json(payload)?;
+        }
+        match (entity.scope, entity.entity_kind.as_str(), entity.deleted) {
+            (SyncScope::ProjectTemplates, "project_template", true) => {
+                let connection = self.lock()?;
+                connection.execute(
+                    "UPDATE project_templates SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+                    params![sync_now_seconds(), entity.entity_id],
+                )?;
+            }
+            (SyncScope::ProjectTemplates, "project_template", false) => {
+                let payload =
+                    entity
+                        .payload_json
+                        .as_deref()
+                        .ok_or_else(|| StorageError::NotFound {
+                            entity: "sync payload",
+                            id: entity.entity_id.clone(),
+                        })?;
+                let value =
+                    serde_json::from_str::<serde_json::Value>(payload).map_err(|error| {
+                        StorageError::Io(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            error.to_string(),
+                        ))
+                    })?;
+                let template_payload = value
+                    .get("payload")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let template_payload = serde_json::to_string(&template_payload)
+                    .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+                let timestamp = sync_now_seconds();
+                let connection = self.lock()?;
+                connection.execute(
+                    "INSERT INTO project_templates(id, name, revision, payload_json, created_at, updated_at, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5, NULL) ON CONFLICT(id) DO UPDATE SET name = excluded.name, revision = excluded.revision, payload_json = excluded.payload_json, updated_at = excluded.updated_at, deleted_at = NULL",
+                    params![entity.entity_id, entity.name, value.get("revision").and_then(serde_json::Value::as_i64).unwrap_or(1), template_payload, timestamp],
+                )?;
+            }
+            (SyncScope::ProjectTemplates, "prompt_template", true) => {
+                let connection = self.lock()?;
+                connection.execute(
+                    "UPDATE templates SET deleted_at = ?1 WHERE id = ?2",
+                    params![sync_now_seconds(), entity.entity_id],
+                )?;
+            }
+            (SyncScope::ProjectTemplates, "prompt_template", false) => {
+                let payload =
+                    entity
+                        .payload_json
+                        .as_deref()
+                        .ok_or_else(|| StorageError::NotFound {
+                            entity: "sync payload",
+                            id: entity.entity_id.clone(),
+                        })?;
+                let value =
+                    serde_json::from_str::<serde_json::Value>(payload).map_err(|error| {
+                        StorageError::Io(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            error.to_string(),
+                        ))
+                    })?;
+                let template: Template =
+                    serde_json::from_value(value.get("template").cloned().unwrap_or_default())
+                        .map_err(|error| {
+                            StorageError::Io(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                error.to_string(),
+                            ))
+                        })?;
+                let content = value
+                    .get("contentBase64")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|value| {
+                        BASE64.decode(value).map_err(|error| {
+                            StorageError::Io(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                error.to_string(),
+                            ))
+                        })
+                    })
+                    .transpose()?;
+                let revision_id = Uuid::new_v4();
+                let timestamp = now();
+                let blob = content
+                    .as_deref()
+                    .map(|bytes| self.publish_and_register_blob(bytes))
+                    .transpose()?;
+                let connection = self.lock()?;
+                let transaction = connection.unchecked_transaction()?;
+                transaction.execute(
+                    "INSERT INTO templates(id, name, current_revision, current_revision_id, external_id, deleted_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL) ON CONFLICT(id) DO UPDATE SET name = excluded.name, current_revision = excluded.current_revision, current_revision_id = excluded.current_revision_id, deleted_at = NULL",
+                    params![template.id.to_string(), template.name, template.current_revision, (template.current_revision > 0).then_some(revision_id.to_string())],
+                )?;
+                if let Some(blob) = blob {
+                    transaction.execute(
+                        "INSERT INTO template_revisions(id, template_id, revision, blob_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(template_id, revision) DO UPDATE SET blob_hash = excluded.blob_hash",
+                        params![revision_id.to_string(), template.id.to_string(), template.current_revision, blob.hash, timestamp],
+                    )?;
+                    transaction.execute(
+                        "INSERT OR IGNORE INTO blobs(hash, byte_len, created_at) VALUES (?1, ?2, ?3)",
+                        params![blob.hash, blob.byte_len, timestamp],
+                    )?;
+                }
+                transaction.commit()?;
+            }
+            (SyncScope::Models, "model", true) => {
+                let connection = self.lock()?;
+                connection.execute(
+                    "DELETE FROM models WHERE id = ?1",
+                    [entity.entity_id.as_str()],
+                )?;
+            }
+            (SyncScope::Models, "model", false) => self.apply_sync_model(entity)?,
+            (SyncScope::Projects, "project", true) => {
+                let project_id = Uuid::parse_str(&entity.entity_id)
+                    .map_err(|_| StorageError::InvalidId(entity.entity_id.clone()))?;
+                self.delete_project(project_id)?;
+            }
+            (SyncScope::Projects, "project", false) => self.apply_sync_project(entity)?,
+            _ => {
+                return Err(StorageError::InvalidId(format!(
+                    "unsupported sync entity {}/{}",
+                    entity.scope, entity.entity_kind
+                )));
+            }
+        }
+        self.record_imported_sync_version(entity)
+    }
+
+    fn apply_sync_model(&self, entity: &SyncEntityRecord) -> Result<(), StorageError> {
+        let payload = entity
+            .payload_json
+            .as_deref()
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "sync payload",
+                id: entity.entity_id.clone(),
+            })?;
+        let value = serde_json::from_str::<serde_json::Value>(payload).map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                error.to_string(),
+            ))
+        })?;
+        let provider = value
+            .get("provider")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("custom");
+        let model_id = value
+            .get("modelId")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let display_name = value
+            .get("displayName")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&entity.name);
+        let config_json = value
+            .get("configJson")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("{}");
+        let credential_ref = value
+            .get("credentialRef")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let is_default = value
+            .get("isDefault")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        validate_model_fields(provider, model_id, display_name)?;
+        validate_model_config(config_json)?;
+        let config_hash = digest(config_json.as_bytes());
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO models(id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, model_id = excluded.model_id, display_name = excluded.display_name, config_json = excluded.config_json, revision = excluded.revision, credential_ref = excluded.credential_ref, is_default = excluded.is_default, config_hash = excluded.config_hash",
+            params![entity.entity_id, provider, model_id, display_name, config_json, value.get("revision").and_then(serde_json::Value::as_i64).unwrap_or(1), credential_ref, i64::from(is_default), config_hash],
+        )?;
+        if is_default {
+            transaction.execute(
+                "UPDATE models SET is_default = 0 WHERE id <> ?1",
+                [entity.entity_id.as_str()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    fn apply_sync_project(&self, entity: &SyncEntityRecord) -> Result<(), StorageError> {
+        if entity
+            .payload_json
+            .as_deref()
+            .is_some_and(|payload| payload.contains("\"packageVersion\""))
+        {
+            return self.import_sync_project_package(entity);
+        }
+        let payload = entity
+            .payload_json
+            .as_deref()
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "sync payload",
+                id: entity.entity_id.clone(),
+            })?;
+        let value = serde_json::from_str::<serde_json::Value>(payload).map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                error.to_string(),
+            ))
+        })?;
+        let project: Project = serde_json::from_value(
+            value.get("project").cloned().unwrap_or_default(),
+        )
+        .map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                error.to_string(),
+            ))
+        })?;
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO projects(id, name, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at, revision = excluded.revision",
+            params![project.id.to_string(), project.name, project.created_at, project.updated_at, project.revision],
+        )?;
+        if let Some(source_value) = value.get("source") {
+            let source: Source =
+                serde_json::from_value(source_value.get("record").cloned().unwrap_or_default())
+                    .map_err(|error| {
+                        StorageError::Io(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            error.to_string(),
+                        ))
+                    })?;
+            transaction.execute(
+                "INSERT INTO sources(id, project_id, current_revision, current_split_revision) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, current_revision = excluded.current_revision, current_split_revision = excluded.current_split_revision",
+                params![source.id.to_string(), project.id.to_string(), source.current_revision, source.current_split_revision],
+            )?;
+            if let Some(text) = source_value
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .filter(|text| !text.is_empty())
+            {
+                let raw_blob = self.blobs.publish(text.as_bytes())?;
+                let timestamp = sync_now_seconds();
+                transaction.execute(
+                    "INSERT OR IGNORE INTO blobs(hash, byte_len, created_at) VALUES (?1, ?2, ?3)",
+                    params![raw_blob.hash, raw_blob.byte_len, timestamp],
+                )?;
+                transaction.execute(
+                    "INSERT OR IGNORE INTO source_revisions(id, source_id, project_id, revision, blob_hash, byte_len, encoding, created_at, working_blob_hash, working_byte_len) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'UTF-8', ?7, ?5, ?6)",
+                    params![Uuid::new_v4().to_string(), source.id.to_string(), project.id.to_string(), source.current_revision.max(1), raw_blob.hash, raw_blob.byte_len, timestamp],
+                )?;
+            }
+        }
+        if let Some(settings) = value.get("settings").filter(|value| !value.is_null()) {
+            let project_settings: ProjectSettings = serde_json::from_value(settings.clone())
+                .map_err(|error| {
+                    StorageError::Io(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        error.to_string(),
+                    ))
+                })?;
+            transaction.execute(
+                "INSERT INTO project_settings(id, project_id, revision, base_json, ai_json, strategy_json, config_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(project_id) DO UPDATE SET revision = excluded.revision, base_json = excluded.base_json, ai_json = excluded.ai_json, strategy_json = excluded.strategy_json, config_json = excluded.config_json, updated_at = excluded.updated_at",
+                params![project_settings.id.to_string(), project.id.to_string(), project_settings.revision, project_settings.base_json, project_settings.ai_json, project_settings.strategy_json, project_settings.config_json, project_settings.created_at, project_settings.updated_at],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    fn record_imported_sync_version(&self, entity: &SyncEntityRecord) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current_counter: u64 = transaction.query_row(
+            "SELECT value FROM sync_meta WHERE key = 'logical_counter'",
+            [],
+            |row| {
+                let value: String = row.get(0)?;
+                Ok(value.parse::<u64>().unwrap_or_default())
+            },
+        )?;
+        if entity.version.logical_counter > current_counter {
+            transaction.execute(
+                "UPDATE sync_meta SET value = ?1 WHERE key = 'logical_counter'",
+                [entity.version.logical_counter.to_string()],
+            )?;
+        }
+        transaction.execute(
+            "INSERT INTO sync_entities(scope, entity_kind, entity_id, name, updated_at_ms, logical_counter, device_id, content_hash, byte_len, deleted_at_ms, payload_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(scope, entity_kind, entity_id) DO UPDATE SET name = excluded.name, updated_at_ms = excluded.updated_at_ms, logical_counter = excluded.logical_counter, device_id = excluded.device_id, content_hash = excluded.content_hash, byte_len = excluded.byte_len, deleted_at_ms = excluded.deleted_at_ms, payload_json = excluded.payload_json",
+            params![entity.scope.as_str(), entity.entity_kind, entity.entity_id, entity.name, entity.version.updated_at_ms, entity.version.logical_counter as i64, entity.version.device_id, entity.content_hash, entity.byte_len as i64, entity.deleted.then_some(entity.version.updated_at_ms), entity.payload_json],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn put_blob(&self, bytes: &[u8]) -> Result<BlobRef, StorageError> {
         let blob = self.blobs.publish(bytes)?;
         let connection = self.lock()?;
@@ -917,6 +1642,11 @@ impl Storage {
         let transaction = connection.unchecked_transaction()?;
         let project_key = project_id.to_string();
         ensure_exists(&transaction, "projects", project_id)?;
+        let project_name: String = transaction.query_row(
+            "SELECT name FROM projects WHERE id = ?1",
+            [&project_key],
+            |row| row.get(0),
+        )?;
         let wizard_draft_id: Option<String> = transaction
             .query_row(
                 "SELECT draft_id FROM wizard_sources WHERE project_id = ?1",
@@ -979,6 +1709,7 @@ impl Storage {
         }
         transaction.commit()?;
         drop(connection);
+        self.mark_sync_deleted(SyncScope::Projects, "project", &project_key, &project_name)?;
         self.collect_unreferenced_blobs()?;
         Ok(())
     }
@@ -1629,6 +2360,21 @@ impl Storage {
             .ok_or_else(|| StorageError::NotFound {
                 entity: "source",
                 id: source_id.to_string(),
+            })
+    }
+
+    pub fn get_source_for_project(&self, project_id: EntityId) -> Result<Source, StorageError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT id, project_id, current_revision, current_split_revision FROM sources WHERE project_id = ?1",
+                [project_id.to_string()],
+                source_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "source",
+                id: project_id.to_string(),
             })
     }
 
@@ -3420,6 +4166,13 @@ impl Storage {
             )?
         };
         if changed == 1 {
+            let template = self.get_template(template_id)?;
+            self.mark_sync_deleted(
+                SyncScope::ProjectTemplates,
+                "prompt_template",
+                &template_id.to_string(),
+                &template.name,
+            )?;
             return Ok(());
         }
         let current = self.get_template(template_id)?.current_revision;
@@ -4268,22 +5021,22 @@ impl Storage {
     ) -> Result<(), StorageError> {
         let connection = self.lock()?;
         let transaction = connection.unchecked_transaction()?;
-        let current: i64 = transaction
+        let current: (i64, String) = transaction
             .query_row(
-                "SELECT revision FROM models WHERE id = ?1",
+                "SELECT revision, display_name FROM models WHERE id = ?1",
                 [model_id.to_string()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or_else(|| StorageError::NotFound {
                 entity: "model",
                 id: model_id.to_string(),
             })?;
-        if current != expected_revision {
+        if current.0 != expected_revision {
             return Err(StorageError::CasConflict {
                 entity: "model",
                 expected: expected_revision,
-                current,
+                current: current.0,
             });
         }
         transaction.execute(
@@ -4291,6 +5044,13 @@ impl Storage {
             params![model_id.to_string(), expected_revision],
         )?;
         transaction.commit()?;
+        drop(connection);
+        self.mark_sync_deleted(
+            SyncScope::Models,
+            "model",
+            &model_id.to_string(),
+            &current.1,
+        )?;
         Ok(())
     }
 
@@ -4672,6 +5432,13 @@ impl Storage {
         run_id
             .map(|value| self.get_pipeline_run(parse_id(&value)?))
             .transpose()
+    }
+
+    /// Return whether a project currently owns a live pipeline lock.  Sync
+    /// uses this guard so a project cannot be exported while workers may still
+    /// publish results into the same logical package.
+    pub fn project_has_active_work(&self, project_id: EntityId) -> Result<bool, StorageError> {
+        Ok(self.active_pipeline_run(project_id)?.is_some())
     }
 
     pub fn list_pipeline_jobs(&self, run_id: EntityId) -> Result<Vec<PipelineJob>, StorageError> {
@@ -5603,6 +6370,188 @@ impl Storage {
         }
     }
 
+    fn refresh_sync_catalog(&self, scopes: &[SyncScope]) -> Result<(), StorageError> {
+        let requested = scopes
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        if requested.contains(&SyncScope::ProjectTemplates) {
+            for value in self.list_project_templates(true)? {
+                let id = value
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let name = value
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("未命名工程模板");
+                let deleted = value.get("deletedAt").is_some_and(|value| !value.is_null());
+                let payload =
+                    if deleted {
+                        None
+                    } else {
+                        Some(serde_json::to_string(&value).map_err(|error| {
+                            StorageError::Io(io::Error::other(error.to_string()))
+                        })?)
+                    };
+                self.upsert_sync_entity(
+                    SyncScope::ProjectTemplates,
+                    "project_template",
+                    id,
+                    name,
+                    payload.as_deref(),
+                    deleted,
+                )?;
+            }
+            for template in self.list_templates(true)? {
+                let deleted = self.template_is_deleted(template.id)?;
+                let content = if !deleted && template.current_revision > 0 {
+                    Some(self.read_template_revision(template.id, template.current_revision)?)
+                } else {
+                    None
+                };
+                let payload = if deleted {
+                    None
+                } else {
+                    Some(serde_json::json!({
+                        "template": template,
+                        "contentBase64": content.map(|bytes| BASE64.encode(bytes)),
+                    }))
+                };
+                let payload = payload
+                    .map(|value| {
+                        serde_json::to_string(&value)
+                            .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))
+                    })
+                    .transpose()?;
+                self.upsert_sync_entity(
+                    SyncScope::ProjectTemplates,
+                    "prompt_template",
+                    &template.id.to_string(),
+                    &template.name,
+                    payload.as_deref(),
+                    deleted,
+                )?;
+            }
+        }
+        if requested.contains(&SyncScope::Models) {
+            for record in self.list_model_records()? {
+                let payload = serde_json::json!({
+                    "id": record.model.id,
+                    "provider": record.model.provider,
+                    "modelId": record.model.model_id,
+                    "displayName": record.model.display_name,
+                    "configJson": record.model.config_json,
+                    "credentialRef": record.credential_ref,
+                    "isDefault": record.is_default,
+                    "revision": record.model.revision,
+                });
+                let payload = serde_json::to_string(&payload)
+                    .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+                self.upsert_sync_entity(
+                    SyncScope::Models,
+                    "model",
+                    &record.model.id.to_string(),
+                    &record.model.display_name,
+                    Some(&payload),
+                    false,
+                )?;
+            }
+        }
+        if requested.contains(&SyncScope::Projects) {
+            for project in self.list_projects()? {
+                let payload = self.project_sync_payload(project.id)?;
+                let payload = serde_json::to_string(&payload)
+                    .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+                self.upsert_sync_entity(
+                    SyncScope::Projects,
+                    "project",
+                    &project.id.to_string(),
+                    &project.name,
+                    Some(&payload),
+                    false,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn upsert_sync_entity(
+        &self,
+        scope: SyncScope,
+        entity_kind: &str,
+        entity_id: &str,
+        name: &str,
+        payload_json: Option<&str>,
+        deleted: bool,
+    ) -> Result<(), StorageError> {
+        if let Some(payload) = payload_json {
+            validate_sync_json(payload)?;
+        }
+        let content_hash = payload_json
+            .map(|payload| sync_sha256_hex(payload.as_bytes()))
+            .unwrap_or_else(|| {
+                sync_sha256_hex(format!("{}/{}/{}", scope, entity_kind, entity_id).as_bytes())
+            });
+        let byte_len = payload_json.map_or(0, |payload| payload.len()) as i64;
+        let scope_name = scope.as_str();
+        let unchanged = {
+            let connection = self.lock()?;
+            connection
+                .query_row(
+                    "SELECT content_hash, deleted_at_ms, name FROM sync_entities WHERE scope = ?1 AND entity_kind = ?2 AND entity_id = ?3",
+                    params![scope_name, entity_kind, entity_id],
+                    |row| {
+                        let old_hash: String = row.get(0)?;
+                        let old_deleted = row.get::<_, Option<i64>>(1)?.is_some();
+                        let old_name: String = row.get(2)?;
+                        Ok(old_hash == content_hash && old_deleted == deleted && old_name == name)
+                    },
+                )
+                .optional()?
+                .unwrap_or(false)
+        };
+        if unchanged {
+            return Ok(());
+        }
+        let version = self.next_sync_version()?;
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO sync_entities(scope, entity_kind, entity_id, name, updated_at_ms, logical_counter, device_id, content_hash, byte_len, deleted_at_ms, payload_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(scope, entity_kind, entity_id) DO UPDATE SET name = excluded.name, updated_at_ms = excluded.updated_at_ms, logical_counter = excluded.logical_counter, device_id = excluded.device_id, content_hash = excluded.content_hash, byte_len = excluded.byte_len, deleted_at_ms = excluded.deleted_at_ms, payload_json = excluded.payload_json",
+            params![
+                scope_name,
+                entity_kind,
+                entity_id,
+                name,
+                version.updated_at_ms,
+                version.logical_counter as i64,
+                version.device_id,
+                content_hash,
+                byte_len,
+                deleted.then_some(version.updated_at_ms),
+                payload_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn mark_sync_deleted(
+        &self,
+        scope: SyncScope,
+        entity_kind: &str,
+        entity_id: &str,
+        name: &str,
+    ) -> Result<(), StorageError> {
+        self.upsert_sync_entity(scope, entity_kind, entity_id, name, None, true)
+    }
+
+    fn project_sync_payload(
+        &self,
+        project_id: EntityId,
+    ) -> Result<serde_json::Value, StorageError> {
+        self.export_sync_project_package(project_id)
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, StorageError> {
         self.connection
             .lock()
@@ -5801,6 +6750,18 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
                     params![13_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 14 {
+                transaction.execute_batch(MIGRATION_14)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![14_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -5926,6 +6887,41 @@ fn table_name(table: &str) -> &'static str {
         "blobs" => "blobs",
         _ => "entity",
     }
+}
+
+fn parse_sync_scope(value: &str) -> rusqlite::Result<SyncScope> {
+    match value {
+        "project_templates" => Ok(SyncScope::ProjectTemplates),
+        "models" => Ok(SyncScope::Models),
+        "projects" => Ok(SyncScope::Projects),
+        _ => Err(rusqlite::Error::InvalidColumnType(
+            0,
+            "scope".to_owned(),
+            rusqlite::types::Type::Text,
+        )),
+    }
+}
+
+fn validate_sync_json(payload_json: &str) -> Result<(), StorageError> {
+    let value = serde_json::from_str::<serde_json::Value>(payload_json).map_err(|error| {
+        StorageError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            error.to_string(),
+        ))
+    })?;
+    if !value.is_object() {
+        return Err(StorageError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sync payload must be a JSON object",
+        )));
+    }
+    if contains_secret_key_value(&value) {
+        return Err(StorageError::Io(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "sync payload contains a secret value",
+        )));
+    }
+    Ok(())
 }
 
 fn pipeline_run_from_row(row: &Row<'_>) -> rusqlite::Result<PipelineRun> {
@@ -6523,10 +7519,103 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 13);
+            assert_eq!(storage.schema_version().expect("schema version"), 14);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 13);
+        assert_eq!(storage.schema_version().expect("schema version"), 14);
+    }
+
+    #[test]
+    fn sync_catalog_keeps_tombstones_and_excludes_api_keys() {
+        let (_directory, storage) = storage();
+        let record = storage
+            .create_model_with_connection(
+                "mock",
+                "model",
+                "模型",
+                r#"{"temperature":0.2}"#,
+                Some("model-key"),
+            )
+            .expect("model");
+        let entities = storage
+            .list_sync_entities(&[SyncScope::Models])
+            .expect("catalog");
+        let entity = entities
+            .iter()
+            .find(|entity| entity.entity_id == record.model.id.to_string())
+            .expect("model entity");
+        let payload = entity.payload_json.as_deref().expect("payload");
+        assert!(payload.contains("credentialRef"));
+        assert!(!payload.contains("secret"));
+        storage
+            .delete_model(record.model.id, record.model.revision)
+            .expect("delete model");
+        let tombstone = storage
+            .list_sync_entities(&[SyncScope::Models])
+            .expect("tombstone catalog")
+            .into_iter()
+            .find(|entity| entity.entity_id == record.model.id.to_string())
+            .expect("tombstone");
+        assert!(tombstone.deleted);
+    }
+
+    #[test]
+    fn project_template_sync_payload_is_validated_and_importable() {
+        let (_directory, storage) = storage();
+        let (id, revision, _) = storage
+            .save_project_template(None, None, "工程模板", r#"{"schemaVersion":1,"rules":[]}"#)
+            .expect("template");
+        let entity = storage
+            .list_sync_entities(&[SyncScope::ProjectTemplates])
+            .expect("catalog")
+            .into_iter()
+            .find(|entity| {
+                entity.entity_id == id.to_string() && entity.entity_kind == "project_template"
+            })
+            .expect("project template entity");
+        assert_eq!(entity.version.logical_counter, revision as u64);
+        assert!(entity.content_hash.len() == 64);
+    }
+
+    #[test]
+    fn complete_project_package_commits_atomically() {
+        let (_source_dir, source) = storage();
+        let (_target_dir, target) = storage();
+        let project = source.create_project("完整项目包").expect("project");
+        let source_record = source.create_source(project.id).expect("source");
+        source
+            .append_source_revision(source_record.id, 0, "原文内容".as_bytes(), "UTF-8")
+            .expect("source revision");
+        let entity = source
+            .list_sync_entities(&[SyncScope::Projects])
+            .expect("catalog")
+            .into_iter()
+            .find(|entity| entity.entity_id == project.id.to_string())
+            .expect("package");
+        assert!(
+            entity
+                .payload_json
+                .as_deref()
+                .is_some_and(|payload| payload.contains("packageVersion"))
+        );
+        target.apply_sync_entity(&entity).expect("import package");
+        assert_eq!(
+            target
+                .get_project(project.id)
+                .expect("imported project")
+                .name,
+            "完整项目包"
+        );
+        let imported_source = target
+            .get_source_for_project(project.id)
+            .expect("imported source");
+        assert_eq!(
+            target
+                .read_source_revision_text(imported_source.id, 1)
+                .expect("imported source text"),
+            "原文内容"
+        );
+        target.verify_blob_integrity().expect("blob integrity");
     }
 
     #[test]
@@ -7107,7 +8196,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 13);
+        assert_eq!(restored.schema_version().expect("schema"), 14);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

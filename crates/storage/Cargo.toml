@@ -6,7 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.22.1"
 renovel-domain = { path = "../domain" }
+renovel-sync = { path = "../sync" }
 rusqlite.workspace = true
 serde_json.workspace = true
 serde.workspace = true

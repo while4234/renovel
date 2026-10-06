@@ -1447,6 +1447,47 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const imported = await importDesktopBundle(stringValue(value.filePath));
           return result(imported);
         }
+        case "sync_state":
+          return result(await options.requestJson("/api/sync/state"));
+        case "sync_start_discovery":
+          if (isAndroidRuntime()) await nativeInvoke("mobile_sync_multicast_lock", { acquire: true });
+          return result(await options.requestJson("/api/sync/discovery/start", { method: "POST" }));
+        case "sync_stop_discovery":
+          if (isAndroidRuntime()) await nativeInvoke("mobile_sync_multicast_lock", { acquire: false });
+          return result(await options.requestJson("/api/sync/discovery/stop", { method: "POST" }));
+        case "sync_list_devices": {
+          return result(await options.requestJson("/api/sync/devices"));
+        }
+        case "sync_pair":
+          return result(await options.requestJson("/api/sync/pair", { method: "POST", body: JSON.stringify({
+            address: stringValue(value.address),
+            port: numberValue(value.port),
+            code: stringValue(value.code),
+            displayName: stringValue(value.displayName) || undefined,
+          }) }));
+        case "sync_preview":
+          return result(await options.requestJson("/api/sync/preview", { method: "POST", body: JSON.stringify({
+            address: stringValue(value.address),
+            port: numberValue(value.port),
+            code: stringValue(value.code) || undefined,
+            direction: stringValue(value.direction) || "send_to_peer",
+            scopes: Array.isArray(value.scopes) ? value.scopes : [],
+          }) }));
+        case "sync_execute":
+          return result(await options.requestJson("/api/sync/execute", { method: "POST", body: JSON.stringify({
+            address: stringValue(value.address),
+            port: numberValue(value.port),
+            code: stringValue(value.code) || undefined,
+            direction: stringValue(value.direction) || "send_to_peer",
+            scopes: Array.isArray(value.scopes) ? value.scopes : [],
+            plan: value.plan,
+          }) }));
+        case "sync_cancel":
+          if (isAndroidRuntime()) await nativeInvoke("mobile_sync_multicast_lock", { acquire: false });
+          return result(await options.requestJson("/api/sync/cancel", { method: "POST" }));
+        case "sync_revoke_device":
+          await options.requestJson(`/api/sync/devices/${encodeURIComponent(stringValue(value.deviceId))}`, { method: "DELETE" });
+          return result(true);
         case "delete_ai_model": {
           const modelId = stringValue(value.id);
           const current = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`);

@@ -22,6 +22,7 @@ use runtime_core::{
     ExportPreview, ExportRequest, ExportResult, InputFilePort, InputFileRequest, InputOrigin,
     OwnedBytesInputFilePort, ProjectSettingsPayload, SettingsImpactPreview,
 };
+use serde_json::Value;
 use tauri::{Emitter, Manager, State, Window, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
@@ -344,6 +345,131 @@ fn native_delete_credential(credential_ref: String) -> Result<(), String> {
     delete_credential(&credential_ref).map_err(|error| error.to_string())
 }
 
+async fn sync_json_request(
+    state: &NativeAppState,
+    path: &str,
+    method: reqwest::Method,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let url = format!("{}{}", state.api_base(), path);
+    let client = reqwest::Client::new();
+    let mut request = client.request(method, url);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await.map_err(|error| error.to_string())?;
+    let status = response.status();
+    let payload = response
+        .json::<Value>()
+        .await
+        .unwrap_or_else(|_| serde_json::json!({}));
+    if !status.is_success() {
+        return Err(payload
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("同步请求失败")
+            .to_owned());
+    }
+    Ok(payload)
+}
+
+#[tauri::command]
+async fn sync_start_discovery(state: State<'_, NativeAppState>) -> Result<Value, String> {
+    sync_json_request(
+        &state,
+        "/api/sync/discovery/start",
+        reqwest::Method::POST,
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn sync_stop_discovery(state: State<'_, NativeAppState>) -> Result<Value, String> {
+    sync_json_request(
+        &state,
+        "/api/sync/discovery/stop",
+        reqwest::Method::POST,
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn sync_list_devices(state: State<'_, NativeAppState>) -> Result<Value, String> {
+    sync_json_request(&state, "/api/sync/devices", reqwest::Method::GET, None).await
+}
+
+#[tauri::command]
+async fn sync_pair(state: State<'_, NativeAppState>, payload: Value) -> Result<Value, String> {
+    sync_json_request(
+        &state,
+        "/api/sync/pair",
+        reqwest::Method::POST,
+        Some(payload),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn sync_preview(state: State<'_, NativeAppState>, payload: Value) -> Result<Value, String> {
+    sync_json_request(
+        &state,
+        "/api/sync/preview",
+        reqwest::Method::POST,
+        Some(payload),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn sync_execute(state: State<'_, NativeAppState>, payload: Value) -> Result<Value, String> {
+    sync_json_request(
+        &state,
+        "/api/sync/execute",
+        reqwest::Method::POST,
+        Some(payload),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn sync_cancel(state: State<'_, NativeAppState>) -> Result<Value, String> {
+    sync_json_request(
+        &state,
+        "/api/sync/discovery/stop",
+        reqwest::Method::POST,
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn sync_status(state: State<'_, NativeAppState>) -> Result<Value, String> {
+    sync_json_request(&state, "/api/sync/state", reqwest::Method::GET, None).await
+}
+
+#[tauri::command]
+async fn sync_revoke_device(
+    state: State<'_, NativeAppState>,
+    device_id: String,
+) -> Result<Value, String> {
+    if device_id.is_empty()
+        || device_id
+            .chars()
+            .any(|character| !character.is_ascii_hexdigit() && character != '-')
+    {
+        return Err("设备 ID 无效".to_owned());
+    }
+    sync_json_request(
+        &state,
+        &format!("/api/sync/devices/{device_id}"),
+        reqwest::Method::DELETE,
+        None,
+    )
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -414,7 +540,16 @@ pub fn run() {
             native_credential_store_available,
             native_set_credential,
             native_get_credential,
-            native_delete_credential
+            native_delete_credential,
+            sync_start_discovery,
+            sync_stop_discovery,
+            sync_list_devices,
+            sync_pair,
+            sync_preview,
+            sync_execute,
+            sync_cancel,
+            sync_status,
+            sync_revoke_device
         ])
         .build(tauri::generate_context!())
         .expect("error while building Renovel")
