@@ -257,3 +257,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: 26 text tests, 40 UI unit tests, UI typecheck, server filename regression, contract tests, and a regression over 730 extracted TXT inputs passed. Real desktop and Android project creation with `诡案组_001.txt` produced 4 chapters.
 - Packages: `target/release/renovel-native.exe` SHA-256 `84634FB380ED0ADB137BB3458AFE2BE9F240936274955DFDDB39A9F2A72541E2`; Android arm64 debug APK SHA-256 `B7165D2ACAC4EA7635D16CA8F8BDAFDBA44EDF32E84C7121165ECE1B64F32010`. Android packaging used the established Windows JNI symlink workaround and the APK was installed on `emulator-5554`.
 - Keep unrelated sync feature changes and runtime experiment files out of the fix commit.
+
+## 2026-10-06 — chapter recognition coverage audit
+
+- Revalidated one正文 TXT from each user-provided multi-part archive plus the full `复活帝国` source through the native split preview endpoint: 9/9 samples produced chapters (10, 12, 5, 11, 13, 14, 12, 10, and 689 respectively).
+- Repeated real UI checks on the release desktop package and installed Android arm64 debug package. Desktop `诡案组_001.txt` showed 4 chapters; Android showed the same 4 chapters and separately showed 10 chapters for the `我无限回档` sample.
+- No additional parser change was required after this audit; the existing shared Rust splitter and Android/desktop bridge fix cover the supplied samples.
