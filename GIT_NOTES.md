@@ -242,7 +242,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 ## 2026-10-06 — management UI polish and repackaging
 
-- Implementation commit: `aafebf2` (`fix: polish cross-platform management UI`).
+- Implementation commit: `ddbee17` (`fix: polish cross-platform management UI`).
 - Simplified the native model/prompt management migration controls to two borderless, horizontal actions: `导入配置` and `导出配置`; removed the visible migration heading, encryption explanation, and transfer panel frame.
 - Added shared desktop/Android CSS for centered prompt tabs and flex-contained prompt textareas so the editor border stays inside the card on narrow screens. Updated the file-picker titles and cache query strings to the same concise labels/version.
 - Added UI regression assertions for the transfer controls and prompt editor layout. UI typecheck and 39 unit tests passed.
