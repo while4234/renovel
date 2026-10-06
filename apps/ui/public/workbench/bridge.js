@@ -219,16 +219,50 @@
   // The legacy workbench owns the original three-item navigation. Keep the
   // synchronization entry beside those items without editing its hashed Vue
   // bundle; sync-center.js owns the route and page contents.
+  function syncRefreshNavigationState() {
+    var anchor = document.querySelector(".renovel-sync-nav");
+    if (!anchor) return;
+    var active = String(window.location.hash || "").split("?")[0] === "#/sync-center";
+    if (anchor.classList.contains("active") !== active) anchor.classList.toggle("active", active);
+    var ariaCurrent = active ? "page" : "false";
+    if (anchor.getAttribute("aria-current") !== ariaCurrent) anchor.setAttribute("aria-current", ariaCurrent);
+  }
+
   function syncInsertNavigation() {
     var menu = document.querySelector(".menu-items");
-    if (!menu || menu.querySelector(".renovel-sync-nav")) return;
-    var anchor = document.createElement("a");
-    anchor.className = "menu-item renovel-sync-nav";
-    anchor.href = "#/sync-center";
-    anchor.setAttribute("aria-label", "同步中心");
-    anchor.innerHTML = '<div class="menu-icon" aria-hidden="true">⇄</div><span class="renovel-sync-nav-label">同步中心</span>';
-    menu.appendChild(anchor);
+    if (!menu) return;
+    var anchor = menu.querySelector(".renovel-sync-nav");
+    if (!anchor) {
+      anchor = document.createElement("a");
+      anchor.className = "menu-item renovel-sync-nav";
+      anchor.href = "#/sync-center";
+      anchor.setAttribute("aria-label", "同步");
+      anchor.title = "同步";
+      // Keep the same two-part structure as the three bundled navigation
+      // entries.  The previous bidirectional glyph looked like a separate action rather
+      // than a route; a compact neutral glyph plus the visible label makes
+      // this entry read as a regular navigation button on both form factors.
+      anchor.innerHTML = '<div class="menu-icon" aria-hidden="true">◎</div><span class="renovel-sync-nav-label">同步</span>';
+      menu.appendChild(anchor);
+    } else {
+      // MutationObserver may find an entry created by an older cached bridge.
+      // Repair its label in place without duplicating the navigation item.
+      if (anchor.getAttribute("aria-label") !== "同步") anchor.setAttribute("aria-label", "同步");
+      if (anchor.title !== "同步") anchor.title = "同步";
+      var label = anchor.querySelector(".renovel-sync-nav-label");
+      if (!label) {
+        label = document.createElement("span");
+        label.className = "renovel-sync-nav-label";
+        anchor.appendChild(label);
+      }
+      if (label.textContent !== "同步") label.textContent = "同步";
+      var icon = anchor.querySelector(".menu-icon");
+      if (icon && icon.textContent !== "◎") icon.textContent = "◎";
+    }
+    syncRefreshNavigationState();
   }
+
+  window.addEventListener("hashchange", syncRefreshNavigationState);
 
   function invoke(command, args, options) {
     if (command === "plugin:event|listen") {

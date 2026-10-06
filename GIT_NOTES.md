@@ -276,3 +276,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Rebuilt current source desktop executable: `target/release/renovel-native.exe`, SHA-256 `7027C53C4F22C948A08DE72FA435032B7943ED211837C183DB5FC2EF906338DD`.
 - Fixed the Android bridge build script to register `mobile_sync_multicast_lock` in generated Tauri ACL permissions. Standard Android CLI then reached only the known Windows JNI symlink restriction; copying the current arm64 `.so` and running direct Gradle `:app:assembleArm64Debug -x :app:rustBuildArm64Debug` passed.
 - Current Android arm64 debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `C791D3B84BC559B9FFBFE713A0069E7362FEC6A31D1C97C38246FDD8473DD68D`; APK contains `assets/workbench/sync-center.js` and `lib/arm64-v8a/librenovel_native.so`.
+
+## 2026-10-07 — sync navigation and portrait acceptance
+
+- Fixed the standalone sync route so the four workbench destinations remain visible and clickable; changed the sibling label to `同步`, guarded bridge DOM writes against MutationObserver loops, and made the route recover the legacy Vue shell after leaving.
+- Added narrow portrait rules for 390–440 CSS px phones, including safe-area padding, vertical workspace/wizard stacking, dark sync cards, and no horizontal overflow. The layout was inspected on a 1080×2400 Android emulator at 411 CSS px logical width; official reference dimensions used for Vivo X90 Pro and iPhone 18 Pro/Pro Max are recorded in the final response.
+- Validation: 43 UI unit tests, UI typecheck, Rust format check, real Desktop ↔ Android TCP/Noise sync simulation, desktop build, and Android arm64 debug package/install all passed.
+- Current artifacts: `target/release/renovel-native.exe` SHA-256 `8D730E5D03BEF14945E940AB2D7AB81C37E8E205E3939774C515041C5368A5B7`; Android debug APK SHA-256 `68548DBA075C3D7064FED30A0AB1BFBB2892B66F060B34CB496BB263C4E25CCE`.
+- Keep `.codex/` screenshots and diagnostics untracked; standard Tauri Android packaging remains blocked by Windows JNI symlink privilege, with direct Gradle debug as the verified workaround.

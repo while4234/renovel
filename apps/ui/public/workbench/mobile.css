@@ -76,7 +76,7 @@
     width: 100%;
     height: 64px;
     padding: 6px 12px;
-    overflow-x: auto;
+    overflow-x: hidden;
     overflow-y: hidden;
     scrollbar-width: none;
   }
@@ -129,7 +129,8 @@
     align-items: stretch;
     justify-content: flex-start;
     gap: 8px;
-    width: max-content;
+    width: 100%;
+    flex-wrap: wrap;
   }
 
   .menu-item[data-v-e1cbdbf2] {
@@ -336,48 +337,48 @@
 /* LAN synchronization extension. It is intentionally outside the hashed
    legacy bundle so desktop and Android share the same page implementation. */
 .renovel-sync-nav-label { display: inline-block; margin-left: 6px; }
-.renovel-sync-center { position: fixed; z-index: 30; inset: 0; overflow: auto; background: #f5f7fb; color: #182230; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-.renovel-sync-shell { box-sizing: border-box; width: min(1120px, 100%); margin: 0 auto; padding: 36px 42px 72px; }
+ .renovel-sync-center { position: relative; z-index: 1; width: 100%; max-width: 100%; min-height: 100%; inset: auto; overflow-x: hidden; overflow-y: auto; overscroll-behavior-x: none; background: #111214; color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+ .renovel-sync-shell { box-sizing: border-box; width: min(1120px, 100%); max-width: 100%; margin: 0 auto; padding: 36px 42px 72px; }
 .renovel-sync-header, .renovel-sync-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .renovel-sync-header { margin-bottom: 24px; }
-.renovel-sync-eyebrow { margin: 0 0 8px; color: #6d7787; font-size: 12px; letter-spacing: .08em; }
+ .renovel-sync-eyebrow { margin: 0 0 8px; color: #a1a1a6; font-size: 12px; letter-spacing: .08em; }
 .renovel-sync-header h1, .renovel-sync-card h2 { margin: 0; }
 .renovel-sync-header h1 { font-size: 30px; }
 .renovel-sync-card h2 { font-size: 18px; }
-.renovel-sync-description, .renovel-sync-card p { color: #6d7787; line-height: 1.6; }
+ .renovel-sync-description, .renovel-sync-card p { color: #a1a1a6; line-height: 1.6; }
 .renovel-sync-description { margin: 8px 0 0; }
-.renovel-sync-status { padding: 7px 12px; border-radius: 999px; color: #6d7787; background: #e7ebf2; font-size: 13px; white-space: nowrap; }
-.renovel-sync-status.is-online { color: #136a45; background: #dff5e8; }
-.renovel-sync-card { margin: 16px 0; padding: 22px; border: 1px solid #dfe4ec; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgb(36 54 75 / 5%); }
+ .renovel-sync-status { padding: 7px 12px; border-radius: 999px; color: #a1a1a6; background: #2c2c2e; font-size: 13px; white-space: nowrap; }
+ .renovel-sync-status.is-online { color: #71d99a; background: #1d4930; }
+ .renovel-sync-card { margin: 16px 0; padding: 22px; border: 1px solid #48484a; border-radius: 14px; background: #2c2c2e; box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
 .renovel-sync-card-heading p { margin: 6px 0 0; font-size: 13px; }
 .renovel-sync-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.renovel-sync-button { min-height: 36px; padding: 0 14px; border: 1px solid #cdd5e1; border-radius: 8px; background: #fff; color: #273548; cursor: pointer; font: inherit; }
-.renovel-sync-button:hover { border-color: #5b8def; }
+ .renovel-sync-button { min-height: 36px; padding: 0 14px; border: 1px solid #636366; border-radius: 8px; background: #2c2c2e; color: #f5f5f7; cursor: pointer; font: inherit; }
+ .renovel-sync-button:hover { border-color: #2997ff; }
 .renovel-sync-button:disabled { opacity: .55; cursor: default; }
-.renovel-sync-button.primary { border-color: #3269d7; background: #3269d7; color: #fff; }
-.renovel-sync-button.secondary { border-color: #7a9fe5; background: #eef4ff; color: #234b9b; }
+ .renovel-sync-button.primary { border-color: #2997ff; background: #2997ff; color: #07131f; }
+ .renovel-sync-button.secondary { border-color: #2997ff; background: #1c3b5d; color: #dbeafe; }
 .renovel-sync-button.ghost, .renovel-sync-button.quiet { background: transparent; }
 .renovel-sync-details { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 22px 0 0; }
 .renovel-sync-details div { min-width: 0; }
-.renovel-sync-details dt { margin-bottom: 5px; color: #7b8797; font-size: 12px; }
-.renovel-sync-details dd { margin: 0; overflow: hidden; color: #273548; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.renovel-sync-code { color: #3269d7 !important; font-size: 20px !important; font-weight: 700; letter-spacing: .18em; }
+ .renovel-sync-details dt { margin-bottom: 5px; color: #a1a1a6; font-size: 12px; }
+ .renovel-sync-details dd { margin: 0; overflow-wrap: anywhere; color: #f5f5f7; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+ .renovel-sync-code { color: #64b5ff !important; font-size: 20px !important; font-weight: 700; letter-spacing: .18em; }
 .renovel-sync-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; margin-top: 16px; }
 .renovel-sync-form label { display: grid; gap: 6px; color: #536174; font-size: 12px; }
-.renovel-sync-form input, .renovel-sync-form select { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid #cdd5e1; border-radius: 8px; background: #fff; color: #182230; font: inherit; }
+ .renovel-sync-form input, .renovel-sync-form select { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid #636366; border-radius: 8px; background: #1c1c1e; color: #f5f5f7; font: inherit; }
 .renovel-sync-form .renovel-sync-button { width: 100%; }
 .renovel-sync-devices { display: grid; gap: 8px; margin-top: 14px; }
-.renovel-sync-device { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid #e2e7ef; border-radius: 9px; background: #fbfcfe; }
+ .renovel-sync-device { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid #48484a; border-radius: 9px; background: #242426; }
 .renovel-sync-device strong, .renovel-sync-device span { display: block; }
-.renovel-sync-device span { margin-top: 3px; color: #7b8797; font-size: 12px; }
-.renovel-sync-scopes { display: flex; flex-wrap: wrap; gap: 16px; margin: 18px 0; color: #354358; font-size: 14px; }
+ .renovel-sync-device span { margin-top: 3px; color: #a1a1a6; font-size: 12px; }
+ .renovel-sync-scopes { display: flex; flex-wrap: wrap; gap: 16px; margin: 18px 0; color: #d1d1d6; font-size: 14px; }
 .renovel-sync-scopes label { display: flex; align-items: center; gap: 7px; min-height: 36px; }
-.renovel-sync-plan { max-height: 300px; margin-top: 16px; overflow: auto; border-top: 1px solid #e5e9f0; }
+ .renovel-sync-plan { max-height: 300px; margin-top: 16px; overflow-y: auto; overflow-x: hidden; border-top: 1px solid #48484a; }
 .renovel-sync-plan p { margin: 14px 0 8px; font-size: 13px; }
-.renovel-sync-plan-item { padding: 7px 0; border-bottom: 1px solid #eef1f5; color: #596679; font-size: 12px; }
-.renovel-sync-notice { min-height: 20px; margin: 8px 0; color: #256347; font-size: 13px; }
-.renovel-sync-notice.is-danger { color: #b42318; }
-.renovel-sync-empty { margin: 0; color: #8893a3; font-size: 13px; }
+ .renovel-sync-plan-item { padding: 7px 0; border-bottom: 1px solid #3a3a3c; color: #d1d1d6; font-size: 12px; overflow-wrap: anywhere; }
+ .renovel-sync-notice { min-height: 20px; margin: 8px 0; color: #71d99a; font-size: 13px; }
+ .renovel-sync-notice.is-danger { color: #ff8e84; }
+ .renovel-sync-empty { margin: 0; color: #8e8e93; font-size: 13px; }
 
 @media (max-width: 720px) {
   .renovel-sync-shell { padding: 22px 14px 92px; }
@@ -388,11 +389,534 @@
   .renovel-sync-card { padding: 16px; border-radius: 12px; }
   .renovel-sync-actions { width: 100%; }
   .renovel-sync-actions .renovel-sync-button { flex: 1 1 auto; }
-  .renovel-sync-nav-label { display: none; }
+  .renovel-sync-nav-label { display: inline-block; margin-left: 0; }
 }
 
 .prompt-management .warning-banner {
   box-sizing: border-box;
   min-height: 38px;
   align-items: center;
+}
+
+/*
+ * Portrait layout contract
+ *
+ * The Android WebView reports a logical width in the 390–440 CSS px range
+ * for the phones we support.  The legacy bundle was built around a wide
+ * three-column desktop canvas, which made the chapter workspace and wizard
+ * clip their right-hand cards.  Keep the desktop bundle intact and make the
+ * mobile document itself the only vertical scroll surface.
+ */
+@media (max-width: 768px) {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #app {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden !important;
+    overflow-y: visible !important;
+  }
+
+  body {
+    min-height: 100dvh;
+    margin: 0;
+    padding: 0;
+  }
+
+  .app-container,
+  .app-content,
+  .app-layout,
+  .main-container,
+  .content-container {
+    width: 100% !important;
+    max-width: 100%;
+    min-width: 0;
+    height: auto !important;
+    min-height: 100dvh;
+    overflow-x: hidden !important;
+    overflow-y: visible !important;
+  }
+
+  .app-layout[data-v-735b0bc2] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sidebar-container[data-v-735b0bc2] {
+    height: auto !important;
+    min-height: calc(64px + env(safe-area-inset-top));
+    flex: 0 0 auto;
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .sidebar[data-v-e1cbdbf2],
+  .menu-container[data-v-e1cbdbf2] {
+    width: 100% !important;
+    max-width: 100%;
+    height: auto !important;
+    min-height: 64px;
+    overflow: visible !important;
+  }
+
+  .menu-container[data-v-e1cbdbf2] {
+    padding: 6px 8px;
+  }
+
+  .menu-items[data-v-e1cbdbf2] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    justify-content: stretch;
+    width: 100%;
+    max-width: 100%;
+    gap: 4px;
+  }
+
+  .menu-item[data-v-e1cbdbf2] {
+    display: flex;
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    height: 54px;
+    min-height: 54px;
+    padding: 4px 3px;
+    gap: 2px;
+    overflow: hidden;
+    text-align: center;
+    white-space: normal;
+  }
+
+  .menu-item[data-v-e1cbdbf2] .menu-icon,
+  .menu-item[data-v-e1cbdbf2]::after,
+  .renovel-sync-nav-label {
+    flex: 0 0 auto;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    text-align: center;
+  }
+
+  .menu-item[data-v-e1cbdbf2]::after {
+    white-space: normal;
+    line-height: 1.15;
+  }
+
+  .renovel-sync-nav-label {
+    display: inline-block !important;
+    margin: 0;
+    color: currentColor;
+    font-size: 10px;
+    line-height: 1.15;
+    white-space: normal;
+  }
+
+  .main-container[data-v-735b0bc2],
+  .content-container[data-v-735b0bc2] {
+    flex: none;
+  }
+
+  /* Project progress: stack the desktop three-column workspace vertically. */
+  .pipeline-workspace,
+  .workspace-main,
+  .workspace-content,
+  .sidebar-left,
+  .sidebar-right,
+  .chapter-navigation,
+  .pipeline-stage {
+    width: 100% !important;
+    max-width: 100%;
+    min-width: 0;
+    height: auto !important;
+    min-height: 0;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  .workspace-content {
+    display: flex !important;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px !important;
+  }
+
+  .pipeline-header {
+    display: flex !important;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    width: 100%;
+    height: auto !important;
+    min-height: 0;
+    padding: 14px !important;
+  }
+
+  .project-title,
+  .project-meta,
+  .chapter-title,
+  .chapter-title-text,
+  .chapter-info,
+  .chapter-context,
+  .header-action-btn,
+  .status-badge,
+  .stage-indicator-compact {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: normal;
+  }
+
+  .chapter-list,
+  .chapter-list .list-body,
+  .chapter-item {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .chapter-item {
+    align-items: flex-start;
+  }
+
+  /* Wizard: the step rail and preview metadata become stacked blocks. */
+  .wizard-page,
+  .wizard-container,
+  .wizard-main,
+  .content-area {
+    width: 100% !important;
+    max-width: 100%;
+    min-width: 0;
+    height: auto !important;
+    min-height: 0;
+    overflow: visible !important;
+  }
+
+  .wizard-page {
+    min-height: 100dvh;
+    padding: 0 !important;
+  }
+
+  .wizard-container {
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+    border-radius: 0;
+  }
+
+  .wizard-sidebar {
+    width: 100% !important;
+    max-width: 100%;
+    height: auto;
+    padding: 14px 12px !important;
+  }
+
+  .steps-navigation {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 100%;
+    gap: 8px;
+    overflow: visible !important;
+  }
+
+  .steps-navigation > *,
+  .step-item,
+  .step {
+    flex: 1 1 calc(50% - 8px);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .step-title,
+  .step-desc,
+  .content-header,
+  .content-body,
+  .dropzone-container,
+  .book-preview-container,
+  .metadata-section,
+  .project-name-section,
+  .panel-card,
+  .config-form,
+  .preview-section {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .content-area {
+    padding: 18px 14px !important;
+  }
+
+  .book-preview-container {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 16px;
+  }
+
+  .book-cover {
+    width: min(180px, 100%);
+    max-width: 100%;
+    margin: 0 auto;
+  }
+
+  .metadata-section,
+  .info-grid,
+  .info-item,
+  .info-value,
+  .project-name-input,
+  .file-name,
+  .file-details,
+  .path-text,
+  .confirm-value {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .info-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .bottom-dock {
+    position: static !important;
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 100%;
+    height: auto !important;
+    padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .dock-actions,
+  .dock-actions > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* Sync center shares the dark workbench palette and scrolls vertically. */
+  .renovel-sync-center {
+    position: absolute;
+    inset: auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    background: #1b1b1d;
+    color: #f4f4f5;
+  }
+
+  .renovel-sync-shell {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 20px 14px calc(32px + env(safe-area-inset-bottom));
+  }
+
+  .renovel-sync-header,
+  .renovel-sync-card-heading {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .renovel-sync-header h1 {
+    color: #fff;
+    font-size: clamp(25px, 7vw, 32px);
+  }
+
+  .renovel-sync-description,
+  .renovel-sync-card p,
+  .renovel-sync-eyebrow,
+  .renovel-sync-form label,
+  .renovel-sync-plan-item,
+  .renovel-sync-device span {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: normal;
+  }
+
+  .renovel-sync-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    padding: 16px;
+    border-color: #3b3b3f;
+    border-radius: 12px;
+    background: #242426;
+    color: #f4f4f5;
+    box-shadow: none;
+  }
+
+  .renovel-sync-card h2,
+  .renovel-sync-card dt,
+  .renovel-sync-card dd,
+  .renovel-sync-scopes,
+  .renovel-sync-device strong {
+    color: #f4f4f5;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: normal;
+  }
+
+  .renovel-sync-details {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .renovel-sync-form {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .renovel-sync-form input,
+  .renovel-sync-form select,
+  .renovel-sync-button {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .renovel-sync-actions {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 8px;
+  }
+
+  .renovel-sync-actions .renovel-sync-button {
+    flex: 1 1 140px;
+  }
+
+  .renovel-sync-device {
+    align-items: stretch;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .renovel-sync-device .renovel-sync-button {
+    width: 100%;
+  }
+
+  .renovel-sync-plan {
+    max-width: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+}
+
+@media (min-width: 769px) {
+  .renovel-sync-center {
+    background: #1b1b1d;
+    color: #f4f4f5;
+  }
+
+  .renovel-sync-card {
+    border-color: #3b3b3f;
+    background: #242426;
+    color: #f4f4f5;
+    box-shadow: none;
+  }
+
+  .renovel-sync-card h2,
+  .renovel-sync-card dt,
+  .renovel-sync-card dd,
+  .renovel-sync-scopes,
+  .renovel-sync-device strong {
+    color: #f4f4f5;
+  }
+
+  .renovel-sync-description,
+  .renovel-sync-card p,
+  .renovel-sync-eyebrow,
+  .renovel-sync-form label,
+  .renovel-sync-plan-item,
+  .renovel-sync-device span {
+    color: #a1a1aa;
+  }
+
+  .renovel-sync-form input,
+  .renovel-sync-form select,
+  .renovel-sync-button {
+    border-color: #4b4b51;
+    background: #1f1f21;
+    color: #f4f4f5;
+  }
+}
+
+/* The legacy Vue shell has no outlet for the extension route.  Keep a small
+   route bar inside the sync page so users can leave the page without a
+   browser back gesture. */
+.renovel-sync-route-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  padding: 10px 18px;
+  border-bottom: 1px solid #2f2f31;
+  background: #171719;
+}
+.renovel-sync-route-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  color: #a1a1a6;
+  font-size: 14px;
+  text-decoration: none;
+}
+.renovel-sync-route-link:hover,
+.renovel-sync-route-link.active {
+  color: #f5f5f7;
+  background: #2c2c2e;
+}
+.renovel-sync-route-link.active {
+  box-shadow: inset 0 -2px #2997ff;
+}
+.renovel-sync-route-icon {
+  color: currentColor;
+  font-size: 21px;
+  line-height: 1;
+}
+@media (max-width: 720px) {
+  .renovel-sync-route-nav {
+    gap: 4px;
+    padding: 6px 8px;
+  }
+  .renovel-sync-route-link {
+    min-width: 0;
+    min-height: 54px;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 3px;
+    font-size: 10px;
+    line-height: 1.15;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  .renovel-sync-route-icon {
+    font-size: 18px;
+  }
 }

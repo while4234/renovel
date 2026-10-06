@@ -3,7 +3,6 @@
 
   var parent = window.parent;
   var mount = null;
-  var hiddenRoot = null;
   var state = null;
   var plan = null;
   var busy = false;
@@ -34,25 +33,46 @@
     return String(location.hash || "").split("?")[0] === "#/sync-center";
   }
 
+  function positionMount() {
+    if (!mount) return;
+    var main = document.querySelector(".main-container");
+    if (!main) {
+      mount.style.inset = "0";
+      mount.style.width = "auto";
+      mount.style.height = "auto";
+      return;
+    }
+    var rect = main.getBoundingClientRect();
+    mount.style.inset = "auto";
+    mount.style.top = Math.max(0, rect.top) + "px";
+    mount.style.left = Math.max(0, rect.left) + "px";
+    mount.style.width = Math.max(0, rect.width) + "px";
+    mount.style.height = Math.max(0, rect.height) + "px";
+  }
+
   function ensureMount() {
-    if (mount) return mount;
-    mount = document.createElement("main");
-    mount.className = "renovel-sync-center";
-    mount.setAttribute("aria-label", "同步中心");
-    document.body.appendChild(mount);
+    if (!mount) {
+      mount = document.createElement("main");
+      mount.className = "renovel-sync-center";
+      mount.setAttribute("aria-label", "同步中心");
+      mount.style.zIndex = "30";
+    }
+    // Keep the application shell mounted so the sidebar remains available.
+    // The overlay lives under body rather than inside Vue's routed content
+    // node; otherwise Vue can remove the manually mounted page on the first
+    // route transition.
+    if (mount.parentNode !== document.body) document.body.appendChild(mount);
+    mount.style.position = "fixed";
+    mount.style.overflow = "auto";
+    positionMount();
     return mount;
   }
 
   function showLegacy(show) {
-    var app = document.getElementById("app");
-    if (!app) return;
-    if (show) {
-      if (hiddenRoot) app.style.display = hiddenRoot;
-      hiddenRoot = null;
-    } else if (hiddenRoot === null) {
-      hiddenRoot = app.style.display || "";
-      app.style.display = "none";
-    }
+    // The legacy app owns the navigation shell.  Never hide #app here:
+    // sync-center is positioned over the main content area, so the sidebar
+    // stays visible and can navigate to any other route.
+    void show;
   }
 
   function selectedScopes() {
@@ -78,7 +98,12 @@
 
   function render() {
     var root = ensureMount();
-    root.innerHTML = '<div class="renovel-sync-shell">'
+    root.innerHTML = '<nav class="renovel-sync-route-nav" aria-label="工作台导航">'
+      + '<a href="#/projects" class="renovel-sync-route-link"><span class="renovel-sync-route-icon" aria-hidden="true">▥</span><span>我的项目</span></a>'
+      + '<a href="#/model-management" class="renovel-sync-route-link"><span class="renovel-sync-route-icon" aria-hidden="true">✦</span><span>模型配置</span></a>'
+      + '<a href="#/prompt-management" class="renovel-sync-route-link"><span class="renovel-sync-route-icon" aria-hidden="true">◯</span><span>提示词配置</span></a>'
+      + '<a href="#/sync-center" class="renovel-sync-route-link active" aria-current="page"><span class="renovel-sync-route-icon" aria-hidden="true">◎</span><span>同步</span></a>'
+      + '</nav><div class="renovel-sync-shell">'
       + '<header class="renovel-sync-header"><div><p class="renovel-sync-eyebrow">工作空间 / 同步中心</p><h1>同步中心</h1><p class="renovel-sync-description">在同一 Wi‑Fi 下连接电脑和 Android，选择要发送的内容后再提交。</p></div><div class="renovel-sync-status" id="renovel-sync-status">未连接</div></header>'
       + '<div id="renovel-sync-notice" class="renovel-sync-notice" role="status"></div>'
       + '<section class="renovel-sync-card renovel-sync-connection"><div class="renovel-sync-card-heading"><div><h2>局域网连接</h2><p>打开等待连接后，设备会在本地网络公布临时端口和配对码。</p></div><div class="renovel-sync-actions"><button class="renovel-sync-button primary" id="renovel-sync-start">等待连接</button><button class="renovel-sync-button ghost" id="renovel-sync-stop">停止监听</button></div></div><dl class="renovel-sync-details"><div><dt>设备 ID</dt><dd id="renovel-sync-device">—</dd></div><div><dt>监听地址</dt><dd id="renovel-sync-listener">—</dd></div><div><dt>配对码</dt><dd class="renovel-sync-code" id="renovel-sync-pairing-code">—</dd></div><div><dt>有效期</dt><dd id="renovel-sync-expires">—</dd></div></dl></section>'
@@ -207,7 +232,8 @@
     var active = routeActive();
     if (active) {
       showLegacy(false);
-      ensureMount().style.display = "block";
+      var activeMount = ensureMount();
+      activeMount.style.display = "block";
       if (!mount.dataset.rendered) { mount.dataset.rendered = "1"; render(); }
     } else if (mount) {
       mount.style.display = "none";
@@ -216,6 +242,7 @@
   }
 
   window.addEventListener("hashchange", route);
+  window.addEventListener("resize", positionMount);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", route, { once: true });
   else route();
 }());

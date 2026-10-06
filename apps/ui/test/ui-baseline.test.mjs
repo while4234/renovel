@@ -73,6 +73,40 @@ test("sync center is exposed as a rebuildable sibling navigation extension", asy
   }
 });
 
+test("sync navigation keeps the four text routes available", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+  const navigation = `${bridge}\n${mobileCss}`;
+
+  assert.match(bridge, /anchor\.className\s*=\s*["']menu-item renovel-sync-nav["']/);
+  assert.match(bridge, /anchor\.href\s*=\s*["']#\/sync-center["']/);
+  assert.match(bridge, /renovel-sync-nav-label[^>]*>同步<\/span>/);
+  const syncMarkup = bridge.match(/anchor\.innerHTML\s*=\s*([\s\S]*?);/);
+  assert.ok(syncMarkup, "sync navigation markup is present");
+  assert.doesNotMatch(syncMarkup[1], /(?:⇄|↔|⇆|⟷|→|←)/);
+  assert.doesNotMatch(mobileCss, /\.renovel-sync-nav-label\s*\{[^}]*display:\s*none/);
+  assert.doesNotMatch(mobileCss, /\.renovel-sync-center\s*\{[^}]*position:\s*fixed[^}]*inset:\s*0/);
+
+  for (const route of ["#/projects", "#/model-management", "#/prompt-management", "#/sync-center"]) {
+    assert.ok(navigation.includes(route), `missing navigation route ${route}`);
+  }
+});
+
+test("sync and Android layouts fit narrow portrait screens without horizontal scrolling", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+
+  assert.match(mobileCss, /\.renovel-sync-center\s*\{[^}]*overflow-x:\s*(?:hidden|clip)/);
+  assert.match(mobileCss, /\.renovel-sync-shell\s*\{[^}]*max-width:\s*100%/);
+  assert.match(mobileCss, /overflow-wrap:\s*(?:anywhere|break-word)|word-break:\s*break-word/);
+  assert.match(mobileCss, /\.menu-items[^}]*\{[^}]*flex-wrap:\s*wrap/);
+  assert.doesNotMatch(mobileCss, /\.menu-container[^}]*overflow-x:\s*auto/);
+
+  const narrowMedia = /@media\s*\(max-width:\s*\d+px\)[\s\S]*?\.renovel-sync-details\s*\{[^}]*grid-template-columns:\s*(?:1fr|minmax\(0,\s*1fr\))/;
+  assert.match(mobileCss, narrowMedia);
+  assert.match(mobileCss, /@media\s*\(max-width:\s*\d+px\)[\s\S]*?\.renovel-sync-form\s*\{[^}]*grid-template-columns:\s*1fr/);
+  assert.match(mobileCss, /\.renovel-sync-actions\s*\{[^}]*flex-wrap:\s*wrap/);
+});
+
 test("Android model dialog keeps the custom name field usable", async () => {
   const mobileCss = await read("apps/ui/public/workbench/mobile.css");
   assert.match(mobileCss, /\.model-dialog \.form-row[\s\S]*grid-template-columns:\s*minmax\(0, 1fr\)/);

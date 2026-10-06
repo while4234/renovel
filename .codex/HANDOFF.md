@@ -1,54 +1,48 @@
 # Project Handoff
 
-Last updated: 2026-10-06 22:10 +08:00
+Last updated: 2026-10-07
 Project root: D:\workspace\reNovel
 Branch: main
 Status: complete
 
 ## Current Goal
 
-实现 RENovel 桌面端与 Android 端的局域网同步中心：同 Wi-Fi 发现、配对、加密传输、模板/模型/完整项目三类范围、双向预览确认和可恢复提交。
+完成 RENovel 桌面端与 Android 端同步中心的跨设备入口和手机竖屏自适应，并用真实桌面包、Android APK 和双端同步模拟完成验收。
 
 ## Current Position
 
-同步中心实现已完成，Rust 同步服务由桌面端和 Android 端共用。存储迁移为 schema 14，新增设备信任、实体版本、关联、传输进度、模板和墓碑数据；完整项目使用逻辑包和 Blob 校验后事务导入。桌面与 Android UI 均增加“同步中心”入口和手动同步流程。
+同步中心的既有 Rust/协议实现保持不变；本轮修复工作台导航、同步页路由切换、深色视觉一致性和窄屏布局。同步页现在自带四项工作台导航，离开同步页后 legacy Vue 页面正常恢复。
 
-## Changes
+## Changed Files
 
-- `crates/sync/`: 同步契约、版本比较、配对、manifest/plan/report 类型与冲突规则。
-- `crates/storage/src/sync_package.rs`、`crates/storage/src/lib.rs`: schema 14、同步元数据、模板、逻辑项目包、Blob 校验、原子导入、墓碑与设备信任。
-- `apps/server/src/sync.rs`、`apps/server/src/lib.rs`: mDNS、TCP、Noise XXpsk3、6 位配对码、分块传输、断点记录、密钥安全存储、HTTP API 与双端集成测试。
-- `apps/native/src-tauri/` 与 Android bridge: Tauri 命令、Windows/Android 身份与密钥适配、Android Wi-Fi multicast 权限/锁。
-- `apps/native/tauri-plugin-android-bridge/build.rs`: 将 multicast lock 命令加入 Tauri 自动生成 ACL，修复 Android 打包时的权限解析失败。
-- `apps/ui/public/workbench/sync-center.js`、`apps/ui/src/sync-center.ts`、`workbench-bridge.ts`、`bridge.js`、`mobile.css`: 可重建“同步中心”侧边栏、配对、预览、执行、取消和报告 UI。
-- `scripts/sync-simulation.mjs`、`docs/adr/0008-lan-sync.md`、`docs/platform/android-lan-sync.md`: 双进程验收脚本与设计文档。
+- `apps/ui/public/workbench/bridge.js`: 将同步入口改为与原三项并列的“同步”文字导航，修复 MutationObserver 重复写属性导致的空白页。
+- `apps/ui/public/workbench/sync-center.js`: 保留应用壳、定位同步覆盖层，并为 legacy 路由缺少 outlet 的情况提供可切换的四项导航。
+- `apps/ui/public/workbench/mobile.css`: Android 390–440 CSS px 竖屏布局、项目工作区/新建工程向导纵向堆叠、同步中心深色卡片与安全区适配；关闭横向滚动。
+- `apps/ui/public/workbench/index.html`, `apps/ui/src/workbench-frontend.tsx`: 更新 workbench cache query。
+- `apps/ui/test/ui-baseline.test.mjs`: 增加四路由、窄屏无横向溢出和同步导航回归断言。
 
 ## Validation
 
-- `cargo test --workspace --offline`: passed.
-- `cargo fmt --all -- --check`: passed.
-- `cargo test -p renovel-server sync::tests --offline -- --nocapture`: 2 passed，覆盖 Desktop/Android 双向真实 TCP、Noise、配对、分块和密钥隔离。
-- `node scripts/sync-simulation.mjs`: passed，标记两端为 Desktop 与 Android。
-- `cargo check -p renovel-native -p renovel-mobile-bridge --offline`: passed。
-- `npm.cmd --prefix apps/ui run typecheck`: passed。
-- `npm.cmd --prefix apps/ui run build`: passed。
-- `npm.cmd --prefix apps/ui run test:unit`: 41 passed。
-- 当前桌面包已重新生成：`target/release/renovel-native.exe`，SHA-256 `7027C53C4F22C948A08DE72FA435032B7943ED211837C183DB5FC2EF906338DD`。
-- 当前 Android arm64 debug APK 已通过直接 Gradle 打包：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`，SHA-256 `C791D3B84BC559B9FFBFE713A0069E7362FEC6A31D1C97C38246FDD8473DD68D`；包内含同步中心脚本和 arm64 Rust 库。
+- `npm.cmd --prefix apps/ui run test:unit`: 43 passed。
+- `npm.cmd run typecheck`: passed。
+- `npm.cmd run lint:rust`: passed。
+- `npm.cmd run test:sync-simulation`: passed；真实 TCP + 配对 + Noise + manifest apply，Desktop ↔ Android 双向。
+- `npm.cmd run build:desktop`: passed；`target/release/renovel-native.exe`。
+- Android arm64 debug APK 已直接 Gradle 打包并安装到 `emulator-5554`；工程、模型、提示词、同步中心和新建工程向导截图均通过，且同步页可以返回工程路由。
+- 桌面 release exe 已打开并完成同步中心窗口截图。
+
+## Artifacts
+
+- Desktop: `target/release/renovel-native.exe`, SHA-256 `8D730E5D03BEF14945E940AB2D7AB81C37E8E205E3939774C515041C5368A5B7`。
+- Android arm64 debug: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `68548DBA075C3D7064FED30A0AB1BFBB2892B66F060B34CB496BB263C4E25CCE`。
+- Acceptance screenshots (intentionally untracked): `.codex/ui-f-final-projects-ready3.png`, `.codex/ui-f-final-model.png`, `.codex/ui-f-final-prompt.png`, `.codex/ui-f-final-sync.png`, `.codex/ui-f-final-wizard.png`, `.codex/ui-f-route-projects.png`, `.codex/ui-desktop-sync.jpg`。
 
 ## Blockers / Risks
 
-- 尚未在本机 Android 模拟器中执行原生 APK 的真实 UI 配对；强制的 Rust 双进程、双数据目录真实 TCP 验收已通过。后续若提供可用模拟器，可补跑 UI 层验收。
-- 标准 `npx tauri android build --debug --target aarch64` 在 Windows 的 JNI symlink 步骤仍受系统权限限制；复制当前 `.so` 后运行 `gradlew.bat :app:assembleArm64Debug -x :app:rustBuildArm64Debug` 已成功完成 APK 打包。
-- `SyncCoordinator::new` 仅由测试使用，编译时有一个 dead-code warning，不影响构建或测试。
-- 配对前的短预握手只携带设备 ID 和一次性配对码；Noise 会话建立后所有 manifest、模型配置和 Blob 数据均加密，API Key 仅通过会话写入平台安全存储。
+- Standard `npx tauri android build` 在 Windows JNI symlink 权限处停止；复制本次编译的 arm64 `.so` 后，直接 Gradle debug 组装成功并完成模拟器安装。
+- 最新 release APK 重组曾遇到 Gradle 9 single-use daemon 的 loopback connection 错误；本轮已验证、可安装的交付包是 debug APK。`SyncCoordinator::new` 保留一个已有 dead-code warning，不影响构建。
+- 不要提交 `.codex/` 截图、诊断脚本、APK 检查目录、运行数据或已有实验文件。
 
 ## Next Steps
 
-1. 如有可用 Android 模拟器，补跑 APK 原生 UI 配对；双进程协议验收已完成。
-2. 后续修复 dead-code warning 或扩展同步范围时，继续复用 `crates/sync` 契约和双进程模拟脚本。
-
-## Notes For Next Session
-
-- 不要提交 `.codex/` 下的运行截图/JSON 或其他已有实验文件。
-- 不要在交接记录、日志、同步包或普通 JSON 中写入 API Key、Cookie、令牌或原文。
+若需要商店发布，再在允许 JNI symlink 或使用 CI Linux/Windows runner 的环境重跑 Tauri Android release；当前功能和 arm64 debug 验收包已完成。
