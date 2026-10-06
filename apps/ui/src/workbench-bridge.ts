@@ -49,8 +49,16 @@ function numberValue(value: unknown, fallback = 0): number {
 
 const USABLE_REWRITE_QUALITY = new Set(["passed", "too_long", "no_scene_skipped", "skipped_no_scene"]);
 
+function chapterNeedsRewrite(chapter: Record<string, unknown>): boolean {
+  if (typeof chapter.needsRewrite === "boolean") return chapter.needsRewrite;
+  if (typeof chapter.needs_rewrite === "boolean") return chapter.needs_rewrite;
+  const reason = record(chapter.rewriteReason ?? chapter.rewrite_reason);
+  const scenes = reason.scenes;
+  return Array.isArray(scenes) && scenes.length > 0;
+}
+
 function chapterRewriteIsUsable(chapter: Record<string, unknown>): boolean {
-  if (chapter.needsRewrite !== true) return true;
+  if (!chapterNeedsRewrite(chapter)) return true;
   const original = stringValue(chapter.text);
   const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
   const rewritten = stringValue(rewrite.text);

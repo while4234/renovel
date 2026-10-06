@@ -226,3 +226,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Final debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`; SHA-256 `F4A2A7FADAE980D48A9DC2AC9F769DE6B1F29E9C3F66812C64B055E9B4D9E428`.
 - Validation: UI typecheck, 37 UI unit tests, UI build, Tauri Android Rust/UI compilation, and offline Gradle arm64 debug packaging all passed. The standard Tauri command still reports only the existing Windows JNI symlink privilege limitation; the copied `.so` workaround produced the tested APK.
 - Full Android desktop-credential import and `gaz` novel project summary/rewrite output remain follow-up work; this acceptance entry covers the requested real manual Android paths.
+
+## 2026-10-06 — Android full acceptance and rewrite-stage gate
+
+- The current-source arm64 debug APK was rebuilt and installed after the bridge fix. Runtime verification loaded `index-B1tPtqrT.js`; APK SHA-256 is `AA9242A3D6A2AF7E9FCF6C4D5CE5528C25E363AD677832953215FF38EDA744C2`.
+- Real Android UI acceptance added a new Custom OpenAI-compatible model, sent a live `/v1/chat/completions` test through `adb reverse`, saved it with a masked key, imported a fourth template through DocumentsUI, and imported the desktop bundle containing 4 models and 3 templates.
+- Real `gaz` acceptance used the authoritative source file: 6/6 summary and scene-identification chapters completed after provider retries, 3/3 eligible chapters were rewritten by the configured GCLI anti-truncation model, and the explicit Continue gate advanced to merge/output.
+- The completed Android project reports `status=completed`, `currentStage=0`; the device-side output `gaz.txt` is 114,994 bytes. Role settings remain LOVE-GPT `gpt-5.6-sol` for summary and GCLI `抗截断-gemini-3.8-flash` for rewrite.
+- Source fix: `chapterRewriteIsUsable` now derives pending rewrites from `rewriteReason.scenes` when raw workspace DTOs omit `needsRewrite`, preventing a false zero-rewrite merge. Keep pre-existing untracked experiment/inspection files unstaged.
