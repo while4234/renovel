@@ -43,6 +43,7 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
   - Debug `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `b6a9fb29e097277cfb4e8b5bf143b2d0ade3f53f7e3d24d43bd9f9dd5edfb170`.
   - Unsigned release `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk`, SHA-256 `8511d87b1e03c0f8d7070481ac520d5e22781ae6cb6418389de7677233992ca4`.
 - Windows cannot create the Tauri JNI symlink in this environment; equivalent Gradle packaging used the freshly compiled `.so` copied as a regular file. No credentials, API keys, or raw novel/template prompt content were committed.
+- Implementation commit: `d0ee7a6` (`fix: restore Android model and template flows`).
 
 ## Latest task state
 

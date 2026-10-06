@@ -47,6 +47,10 @@ Status: ready_for_review
 - `apps/ui/test/ui-baseline.test.mjs`
 - `apps/ui/test/workbench.test.mjs`
 
+## Git
+
+- Implementation commit: `d0ee7a6` (`fix: restore Android model and template flows`).
+
 ## Risks and next step
 
 Android app data and Android Keystore are intentionally separate from the desktop secure store; no API key or credential is copied into the APK or handoff. The existing desktop `gaz` summary/rewrite flow was previously accepted with the configured desktop models. A real Android provider run requires entering the desktop model credentials in the fixed Android dialog; transport, persistence, template import, and project bridge paths are now verified.
