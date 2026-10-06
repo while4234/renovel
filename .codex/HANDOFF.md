@@ -4,6 +4,7 @@ Last updated: 2026-10-06 17:45 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: done
+Implementation commit: `ddbee17`; evidence commit: `520a70e`
 
 ## Current Goal
 
@@ -45,7 +46,7 @@ Status: done
 ## Blockers / Risks
 
 - Windows cannot create the Tauri-generated Android `jniLibs` symlink; final APK used the established regular `.so` copy plus direct Gradle packaging workaround.
-- Pre-existing untracked experiment/inspection files remain intentionally unstaged.
+- Unrelated text-splitting changes (`crates/text/src/split.rs` and `crates/text/tests/`) and pre-existing experiment/inspection files remain intentionally unstaged.
 
 ## Next Steps
 
