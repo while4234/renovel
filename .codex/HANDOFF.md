@@ -11,7 +11,7 @@ Status: done
 
 ## Current Position
 
-修复版 arm64 debug APK 已安装到 `renovel-api37`，真实 Android 验收完成。改写阶段门禁修复已提交到 `ee55525`；工作区只保留用户预先存在的未跟踪实验文件。
+修复版 arm64 debug APK 已安装到 `renovel-api37`，真实 Android 验收完成。改写阶段门禁修复已提交；工作区只保留用户预先存在的未跟踪实验文件。
 
 ## Recent Actions
 
@@ -44,7 +44,7 @@ Status: done
 
 ## Next Steps
 
-1. Review commit `ba75ac1` (`fix: keep Android rewrite stage pending until output`).
+1. Review the committed Android rewrite-stage gate and acceptance artifacts.
 2. Keep the pre-existing untracked experiment and inspection files unstaged.
 3. No further implementation is required for the requested Android acceptance.
 
