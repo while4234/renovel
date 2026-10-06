@@ -234,3 +234,8 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Real `gaz` acceptance used the authoritative source file: 6/6 summary and scene-identification chapters completed after provider retries, 3/3 eligible chapters were rewritten by the configured GCLI anti-truncation model, and the explicit Continue gate advanced to merge/output.
 - The completed Android project reports `status=completed`, `currentStage=0`; the device-side output `gaz.txt` is 114,994 bytes. Role settings remain LOVE-GPT `gpt-5.6-sol` for summary and GCLI `抗截断-gemini-3.8-flash` for rewrite.
 - Source fix: `chapterRewriteIsUsable` now derives pending rewrites from `rewriteReason.scenes` when raw workspace DTOs omit `needsRewrite`, preventing a false zero-rewrite merge. Keep pre-existing untracked experiment/inspection files unstaged.
+
+## 2026-10-06 — GitHub push
+
+- Pushed committed project history to `origin/main` at GitHub repository `while4234/renovel`.
+- Remote and local `main` are synchronized; pre-existing local experiment files remain intentionally untracked and were not uploaded.
