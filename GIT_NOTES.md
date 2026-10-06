@@ -239,3 +239,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 - Pushed committed project history to `origin/main` at GitHub repository `while4234/renovel`.
 - Remote and local `main` are synchronized; pre-existing local experiment files remain intentionally untracked and were not uploaded.
+
+## 2026-10-06 — management UI polish and repackaging
+
+- Implementation commit: `aafebf2` (`fix: polish cross-platform management UI`).
+- Simplified the native model/prompt management migration controls to two borderless, horizontal actions: `导入配置` and `导出配置`; removed the visible migration heading, encryption explanation, and transfer panel frame.
+- Added shared desktop/Android CSS for centered prompt tabs and flex-contained prompt textareas so the editor border stays inside the card on narrow screens. Updated the file-picker titles and cache query strings to the same concise labels/version.
+- Added UI regression assertions for the transfer controls and prompt editor layout. UI typecheck and 39 unit tests passed.
+- Rebuilt desktop executable `target/release/renovel-native.exe`, SHA-256 `D596C31D85D1F44AD9D7871F5061537296DEF6E27F82B1E498DBC27F9369FBF7`.
+- Rebuilt and installed Android arm64 debug APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `09C95C98A3E805EBAB68F0ECC51E594BE9BE12F8CD439365625CBE8AC0135373`; direct Gradle packaging passed after the known Windows JNI symlink workaround.
+- Real desktop Computer Use and `emulator-5554` screenshots verified both management pages after the final builds. `npm.cmd run release:check -- --strict` passed. No credentials or raw prompt bodies were committed.

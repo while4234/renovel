@@ -1240,7 +1240,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const passphrase = transferPassphrase("export");
     const bytes = await encryptDesktopBundle({ version: DESKTOP_BUNDLE_VERSION, models: bundleModels, templates: bundleTemplates }, passphrase);
     const selectedPath = await openFile(true, {
-      title: "导出电脑模型与模板配置",
+      title: "导出配置",
       defaultPath: "renovel-desktop-bundle.json",
       filters: [{ name: "RENovel 电脑配置包", extensions: ["json"] }],
     });
@@ -1253,7 +1253,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (!isNativeRuntime()) throw new Error("电脑配置包只能在桌面或安卓端导入");
     const requestedPath = filePath.trim();
     const selectedPath = requestedPath || await openFile(false, {
-      title: "导入电脑模型与模板配置",
+      title: "导入配置",
       filters: [{ name: "RENovel 电脑配置包", extensions: ["json"] }],
     });
     if (typeof selectedPath !== "string" || !selectedPath) throw new Error("已取消导入");

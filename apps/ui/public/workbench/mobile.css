@@ -254,3 +254,87 @@
     overflow: visible;
   }
 }
+
+/* Shared management polish: configuration transfer is a compact pair of
+ * actions, so it should read as part of the page rather than as a new panel. */
+.renovel-transfer-panel {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 0 !important;
+  margin: 0 0 18px !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+.renovel-transfer-button {
+  min-width: 112px;
+  height: 36px;
+  justify-content: center;
+  border-radius: 9px !important;
+  background: #2b2b2d !important;
+  border-color: rgba(255, 255, 255, .12) !important;
+  color: #e6e6e8 !important;
+  letter-spacing: .01em;
+}
+
+.renovel-transfer-button:hover:not(:disabled),
+.renovel-transfer-button:focus-visible {
+  background: #353537 !important;
+  border-color: rgba(59, 130, 246, .58) !important;
+  color: #fff !important;
+}
+
+.renovel-transfer-button:disabled {
+  opacity: .55;
+}
+
+/* Keep the prompt editor's tab labels and text area inside the same flex
+ * height.  The old content-box sizing let the textarea border extend past
+ * the bottom of the editor on narrow Android screens. */
+.prompt-management .pm-tabs .arco-tabs-tab,
+.prompt-management .pm-tabs .arco-tabs-tab-title,
+.prompt-management .pm-tabs .tab-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.2;
+}
+
+.prompt-management .pm-tabs .arco-tabs-nav {
+  display: flex;
+  align-items: center;
+}
+
+.prompt-management .pm-tabs .arco-tabs-nav-tab {
+  display: flex;
+  align-items: stretch;
+}
+
+.prompt-management .pane {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 4px;
+}
+
+.prompt-management .prompt-breakthrough-editor {
+  box-sizing: border-box;
+  min-height: 0;
+}
+
+.prompt-management .code-textarea {
+  box-sizing: border-box;
+  height: auto;
+  min-height: 220px;
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.prompt-management .warning-banner {
+  box-sizing: border-box;
+  min-height: 38px;
+  align-items: center;
+}

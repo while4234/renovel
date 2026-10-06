@@ -59,6 +59,25 @@ test("Android model dialog keeps the custom name field usable", async () => {
   assert.match(mobileCss, /\.model-dialog \.arco-modal-body[\s\S]*overflow-y:\s*auto/);
 });
 
+test("configuration transfer stays a compact pair of shared actions", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+  assert.doesNotMatch(bridge, /电脑配置迁移/);
+  assert.doesNotMatch(bridge, /加密传输模型凭据与模板/);
+  assert.match(bridge, /transferAction\("导入配置"/);
+  assert.match(bridge, /transferAction\("导出配置"/);
+  assert.match(mobileCss, /\.renovel-transfer-panel[\s\S]*border:\s*0\s*!important/);
+  assert.match(mobileCss, /\.renovel-transfer-button[\s\S]*justify-content:\s*center/);
+});
+
+test("prompt editor keeps tabs centered and textarea inside the editor height", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+  assert.match(mobileCss, /\.prompt-management \.pm-tabs \.arco-tabs-tab[\s\S]*align-items:\s*center/);
+  assert.match(mobileCss, /\.prompt-management \.pane[\s\S]*box-sizing:\s*border-box/);
+  assert.match(mobileCss, /\.prompt-management \.code-textarea[\s\S]*height:\s*auto/);
+  assert.match(mobileCss, /\.prompt-management \.code-textarea[\s\S]*min-height:\s*220px/);
+});
+
 test("legacy pipeline events keep running state and active chapter titles per project", async () => {
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
