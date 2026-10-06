@@ -284,3 +284,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: 43 UI unit tests, UI typecheck, Rust format check, real Desktop ↔ Android TCP/Noise sync simulation, desktop build, and Android arm64 debug package/install all passed.
 - Current artifacts: `target/release/renovel-native.exe` SHA-256 `8D730E5D03BEF14945E940AB2D7AB81C37E8E205E3939774C515041C5368A5B7`; Android debug APK SHA-256 `68548DBA075C3D7064FED30A0AB1BFBB2892B66F060B34CB496BB263C4E25CCE`.
 - Keep `.codex/` screenshots and diagnostics untracked; standard Tauri Android packaging remains blocked by Windows JNI symlink privilege, with direct Gradle debug as the verified workaround.
+
+## Final implementation commit
+
+- `715d038` — `fix: make sync and mobile workbench responsive` (sync route navigation, Android portrait layout, validation and package handoff).
