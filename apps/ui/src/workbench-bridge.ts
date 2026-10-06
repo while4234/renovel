@@ -1,6 +1,7 @@
 import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, type DesktopBundleModel, type DesktopBundleTemplate } from "./desktop-bundle";
 import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
+import { sourceUploadHeaders } from "./source-upload";
 
 /**
  * Compatibility boundary for the novel workbench bundle.
@@ -16,7 +17,7 @@ type AuthFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 type LegacyResult = { success: boolean; data?: unknown; error?: { message: string; code?: string } };
 type VirtualFile = { name: string; bytes: Uint8Array };
-type StoredSource = { draftId: string; sourceId: string; sourceRevision: number; displayName: string; splitRevision?: number; preview?: Record<string, unknown> };
+type StoredSource = { draftId: string; sourceId: string; sourceRevision: number; displayName: string; splitRevision?: number; preview?: Record<string, unknown>; previewOptions?: Record<string, unknown> };
 type LegacyTemplate = {
   id: string;
   name: string;
@@ -704,11 +705,18 @@ function legacySplitChapters(preview: Record<string, unknown>): Record<string, u
 function localChapterFallback(bytes: Uint8Array): Record<string, unknown>[] {
   const text = new TextDecoder("utf-8").decode(bytes);
   const lines = text.split(/\r?\n/);
-  const heading = /^\s*(?:第\s*[0-9０-９一二三四五六七八九十百千万零〇两廿卅]+\s*章(?:\s|[：:—\-_.、·]|$).*|Chapter\s+\d+(?:\s|[：:—\-_.、·]|$).*)$/i;
+  // This is only a compatibility path for an older workbench DTO. The Rust
+  // splitter remains authoritative for source revisions and confirmations.
+  const number = "[0-9０-９一二三四五六七八九十百千万零〇两廿卅壹贰叁肆伍陆柒捌玖]+";
+  const chapter = `第\\s*${number}\\s*(?:章|回|话|节|幕|集)`;
+  const special = "(?:序章|序幕|楔子|引子|尾声|终章|番外|外传)";
+  const volume = `[卷部]\\s*${number}(?:\\s+[^\\r\\n]*?)?\\s+`;
+  const english = "Chapter\\s+(?:\\d+|[IVXLCDM]+|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten)";
+  const heading = new RegExp(`^\\s*\\uFEFF?(?:(?:${volume})?(?:${chapter}|${special})|${english})(?:\\s|[：:—\\-_.、·]|$).*`, "i");
   const matches: Array<{ line: number; title: string; offset: number }> = [];
   let offset = 0;
   lines.forEach((line, lineIndex) => {
-    if (heading.test(line)) matches.push({ line: lineIndex + 1, title: line.trim(), offset });
+    if (heading.test(line)) matches.push({ line: lineIndex + 1, title: line.trim().replace(/^\uFEFF+/, ""), offset });
     offset += line.length + 1;
   });
   return matches.map((match, index) => ({
@@ -1063,7 +1071,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     });
     const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source`, {
       method: "POST",
-      headers: { "content-type": "application/octet-stream", "x-file-name": file.name },
+      headers: sourceUploadHeaders(file.name),
       body: file.bytes.buffer.slice(file.bytes.byteOffset, file.bytes.byteOffset + file.bytes.byteLength),
     });
     const payload = await response.json().catch(() => ({}));
@@ -1074,15 +1082,36 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return stored;
   };
 
+  const requestSplitPreview = async (source: StoredSource, splitOptions: Record<string, unknown>): Promise<{ preview: Record<string, unknown>; options: Record<string, unknown> }> => {
+    const previewPath = `/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}`;
+    const preview = await options.requestJson<Record<string, unknown>>(previewPath, { method: "POST", body: JSON.stringify(splitOptions) });
+    if (legacySplitChapters(preview).length > 0 || splitOptions.preset !== "custom") {
+      source.preview = preview;
+      source.previewOptions = splitOptions;
+      source.splitRevision = undefined;
+      return { preview, options: splitOptions };
+    }
+    // A stale custom rule must not make the legacy desktop workbench disagree
+    // with the automatic parser used by the current Android wizard.
+    const automaticOptions = toSplitOptions({});
+    const automaticPreview = await options.requestJson<Record<string, unknown>>(previewPath, { method: "POST", body: JSON.stringify(automaticOptions) });
+    source.preview = automaticPreview;
+    source.previewOptions = automaticOptions;
+    source.splitRevision = undefined;
+    return { preview: automaticPreview, options: automaticOptions };
+  };
+
   const ensureSplit = async (path: string, rules: unknown): Promise<StoredSource> => {
     const source = await ensureSource(path);
-    if (source.splitRevision && source.preview) return source;
     const splitOptions = toSplitOptions(rules);
-    const preview = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify(splitOptions) });
-    const saved = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/confirm?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify({ options: splitOptions, preview }) });
-    const split = record(saved.splitRevision ?? saved.split_revision ?? saved);
-    source.splitRevision = numberValue(split.revision ?? saved.revision, 1);
-    source.preview = preview;
+    const hasMatchingPreview = source.preview && JSON.stringify(source.previewOptions) === JSON.stringify(splitOptions);
+    if (source.splitRevision && hasMatchingPreview) return source;
+    const requested = hasMatchingPreview ? { preview: source.preview!, options: splitOptions } : await requestSplitPreview(source, splitOptions);
+    if (legacySplitChapters(requested.preview).length === 0) throw new Error("未识别到章节，请检查拆分规则");
+    const saved = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/confirm?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify({ options: requested.options, preview: requested.preview }) });
+    const savedSplit = record(saved.splitRevision ?? saved.split_revision ?? saved);
+    source.splitRevision = numberValue(savedSplit.revision ?? saved.revision, 1);
+    source.preview = requested.preview;
     return source;
   };
 
@@ -1705,25 +1734,22 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result(value.rules ?? {});
         case "preview_txt_chapters": {
           const path = stringValue(value.filePath);
-          try {
-            const source = await ensureSource(path);
-            const splitOptions = toSplitOptions(value.rules);
-            const preview = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify(splitOptions) });
-            source.preview = preview;
-            const chapters = legacySplitChapters(preview);
-            if (chapters.length > 0) return result({ chapters });
-            throw new Error("未识别到章节，请检查拆分规则");
-          } catch (error) {
-            throw error;
+          const source = await ensureSource(path);
+          const requested = await requestSplitPreview(source, toSplitOptions(value.rules));
+          const chapters = legacySplitChapters(requested.preview);
+          if (chapters.length === 0) {
+            const file = await fileForPath(path);
+            chapters.push(...localChapterFallback(file.bytes));
           }
+          if (chapters.length === 0) throw new Error("未识别到章节，请检查拆分规则");
+          return result({ chapters });
         }
         case "parse_book": {
           const path = stringValue(value.filePath);
           const source = await ensureSource(path);
-          const preview = source.preview ?? await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify(toSplitOptions({})) });
-          const file = await fileForPath(path);
+          const preview = source.preview ?? (await requestSplitPreview(source, toSplitOptions({}))).preview;
           const parsed = legacySplitChapters(preview);
-          const chapters = parsed.length > 0 ? parsed : localChapterFallback(file.bytes);
+          const chapters = parsed.length > 0 ? parsed : localChapterFallback((await fileForPath(path)).bytes);
           if (chapters.length === 0) throw new Error("未识别到章节，请检查拆分规则");
           return result({ title: source.displayName.replace(/\.[^.]+$/, ""), language: "zh", totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(chapter.wordCount), 0), chapters });
         }
@@ -2877,12 +2903,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
 
   const registerFile = (name: string, bytes: Uint8Array): string => {
-    const virtualPath = `renovel-upload://${id()}/${encodeURIComponent(name)}`;
+    const virtualPath = `renovel-upload://${id()}/${name}`;
     files.set(virtualPath, { name, bytes });
     return virtualPath;
   };
   const registerPendingFile = (name: string, bytes: Promise<ArrayBuffer>): string => {
-    const virtualPath = `renovel-upload://${id()}/${encodeURIComponent(name)}`;
+    const virtualPath = `renovel-upload://${id()}/${name}`;
     files.set(virtualPath, { name, bytes: new Uint8Array() });
     pendingFiles.set(virtualPath, bytes.then((value) => {
       const stored = { name, bytes: new Uint8Array(value) };
@@ -2944,7 +2970,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         cleanup();
         if (!selected.length) { resolve(null); return; }
         const paths = selected.map((file) => {
-          const virtualPath = `renovel-upload://${id()}/${encodeURIComponent(file.name)}`;
+          const virtualPath = `renovel-upload://${id()}/${file.name}`;
           const ready = file.arrayBuffer().then((bytes) => {
             const stored = { name: file.name, bytes: new Uint8Array(bytes) };
             files.set(virtualPath, stored);

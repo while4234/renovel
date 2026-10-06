@@ -412,7 +412,7 @@ fn add_native_cors_headers(response: &mut Response, origin: &str) {
     );
     headers.insert(
         "access-control-allow-headers",
-        HeaderValue::from_static("content-type,authorization,x-csrf-token,x-file-name"),
+        HeaderValue::from_static("content-type,authorization,x-csrf-token,x-file-name,x-file-name-encoding"),
     );
     headers.insert("vary", HeaderValue::from_static("Origin"));
 }
@@ -711,7 +711,7 @@ fn cors_preflight(origin: &str) -> Response {
     headers.insert(
         "access-control-allow-headers",
         HeaderValue::from_static(
-            "content-type,authorization,x-csrf-token,x-setup-token,x-file-name",
+            "content-type,authorization,x-csrf-token,x-setup-token,x-file-name,x-file-name-encoding",
         ),
     );
     response
@@ -4689,6 +4689,39 @@ fn storage_error_status(error: &renovel_storage::StorageError) -> StatusCode {
     }
 }
 
+fn decode_uploaded_file_name(headers: &HeaderMap) -> String {
+    let raw = headers
+        .get("x-file-name")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("uploaded.txt");
+    let encoded = headers
+        .get("x-file-name-encoding")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.eq_ignore_ascii_case("percent-utf8"))
+        .unwrap_or(false);
+    if !encoded {
+        return raw.to_owned();
+    }
+    let source = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(source.len());
+    let mut index = 0;
+    while index < source.len() {
+        if source[index] == b'%' && index + 2 < source.len() {
+            let high = source[index + 1] as char;
+            let low = source[index + 2] as char;
+            if let (Some(high), Some(low)) = (high.to_digit(16), low.to_digit(16)) {
+                decoded.push((high * 16 + low) as u8);
+                index += 3;
+                continue;
+            }
+            return raw.to_owned();
+        }
+        decoded.push(source[index]);
+        index += 1;
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| raw.to_owned())
+}
+
 async fn get_draft(
     State(state): State<AppState>,
     Path(draft_id): Path<EntityId>,
@@ -4767,11 +4800,7 @@ async fn upload_wizard_source(
             Json(json!({"error": "source ingestion is not configured"})),
         );
     };
-    let display_name = headers
-        .get("x-file-name")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("uploaded.txt")
-        .to_owned();
+    let display_name = decode_uploaded_file_name(&headers);
     let input = match OwnedBytesInputFilePort.acquire(InputFileRequest {
         display_name,
         bytes: body.to_vec(),
@@ -5008,11 +5037,7 @@ async fn ingest_source(
             Json(serde_json::json!({"error": "source ingestion storage is not configured"})),
         );
     };
-    let display_name = headers
-        .get("x-file-name")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("uploaded.txt")
-        .to_owned();
+    let display_name = decode_uploaded_file_name(&headers);
     let input = match OwnedBytesInputFilePort.acquire(InputFileRequest {
         display_name,
         bytes: body.to_vec(),
@@ -5158,6 +5183,20 @@ mod tests {
     use tower::util::ServiceExt;
 
     use super::*;
+
+    #[test]
+    fn percent_utf8_upload_file_names_are_decoded_before_ingestion() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-file-name",
+            HeaderValue::from_static("%E8%AF%A1%E6%A1%88%E7%BB%84_001.txt"),
+        );
+        headers.insert(
+            "x-file-name-encoding",
+            HeaderValue::from_static("percent-utf8"),
+        );
+        assert_eq!(decode_uploaded_file_name(&headers), "诡案组_001.txt");
+    }
 
     fn prompt_test_template() -> TemplateDocument {
         TemplateDocument {

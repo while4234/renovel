@@ -176,10 +176,21 @@ export function WizardSplit({ request, sourceId, sourceRevision, onConfirmed }: 
     const currentOperation = ++operation.current;
     try {
       setBusy("preview"); setError(""); setNotice("");
-      const payload = await request<{ preview?: unknown }>(`/api/sources/${encodeURIComponent(sourceId)}/split/preview?source_revision=${sourceRevision}`, { method: "POST", body: JSON.stringify(options) });
+      let requestOptions = options;
+      let payload = await request<{ preview?: unknown }>(`/api/sources/${encodeURIComponent(sourceId)}/split/preview?source_revision=${sourceRevision}`, { method: "POST", body: JSON.stringify(requestOptions) });
+      let nextPreview = previewFrom(payload.preview ?? payload);
+      if (nextPreview.chapterCount === 0 && options.preset === "custom") {
+        // A stale custom rule must not make the Android and desktop wizard
+        // disagree. Retry with the same automatic parser used by the legacy
+        // workbench bridge, then confirm that exact preview below.
+        requestOptions = DEFAULT_OPTIONS;
+        payload = await request<{ preview?: unknown }>(`/api/sources/${encodeURIComponent(sourceId)}/split/preview?source_revision=${sourceRevision}`, { method: "POST", body: JSON.stringify(requestOptions) });
+        nextPreview = previewFrom(payload.preview ?? payload);
+        if (nextPreview.chapterCount > 0) setOptions(requestOptions);
+      }
       if (currentOperation !== operation.current) return;
-      setPreview(previewFrom(payload.preview ?? payload));
-      setNotice("拆分预览已生成。确认前请检查章数和边界元数据。");
+      setPreview(nextPreview);
+      setNotice(nextPreview.chapterCount > 0 ? "拆分预览已生成。确认前请检查章数和边界元数据。" : "未识别到章节，请检查原文标题格式。");
     } catch (cause) {
       if (currentOperation === operation.current) setError(cause instanceof Error ? cause.message : "拆分预览失败");
     } finally {

@@ -249,3 +249,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Rebuilt desktop executable `target/release/renovel-native.exe`, SHA-256 `D596C31D85D1F44AD9D7871F5061537296DEF6E27F82B1E498DBC27F9369FBF7`.
 - Rebuilt and installed Android arm64 debug APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `09C95C98A3E805EBAB68F0ECC51E594BE9BE12F8CD439365625CBE8AC0135373`; direct Gradle packaging passed after the known Windows JNI symlink workaround.
 - Real desktop Computer Use and `emulator-5554` screenshots verified both management pages after the final builds. `npm.cmd run release:check -- --strict` passed. No credentials or raw prompt bodies were committed.
+
+## 2026-10-06 — cross-platform TXT chapter recognition and packaging
+
+- Unified desktop and Android TXT upload transport with percent-UTF8 filenames and server-side decoding; Android wizard uploads now persist the draft before source ingestion to avoid the DocumentsUI selection race.
+- Fixed BOM-prefixed chapter headings at source file boundaries and broadened the legacy workbench fallback. Custom split rules that return zero chapters now retry the automatic parser in both workbench and wizard preview.
+- Validation: 26 text tests, 40 UI unit tests, UI typecheck, server filename regression, contract tests, and a regression over 730 extracted TXT inputs passed. Real desktop and Android project creation with `诡案组_001.txt` produced 4 chapters.
+- Packages: `target/release/renovel-native.exe` SHA-256 `84634FB380ED0ADB137BB3458AFE2BE9F240936274955DFDDB39A9F2A72541E2`; Android arm64 debug APK SHA-256 `B7165D2ACAC4EA7635D16CA8F8BDAFDBA44EDF32E84C7121165ECE1B64F32010`. Android packaging used the established Windows JNI symlink workaround and the APK was installed on `emulator-5554`.
+- Keep unrelated sync feature changes and runtime experiment files out of the fix commit.

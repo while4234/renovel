@@ -805,7 +805,11 @@ fn is_metadata_only_line(value: &str) -> bool {
 
 fn normalize_heading_title(value: &str) -> String {
     let normalized = normalize_full_width(value);
-    let mut title = normalized.trim().to_owned();
+    let mut title = normalized
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_owned();
     loop {
         let without_hashes = title.trim_start_matches('#').trim_start().to_owned();
         if without_hashes != title {
@@ -1845,6 +1849,21 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|node| node.title.as_deref() == Some("尾声：归乡"))
+        );
+    }
+
+    #[test]
+    fn bom_prefixed_headings_after_file_boundaries_are_detected() {
+        let preview = assert_lossless(
+            "\u{feff}第1章 起点\n正文\n\u{feff}卷一 第一章 继续\n正文\n",
+            SplitOptions::default(),
+        );
+        assert_eq!(preview.chapter_count, 2);
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .all(|node| node.kind == DocumentNodeKind::Chapter)
         );
     }
 

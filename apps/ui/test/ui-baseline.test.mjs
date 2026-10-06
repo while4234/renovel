@@ -166,3 +166,16 @@ test("project workflow exposes reviewable split metadata without rendering sourc
   assert.match(split, /chapterCount/);
   assert.doesNotMatch(split, />\s*\{node\.text\}\s*</);
 });
+
+test("TXT uploads transport Unicode filenames safely on both wizard paths", async () => {
+  const headers = await read("apps/ui/src/source-upload.ts");
+  const app = await read("apps/ui/src/App.tsx");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(headers, /encodeURIComponent\(fileName\)/);
+  assert.match(headers, /x-file-name-encoding/);
+  assert.match(app, /sourceUploadHeaders\(file\.name\)/);
+  assert.match(app, /draftForUpload/);
+  assert.match(app, /project-wizard\/drafts\/\$\{draft\.id\}/);
+  assert.match(bridge, /headers: sourceUploadHeaders\(file\.name\)/);
+  assert.match(bridge, /localChapterFallback/);
+});

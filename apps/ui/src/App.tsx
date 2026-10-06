@@ -7,6 +7,7 @@ import { WizardSplit } from "./wizard-split";
 import { TemplateDocumentEditor, type TemplateDocumentState } from "./template-editor";
 import { NovelWorkbench } from "./workbench-frontend";
 import { appFetch, isAndroidRuntime, isNativeRuntime, listenMobileLifecycle, listenNativeClose, loadNativeCredential, mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, persistNativeCredential, removeNativeCredential } from "./native";
+import { sourceUploadHeaders } from "./source-upload";
 
 declare global {
   interface Window { __RENOVEL_CSRF_TOKEN__?: string | null }
@@ -642,7 +643,20 @@ function ProjectWizard({ onClose, onWorkspace }: { onClose: () => void; onWorksp
       if (draft.sourceRevision && !window.confirm("替换原文会创建新的 SourceRevision，并使旧拆分、总结、场景和改写结果失效；历史版本仍会保留。继续吗？")) return;
       setSelectedFile({ file, name: file.name, size: file.size });
       setError(""); setUploadState("uploading"); setUploadMessage("正在读取并上传原文…"); setUploadHash("");
-      const response = await authFetch(`/api/project-wizard/drafts/${draft.id}/source`, { method: "POST", headers: { "x-file-name": file.name, "content-type": "application/octet-stream" }, body: await file.arrayBuffer() });
+      // Persist the draft before uploading. The debounced autosave below is
+      // intentionally user-friendly, but a fast Android document selection
+      // can otherwise race it and upload against a draft that does not exist.
+      const draftForUpload = {
+        ...draft,
+        step: 1,
+        projectName: draft.projectName || file.name.replace(/\.[^.]+$/, ""),
+        sourceId: null,
+        sourceRevision: null,
+        splitRevision: null,
+      };
+      const savedDraft = await requestJson<{ draft: WizardDraft }>(`/api/project-wizard/drafts/${draft.id}`, { method: "PUT", body: JSON.stringify(draftForUpload) });
+      setDraft(savedDraft.draft);
+      const response = await authFetch(`/api/project-wizard/drafts/${draft.id}/source`, { method: "POST", headers: sourceUploadHeaders(file.name), body: await file.arrayBuffer() });
       const payload = await response.json().catch(() => ({})) as { sourceRevision?: { sourceId?: string; source_id?: string; revision: number; hash?: string; blobHash?: string; blob_hash?: string; byteLen?: number; byte_len?: number }; source_revision?: { sourceId?: string; source_id?: string; revision: number; hash?: string; blobHash?: string; blob_hash?: string; byteLen?: number; byte_len?: number }; source?: { hash?: string; byteLen?: number; byte_len?: number }; decode?: { rawSha256?: string; raw_sha256?: string; rawByteLen?: number; raw_byte_len?: number }; error?: string; message?: string };
       const rawRevision = payload.sourceRevision ?? payload.source_revision;
       const sourceRevision = rawRevision ? { sourceId: rawRevision.sourceId ?? rawRevision.source_id ?? "", revision: rawRevision.revision } : undefined;
