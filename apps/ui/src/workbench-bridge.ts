@@ -1,4 +1,5 @@
-import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
+import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, type DesktopBundleModel, type DesktopBundleTemplate } from "./desktop-bundle";
+import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 
 /**
@@ -1175,6 +1176,119 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return savedModel;
   };
 
+  const transferPassphrase = (mode: "export" | "import"): string => {
+    if (typeof window === "undefined" || typeof window.prompt !== "function") {
+      throw new Error("当前界面无法输入配置包密码");
+    }
+    const prompt = mode === "export"
+      ? "为电脑配置包设置密码（至少 8 个字符；导入安卓端时需要同一密码）："
+      : "请输入电脑配置包密码：";
+    const passphrase = window.prompt(prompt)?.trim() ?? "";
+    if (passphrase.length < 8) throw new Error("配置包密码至少需要 8 个字符");
+    return passphrase;
+  };
+
+  const exportDesktopBundle = async (): Promise<{ path: string; modelCount: number; templateCount: number }> => {
+    if (!isNativeRuntime()) throw new Error("电脑配置包只能在桌面或安卓端生成");
+    const models = await loadModelCatalog();
+    const bundleModels: DesktopBundleModel[] = [];
+    for (const raw of models) {
+      const model = record(raw);
+      const modelId = stringValue(model.modelId ?? model.model_id).trim();
+      if (!modelId) continue;
+      const config = parseJson(model.configJson ?? model.config_json);
+      const credentialRef = stringValue(model.credentialRef ?? model.credential_ref).trim();
+      const secret = credentialRef ? await loadNativeCredential(credentialRef) : null;
+      // Local models do not need a key. Remote models with a missing native
+      // secret are rejected explicitly so a migration cannot look complete
+      // while producing an unusable Android catalog.
+      if (credentialRef && !secret) {
+        throw new Error(`模型“${stringValue(model.displayName ?? model.display_name, modelId)}”的凭据不可用，请先在电脑端重新保存 API key`);
+      }
+      bundleModels.push({
+        provider: stringValue(model.provider, "custom"),
+        modelId,
+        displayName: stringValue(model.displayName ?? model.display_name, modelId),
+        protocol: normalizeModelProtocol(model.protocol ?? config.protocol, model.provider),
+        baseUrl: stringValue(model.baseUrl ?? model.base_url, stringValue(config.baseUrl ?? config.base_url)),
+        temperature: numberValue(model.temperature ?? config.temperature, 0.7),
+        maxTokens: numberValue(model.maxTokens ?? model.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
+        timeout: Math.max(1, numberValue(model.timeoutSeconds ?? model.timeout_seconds ?? model.timeout ?? config.timeoutSeconds ?? config.timeout_seconds, 300)),
+        apiKey: secret ?? "",
+      });
+    }
+    const templatePayload = await options.requestJson<{ templates?: unknown[] }>("/api/templates");
+    const bundleTemplates: DesktopBundleTemplate[] = [];
+    for (const raw of templatePayload.templates ?? []) {
+      const metadata = record(raw);
+      const templateId = stringValue(metadata.id).trim();
+      if (!templateId) continue;
+      const document = await fetchDocument(templateId);
+      bundleTemplates.push({
+        name: stringValue(document.name, stringValue(metadata.name, "未命名模板")),
+        content: JSON.stringify(document),
+      });
+    }
+    const passphrase = transferPassphrase("export");
+    const bytes = await encryptDesktopBundle({ version: DESKTOP_BUNDLE_VERSION, models: bundleModels, templates: bundleTemplates }, passphrase);
+    const selectedPath = await openFile(true, {
+      title: "导出电脑模型与模板配置",
+      defaultPath: "renovel-desktop-bundle.json",
+      filters: [{ name: "RENovel 电脑配置包", extensions: ["json"] }],
+    });
+    if (typeof selectedPath !== "string" || !selectedPath) throw new Error("已取消导出");
+    await fsWrite(bytes, { headers: { path: encodeURIComponent(selectedPath) } });
+    return { path: selectedPath, modelCount: bundleModels.length, templateCount: bundleTemplates.length };
+  };
+
+  const importDesktopBundle = async (filePath = ""): Promise<{ path: string; models: Record<string, unknown>[]; templates: string[] }> => {
+    if (!isNativeRuntime()) throw new Error("电脑配置包只能在桌面或安卓端导入");
+    const requestedPath = filePath.trim();
+    const selectedPath = requestedPath || await openFile(false, {
+      title: "导入电脑模型与模板配置",
+      filters: [{ name: "RENovel 电脑配置包", extensions: ["json"] }],
+    });
+    if (typeof selectedPath !== "string" || !selectedPath) throw new Error("已取消导入");
+    const file = await fileForPath(selectedPath);
+    const payload = await decryptDesktopBundle(file.bytes, transferPassphrase("import"));
+    const importedModels: Record<string, unknown>[] = [];
+    for (const raw of payload.models) {
+      const model = record(raw);
+      const modelId = stringValue(model.modelId).trim();
+      const provider = stringValue(model.provider, "custom").trim();
+      if (!provider || !modelId) throw new Error("电脑配置包包含无效模型");
+      importedModels.push(await modelCreate({
+        provider,
+        model: modelId,
+        name: stringValue(model.displayName, modelId),
+        protocol: normalizeModelProtocol(model.protocol, provider),
+        baseUrl: stringValue(model.baseUrl),
+        apiKey: stringValue(model.apiKey),
+        temperature: numberValue(model.temperature, 0.7),
+        maxTokens: numberValue(model.maxTokens, 128_000),
+        timeout: numberValue(model.timeout, 300),
+      }));
+    }
+    const importedTemplates: string[] = [];
+    for (const raw of payload.templates) {
+      const template = record(raw);
+      const content = stringValue(template.content);
+      if (!content.trim()) throw new Error("电脑配置包包含空模板");
+      const response = await options.requestJson<{ template?: unknown; status?: unknown }>("/api/templates", {
+        method: "POST",
+        body: JSON.stringify({ content, conflictStrategy: "rename" }),
+      });
+      if (stringValue(response.status).toLowerCase() === "skipped") continue;
+      const metadata = record(response.template);
+      const idValue = stringValue(metadata.id).trim();
+      if (!idValue) throw new Error("模板导入成功但服务端没有返回模板 ID");
+      importedTemplates.push(stringValue(metadata.name, stringValue(template.name, "未命名模板")));
+      const document = await fetchDocument(idValue);
+      templates.set(idValue, legacyTemplate(document, metadata));
+    }
+    return { path: selectedPath, models: importedModels, templates: importedTemplates };
+  };
+
   const matchesModelConnection = (raw: unknown, config: Record<string, unknown>): boolean => {
     const model = modelData(record(raw));
     const selectedId = stringValue(config.id);
@@ -1271,6 +1385,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     lastCommand = command;
     commandHistory.push(command);
     if (commandHistory.length > 24) commandHistory.shift();
+    lastError = "";
     try {
       const value = record(args);
       switch (command) {
@@ -1287,6 +1402,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result({ model: await modelCreate(record(value.data)) });
         case "update_ai_model":
           return result({ model: await modelCreate(record(value.data), stringValue(value.id)) });
+        case "export_desktop_bundle": {
+          const exported = await exportDesktopBundle();
+          return result(exported);
+        }
+        case "import_desktop_bundle": {
+          const imported = await importDesktopBundle(stringValue(value.filePath));
+          return result(imported);
+        }
         case "delete_ai_model": {
           const modelId = stringValue(value.id);
           const current = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`);
@@ -2829,15 +2952,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       input.click();
     };
     if (isAndroidRuntime()) {
-      const acceptsJson = Array.isArray(optionsValue.filters)
-        && optionsValue.filters.some((filter) => {
-          const extensions = record(filter).extensions;
-          return Array.isArray(extensions) && extensions.some((extension) => stringValue(extension).toLowerCase() === "json");
-        });
-      void mobilePickDocument(acceptsJson ? "*/*" : "text/plain").then(async (file) => {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        resolve(registerFile(file.name || "uploaded.txt", bytes));
-      }).catch(() => resolve(null));
+      // Android's Tauri ActivityCallback can leave the invoke promise blocked
+      // after DocumentsUI returns.  The WebView file chooser uses the same
+      // SAF provider but delivers the FileList back through the browser event
+      // loop, so the legacy workbench can finish the import without a stalled
+      // IPC request.
+      browserSelect();
       return;
     }
     if (isNativeRuntime()) {

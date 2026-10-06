@@ -152,10 +152,75 @@
 
   function startRoleControls() {
     try {
-      var observer = new MutationObserver(function () { roleInsertControls(); });
+      var observer = new MutationObserver(function () {
+        roleInsertControls();
+        transferInsertControls();
+      });
       observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
       roleInsertControls();
+      transferInsertControls();
     } catch (_) {}
+  }
+
+  function transferNativeRuntime() {
+    return Boolean(parentWindow.__TAURI_INTERNALS__);
+  }
+
+  function transferMessage(response) {
+    if (response && response.success) return "";
+    return response && response.error && response.error.message ? String(response.error.message) : "配置迁移失败";
+  }
+
+  function transferAction(label, command, busyLabel) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "m-btn ghost renovel-transfer-button";
+    button.textContent = label;
+    button.addEventListener("click", function () {
+      if (button.disabled) return;
+      button.disabled = true;
+      var previous = button.textContent;
+      button.textContent = busyLabel;
+      Promise.resolve(bridge().invoke(command, {})).then(function (response) {
+        var error = transferMessage(response);
+        if (error) throw new Error(error);
+        var data = response && response.data || {};
+        if (command === "export_desktop_bundle") {
+          window.alert("已导出电脑配置包（模型 " + String(data.modelCount || 0) + " 个，模板 " + String(data.templateCount || 0) + " 个）。请将文件复制到安卓端，再点击“导入电脑配置”。");
+        } else {
+          window.alert("已导入电脑配置（模型 " + String((data.models || []).length) + " 个，模板 " + String((data.templates || []).length) + " 个）。");
+          window.location.reload();
+        }
+      }).catch(function (error) {
+        window.alert(error && error.message ? String(error.message) : "配置迁移失败");
+      }).finally(function () {
+        button.disabled = false;
+        button.textContent = previous;
+      });
+    });
+    return button;
+  }
+
+  function transferInsertControls() {
+    if (!transferNativeRuntime()) return;
+    [".model-management", ".prompt-management"].forEach(function (selector) {
+      var root = document.querySelector(selector);
+      if (!root || root.querySelector(".renovel-transfer-panel")) return;
+      var panel = document.createElement("div");
+      panel.className = "renovel-transfer-panel";
+      panel.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;border:1px solid rgba(96,165,250,.32);border-radius:10px;background:rgba(30,41,59,.36);";
+      var heading = document.createElement("span");
+      heading.textContent = "电脑配置迁移";
+      heading.style.cssText = "font-size:13px;font-weight:600;color:#bfdbfe;margin-right:auto;";
+      var hint = document.createElement("span");
+      hint.textContent = "加密传输模型凭据与模板";
+      hint.style.cssText = "font-size:12px;color:#cbd5e1;margin-right:4px;";
+      panel.appendChild(heading);
+      panel.appendChild(hint);
+      panel.appendChild(transferAction("导出电脑配置", "export_desktop_bundle", "导出中…"));
+      panel.appendChild(transferAction("导入电脑配置", "import_desktop_bundle", "导入中…"));
+      root.insertBefore(panel, root.firstChild);
+    });
   }
 
   function invoke(command, args, options) {

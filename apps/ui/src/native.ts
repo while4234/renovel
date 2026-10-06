@@ -38,9 +38,16 @@ let apiBasePromise: Promise<string> | null = null;
 async function nativeApiBase(): Promise<string> {
   if (!isNativeRuntime()) return "";
   if (!apiBasePromise) {
-    apiBasePromise = invoke<string>("native_api_base").then((base) => {
+    const request = invoke<string>("native_api_base").then((base) => {
       if (!base) throw new Error("本地运行时地址不可用");
       return base;
+    });
+    // NativeAppState is registered during Tauri setup.  A request made by
+    // the first React effect can race that registration; do not cache the
+    // transient failure and poison every later API request in this session.
+    apiBasePromise = request.catch((error) => {
+      apiBasePromise = null;
+      throw error;
     });
   }
   return apiBasePromise;
@@ -103,6 +110,29 @@ function encodeBase64(bytes: Uint8Array): string {
 }
 
 export async function mobilePickDocument(mimeType = "text/plain"): Promise<File> {
+  if (isAndroidRuntime()) {
+    return new Promise<File>((resolve, reject) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = mimeType === "*/*" ? "*/*" : mimeType;
+      input.style.position = "fixed";
+      input.style.left = "50%";
+      input.style.top = "50%";
+      input.style.width = "1px";
+      input.style.height = "1px";
+      input.style.opacity = "0.01";
+      const cleanup = () => input.remove();
+      input.oncancel = () => { cleanup(); reject(new Error("用户取消选择文件")); };
+      input.onchange = () => {
+        const file = input.files?.[0];
+        cleanup();
+        if (file) resolve(file);
+        else reject(new Error("未选择文件"));
+      };
+      document.body.appendChild(input);
+      input.click();
+    });
+  }
   const selected = await nativeInvoke<MobileDocument>("mobile_open_document", { mimeType });
   const content = await nativeInvoke<MobileDocumentContent>("mobile_read_document", { uri: selected.uri });
   const bytes = decodeBase64(content.contentBase64);

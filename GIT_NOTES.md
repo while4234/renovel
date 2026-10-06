@@ -216,3 +216,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - `apps/server/src/lib.rs` keeps the output override structural only (`replacements[]`, window IDs, and window-outside source freeze); adult-specific wording is not added by backend code and remains template-owned.
 - `apps/ui/test/workbench.test.mjs` covers the stage-4 completion gate and explicit stage-5 transition.
 - Validation: 33 UI unit tests, UI typecheck, `cargo fmt --all -- --check`, 23 server library + 3 binary tests, and `npm.cmd run build:desktop` passed. Native Computer Use opened the rebuilt EXE, verified stage 4 with visible `继续`, advanced to stage 5 only after clicking it, then rolled back to stage 4 and verified no auto-advance.
+
+## 2026-10-06 — Android manual model/template acceptance
+
+- Android document import now prefers the WebView file chooser because the current Tauri Android ActivityCallback path can leave its invoke promise blocked after DocumentsUI returns. The same SAF provider is still used by the WebView and the existing native write path remains available.
+- Native API base lookup now drops a transient startup failure instead of caching it for the rest of the session. Successful bridge commands clear stale error state.
+- Added an encrypted desktop configuration bundle (PBKDF2-SHA-256 + AES-256-GCM) and native-only migration controls for models and templates. Credentials are read from the source native store and persisted into the destination native store without recording raw secrets in project files.
+- Real arm64 emulator validation: manually added a Custom OpenAI-compatible model, saved it with masked key and Base URL, imported a JSON template through Android DocumentsUI, and verified one template with 13 rules. A temporary OpenAI-compatible endpoint received the Android test POST `/v1/chat/completions` via `adb reverse` and returned a valid completion payload.
+- Final debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`; SHA-256 `F4A2A7FADAE980D48A9DC2AC9F769DE6B1F29E9C3F66812C64B055E9B4D9E428`.
+- Validation: UI typecheck, 37 UI unit tests, UI build, Tauri Android Rust/UI compilation, and offline Gradle arm64 debug packaging all passed. The standard Tauri command still reports only the existing Windows JNI symlink privilege limitation; the copied `.so` workaround produced the tested APK.
+- Full Android desktop-credential import and `gaz` novel project summary/rewrite output remain follow-up work; this acceptance entry covers the requested real manual Android paths.

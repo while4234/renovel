@@ -147,6 +147,7 @@ test("Android bridge commands use the Tauri plugin namespace", async () => {
   const native = await read("apps/ui/src/native.ts");
   assert.match(native, /plugin:renovel-mobile-bridge\\|\$\{command\}/);
   assert.match(native, /isAndroidRuntime\(\) && command\.startsWith\("mobile_"\)/);
+  assert.match(native, /apiBasePromise = null/);
 });
 
 test("Android bridge capability uses the plugin default permission set", async () => {
@@ -174,7 +175,13 @@ test("legacy template import validates the virtual file and refreshes a returned
   assert.match(bridge, /模板导入成功但服务端没有返回模板 ID/);
   assert.match(bridge, /PROMPT_TEMPLATE_IMPORT_SKIPPED/);
   assert.match(bridge, /templates\.set\(template\.id, template\)/);
-  assert.match(bridge, /mobilePickDocument\(acceptsJson \? "\*\/\*" : "text\/plain"\)/);
+  assert.match(bridge, /if \(isAndroidRuntime\(\)\) \{/);
+  assert.match(bridge, /Android's Tauri ActivityCallback/);
+  assert.match(bridge, /browserSelect\(\);/);
+  const native = await read("apps/ui/src/native.ts");
+  assert.match(native, /if \(isAndroidRuntime\(\)\) \{/);
+  assert.match(native, /input\.type = "file"/);
+  assert.match(native, /用户取消选择文件/);
 });
 
 test("model discovery honors the unsaved key before any saved same-endpoint model", async () => {

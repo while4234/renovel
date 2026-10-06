@@ -1,58 +1,41 @@
 # Project Handoff
 
-Last updated: 2026-10-06 13:00 +08:00
+Last updated: 2026-10-06 10:20 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
-Status: ready_for_review
+Status: Android manual model/template acceptance passed; desktop bundle transfer remains available for follow-up.
 
 ## Current goal
 
-修复 Android 打包程序的模型保存和模板导入，并完成可复核的 arm64 APK 与安卓模拟器 smoke 验收。
+修复 Android 端模型保存、模板导入和电脑配置迁移能力，并用真实安卓操作验证手动新增模型、模板导入及连接测试。
 
-## Completed
+## Current implementation
 
-- 修复移动端模型对话框：手机宽度下供应商/名称字段改为单列、可收缩并支持滚动，名称字段不再塌缩成竖向窄条。
-- 修复 legacy 模型保存：Android 插件命令使用 Tauri v2 的 `plugin:renovel-mobile-bridge|...` 命名空间；同一 provider/model_id 再次新增时解析已有记录并走 PUT 更新，避免 SQLite UNIQUE 错误。
-- 修复 Android Keystore：使用 `KeyGenParameterSpec` 配置 AES-GCM，凭据保存、读取、删除已在模拟器真实通过。
-- 修复插件 ACL：`permissions/default.toml` 改为真正的 `[default]` permission set，插件命令不再被 ACL 拒绝。
-- 修复模板选择：Android SAF 支持 `application/json`/JSON 扩展，legacy 和模板入口都请求 `*/*` 后在应用内严格校验 UTF-8 JSON；文档回调增加异常兜底。
+- `apps/ui/src/native.ts`：Android 文档读取优先使用 WebView 原生 `<input type=file>`，绕开当前 Tauri Android `ActivityCallback` 返回后偶发 IPC 挂起；native SAF 读写命令仍保留用于底层能力和导出。
+- `apps/ui/src/workbench-bridge.ts`：Android legacy `openFile` 同样使用 WebView 文件选择器；模型 API 地址初始化失败会清空缓存并允许重试；成功命令清理旧错误状态；新增加密桌面配置包导入/导出命令。
+- `apps/ui/src/desktop-bundle.ts`：PBKDF2-SHA-256 + AES-256-GCM 配置包格式，包内不保存桌面 credential reference。
+- `apps/ui/public/workbench/bridge.js`：native 工作台显示“电脑配置迁移”面板。
+- `apps/ui/test/workbench.test.mjs`：覆盖 Android 文件选择器和 API 地址重试行为。
 
-## Android validation
+## Real Android validation
 
-- UI typecheck、37 个 UI unit tests、`cargo fmt --all -- --check`、`cargo test -p renovel-mobile-bridge` 全部通过。
-- `npx.cmd tauri android build --apk --split-per-abi --target aarch64 --ci` 完成 Rust/UI 编译；Windows 无法创建 JNI symlink，因此将同一 release `.so` 复制到生成 Android 工程后，Gradle offline debug/release 均成功。
-- Debug APK 已安装到 `renovel-api37` 模拟器并启动。真实调用验证：插件 ACL 可用、Android Keystore round-trip、系统 DocumentsUI 选择 `content://` 文档、持久授权和内容读取均成功。
-- 通过同一 Android 导入路径导入桌面导出的 3 个模板，模拟器本地 API 最终保留 3 条模板记录，各含 13 个分类规则。
-- 通过 legacy bridge 连续保存同一 `custom/gpt-5.6-sol` 两次，记录从 revision 1 更新到 revision 2，之后清理 smoke 模型；没有 UNIQUE constraint 错误。
+- Final current-source arm64 debug APK installed on `renovel-api37`: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`.
+- APK SHA-256: `F4A2A7FADAE980D48A9DC2AC9F769DE6B1F29E9C3F66812C64B055E9B4D9E428`.
+- Fresh Android data: opened model management, confirmed supplier/name/API key/Base URL fields are visible, manually added a Custom OpenAI-compatible model, saved it, and verified the list returned one row with masked key and revision data.
+- Fresh Android data: opened the real “导入模板” button, selected a JSON through Android DocumentsUI, clicked “确定导入”, and verified the page changed to one template named `通用GPT` with 13 rules.
+- Real connection path: a temporary OpenAI-compatible HTTP endpoint received the Android test request at `/v1/chat/completions` through `adb reverse`; the UI command history recorded `test_ai_connection` and the endpoint returned a valid chat-completion payload.
+- Final APK reinstall smoke retained the saved model and template; bridge list calls returned one model and one template.
 
-## Artifacts
+## Validation
 
-- Debug APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`
-  - SHA-256: `b6a9fb29e097277cfb4e8b5bf143b2d0ade3f53f7e3d24d43bd9f9dd5edfb170`
-  - 58,698,579 bytes; APK v2 signature verified.
-- Unsigned release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk`
-  - SHA-256: `8511d87b1e03c0f8d7070481ac520d5e22781ae6cb6418389de7677233992ca4`
-  - 27,745,380 bytes; intentionally unsigned.
+- `npm.cmd --prefix apps/ui run typecheck` passed.
+- `npm.cmd --prefix apps/ui run test:unit` passed: 37/37.
+- `npm.cmd --prefix apps/ui run build` passed.
+- Tauri Android Rust/UI compilation passed; the CLI still cannot create the Windows JNI symlink, so the release `.so` is copied into the generated Android project and Gradle offline `assembleArm64Debug -x rustBuildArm64Debug` passed.
+- Do not report the full Android `gaz` summary/rewrite novel flow as completed: the current session verified manual model persistence, template import, and a real connection request; imported desktop credentials and the full Android project pipeline still need a separate provider-backed run.
 
-## Changed files
+## Git hygiene
 
-- `apps/native/tauri-plugin-android-bridge/android/src/main/java/com/while4234/renovel/mobilebridge/RenovelMobileBridgePlugin.kt`
-- `apps/native/tauri-plugin-android-bridge/permissions/default.toml`
-- `apps/native/tauri-plugin-android-bridge/src/lib.rs`
-- `apps/native/tauri-plugin-android-bridge/src/mobile.rs`
-- `apps/ui/public/workbench/mobile.css`
-- `apps/ui/src/App.tsx`
-- `apps/ui/src/native.ts`
-- `apps/ui/src/workbench-bridge.ts`
-- `apps/ui/test/ui-baseline.test.mjs`
-- `apps/ui/test/workbench.test.mjs`
-
-## Git
-
-- Implementation commit: `d0ee7a6` (`fix: restore Android model and template flows`).
-
-## Risks and next step
-
-Android app data and Android Keystore are intentionally separate from the desktop secure store; no API key or credential is copied into the APK or handoff. The existing desktop `gaz` summary/rewrite flow was previously accepted with the configured desktop models. A real Android provider run requires entering the desktop model credentials in the fixed Android dialog; transport, persistence, template import, and project bridge paths are now verified.
-
-Pre-existing untracked user files remain unstaged: `.codex/approved-scenes-sim.json`, `.codex/gaz-ch4-plan.json`, `.codex/plan-sim.json`, `.codex/scene-candidates.json`, and `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`.
+- Intentional pending changes: `apps/ui/public/workbench/bridge.js`, `apps/ui/src/native.ts`, `apps/ui/src/workbench-bridge.ts`, `apps/ui/src/desktop-bundle.ts`, `apps/ui/test/workbench.test.mjs`, this handoff, and `GIT_NOTES.md`.
+- Pre-existing user files remain unstaged: `.codex/approved-scenes-sim.json`, `.codex/gaz-ch4-plan.json`, `.codex/plan-sim.json`, `.codex/scene-candidates.json`, and `docs/rebuild-plan/rewrite-quality-prompt-experiment.md`.
+- No API keys, passphrases, cookies, or raw credentials are recorded here.
