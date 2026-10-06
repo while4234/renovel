@@ -58,7 +58,14 @@ export function nativeInvoke<T>(command: string, args?: Record<string, unknown>)
   if (!isNativeRuntime()) {
     return Promise.reject(new Error("native command is only available in the native app"));
   }
-  return invoke<T>(command, args);
+  // Commands registered by a Tauri v2 plugin are addressed through the
+  // plugin namespace. The desktop commands remain top-level, while the
+  // Android bridge must use `plugin:renovel-mobile-bridge|...` or the
+  // native runtime reports that the command does not exist.
+  const nativeCommand = isAndroidRuntime() && command.startsWith("mobile_")
+    ? `plugin:renovel-mobile-bridge|${command}`
+    : command;
+  return invoke<T>(nativeCommand, args);
 }
 
 export async function persistNativeCredential(credentialRef: string, secret: string): Promise<void> {
@@ -95,8 +102,8 @@ function encodeBase64(bytes: Uint8Array): string {
   return globalThis.btoa(binary);
 }
 
-export async function mobilePickDocument(): Promise<File> {
-  const selected = await nativeInvoke<MobileDocument>("mobile_open_document");
+export async function mobilePickDocument(mimeType = "text/plain"): Promise<File> {
+  const selected = await nativeInvoke<MobileDocument>("mobile_open_document", { mimeType });
   const content = await nativeInvoke<MobileDocumentContent>("mobile_read_document", { uri: selected.uri });
   const bytes = decodeBase64(content.contentBase64);
   return new File([bytes], selected.displayName || content.displayName || "source.txt", { type: "text/plain" });

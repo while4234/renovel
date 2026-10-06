@@ -6,6 +6,8 @@ import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.content.res.Configuration
 import app.tauri.annotation.ActivityCallback
@@ -32,6 +34,11 @@ private const val PREFS = "renovel-secure-credentials"
 @InvokeArg
 class CreateDocumentArgs {
     var fileName: String? = null
+    var mimeType: String? = null
+}
+
+@InvokeArg
+class OpenDocumentArgs {
     var mimeType: String? = null
 }
 
@@ -69,9 +76,14 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
 
     @Command
     fun openDocument(invoke: Invoke) {
+        val args = invoke.parseArgs(OpenDocumentArgs::class.java)
+        val mimeType = args.mimeType?.ifBlank { "text/plain" } ?: "text/plain"
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "text/plain"
+            type = mimeType
+            if (mimeType == "*/*") {
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "text/*", "application/json", "application/*+json"))
+            }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
         startActivityForResult(invoke, intent, "openDocumentResult")
@@ -79,19 +91,23 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
 
     @ActivityCallback
     fun openDocumentResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
-        if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
-            invoke.reject("document picker cancelled")
-            return
+        try {
+            if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
+                invoke.reject("document picker cancelled")
+                return
+            }
+            val uri = result.data!!.data!!
+            val flags = result.data!!.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            val persisted = try {
+                activity.contentResolver.takePersistableUriPermission(uri, flags)
+                true
+            } catch (_: SecurityException) {
+                false
+            }
+            invoke.resolve(documentJson(uri, persisted))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "unable to open document")
         }
-        val uri = result.data!!.data!!
-        val flags = result.data!!.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        val persisted = try {
-            activity.contentResolver.takePersistableUriPermission(uri, flags)
-            true
-        } catch (_: SecurityException) {
-            false
-        }
-        invoke.resolve(documentJson(uri, persisted))
     }
 
     @Command
@@ -126,19 +142,23 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
 
     @ActivityCallback
     fun createDocumentResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
-        if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
-            invoke.reject("save destination cancelled")
-            return
+        try {
+            if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
+                invoke.reject("save destination cancelled")
+                return
+            }
+            val uri = result.data!!.data!!
+            val flags = result.data!!.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            val persisted = try {
+                activity.contentResolver.takePersistableUriPermission(uri, flags)
+                true
+            } catch (_: SecurityException) {
+                false
+            }
+            invoke.resolve(documentJson(uri, persisted))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "unable to create document")
         }
-        val uri = result.data!!.data!!
-        val flags = result.data!!.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        val persisted = try {
-            activity.contentResolver.takePersistableUriPermission(uri, flags)
-            true
-        } catch (_: SecurityException) {
-            false
-        }
-        invoke.resolve(documentJson(uri, persisted))
     }
 
     @Command
@@ -274,7 +294,16 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
         val existing = store.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
         val generator = KeyGenerator.getInstance("AES", KEYSTORE)
-        generator.init(256)
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
         return generator.generateKey()
     }
 

@@ -53,6 +53,12 @@ test("the novel workbench uses protocol-specific custom provider labels", async 
   assert.doesNotMatch(bridge, /请先保存当前配置/);
 });
 
+test("Android model dialog keeps the custom name field usable", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+  assert.match(mobileCss, /\.model-dialog \.form-row[\s\S]*grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(mobileCss, /\.model-dialog \.arco-modal-body[\s\S]*overflow-y:\s*auto/);
+});
+
 test("legacy pipeline events keep running state and active chapter titles per project", async () => {
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");

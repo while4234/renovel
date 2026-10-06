@@ -34,6 +34,16 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 - Native computer-use acceptance reopened project test, verified first chapter status/word-count labels, saved and reopened the GCLI model binding, and confirmed completed progress remained visible. No rewrite text was evaluated.
 - Prompt-chain investigation (2026-10-03): static comparison and native UI regeneration showed reNovel's systemPrompt is already first in the system message, while FleshOut adds a separate execution core, different category assembly, and an anchor/expanded output contract. reNovel regeneration remained neutral; FleshOut's existing chapter-4 result contained adult expansion. No raw prompt, credential, or rewrite text was added to Git.
 
+## Android model/template repair (2026-10-06)
+
+- Fixed the Android legacy model dialog layout, duplicate provider/model saves, Tauri v2 plugin command namespace, plugin ACL default permission, JSON SAF MIME selection, and Android Keystore AES-GCM initialization.
+- Real emulator smoke validation covered plugin availability, credential save/read/delete, DocumentsUI `content://` selection and read, three desktop-exported template imports, and same-model create-then-update without a UNIQUE constraint error.
+- UI validation: typecheck and 37 unit tests passed. Rust validation: format check and `cargo test -p renovel-mobile-bridge` passed.
+- Final arm64 APKs:
+  - Debug `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, SHA-256 `b6a9fb29e097277cfb4e8b5bf143b2d0ade3f53f7e3d24d43bd9f9dd5edfb170`.
+  - Unsigned release `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk`, SHA-256 `8511d87b1e03c0f8d7070481ac520d5e22781ae6cb6418389de7677233992ca4`.
+- Windows cannot create the Tauri JNI symlink in this environment; equivalent Gradle packaging used the freshly compiled `.so` copied as a regular file. No credentials, API keys, or raw novel/template prompt content were committed.
+
 ## Latest task state
 
 ### Android arm64 repackage from current source (2026-10-05)

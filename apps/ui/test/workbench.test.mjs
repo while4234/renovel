@@ -143,6 +143,28 @@ test("native workbench hydrates saved credentials before legacy model calls", as
   assert.match(bridge, /const models = await loadModelCatalog\(\)/);
 });
 
+test("Android bridge commands use the Tauri plugin namespace", async () => {
+  const native = await read("apps/ui/src/native.ts");
+  assert.match(native, /plugin:renovel-mobile-bridge\\|\$\{command\}/);
+  assert.match(native, /isAndroidRuntime\(\) && command\.startsWith\("mobile_"\)/);
+});
+
+test("Android bridge capability uses the plugin default permission set", async () => {
+  const permissions = await read("apps/native/tauri-plugin-android-bridge/permissions/default.toml");
+  assert.match(permissions, /^\[default\]/m);
+  assert.match(permissions, /allow-mobile-open-document/);
+  assert.match(permissions, /allow-mobile-set-credential/);
+  assert.doesNotMatch(permissions, /commands\.allow/);
+});
+
+test("legacy model add reuses an existing provider/model row", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const requestedModelId = stringValue\(data\.model, ""\)\.trim\(\)/);
+  assert.match(bridge, /const catalog = await loadModelCatalog\(\)/);
+  assert.match(bridge, /resolvedModelId = stringValue\(duplicate\?\.id\)\.trim\(\) \|\| undefined/);
+  assert.match(bridge, /resolvedModelId \? `\/api\/models\/\$\{encodeURIComponent\(resolvedModelId\)\}` : "\/api\/models"/);
+});
+
 test("legacy template import validates the virtual file and refreshes a returned template", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /value\.filePath \?\? value\.path/);
@@ -152,6 +174,7 @@ test("legacy template import validates the virtual file and refreshes a returned
   assert.match(bridge, /模板导入成功但服务端没有返回模板 ID/);
   assert.match(bridge, /PROMPT_TEMPLATE_IMPORT_SKIPPED/);
   assert.match(bridge, /templates\.set\(template\.id, template\)/);
+  assert.match(bridge, /mobilePickDocument\(acceptsJson \? "\*\/\*" : "text\/plain"\)/);
 });
 
 test("model discovery honors the unsaved key before any saved same-endpoint model", async () => {

@@ -1133,27 +1133,42 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
 
   const modelCreate = async (data: Record<string, unknown>, modelId?: string): Promise<Record<string, unknown>> => {
-    const existing = modelId ? await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`) : null;
+    const provider = stringValue(data.provider, "custom").trim();
+    const requestedModelId = stringValue(data.model, "").trim();
+    // The legacy Android dialog is also used to re-enter a model that was
+    // already migrated from the desktop database.  The storage schema
+    // intentionally has one row per provider/model pair, so turn that add
+    // into an update of the existing row instead of surfacing SQLite's raw
+    // UNIQUE constraint error to the user.
+    let resolvedModelId = modelId;
+    if (!resolvedModelId && requestedModelId) {
+      const catalog = await loadModelCatalog();
+      const duplicate = catalog
+        .map((raw) => record(raw))
+        .find((model) => stringValue(model.provider).trim().toLowerCase() === provider.toLowerCase()
+          && stringValue(model.modelId ?? model.model_id).trim() === requestedModelId);
+      resolvedModelId = stringValue(duplicate?.id).trim() || undefined;
+    }
+    const existing = resolvedModelId ? await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(resolvedModelId)}`) : null;
     const existingModel = record(existing?.model);
     const apiKey = stringValue(data.apiKey).trim();
-    const provider = stringValue(data.provider, "custom");
     const existingConfig = parseJson(existingModel.configJson ?? existingModel.config_json);
     const unchangedProvider = provider === stringValue(existingModel.provider);
     const savedProtocol = unchangedProvider ? existingModel.protocol ?? existingConfig.protocol : undefined;
     const protocol = normalizeModelProtocol(data.protocol ?? savedProtocol, provider);
     const body: Record<string, unknown> = {
       provider,
-      modelId: stringValue(data.model, ""),
-      displayName: stringValue(data.name, stringValue(data.model, "模型")),
+      modelId: requestedModelId,
+      displayName: stringValue(data.name, requestedModelId || "模型"),
       protocol,
       baseUrl: stringValue(data.baseUrl) || undefined,
       credentialRef: stringValue(existingModel.credentialRef ?? existingModel.credential_ref) || undefined,
-      expectedRevision: modelId ? numberValue(existingModel.revision, 1) : undefined,
+      expectedRevision: resolvedModelId ? numberValue(existingModel.revision, 1) : undefined,
       configJson: JSON.stringify({ ...existingConfig, protocol, temperature: numberValue(data.temperature, 0.7), maxTokens: numberValue(data.maxTokens, 128_000), timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)) }),
     };
     const hasNewApiKey = hasInlineApiKey(data);
     if (hasNewApiKey) body.apiKey = apiKey;
-    const payload = await options.requestJson<{ model?: unknown }>(modelId ? `/api/models/${encodeURIComponent(modelId)}` : "/api/models", { method: modelId ? "PUT" : "POST", body: JSON.stringify(body) });
+    const payload = await options.requestJson<{ model?: unknown }>(resolvedModelId ? `/api/models/${encodeURIComponent(resolvedModelId)}` : "/api/models", { method: resolvedModelId ? "PUT" : "POST", body: JSON.stringify(body) });
     const savedModel = modelData(record(payload.model));
     const credentialRef = stringValue(savedModel.credentialRef);
     if (hasNewApiKey && credentialRef) await persistNativeCredential(credentialRef, apiKey);
@@ -2814,7 +2829,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       input.click();
     };
     if (isAndroidRuntime()) {
-      void mobilePickDocument().then(async (file) => {
+      const acceptsJson = Array.isArray(optionsValue.filters)
+        && optionsValue.filters.some((filter) => {
+          const extensions = record(filter).extensions;
+          return Array.isArray(extensions) && extensions.some((extension) => stringValue(extension).toLowerCase() === "json");
+        });
+      void mobilePickDocument(acceptsJson ? "*/*" : "text/plain").then(async (file) => {
         const bytes = new Uint8Array(await file.arrayBuffer());
         resolve(registerFile(file.name || "uploaded.txt", bytes));
       }).catch(() => resolve(null));

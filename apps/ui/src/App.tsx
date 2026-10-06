@@ -488,7 +488,10 @@ function TemplateImportForm({ initial, onSaved, onCancel }: { initial?: Template
   const chooseMobileFile = async () => {
     try {
       setReading(true); setError("");
-      await readTemplateFile(await mobilePickDocument());
+      // JSON files are commonly exposed by Android document providers as
+      // application/json rather than text/plain.  Ask the native picker for
+      // the broad document filter and validate the selected bytes below.
+      await readTemplateFile(await mobilePickDocument("*/*"));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "模板文件读取失败");
       setReading(false);

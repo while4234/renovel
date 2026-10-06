@@ -26,9 +26,12 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct MobileBridge<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> MobileBridge<R> {
-    pub fn open_document(&self) -> Result<MobileDocument, BridgeError> {
+    pub fn open_document(&self, mime_type: Option<&str>) -> Result<MobileDocument, BridgeError> {
         self.0
-            .run_mobile_plugin("openDocument", ())
+            .run_mobile_plugin(
+                "openDocument",
+                serde_json::json!({ "mimeType": mime_type.unwrap_or("text/plain") }),
+            )
             .map_err(|e| BridgeError::Failed(e.to_string()))
     }
 

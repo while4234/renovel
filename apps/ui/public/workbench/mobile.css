@@ -93,6 +93,32 @@
     pointer-events: none !important;
   }
 
+  /* The model dialog keeps two fields per row on desktop.  On a phone the
+     provider select has a long label, so the first field can collapse to a
+     narrow vertical input.  Stack the fields and allow every control to
+     shrink before the dialog lays out its scrollable body. */
+  .model-dialog .arco-modal-body {
+    max-height: calc(100vh - 148px);
+    overflow-y: auto;
+  }
+
+  .model-dialog .form-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .model-dialog .form-field,
+  .model-dialog .field-input,
+  .model-dialog .arco-input-wrapper,
+  .model-dialog .arco-select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .model-dialog .field-label {
+    white-space: normal;
+  }
+
   .menu-section[data-v-e1cbdbf2] {
     flex: 0 0 auto;
     width: 100%;

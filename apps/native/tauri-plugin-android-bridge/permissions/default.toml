@@ -1,13 +1,12 @@
-[[permission]]
-identifier = "default"
+[default]
 description = "Allow the mobile SAF, lifecycle, and Android Keystore bridge commands."
-commands.allow = [
-  "mobile_open_document",
-  "mobile_read_document",
-  "mobile_create_document",
-  "mobile_write_document",
-  "mobile_set_credential",
-  "mobile_get_credential",
-  "mobile_delete_credential",
-  "mobile_bridge_available"
+permissions = [
+  "allow-mobile-open-document",
+  "allow-mobile-read-document",
+  "allow-mobile-create-document",
+  "allow-mobile-write-document",
+  "allow-mobile-set-credential",
+  "allow-mobile-get-credential",
+  "allow-mobile-delete-credential",
+  "allow-mobile-bridge-available"
 ]

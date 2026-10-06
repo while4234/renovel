@@ -58,15 +58,18 @@ fn unavailable<T>() -> Result<T, String> {
 }
 
 #[tauri::command]
-fn mobile_open_document<R: Runtime>(app: AppHandle<R>) -> Result<MobileDocument, String> {
+fn mobile_open_document<R: Runtime>(
+    app: AppHandle<R>,
+    mime_type: Option<String>,
+) -> Result<MobileDocument, String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     return app
         .state::<MobileBridge<R>>()
-        .open_document()
+        .open_document(mime_type.as_deref())
         .map_err(|e| e.to_string());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let _ = app;
+        let _ = (app, mime_type);
         unavailable()
     }
 }
