@@ -1,51 +1,59 @@
 # Project Handoff
 
-Last updated: 2026-10-07
+Last updated: 2026-10-07 08:55 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: complete
+Status: done
 
 ## Current Goal
 
-完成 RENovel 桌面端与 Android 端同步中心的跨设备入口、手机竖屏自适应，并生成可安装的 Android arm64 Release 验收包。
+修复 Android 竖屏工作台的场景批注遮挡、进度阶段文字重叠和内容对比窄列问题，并重新打包 arm64 Release APK。
 
 ## Current Position
 
-同步中心既有 Rust/协议实现保持不变；工作台导航、同步页路由切换、深色视觉一致性和窄屏布局已修复。同步页自带四项工作台导航，离开同步页后 legacy Vue 页面正常恢复。
+Android 竖屏现在让场景批注保持正常文档流且使用不透明背景；内容对比隐藏原文列、把改写列铺满并缩小正文；进度阶段轨道使用更高的移动端布局和可换行标签。最终 Release APK 已构建、签名、安装并启动验收。
 
-## Changed Files
+## Recent Actions
 
-- `apps/ui/public/workbench/bridge.js`: 同步入口改为并列的“同步”文字导航，防止 MutationObserver 重复写属性造成空白页。
-- `apps/ui/public/workbench/sync-center.js`: 保留应用壳，提供同步页四项路由导航和覆盖层定位。
-- `apps/ui/public/workbench/mobile.css`: Android 390–440 CSS px 竖屏布局、安全区、项目工作区/向导纵向堆叠、深色同步卡片和无横向滚动。
-- `apps/ui/public/workbench/index.html`, `apps/ui/src/workbench-frontend.tsx`: 更新 workbench cache query。
-- `apps/ui/test/ui-baseline.test.mjs`: 增加四路由、窄屏无横向溢出和同步导航回归断言。
+- 在 legacy workbench bridge 中标记批注父容器，章节切换时清理旧批注面板。
+- 在 `mobile.css` 中加入 Android 竖屏阶段网格、批注流式布局和改写列全宽规则，并更新资源缓存版本。
+- 在 legacy Progress CSS patcher 中加入幂等的移动端阶段头部/轨道保护规则。
+- 增加 UI 回归断言，覆盖批注、改写列、阶段轨道和 patch 幂等性。
+- 用最终 `apps/ui/dist/workbench` 覆盖生成 Android 资源后执行 `assembleArm64Release -x :app:rustBuildArm64Release`。
+
+## Changed / Relevant Files
+
+- `apps/ui/public/workbench/mobile.css`: Android 竖屏布局、批注流、改写列和阶段轨道规则。
+- `apps/ui/public/workbench/bridge.js`: 批注父容器标记、旧面板清理和面板标识。
+- `apps/ui/public/workbench/assets/Progress-BU3DqSiX.css`: 幂等 patch 写入的移动端阶段保护规则。
+- `scripts/patch-legacy-progress.mjs`: 每次 UI 构建重现 Progress CSS 移动端 patch。
+- `apps/ui/public/workbench/index.html`: 更新 bridge、sync 和 mobile CSS cache query。
+- `apps/ui/test/ui-baseline.test.mjs`: Android 竖屏回归断言。
 
 ## Validation
 
-- `npm.cmd --prefix apps/ui run test:unit`: 43 passed。
-- `npm.cmd run typecheck`: passed。
-- `npm.cmd run lint:rust`: passed。
-- `npm.cmd run test:sync-simulation`: passed；真实 TCP + 配对 + Noise + manifest apply，Desktop ↔ Android 双向。
-- `npm.cmd run build:desktop`: passed；桌面包已打开并进入同步中心。
-- `npx.cmd tauri android build --apk --target aarch64 --ci`: Rust/Android Release 编译完成；Windows 在 JNI 符号链接步骤仍拒绝创建链接。
-- 使用同一次 Tauri Release 生成的 `.so`，在项目内 Gradle 工程执行 `:app:assembleArm64Release -x :app:rustBuildArm64Release`：passed。
-- Android arm64 Release APK 已安装到 `emulator-5554`，`apksigner verify` 的 v2 签名校验通过；工程页和同步中心启动截图通过。
-
-## Artifacts
-
-- Desktop: `target/release/renovel-native.exe`, SHA-256 `8D730E5D03BEF14945E940AB2D7AB81C37E8E205E3939774C515041C5368A5B7`。
-- Android arm64 Release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `E489A411CAF942CD8F530FD0C71171D19998C69C5D199547B2A92893D398410B`。
-- Release APK 使用生成工程临时复用的本地 Android Debug 测试签名，仅适合内部安装验收；正式发布需替换正式 keystore。
-- Release 截图（故意不跟踪）：`.codex/renovel-release-start2.png`、`.codex/renovel-release-sync.png`。
+- `npm.cmd --prefix apps/ui run test:unit` -> 48 passed。
+- `npm.cmd run typecheck` -> passed。
+- `npm.cmd run test:contracts` -> passed。
+- `node --check apps/ui/public/workbench/bridge.js` -> passed。
+- `npm.cmd run build:ui` -> passed。
+- `assembleArm64Release -x :app:rustBuildArm64Release` -> passed。
+- APK asset hash comparison against `apps/ui/dist/workbench` -> passed for index, bridge, mobile CSS and Progress CSS。
+- `apksigner verify --verbose` -> v2 signature passed。
+- `adb install -r -d` and Android emulator launch smoke test -> passed; project page rendered after WebView startup.
+- `npm.cmd run lint:rust` -> not clean because pre-existing uncommitted `apps/native/src-tauri/src/host.rs` needs rustfmt; unrelated to this UI change。
 
 ## Blockers / Risks
 
-- Windows 当前系统策略仍不允许 Tauri CLI 创建 JNI symbolic link；没有修改系统策略，也没有在 C 盘安装依赖。所有 SDK、NDK、Cargo、Gradle 和 npm 缓存来自 `D:\workspace\reNovel\.codex\toolchains`。
-- 生成工程里的 Release signing override 是临时构建设置，不属于源码提交；正式商店包必须使用项目正式签名证书。
-- `SyncCoordinator::new` 保留一个已有 dead-code warning，不影响构建或测试。
-- 不要提交 `.codex/` 截图、诊断脚本、APK 检查目录、运行数据或已有实验文件。
+- APK uses the project-local Android debug keystore for internal validation; production distribution needs the official release keystore.
+- Existing unrelated working-tree changes and `.codex/` runtime artifacts remain unstaged.
 
 ## Next Steps
 
-正式发布时提供正式 Android keystore，并在允许 JNI symbolic link 的 Windows Developer Mode/CI 环境运行标准 Tauri Release；当前内部 Release APK 已生成、签名、安装并通过启动验收。
+1. Review the scoped UI diff and local commit.
+2. For store distribution, replace the internal signing key and run the release build with the production keystore.
+
+## Notes For Next Session
+
+- Generated Android assets under `apps/native/src-tauri/gen/android/app/src/main/assets/workbench` are build output; copy from `apps/ui/dist/workbench` before direct Gradle assembly when bypassing the Rust Gradle task.
+- Keep unrelated existing changes out of the UI fix commit.

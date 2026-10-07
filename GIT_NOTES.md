@@ -295,3 +295,10 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Copied the freshly generated arm64 `librenovel_native.so` into the generated Android project and ran `:app:assembleArm64Release -x :app:rustBuildArm64Release` successfully. The generated project temporarily reused its debug signing configuration for internal validation.
 - Release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `E489A411CAF942CD8F530FD0C71171D19998C69C5D199547B2A92893D398410B`; v2 signature verified and installed on `emulator-5554`.
 - Release runtime screenshots show the project page and the four-item sync center navigation. Use a production keystore for store distribution.
+
+## Android portrait workbench fix (2026-10-07)
+
+- Commit `2d1855e` (`fix: improve Android portrait workbench readability`) updates the legacy workbench bridge/CSS and adds UI regression assertions for Android portrait scene annotations, stage progress labels, and rewritten-only comparison.
+- The arm64 Release APK was rebuilt from the final `apps/ui/dist/workbench` assets with `assembleArm64Release -x :app:rustBuildArm64Release`. Artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `28442896A7974036D79D3D459D4053C089AD58AAC35CAC69F8E0FAB101A6A298`.
+- Validation: 48 UI tests, UI typecheck, contract checks, UI build, APK asset hash comparison, v2 signature verification, and emulator install/launch smoke test passed.
+- `npm.cmd run lint:rust` still reports the pre-existing formatting difference in `apps/native/src-tauri/src/host.rs`; that unrelated working-tree change was not staged.
