@@ -312,5 +312,6 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `F298F87B703FB9C12C7C03296EDAC926EEF634D60241711ECDBA3439032B2FE8`.
 - Validation: 48 UI tests, UI typecheck, Rust format check, `cargo test -p renovel-native --quiet` (11 passed), Desktop ↔ Android sync simulation, standard Tauri Release build, APK v2 verification, `adb install -r`, and Android configuration import.
 - Internal APK signing is for local acceptance; production builds must set the four `RENOVEL_ANDROID_SIGNING_*` variables and protect the keystore.
-- Implementation commit: `01f9034` (`fix: preserve Android release data across upgrades`).
+- Implementation commit: `cf12492` (`fix: preserve Android release data across upgrades`).
+
 
