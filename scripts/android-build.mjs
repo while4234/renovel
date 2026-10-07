@@ -187,9 +187,12 @@ async function verifyArtifact(env) {
     run(apksigner, ["verify", "--verbose", "--print-certs", apk], env);
   }
   const mergedManifest = path.join(androidProject, "app", "build", "intermediates", "merged_manifests", debug ? "arm64Debug" : "arm64Release", debug ? "processArm64DebugManifest" : "processArm64ReleaseManifest", "AndroidManifest.xml");
-  const manifest = await readFile(mergedManifest, "utf8").catch(() => "");
-  if (manifest && !manifest.includes('package="com.while4234.renovel"')) throw new Error("APK applicationId 不是稳定的 com.while4234.renovel");
+  const manifest = await readFile(mergedManifest, "utf8");
+  if (!manifest.includes('package="com.while4234.renovel"')) throw new Error("APK applicationId 不是稳定的 com.while4234.renovel");
   if (!debug && manifest.includes('android:usesCleartextTraffic="true"')) throw new Error("Release manifest 启用了 broad cleartext traffic");
+  if (!debug && !manifest.includes('android:networkSecurityConfig="@xml/renovel_network_security_config"')) {
+    throw new Error("Release manifest 缺少本机 Rust API 网络策略，Android 7–16 会拒绝请求");
+  }
 }
 
 const env = localEnvironment();

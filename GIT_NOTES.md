@@ -314,4 +314,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Internal APK signing is for local acceptance; production builds must set the four `RENOVEL_ANDROID_SIGNING_*` variables and protect the keystore.
 - Implementation commit: `cf12492` (`fix: preserve Android release data across upgrades`).
 
+## 2026-10-07 — Release loopback networking repair
+
+- Release previously kept broad cleartext traffic disabled without an explicit loopback exception. Android 17's implicit localhost exception made the emulator pass while older phones rejected the Rust API requests, producing `Failed to fetch` for both model loading and configuration import.
+- Added tracked `apps/native/src-tauri/android/release` resources and `scripts/android-network-security.mjs`. Rebuilds install an idempotent Release-only network policy: base cleartext remains disabled; only `127.0.0.1` and `localhost` are permitted for the ephemeral local API. The APK verifier now requires the merged manifest resource and rejects broad Release cleartext.
+- Added a regression test that checks the generated Release overlay, its exact loopback allowlist, idempotence, and preservation of Debug/main manifests.
+- Standard Tauri arm64 Release build passed. APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `4F0A6A80F23833FF415C04D3CCCA0BF4E55552D20410100C3EC985CD9C6ED6A9`, 30,155,544 bytes; v2 signer remains `9bd96c4a…`.
+- Installed with `adb install -r` on the Android 17 emulator. The existing model record remained visible and direct requests to `/api/models` and `/api/templates` returned HTTP 200. An Android 34 system-image download was attempted only under `.codex/toolchains` and stopped before completion; no dependency was written to C:.
+
 

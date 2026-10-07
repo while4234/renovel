@@ -1,6 +1,7 @@
 import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { installReleaseNetworkSecurity } from "./android-network-security.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const gradlePath = path.join(
@@ -39,9 +40,8 @@ if (releaseStart < 0 || compileOptionsStart <= releaseStart) {
   throw new Error("generated Android Gradle file has an unexpected buildTypes layout");
 }
 
-// The native API is bound to loopback and the current Release manifest keeps
-// cleartext disabled. Do not carry an old, broad cleartext exception into a
-// release build; a future secure transport change must be explicit.
+// Keep app-wide cleartext disabled. The Release resource overlay explicitly
+// permits the loopback Rust API on Android 7–16 as well as Android 17+.
 const releaseBlock = source.slice(releaseStart, compileOptionsStart)
   .replace(/\r?\n\s*\/\/ The native Rust API[\s\S]*?manifestPlaceholders\["usesCleartextTraffic"\] = "true"\s*/u, "\n")
   .replace(/\r?\n\s*\/\/ The Rust API[^\r\n]*\r?\n\s*\/\/ Release must[^\r\n]*/u, "\n")
@@ -112,3 +112,4 @@ const releaseBlockWithSigning = normalizeBuildType(patched.slice(releaseBlockSta
 patched = patched.slice(0, debugBlockStart) + debugBlock + releaseBlockWithSigning + patched.slice(compileStart);
 
 await writeFile(gradlePath, patched, "utf8");
+await installReleaseNetworkSecurity(path.dirname(gradlePath));

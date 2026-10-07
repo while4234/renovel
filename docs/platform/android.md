@@ -16,6 +16,15 @@ For a deliberately large, debuggable package use `npm.cmd run build:android:debu
 
 The build runs `npx tauri android build --apk --split-per-abi --target aarch64 --ci` without skipping the Rust JNI task. It verifies the APK signature, stable application ID `com.while4234.renovel`, and Release manifest after packaging. Android uninstall or clear-data still removes app-private data by platform design, so those operations are not an upgrade path.
 
+Release networking keeps the application-wide cleartext policy disabled and adds a
+Release-only Network Security Config exception for `127.0.0.1` and `localhost`.
+The Android host exposes its Rust API on an ephemeral loopback port over HTTP; the
+exception is therefore required on Android 7–16, while Android 17 and later apply
+an implicit localhost exception when no custom policy exists. No LAN or public
+HTTP endpoint is enabled by this rule. A normal signed upgrade (`adb install -r`
+or the package installer update flow) keeps the database at the stable package
+data directory; uninstalling or clearing data removes it by Android design.
+
 The generated `apps/native/src-tauri/gen/` project is build output and is intentionally not committed. The tracked `tauri-plugin-android-bridge` library is copied into that project by its Tauri plugin build script.
 
 ## Document and export boundaries

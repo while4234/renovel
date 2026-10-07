@@ -1,19 +1,20 @@
 # Project Handoff
 
-Last updated: 2026-10-07 09:05 Asia/Shanghai
+Last updated: 2026-10-07 10:00 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-修复 Android Release 安装后项目/模型配置丢失和配置导入验收问题，并用 Computer Use 打开 Windows 开发人员模式，生成可覆盖升级的 arm64 Release 包。
+修复 Android Release 在实机上 `Failed to fetch` 的本机 API 访问问题，验证覆盖安装的数据保留，并生成可安装的 arm64 Release 包。
 
 ## Current Position
-Release 现使用标准 Tauri Android 构建；Windows Developer Mode 已启用，JNI symbolic link 预检和真实 Tauri JNI 链接均通过。Debug/Release 统一复用 D 盘工具链中的固定内部签名，Android `adb install -r` 覆盖升级成功并保留原模型数据。配置导入在 Release 模拟器中真实完成：DocumentsUI 选择包、密码解密后显示“配置已导入”。
+Release 现使用标准 Tauri Android 构建；Windows Developer Mode 已启用，JNI symbolic link 预检和真实 Tauri JNI 链接均通过。Debug/Release 统一复用 D 盘工具链中的固定内部签名。Release 资源源集新增仅允许 `127.0.0.1`/`localhost` 的明文例外，解决 Android 7–16 WebView 拒绝本机 Rust API 的问题；应用范围明文仍关闭。`adb install -r` 覆盖安装后模型记录仍在，Release `/api/models` 与 `/api/templates` 均返回 200。
 
 ## Recent Actions
 - 新增 `scripts/android-build.mjs`，将 SDK、NDK、Cargo、Rustup、Gradle 和 npm 缓存固定在 `.codex/toolchains`，并调用标准 `tauri android build --apk --split-per-abi --target aarch64 --ci`。
 - 新增 `scripts/patch-android-release.mjs`，为 Debug/Release 注入同一内部签名，保留 Release `usesCleartextTraffic=false`，支持无环境变量的直接 Tauri 构建。
+- 新增 `apps/native/src-tauri/android/release` 网络安全资源和 `scripts/android-network-security.mjs`；构建时幂等复制到生成工程的 Release source-set，并在 APK 验证中强制检查合并策略。
 - 修复 Windows 旧 AppData 到 `.renovel-data` 的 SQLite 家族迁移：只有目标没有数据库时才迁移 db/WAL/SHM，并在实例锁后执行。
 - 通过 Computer Use 打开 `ms-settings:developers`；注册表 `AllowDevelopmentWithoutDevLicense=0x1`，符号链接预检通过。
 
@@ -32,11 +33,11 @@ Release 现使用标准 Tauri Android 构建；Windows Developer Mode 已启用�
 - `npm.cmd run test:sync-simulation` -> Desktop ↔ Android real TCP/Noise/manifest simulation passed。
 - `npm.cmd run build:android:release` -> standard Tauri JNI/Gradle build passed; APK v2 signature passed.
 - `adb install -r` -> Release 覆盖当前 Android 安装成功；原模型仍在。
-- Release DocumentsUI 配置包导入 -> 显示“配置已导入”。
+- Release 配置导入依赖的模型/模板 API -> HTTP 200；此前的 DocumentsUI 导入路径也已验证过。
 
 ## Artifacts
 - Android arm64 Release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`
-- SHA-256: `F298F87B703FB9C12C7C03296EDAC926EEF634D60241711ECDBA3439032B2FE8`
+- SHA-256: `4F0A6A80F23833FF415C04D3CCCA0BF4E55552D20410100C3EC985CD9C6ED6A9`
 - Internal certificate SHA-256: `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`
 
 ## Blockers / Risks
