@@ -60,7 +60,7 @@ test("sync center is exposed as a rebuildable sibling navigation extension", asy
   const typedSource = await read("apps/ui/src/sync-center.ts");
   const rustBridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(index, /sync-center\.js\?v=/);
-  assert.match(bridge, /href = "#\/sync-center"/);
+  assert.match(bridge, /href = "#\/projects\?view=sync"/);
   assert.match(extension, /sync_start_discovery/);
   assert.match(extension, /sync_preview/);
   assert.match(extension, /sync_execute/);
@@ -79,7 +79,7 @@ test("sync navigation keeps the four text routes available", async () => {
   const navigation = `${bridge}\n${mobileCss}`;
 
   assert.match(bridge, /anchor\.className\s*=\s*["']menu-item renovel-sync-nav["']/);
-  assert.match(bridge, /anchor\.href\s*=\s*["']#\/sync-center["']/);
+  assert.match(bridge, /anchor\.href\s*=\s*["']#\/projects\?view=sync["']/);
   assert.match(bridge, /renovel-sync-nav-label[^>]*>同步<\/span>/);
   const syncMarkup = bridge.match(/anchor\.innerHTML\s*=\s*([\s\S]*?);/);
   assert.ok(syncMarkup, "sync navigation markup is present");
@@ -87,7 +87,7 @@ test("sync navigation keeps the four text routes available", async () => {
   assert.doesNotMatch(mobileCss, /\.renovel-sync-nav-label\s*\{[^}]*display:\s*none/);
   assert.doesNotMatch(mobileCss, /\.renovel-sync-center\s*\{[^}]*position:\s*fixed[^}]*inset:\s*0/);
 
-  for (const route of ["#/projects", "#/model-management", "#/prompt-management", "#/sync-center"]) {
+  for (const route of ["#/projects", "#/model-management", "#/prompt-management", "#/projects?view=sync"]) {
     assert.ok(navigation.includes(route), `missing navigation route ${route}`);
   }
 });
@@ -99,6 +99,10 @@ test("desktop sync content stays inside the legacy sidebar shell", async () => {
   // The workbench's existing sidebar is the single navigation source. The
   // sync page must not add a second horizontal route bar on desktop.
   assert.doesNotMatch(extension, /renovel-sync-route-nav/);
+  assert.match(extension, /syncRoute\s*=\s*"#\/projects\?view=sync"/);
+  assert.match(extension, /normalizeLegacyRoute/);
+  assert.match(extension, /installHistoryRouteEvents/);
+  assert.match(extension, /renovel-route-change/);
   assert.match(extension, /document\.querySelector\("\.main-container"\)/);
   assert.match(extension, /new MutationObserver/);
   assert.match(extension, /mount\.style\.visibility = "hidden"/);

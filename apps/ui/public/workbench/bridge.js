@@ -222,7 +222,8 @@
   function syncRefreshNavigationState() {
     var anchor = document.querySelector(".renovel-sync-nav");
     if (!anchor) return;
-    var active = String(window.location.hash || "").split("?")[0] === "#/sync-center";
+    var hash = String(window.location.hash || "");
+    var active = hash === "#/sync-center" || hash === "#/projects?view=sync";
     if (anchor.classList.contains("active") !== active) anchor.classList.toggle("active", active);
     var ariaCurrent = active ? "page" : "false";
     if (anchor.getAttribute("aria-current") !== ariaCurrent) anchor.setAttribute("aria-current", ariaCurrent);
@@ -235,7 +236,10 @@
     if (!anchor) {
       anchor = document.createElement("a");
       anchor.className = "menu-item renovel-sync-nav";
-      anchor.href = "#/sync-center";
+      // The generated Vue router has no standalone sync route. Reuse the
+      // existing projects route with a view query so Vue keeps the shell
+      // mounted while sync-center.js overlays the main content area.
+      anchor.href = "#/projects?view=sync";
       anchor.setAttribute("aria-label", "同步");
       anchor.title = "同步";
       // Keep the same two-part structure as the three bundled navigation
@@ -263,6 +267,7 @@
   }
 
   window.addEventListener("hashchange", syncRefreshNavigationState);
+  window.addEventListener("renovel-route-change", syncRefreshNavigationState);
 
   function invoke(command, args, options) {
     if (command === "plugin:event|listen") {

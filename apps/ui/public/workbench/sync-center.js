@@ -7,6 +7,7 @@
   var state = null;
   var plan = null;
   var busy = false;
+  var syncRoute = "#/projects?view=sync";
 
   function bridge() {
     if (!parent.__RENOVEL_WORKBENCH__ || typeof parent.__RENOVEL_WORKBENCH__.invoke !== "function") {
@@ -25,7 +26,15 @@
   }
 
   function routeActive() {
-    return String(location.hash || "").split("?")[0] === "#/sync-center";
+    var hash = String(location.hash || "");
+    return hash === syncRoute || hash === "#/sync-center";
+  }
+
+  function normalizeLegacyRoute() {
+    if (String(location.hash || "") !== "#/sync-center") return;
+    // Older builds exposed an unregistered Vue route. Normalize it before the
+    // generated router sees the hash so direct links cannot blank the shell.
+    window.history.replaceState(window.history.state, "", syncRoute);
   }
 
   function positionMount() {
@@ -236,6 +245,20 @@
     return call("sync_revoke_device", { deviceId: deviceId }).then(refresh).catch(function (error) { setNotice(error.message || String(error), true); });
   }
 
+  function installHistoryRouteEvents() {
+    ["pushState", "replaceState"].forEach(function (method) {
+      var original = window.history[method];
+      if (typeof original !== "function" || original.__renovelSyncWrapped) return;
+      var wrapped = function () {
+        var result = original.apply(this, arguments);
+        window.dispatchEvent(new Event("renovel-route-change"));
+        return result;
+      };
+      wrapped.__renovelSyncWrapped = true;
+      window.history[method] = wrapped;
+    });
+  }
+
   function route() {
     var active = routeActive();
     if (active) {
@@ -251,7 +274,10 @@
   }
 
   window.addEventListener("hashchange", route);
+  window.addEventListener("renovel-route-change", route);
   window.addEventListener("resize", positionMount);
+  installHistoryRouteEvents();
+  normalizeLegacyRoute();
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", route, { once: true });
   else route();
 }());
