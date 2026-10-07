@@ -385,3 +385,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Real revision-8 acceptance with `openai-codex-oauth:gpt-5.6-sol`: chapter 15 produced two non-overlapping windows (body/clothing observation and supernatural body contact); chapter 16 produced two non-overlapping windows (pre-/post-death-reset contact). Both chapters completed summary and identification with zero schema errors.
 - Deleted the v4/v5/v6/v7/v8 test projects and recent wizard placeholders created during this task; preserved the user's pre-existing projects. Runtime databases, source copies, screenshots, and `.codex/` diagnostics remain untracked.
 - Validation: `cargo fmt --all`, targeted runtime/server tests, and `git diff --check` passed. Desktop release binary was rebuilt successfully before live acceptance.
+
+## 2026-10-07 — Final template and test-project cleanup
+
+- Commit: `18da3f6` (`chore: remove duplicate templates and test projects`).
+- Deleted the three duplicate templates from the local Renovel catalog, leaving only `通用GPT`, `通用Gemini`, and revision-9 `通用NSFW-GPT`.
+- Deleted the four acceptance projects created during this task; the pre-existing `gaz` and `test` projects remain.
+- Removed the non-template `模板/test.txt`; the template directory now contains exactly the three final JSON files.
+- Verified the desktop binary is newer than `apps/server/src/lib.rs` and `crates/application/src/summary.rs`; no rebuild was necessary.
