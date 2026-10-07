@@ -15,12 +15,13 @@ Status: done
 - 修改 `apps/ui/public/workbench/sync-center.js`：删除重复导航，保留主内容区挂载，并用 `MutationObserver` 等待 `.main-container` 出现。
 - 清理 `apps/ui/public/workbench/mobile.css` 中已废弃的页内路由栏样式；现有移动端侧边栏横向规则保留。
 - 增加桌面同步布局回归断言到 `apps/ui/test/ui-baseline.test.mjs`。
-- 提交本次桌面修复：`e521d23` `fix: keep desktop sync center beside sidebar`。
+- 提交本次桌面修复：`e521d23` `fix: keep desktop sync center beside sidebar`；随后用 `d77d464` 更新内嵌工作台资源版本，避免复用旧缓存。
 
 ## Changed / Relevant Files
 - `apps/ui/public/workbench/sync-center.js`: 同步页挂载和路由生命周期。
 - `apps/ui/public/workbench/mobile.css`: 旧版工作台的移动端导航和同步页响应式样式。
 - `apps/ui/test/ui-baseline.test.mjs`: 同步导航与桌面壳体布局断言。
+- `apps/ui/public/workbench/index.html`, `apps/ui/src/workbench-frontend.tsx`: 桌面工作台资源缓存版本。
 - `target/release/renovel-native.exe`: 当前桌面发布产物。
 
 ## Validation
@@ -29,7 +30,7 @@ Status: done
 - `node --check apps/ui/public/workbench/sync-center.js` -> passed。
 - `git diff --check` -> passed。
 - `npm.cmd run build:desktop` -> passed; portable executable rebuilt。
-- EXE SHA-256: `DB9764B35F97DFC7E5212CC89924FF4592F2D1FA6649A37807DCEDC4556A4DC1`。
+- EXE SHA-256: `EB60CD9DC1AE8227A598CDE24C426FC067BEEBD7FD8F20062E52ADFFD4AB1DDD`。
 
 ## Blockers / Risks
 - none for the requested desktop package.

@@ -324,9 +324,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 ## 2026-10-07 — Desktop sync shell layout
 
-- Commit `e521d23` (`fix: keep desktop sync center beside sidebar`) removes the duplicate in-page route bar, keeps the legacy sidebar as the desktop navigation source, and makes the sync mount wait for the main workbench shell before sizing itself.
+- Commits `e521d23` (`fix: keep desktop sync center beside sidebar`) and `d77d464` (`fix: refresh desktop workbench asset cache`) remove the duplicate in-page route bar, keep the legacy sidebar as the desktop navigation source, wait for the main workbench shell before sizing the sync mount, and bump the embedded workbench asset query versions.
 - Validation: `npm.cmd --prefix apps/ui run test:unit` (50 passed), UI typecheck, JavaScript syntax check, `git diff --check`, and `npm.cmd run build:desktop` passed.
-- Windows portable executable: `target/release/renovel-native.exe`, SHA-256 `DB9764B35F97DFC7E5212CC89924FF4592F2D1FA6649A37807DCEDC4556A4DC1`.
+- Windows portable executable: `target/release/renovel-native.exe`, SHA-256 `EB60CD9DC1AE8227A598CDE24C426FC067BEEBD7FD8F20062E52ADFFD4AB1DDD`.
 - Android release changes remain isolated in the preceding Android commits; `.codex/` diagnostics were not staged with this desktop commit.
 
 
