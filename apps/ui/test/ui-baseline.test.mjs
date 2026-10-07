@@ -53,6 +53,20 @@ test("the novel workbench uses protocol-specific custom provider labels", async 
   assert.doesNotMatch(bridge, /请先保存当前配置/);
 });
 
+test("template catalog keeps healthy rows visible when one document blob is unavailable", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const server = await read("apps/server/src/lib.rs");
+  assert.match(server, /unavailable_template_metadata\(&template\)/);
+  assert.match(server, /"documentAvailable": false/);
+  assert.match(bridge, /legacyTemplateFallback/);
+  assert.match(bridge, /fetchDocument\(templateId\)\.catch\(\(\) => null\)/);
+  assert.match(bridge, /const template = document \? legacyTemplate\(document, meta\) : legacyTemplateFallback\(meta\)/);
+  const fallback = bridge.slice(bridge.indexOf("function legacyTemplateFallback"), bridge.indexOf("function templateDocument"));
+  assert.doesNotMatch(fallback, /baseTemplate|SAFE_SYSTEM_PROMPT|SAFE_COMMON_PROMPT/);
+  assert.match(fallback, /documentAvailable: false/);
+  assert.match(bridge, /if \(template\.documentAvailable === false\) throw new Error/);
+});
+
 test("sync center is exposed as a rebuildable sibling navigation extension", async () => {
   const index = await read("apps/ui/public/workbench/index.html");
   const bridge = await read("apps/ui/public/workbench/bridge.js");

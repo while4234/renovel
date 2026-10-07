@@ -355,3 +355,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI unit tests 56/56, bridge syntax check, UI/desktop builds, Android arm64 Release APK build and v2 signature verification, APK resource byte-match checks, and real Android/desktop reader acceptance with annotation=false and working chapter navigation. Screenshots remain under `.codex/` and are intentionally untracked.
 - Release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `1D4D1CC01E77C7972B1B3D6DB3CD06EB43AC04CBE54E158544784E976407DAAD`.
 - No credentials, runtime databases, provider scripts, raw novel text, or acceptance screenshots were staged.
+
+## Template catalog/data repair (2026-10-07)
+
+- Root cause: a template row referenced a missing blob. The server list route aborted on that row, and the shared bridge then exposed an empty template list; desktop import itself was valid once the blob store was restored.
+- `apps/server/src/lib.rs` now returns `documentAvailable: false` metadata for only the broken row. `apps/ui/src/workbench-bridge.ts` keeps that row visible/deletable, avoids inventing prompt text, blocks saving it, and skips it during desktop bundle export. Android uses the same bridge path.
+- Computer Use verified configuration import and removed 10 confirmed duplicate desktop templates. The persistent catalog and final desktop screenshot show 4 remaining templates.
+- Validation: 57 UI unit tests, UI typecheck, Rust format check, missing-blob server regression, desktop build, Android arm64 Release build, and APK v2 signature verification passed. Final APK SHA-256: `4D02505F3D24313093889B0343BFB971569DA711E32541DB27A790AD2DB77AE8`.
+- Final desktop executable SHA-256: `7C2C2D8D7F97AD256D9C647DD4C6178433C335859030106D9F3652CEC0953023`.
+- Runtime databases, APKs, screenshots and `.codex/` diagnostics remain untracked.
+- Implementation commit: `5c1be15` (`fix: preserve templates when content blobs are missing`).

@@ -27,6 +27,7 @@ type LegacyTemplate = {
   rewriteTemplate: string;
   summaryTemplate: string;
   currentRevision: number;
+  documentAvailable?: boolean;
 };
 
 const SAFE_COMMON_PROMPT = `请在不改变事实、人物关系、时间线和叙事视角的前提下润色章节。只补充与上下文一致的细节、动作、环境和情绪，保持原文语言风格。只输出改写后的正文，不要解释过程。`;
@@ -196,6 +197,22 @@ function legacyTemplate(document: Record<string, unknown>, metadata?: Record<str
     rewriteTemplate: jsonString({ commonPrompt: stringValue(rewriting.commonPrompt, ""), categoryPrompts }, { commonPrompt: "", categoryPrompts: {} }),
     summaryTemplate: stringValue(document.summaryPrompt, ""),
     currentRevision: numberValue(document.revision, numberValue(metadata?.currentRevision ?? metadata?.current_revision, 1)),
+  };
+}
+
+function legacyTemplateFallback(metadata: Record<string, unknown>): LegacyTemplate {
+  // Preserve catalog identity without inventing replacement prompt content.
+  // The row stays deletable, while reading or saving still reports the fault.
+  return {
+    id: stringValue(metadata.id),
+    name: stringValue(metadata.name, "未命名模板"),
+    isDefault: Boolean(metadata.isDefault ?? metadata.is_default),
+    identifyTemplate: "",
+    breakthroughTemplate: "",
+    rewriteTemplate: "",
+    summaryTemplate: "",
+    currentRevision: numberValue(metadata.currentRevision ?? metadata.current_revision, 1),
+    documentAvailable: false,
   };
 }
 
@@ -1260,7 +1277,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const metadata = record(raw);
       const templateId = stringValue(metadata.id).trim();
       if (!templateId) continue;
-      const document = await fetchDocument(templateId);
+      const document = await fetchDocument(templateId).catch(() => null);
+      if (!document) continue;
       bundleTemplates.push({
         name: stringValue(document.name, stringValue(metadata.name, "未命名模板")),
         content: JSON.stringify(document),
@@ -1540,8 +1558,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           for (const raw of payload.templates ?? []) {
             const meta = record(raw);
             const templateId = stringValue(meta.id);
-            const document = await fetchDocument(templateId);
-            const template = legacyTemplate(document, meta);
+            const document = await fetchDocument(templateId).catch(() => null);
+            const template = document ? legacyTemplate(document, meta) : legacyTemplateFallback(meta);
             templates.set(template.id, template);
             list.push(template);
           }
@@ -1549,8 +1567,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         case "get_prompt_template": {
           const templateId = stringValue(value.id);
-          const document = await fetchDocument(templateId);
-          const template = legacyTemplate(document, templates.get(templateId));
+          const cached = templates.get(templateId);
+          const document = await fetchDocument(templateId).catch(() => null);
+          const template = document
+            ? legacyTemplate(document, cached)
+            : legacyTemplateFallback({
+              id: templateId,
+              name: cached?.name ?? "未命名模板",
+              currentRevision: cached?.currentRevision ?? 1,
+            });
           templates.set(template.id, template);
           state.selectedTemplateId = template.id;
           return result({ template });
@@ -1563,6 +1588,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "update_prompt_template": {
           const templateId = stringValue(value.id);
           const template = templates.get(templateId) ?? legacyTemplate(await fetchDocument(templateId));
+          if (template.documentAvailable === false) throw new Error("模板内容文件不可用，请重新导入或恢复后再保存");
           const data = record(value.data);
           const document = templateDocument(template, data);
           const payload = await options.requestJson<{ document?: unknown; template?: unknown }>(`/api/templates/${encodeURIComponent(templateId)}/document?expected_revision=${template.currentRevision}`, { method: "PUT", body: JSON.stringify({ expectedRevision: template.currentRevision, document }) });

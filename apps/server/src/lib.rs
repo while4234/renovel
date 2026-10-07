@@ -4279,7 +4279,10 @@ async fn list_templates(State(state): State<AppState>) -> impl IntoResponse {
     for template in templates {
         match template_metadata(&manager, wizard.storage(), &template) {
             Ok(metadata) => payload.push(metadata),
-            Err(error) => return template_error_response(error),
+            // A broken revision must not hide the rest of the template
+            // catalog. Keep the row visible so the client can report the
+            // missing document and the user can repair or remove it.
+            Err(_) => payload.push(unavailable_template_metadata(&template)),
         }
     }
     (StatusCode::OK, Json(json!({"templates": payload})))
@@ -4671,6 +4674,7 @@ fn template_metadata(
         "id": template.id,
         "name": template.name,
         "currentRevision": template.current_revision,
+        "documentAvailable": true,
         "version": version,
         "summary": summary,
         "externalId": external_id,
@@ -4678,6 +4682,21 @@ fn template_metadata(
         "categoryCount": document.identification.categories.len(),
         "fieldStatus": field_status,
     }))
+}
+
+fn unavailable_template_metadata(template: &renovel_domain::Template) -> serde_json::Value {
+    json!({
+        "id": template.id,
+        "name": template.name,
+        "currentRevision": template.current_revision,
+        "documentAvailable": false,
+        "version": null,
+        "summary": null,
+        "externalId": null,
+        "schemaVersion": null,
+        "categoryCount": null,
+        "fieldStatus": [],
+    })
 }
 
 fn parse_conflict_strategy(value: Option<&str>) -> Result<ConflictStrategy, &'static str> {
@@ -5840,6 +5859,86 @@ mod tests {
             .await
             .expect("delete response");
         assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn template_catalog_survives_a_missing_document_blob() {
+        let directory = TempDir::new().expect("directory");
+        let blob_root = directory.path().join("blobs");
+        let storage = Arc::new(
+            Storage::open(directory.path().join("renovel.db"), &blob_root).expect("storage"),
+        );
+        let document = |name: &str| {
+            serde_json::json!({
+                "schemaVersion": 2,
+                "id": name,
+                "name": name,
+                "revision": 1,
+                "systemPrompt": "private prompt",
+                "summaryPrompt": "",
+                "identification": {"categories": []},
+                "rewriting": {"commonPrompt": "", "categoryPrompts": {}}
+            })
+        };
+        let (healthy, _) = storage
+            .create_template_with_revision(
+                "Healthy",
+                None,
+                &serde_json::to_vec(&document("Healthy")).expect("document"),
+            )
+            .expect("healthy template");
+        let (broken, revision) = storage
+            .create_template_with_revision(
+                "Broken",
+                None,
+                &serde_json::to_vec(&document("Broken")).expect("document"),
+            )
+            .expect("broken template");
+        std::fs::remove_file(blob_root.join(revision.blob_hash)).expect("remove test blob");
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), storage);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/templates")
+                    .body(Body::empty())
+                    .expect("catalog request"),
+            )
+            .await
+            .expect("catalog response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload: serde_json::Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body"),
+        )
+        .expect("catalog JSON");
+        let rows = payload["templates"].as_array().expect("catalog rows");
+        assert_eq!(rows.len(), 2);
+        let healthy_row = rows
+            .iter()
+            .find(|row| row["id"] == healthy.id.to_string())
+            .expect("healthy row");
+        let broken_row = rows
+            .iter()
+            .find(|row| row["id"] == broken.id.to_string())
+            .expect("broken row");
+        assert_eq!(healthy_row["documentAvailable"], true);
+        assert_eq!(broken_row["documentAvailable"], false);
+        assert_eq!(broken_row["name"], "Broken");
+        assert_eq!(broken_row["currentRevision"], 1);
+        assert!(!payload.to_string().contains("private prompt"));
+
+        let unreadable = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/templates/{}/document", broken.id))
+                    .body(Body::empty())
+                    .expect("document request"),
+            )
+            .await
+            .expect("document response");
+        assert!(!unreadable.status().is_success());
     }
 
     #[tokio::test]
