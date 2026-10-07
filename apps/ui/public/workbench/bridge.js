@@ -491,6 +491,16 @@
     return typeof value === "string" && value ? value : (fallback || "");
   }
 
+  // The legacy stage renderer keeps its content wrapper scoped to the
+  // generated bundle.  Mark the wrapper that owns the runtime annotation so
+  // mobile.css can restore a normal block flow without changing desktop
+  // layout or relying on a generated scope hash.
+  function markSceneAnnotationFlow(prose) {
+    var parent = prose && prose.parentNode;
+    if (parent && parent.classList) parent.classList.add("renovel-scene-flow");
+    return parent;
+  }
+
   function addSceneAnnotations() {
     var prose = document.querySelector(".prose-content");
     var titleElement = document.querySelector(".chapter-title");
@@ -501,6 +511,17 @@
     if (prose.getAttribute("data-renovel-scene-key") === key || prose.getAttribute("data-renovel-scene-loading") === "1") return;
     prose.setAttribute("data-renovel-scene-loading", "1");
     installSceneAnnotationStyles();
+    var proseParent = markSceneAnnotationFlow(prose);
+    if (!proseParent) {
+      prose.removeAttribute("data-renovel-scene-loading");
+      return;
+    }
+    // A route transition can reuse the same content wrapper for another
+    // chapter. Remove its old panel before loading the new marker set so a
+    // stale annotation cannot sit over the new prose on a phone.
+    Array.prototype.slice.call(proseParent.querySelectorAll(".renovel-scene-annotations")).forEach(function (panel) {
+      if (panel.parentNode === proseParent) panel.parentNode.removeChild(panel);
+    });
     bridge().invoke("get_project", { id: projectId }).then(function (response) {
       var data = response && response.success ? response.data || {} : {};
       var chapters = Array.isArray(data.chapters) ? data.chapters : [];
@@ -576,7 +597,8 @@
         row.appendChild(text);
         panel.appendChild(row);
       });
-      prose.parentNode.insertBefore(panel, prose);
+      proseParent.insertBefore(panel, prose);
+      panel.setAttribute("data-renovel-scene-panel", "flow");
       prose.removeAttribute("data-renovel-scene-loading");
       prose.setAttribute("data-renovel-scene-key", key);
     }).catch(function () {

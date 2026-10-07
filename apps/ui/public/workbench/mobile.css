@@ -920,3 +920,244 @@
     font-size: 18px;
   }
 }
+
+/*
+ * Android portrait readability
+ *
+ * Progress-BU3DqSiX.css is a scoped legacy bundle: its stage nodes are
+ * absolutely positioned for a desktop rail and its compare dialog keeps two
+ * equal-width columns. Keep those desktop decisions intact while making the
+ * narrow layout a normal document flow that can be read with one thumb.
+ */
+@media (max-width: 768px) {
+  /* The five stage labels cannot share a single desktop row at phone width.
+     Grid keeps each node in its own track, so the rail and labels never sit
+     on top of the "书籍拆分" text or one another. */
+  .stage-indicator-compact {
+    width: 100% !important;
+    min-width: 0;
+    padding: 0 4px !important;
+  }
+
+  .stage-indicator-compact .progress-stage-indicator[data-v-926598be] {
+    width: 100%;
+    min-width: 0;
+    height: 84px !important;
+    min-height: 84px;
+    overflow: visible !important;
+  }
+
+  .stage-indicator-compact .progress-stage-indicator[data-v-926598be] .progress-track {
+    top: 10px !important;
+    right: 8px;
+    left: 8px;
+    z-index: 0;
+  }
+
+  .stage-indicator-compact .progress-stage-indicator[data-v-926598be] .stages-wrapper {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    align-items: start;
+    width: 100%;
+    min-width: 0;
+    height: 100% !important;
+  }
+
+  .stage-indicator-compact .progress-stage-indicator[data-v-926598be] .stage-node {
+    position: relative !important;
+    top: 0 !important;
+    left: auto !important;
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    transform: none !important;
+    z-index: 2;
+  }
+
+  .stage-indicator-compact .progress-stage-indicator[data-v-926598be] .node-circle {
+    width: 24px;
+    height: 24px;
+    margin: 0 auto 5px;
+  }
+
+  .stage-indicator-compact .progress-stage-indicator[data-v-926598be] .node-label,
+  .stage-indicator-compact .progress-stage-indicator[data-v-926598be] .label-text {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: normal !important;
+    text-align: center;
+    line-height: 1.2;
+  }
+
+  .stage-indicator-compact .progress-stage-indicator[data-v-926598be] .label-text {
+    font-size: clamp(9px, 2.7vw, 11px);
+  }
+
+  /* Scene annotations are inserted beside .prose-content at runtime.  The
+     legacy content panel is flex/overflow clipped, so explicitly restore a
+     block flow and use an opaque surface on phones.  This keeps the panel
+     from showing through the prose or hiding the chapter word-count row. */
+  .stage-content-inner.renovel-scene-flow {
+    overflow: visible !important;
+  }
+
+  /* :has is a useful guard for bundle variants that do not receive the
+     runtime marker, but keep it separate so older Android WebViews still
+     parse the class-based flow rule above. */
+  .stage-content-box:has(.renovel-scene-annotations),
+  .stage-content-scroll:has(.renovel-scene-annotations) {
+    overflow: visible !important;
+  }
+
+  .stage-content-inner.renovel-scene-flow {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0;
+    height: auto !important;
+    min-height: 0;
+    padding: 12px !important;
+    position: relative;
+  }
+
+  .renovel-scene-annotations {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    float: none !important;
+    clear: both !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    min-width: 0;
+    box-sizing: border-box !important;
+    margin: 0 0 16px !important;
+    padding: 10px 12px !important;
+    overflow: visible !important;
+    opacity: 1 !important;
+    background: #182335 !important;
+    z-index: auto !important;
+  }
+
+  .renovel-scene-annotations-title {
+    display: flex !important;
+    flex-wrap: wrap;
+    min-width: 0;
+    line-height: 1.35;
+  }
+
+  .renovel-scene-annotation-item {
+    display: flex !important;
+    min-width: 0;
+    align-items: flex-start;
+  }
+
+  .renovel-scene-annotation-tag {
+    flex: 0 1 auto !important;
+    max-width: 42%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .renovel-scene-annotation-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: normal;
+  }
+
+  .stage-content-inner.renovel-scene-flow > .prose-content {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0;
+    margin: 0 !important;
+    clear: both;
+  }
+
+  /* Android only needs the rewritten side.  The right panel still renders
+     the existing green .diff-ins spans, but now has the whole dialog width. */
+  .chapter-compare {
+    width: 100% !important;
+    height: calc(100vh - 112px) !important;
+    height: calc(100dvh - 112px) !important;
+    max-height: calc(100vh - 112px) !important;
+    max-height: calc(100dvh - 112px) !important;
+    min-height: 0;
+  }
+
+  .chapter-compare .compare-container {
+    display: flex !important;
+    flex: 1 1 auto;
+    width: 100% !important;
+    min-width: 0;
+    min-height: 0;
+    gap: 0 !important;
+    padding: 8px 10px 14px !important;
+    overflow: hidden !important;
+  }
+
+  .chapter-compare .compare-panel,
+  .chapter-compare .compare-container > .compare-panel {
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  .chapter-compare .compare-panel.original-panel,
+  .chapter-compare .compare-container > .compare-panel:first-child {
+    display: none !important;
+  }
+
+  .chapter-compare .compare-panel.rewritten-panel,
+  .chapter-compare .compare-container > .compare-panel:nth-child(2) {
+    display: flex !important;
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0;
+  }
+
+  .chapter-compare .rewritten-panel .panel-meta {
+    min-width: 0;
+    padding: 0 12px;
+  }
+
+  .chapter-compare .rewritten-panel .panel-content {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .chapter-compare .rewritten-panel .text-layer {
+    width: 100% !important;
+    min-width: 0;
+    padding: 12px 14px !important;
+    font-size: 1rem !important;
+    line-height: 1.7 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .chapter-compare .rewritten-panel .compare-paragraph {
+    max-width: 100%;
+    margin-bottom: .75rem;
+    font-size: 1rem !important;
+    line-height: 1.7 !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: pre-wrap;
+  }
+
+  .compare-dialog .arco-modal-body {
+    min-width: 0;
+    overflow: hidden !important;
+  }
+}

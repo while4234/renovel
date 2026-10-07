@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "Progress-DLX7DR-T.js");
+const cssAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "Progress-BU3DqSiX.css");
 const source = await readFile(assetPath, "utf8");
 
 const patches = [
@@ -41,3 +42,48 @@ for (const patch of patches) {
 }
 
 if (changed) await writeFile(assetPath, patched, "utf8");
+
+// Vite lazy-loads the legacy progress CSS after mobile.css. The parity rules
+// appended to this chunk therefore need an explicit portrait override: the
+// fixed desktop flex basis can otherwise let the timeline spill into the
+// chapter-navigation header on narrow Android screens. Keep this patch here
+// so every UI build reproduces the same mobile layout without touching the
+// shared mobile compatibility layer.
+const mobileTimelineMarker = "/* RENovel Android portrait progress timeline */";
+let css = await readFile(cssAssetPath, "utf8");
+if (!css.includes(mobileTimelineMarker)) {
+  if (!css.includes(".progress-stage-indicator[data-v-926598be]")) {
+    throw new Error("legacy Progress CSS is not at the expected revision (portrait timeline)");
+  }
+
+  css += `
+
+${mobileTimelineMarker}
+@media (max-width: 768px) {
+  .pipeline-header[data-v-f1c28e26] {
+    flex: 0 0 auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  .stage-indicator-compact[data-v-f1c28e26] {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .progress-stage-indicator[data-v-926598be] {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    height: 64px !important;
+    min-height: 64px !important;
+  }
+
+  .stages-wrapper[data-v-926598be] {
+    height: 64px !important;
+  }
+}
+`;
+  await writeFile(cssAssetPath, css, "utf8");
+}

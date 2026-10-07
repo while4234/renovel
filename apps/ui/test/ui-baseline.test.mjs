@@ -113,6 +113,34 @@ test("Android model dialog keeps the custom name field usable", async () => {
   assert.match(mobileCss, /\.model-dialog \.arco-modal-body[\s\S]*overflow-y:\s*auto/);
 });
 
+test("Android portrait keeps scene annotations in flow and expands rewritten comparison", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+
+  assert.match(bridge, /renovel-scene-flow/);
+  assert.match(bridge, /data-renovel-scene-panel/);
+  assert.match(mobileCss, /\.renovel-scene-annotations[\s\S]*position:\s*static\s*!important/);
+  assert.match(mobileCss, /\.renovel-scene-annotations[\s\S]*background:\s*#182335\s*!important/);
+  assert.match(mobileCss, /\.chapter-compare \.compare-container\s*> \.compare-panel:first-child[\s\S]*display:\s*none\s*!important/);
+  assert.match(mobileCss, /\.chapter-compare \.compare-container\s*> \.compare-panel:nth-child\(2\)[\s\S]*flex:\s*1 1 100%\s*!important/);
+  assert.match(mobileCss, /\.chapter-compare \.rewritten-panel \.text-layer[\s\S]*font-size:\s*1rem\s*!important/);
+});
+
+test("Android portrait progress timeline reserves label space and is rebuilt idempotently", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+  const progressCss = await read("apps/ui/public/workbench/assets/Progress-BU3DqSiX.css");
+  const patcher = await read("scripts/patch-legacy-progress.mjs");
+
+  assert.match(mobileCss, /\.stage-indicator-compact \.progress-stage-indicator\[data-v-926598be\][\s\S]*height:\s*84px\s*!important/);
+  assert.match(mobileCss, /\.stage-indicator-compact \.progress-stage-indicator\[data-v-926598be\] \.stages-wrapper[\s\S]*display:\s*grid\s*!important/);
+  assert.match(progressCss, /RENovel Android portrait progress timeline/);
+  assert.match(progressCss, /\.progress-stage-indicator\[data-v-926598be\][\s\S]*height:\s*64px\s*!important/);
+  assert.match(progressCss, /\.stages-wrapper\[data-v-926598be\][\s\S]*height:\s*64px\s*!important/);
+  assert.match(patcher, /cssAssetPath/);
+  assert.match(patcher, /mobileTimelineMarker/);
+  assert.match(patcher, /if \(!css\.includes\(mobileTimelineMarker\)\)/);
+});
+
 test("configuration transfer stays a compact pair of shared actions", async () => {
   const bridge = await read("apps/ui/public/workbench/bridge.js");
   const mobileCss = await read("apps/ui/public/workbench/mobile.css");
