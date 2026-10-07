@@ -440,3 +440,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
   minor protection remains the only safety gate.
 - Updated the active V2 catalog row to revision 4 and re-exported
   `模板/通用NSFW-GPTV2.json`; server document and local export match.
+- Implementation commit: `c68ad93` (`fix: make NSFW V2 rewrite expansion plot-driven`).
