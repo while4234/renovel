@@ -322,4 +322,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Standard Tauri arm64 Release build passed. APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `4F0A6A80F23833FF415C04D3CCCA0BF4E55552D20410100C3EC985CD9C6ED6A9`, 30,155,544 bytes; v2 signer remains `9bd96c4a…`.
 - Installed with `adb install -r` on the Android 17 emulator. The existing model record remained visible and direct requests to `/api/models` and `/api/templates` returned HTTP 200. An Android 34 system-image download was attempted only under `.codex/toolchains` and stopped before completion; no dependency was written to C:.
 
+## 2026-10-07 — Desktop sync shell layout
+
+- Commit `e521d23` (`fix: keep desktop sync center beside sidebar`) removes the duplicate in-page route bar, keeps the legacy sidebar as the desktop navigation source, and makes the sync mount wait for the main workbench shell before sizing itself.
+- Validation: `npm.cmd --prefix apps/ui run test:unit` (50 passed), UI typecheck, JavaScript syntax check, `git diff --check`, and `npm.cmd run build:desktop` passed.
+- Windows portable executable: `target/release/renovel-native.exe`, SHA-256 `DB9764B35F97DFC7E5212CC89924FF4592F2D1FA6649A37807DCEDC4556A4DC1`.
+- Android release changes remain isolated in the preceding Android commits; `.codex/` diagnostics were not staged with this desktop commit.
+
 

@@ -1,50 +1,44 @@
 # Project Handoff
 
-Last updated: 2026-10-07 10:00 Asia/Shanghai
+Last updated: 2026-10-07 10:05 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-修复 Android Release 在实机上 `Failed to fetch` 的本机 API 访问问题，验证覆盖安装的数据保留，并生成可安装的 arm64 Release 包。
+让桌面端同步中心保持第二张参考图的布局：左侧工作台导航常驻，同步内容只占主内容区；移动端继续使用顶部横向导航，并重新打包 Windows 桌面程序。
 
 ## Current Position
-Release 现使用标准 Tauri Android 构建；Windows Developer Mode 已启用，JNI symbolic link 预检和真实 Tauri JNI 链接均通过。Debug/Release 统一复用 D 盘工具链中的固定内部签名。Release 资源源集新增仅允许 `127.0.0.1`/`localhost` 的明文例外，解决 Android 7–16 WebView 拒绝本机 Rust API 的问题；应用范围明文仍关闭。`adb install -r` 覆盖安装后模型记录仍在，Release `/api/models` 与 `/api/templates` 均返回 200。
+同步中心不再渲染重复的页内横向路由栏。同步挂载节点固定到 `.main-container` 的几何区域，首次直接进入同步路由时会等待旧版工作台壳体完成渲染后再显示，避免覆盖桌面侧边栏。
 
 ## Recent Actions
-- 新增 `scripts/android-build.mjs`，将 SDK、NDK、Cargo、Rustup、Gradle 和 npm 缓存固定在 `.codex/toolchains`，并调用标准 `tauri android build --apk --split-per-abi --target aarch64 --ci`。
-- 新增 `scripts/patch-android-release.mjs`，为 Debug/Release 注入同一内部签名，保留 Release `usesCleartextTraffic=false`，支持无环境变量的直接 Tauri 构建。
-- 新增 `apps/native/src-tauri/android/release` 网络安全资源和 `scripts/android-network-security.mjs`；构建时幂等复制到生成工程的 Release source-set，并在 APK 验证中强制检查合并策略。
-- 修复 Windows 旧 AppData 到 `.renovel-data` 的 SQLite 家族迁移：只有目标没有数据库时才迁移 db/WAL/SHM，并在实例锁后执行。
-- 通过 Computer Use 打开 `ms-settings:developers`；注册表 `AllowDevelopmentWithoutDevLicense=0x1`，符号链接预检通过。
+- 修改 `apps/ui/public/workbench/sync-center.js`：删除重复导航，保留主内容区挂载，并用 `MutationObserver` 等待 `.main-container` 出现。
+- 清理 `apps/ui/public/workbench/mobile.css` 中已废弃的页内路由栏样式；现有移动端侧边栏横向规则保留。
+- 增加桌面同步布局回归断言到 `apps/ui/test/ui-baseline.test.mjs`。
+- 提交本次桌面修复：`e521d23` `fix: keep desktop sync center beside sidebar`。
 
 ## Changed / Relevant Files
-- `scripts/android-build.mjs`: Android Release/Debug 本地构建和签名验证。
-- `scripts/patch-android-release.mjs`: 生成工程的幂等签名/Release 策略修补。
-- `apps/native/src-tauri/src/host.rs`: Windows 数据迁移原子性和回归测试。
-- `apps/ui/public/workbench/*`, `scripts/patch-legacy-progress.mjs`: Android 竖屏阶段轨道、场景批注和改写对比布局。
-- `docs/platform/android.md`: 本地工具链、签名和构建说明。
+- `apps/ui/public/workbench/sync-center.js`: 同步页挂载和路由生命周期。
+- `apps/ui/public/workbench/mobile.css`: 旧版工作台的移动端导航和同步页响应式样式。
+- `apps/ui/test/ui-baseline.test.mjs`: 同步导航与桌面壳体布局断言。
+- `target/release/renovel-native.exe`: 当前桌面发布产物。
 
 ## Validation
-- `npm.cmd --prefix apps/ui run test:unit` -> 48 passed。
-- `npm.cmd run typecheck` -> passed。
-- `npm.cmd run lint:rust` -> passed。
-- `cargo test -p renovel-native --quiet` -> 11 passed。
-- `npm.cmd run test:sync-simulation` -> Desktop ↔ Android real TCP/Noise/manifest simulation passed。
-- `npm.cmd run build:android:release` -> standard Tauri JNI/Gradle build passed; APK v2 signature passed.
-- `adb install -r` -> Release 覆盖当前 Android 安装成功；原模型仍在。
-- Release 配置导入依赖的模型/模板 API -> HTTP 200；此前的 DocumentsUI 导入路径也已验证过。
-
-## Artifacts
-- Android arm64 Release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`
-- SHA-256: `4F0A6A80F23833FF415C04D3CCCA0BF4E55552D20410100C3EC985CD9C6ED6A9`
-- Internal certificate SHA-256: `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`
+- `npm.cmd --prefix apps/ui run test:unit` -> 50 passed。
+- `npm.cmd --prefix apps/ui run typecheck` -> passed。
+- `node --check apps/ui/public/workbench/sync-center.js` -> passed。
+- `git diff --check` -> passed。
+- `npm.cmd run build:desktop` -> passed; portable executable rebuilt。
+- EXE SHA-256: `DB9764B35F97DFC7E5212CC89924FF4592F2D1FA6649A37807DCEDC4556A4DC1`。
 
 ## Blockers / Risks
-- 该 APK 使用内部 Debug 证书，仅用于本地/内测；正式发布应通过环境变量提供正式 keystore，且正式证书一旦发布必须长期保留。
-- 用户之前已经卸载或用不同证书包安装造成的数据无法从 Android 私有目录恢复；可从旧 Debug 包导出或通过同步/配置包重新导入。
-- `.codex/` 截图、模拟器数据库、APK 检查目录和 keystore 均不应提交。
+- none for the requested desktop package.
+- Android release implementation/docs are isolated in the preceding Android commits and were intentionally excluded from `e521d23`; `.codex/` diagnostics remain untracked。
 
 ## Next Steps
-1. 正式发布前设置 `RENOVEL_ANDROID_SIGNING_STORE` 等正式签名环境变量。
-2. 以 `npm.cmd run build:android:release` 重新生成并验签正式包。
+1. Launch `target/release/renovel-native.exe` and open 同步 to perform a manual visual check if needed.
+2. Keep Android release changes isolated in their own commit before any Android repackaging。
+
+## Notes For Next Session
+- The sync extension is a static asset under `apps/ui/public/workbench`; `npm.cmd run build:desktop` embeds it into the executable through the normal `build:ui` hook。
+- If the desktop EXE is locked, close only the process whose path is `D:\workspace\reNovel\target\release\renovel-native.exe` before rebuilding。
