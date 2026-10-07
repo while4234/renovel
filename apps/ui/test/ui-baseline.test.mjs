@@ -92,6 +92,23 @@ test("sync navigation keeps the four text routes available", async () => {
   }
 });
 
+test("desktop sync content stays inside the legacy sidebar shell", async () => {
+  const extension = await read("apps/ui/public/workbench/sync-center.js");
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+
+  // The workbench's existing sidebar is the single navigation source. The
+  // sync page must not add a second horizontal route bar on desktop.
+  assert.doesNotMatch(extension, /renovel-sync-route-nav/);
+  assert.match(extension, /document\.querySelector\("\.main-container"\)/);
+  assert.match(extension, /new MutationObserver/);
+  assert.match(extension, /mount\.style\.visibility = "hidden"/);
+
+  // Keep the mobile navigation contract that turns the same sidebar into a
+  // top horizontal rail on narrow screens.
+  assert.match(mobileCss, /\.menu-items[^}]*\{[^}]*flex-direction:\s*row/);
+  assert.match(mobileCss, /\.sidebar-container\[data-v-735b0bc2\][\s\S]*width:\s*100%\s*!important/);
+});
+
 test("sync and Android layouts fit narrow portrait screens without horizontal scrolling", async () => {
   const mobileCss = await read("apps/ui/public/workbench/mobile.css");
 
