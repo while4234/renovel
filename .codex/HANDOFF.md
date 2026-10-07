@@ -39,9 +39,8 @@ Status: done
 - `.codex/` runtime databases, screenshots, logs, and APK checks remain untracked and must not be committed.
 
 ## Next Steps
-1. 提交本次 CSS、测试和 Git notes 更新。
-2. 推送 `main` 到 `origin`。
-3. 后续移动端修改继续按 vivo X90 Pro、iPhone 18 Pro、iPhone 18 Pro Max 参考尺寸验收。
+1. 当前修复和验证记录已提交并推送到 `origin/main`。
+2. 后续移动端修改继续按 vivo X90 Pro、iPhone 18 Pro、iPhone 18 Pro Max 参考尺寸验收。
 
 ## Notes For Next Session
 - Arco Modal 的 `class="compare-dialog"` 位于 `.arco-modal-container`；选择器需要同时约束 container、wrapper、modal body。
