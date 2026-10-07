@@ -329,4 +329,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows portable executable: `target/release/renovel-native.exe`, SHA-256 `EB60CD9DC1AE8227A598CDE24C426FC067BEEBD7FD8F20062E52ADFFD4AB1DDD`.
 - Android release changes remain isolated in the preceding Android commits; `.codex/` diagnostics were not staged with this desktop commit.
 
+## 2026-10-07 — Desktop sync route recovery
+
+- Commit `ca26c40` (`fix: keep sync navigation inside legacy router`) changes the desktop sync entry to the registered `#/projects?view=sync` route, normalizes legacy `#/sync-center` links, and emits route events for `pushState`/`replaceState` so the overlay follows left-sidebar navigation.
+- This fixes the black screen caused by the generated Vue router receiving the unregistered standalone sync route and fixes the inability to switch away from or back to sync through the left sidebar.
+- Validation: UI unit tests (50 passed), UI typecheck, `node --check apps/ui/public/workbench/sync-center.js`, `git diff --check`, and `npm.cmd run build:desktop` passed.
+- Native Windows Computer Use opened the rebuilt executable and verified projects -> sync center -> projects -> sync center with the sidebar visible throughout.
+- Current Windows portable executable: `target/release/renovel-native.exe`, SHA-256 `88F116D02CA105CC75ABCA8B242EA309AC304BBB08A86BF6ED064544FA6E3EC2`.
+- Pre-existing `.codex/` diagnostics and screenshots remain untracked; no credentials, tokens, or raw novel/template content were staged.
+
 
