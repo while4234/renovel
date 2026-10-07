@@ -407,3 +407,23 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Updated both active NSFW templates through the local API: `通用NSFW-GPT` revision 11 and `通用NSFW-GEMINI` revision 5. Updated `scripts/export-four-templates.py` to export the two general templates plus both NSFW templates.
 - Real parallel `gpt-5.6-sol` generate acceptance on `text2` chapters 0/2/3/7/8/9 completed all 10 deduplicated windows successfully. The body-observation window generated `乳房/臀部/大腿`; non-sexual supernatural windows used visible face/shoulder/torso/waist/leg anatomy without inventing breasts or intercourse; interrupted/threat windows kept their boundaries.
 - The temporary probe templates/projects were removed. Runtime responses, screenshots, databases, and APK diagnostics remain untracked.
+
+## 2026-10-08 — NSFW-GPTV2 broad-recall template
+
+- Added `scripts/build-nsfw-gpt-v2.py`, `scripts/probe-nsfw-gpt-v2.py`, and
+  `scripts/accept-nsfw-gpt-v2-rewrite.py` for a separate all-21-category V2
+  template. The V2 policy defaults to adult only when no explicit minor marker
+  exists, accepts sparse face/shape/supernatural windows, and does not require
+  source intercourse or masturbation before adult-fiction escalation.
+- Registered and exported `通用NSFW-GPTV2` (template id
+  `2bbdf06f-92b7-4499-880e-eae2002d6796`, revision 2) without changing the
+  original four templates. `scripts/export-four-templates.py` now exports five
+  supported templates.
+- Real `gpt-5.6-sol` acceptance on part02 chapters 14, 16 and 22 completed
+  summary/identification successfully with 13 source-anchored candidates.
+  A reviewed pure supernatural-horror window then produced one valid
+  `replacements` item (1535 characters) through the live rewrite endpoint.
+- Deleted the duplicate V2 probe rows and disposable probe projects. Only
+  `text2`, `gaz`, and `test` remain as projects created or retained for use.
+- Validation: Python syntax compilation, live template catalog check, live
+  scenes/paragraph-anchor identification, and live rewrite schema acceptance.
