@@ -180,6 +180,18 @@ test("Android portrait comparison uses the full reading width without inset bord
   assert.match(mobileCss, /\.chapter-compare \.rewritten-panel \.compare-paragraph:last-child[\s\S]*margin-bottom:\s*0/);
 });
 
+test("Android portrait comparison owns touch scrolling and locks the background reader", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+
+  assert.match(mobileCss, /body:has\(\.compare-dialog\)[\s\S]*overflow:\s*hidden\s*!important/);
+  assert.match(mobileCss, /\.compare-dialog \.arco-modal-wrapper[\s\S]*overflow:\s*hidden\s*!important/);
+  assert.match(mobileCss, /\.compare-dialog \.arco-modal[\s\S]*height:\s*100dvh\s*!important/);
+  assert.match(mobileCss, /\.compare-dialog \.arco-modal-body[\s\S]*overflow-y:\s*auto\s*!important/);
+  assert.match(mobileCss, /\.compare-dialog \.arco-modal-body[\s\S]*overscroll-behavior:\s*contain\s*!important/);
+  assert.match(mobileCss, /\.compare-dialog \.arco-modal-body[\s\S]*touch-action:\s*pan-y\s*!important/);
+  assert.match(mobileCss, /\.compare-dialog \.chapter-compare \.rewritten-panel \.text-layer[\s\S]*overflow:\s*visible\s*!important/);
+});
+
 test("mobile adaptation contract records the three required reference devices", async () => {
   const contract = await read("docs/platform/mobile-adaptation.md");
 

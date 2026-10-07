@@ -1,35 +1,48 @@
 # Project Handoff
 
-Last updated: 2026-10-07 Asia/Shanghai
+Last updated: 2026-10-07 20:24 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: ready for handoff
+Status: done
 
 ## Current Goal
-修复模板库因单个缺失 blob 导致桌面/移动端显示为空和配置迁移失败的问题；删除桌面端重复模板；重新打包并核验桌面端与 Android 包，同时保留既有合并阅读器和三设备移动适配。
+修复 Android 查看对比弹层无法滚动、触摸滑到底层标注阅读页的问题，并完成桌面端与 Android 重新打包和真实模拟器验收。
 
 ## Current Position
-已完成。模板目录接口现在逐行容错，坏模板仍以不可用元数据返回，不会清空健康模板；共享 workbench bridge 对缺失文档提供可删除的空内容占位，禁止误保存，并在配置导出时跳过坏模板。桌面持久数据已通过 Computer Use 删除 10 个重复副本，界面与数据库均剩 4 个模板。
+已完成。对比弹层现在覆盖完整移动端视口，弹层 body 是唯一纵向滚动容器；背景页面锁定，滑动不会再改变底层章节。
 
 ## Recent Actions
-- `apps/server/src/lib.rs`：新增不可用模板元数据和缺失 blob 回归测试。
-- `apps/ui/src/workbench-bridge.ts`：模板列表、选择、配置导出对缺失文档容错；占位模板保留 ID/名称/修订但不伪造 Prompt，禁止保存。
-- `apps/ui/test/ui-baseline.test.mjs`：增加跨桌面/Android 共用 bridge 的容错断言。
-- Computer Use：桌面端导入配置成功后删除 10 个重复模板；最终界面显示 `共 4 个模板`，保留通用GPT、通用Gemini、通用NSFW-GPT-max-异性配对 (2)、通用NSFW-GPT-强化场景识别。
+- 更新 `apps/ui/public/workbench/mobile.css`：固定对比弹层、隐藏 wrapper 溢出、锁定 body、启用 body `overflow-y:auto`、`overscroll-behavior: contain` 和 `touch-action: pan-y`。
+- 将对比内容内部层改为内容流，由 modal body 负责滚动，避免块布局撑开滚动层。
+- 添加 UI 回归测试，覆盖背景锁定、弹层高度、滚动、触摸和 overscroll 约束。
+- Android 模拟器安装 arm64 Release APK，打开真实“查看对比”界面并执行触摸滑动；弹层 `scrollTop` 从 0 变为 520.76，底层章节 `scrollTop` 保持 0；关闭后 overflow 恢复。
+
+## Changed / Relevant Files
+- `apps/ui/public/workbench/mobile.css`: 移动端比较弹层滚动和背景锁定规则。
+- `apps/ui/test/ui-baseline.test.mjs`: Android 对比滚动回归断言。
+- `GIT_NOTES.md`: 本次修复、构建产物和验收记录。
+- `.codex/android-compare-fixed-before.png`: 模拟器弹层初始截图（未跟踪验收产物）。
+- `.codex/android-compare-fixed-after-swipe.png`: 模拟器向下滑动后的截图（未跟踪验收产物）。
 
 ## Validation
-- `npm.cmd --prefix apps/ui run test:unit`：57/57 passed。
-- `npm.cmd run typecheck`、`npm.cmd run lint:rust`、`node --check apps/ui/public/workbench/bridge.js`、`git diff --check` passed。
-- `cargo test -p renovel-server template_catalog_survives_a_missing_document_blob` passed；测试实际删除临时 blob 并确认 `/api/templates` 仍返回健康和坏模板行。
-- `npm.cmd run build:desktop` passed；最终桌面包：`target/release/renovel-native.exe`，SHA-256 `7C2C2D8D7F97AD256D9C647DD4C6178433C335859030106D9F3652CEC0953023`。
-- `npm.cmd run build:android:release` passed；最终 Android arm64 Release APK：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，SHA-256 `4D02505F3D24313093889B0343BFB971569DA711E32541DB27A790AD2DB77AE8`，APK v2 签名验证通过。
-- 最终桌面包通过 Computer Use 启动并截图核验模板页显示 `共 4 个模板`。
-- 既有 Android/桌面合并阅读器真实验收截图仍保留在 `.codex/`，移动端代码路径与桌面共享同一 bridge；本轮没有活动 Android 设备可重新安装 APK。
+- `npm.cmd --prefix apps/ui run test:unit` -> 58/58 passed。
+- `npm.cmd run typecheck` -> passed。
+- `npm.cmd run lint:rust` -> passed。
+- `node --check apps/ui/public/workbench/bridge.js` and `git diff --check` -> passed。
+- `npm.cmd run build:desktop` -> passed; `target/release/renovel-native.exe`, SHA-256 `A68BAE8A590DDD62D8653029F48D16A0E6C8D097421F5080E1F2A8C13D95708D`.
+- `npm.cmd run build:android:release` -> passed; `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `8EAAF421E8AE603713ADCBC101CAFE75DE9818046E6B65D420889DB35DE18260`.
+- APK v2 signature verification -> passed。
+- `npm.cmd run release:check -- --strict` -> passed。
 
 ## Blockers / Risks
-- 当前活动 Android ADB 设备为空，因此本轮只重新构建并通过共享 bridge、静态 UI 回归和既有移动端真实验收证据确认移动端不会走旧的“整表失败”路径；APK 本身已完成签名校验。
-- `.codex/` 下运行数据库、脚本、APK 检查和截图均为未跟踪验收产物，不得提交；不记录密码、密钥或 Prompt 原文。
+- none
+- `.codex/` runtime databases, screenshots, logs, and APK checks remain untracked and must not be committed.
 
 ## Next Steps
-- 提交本次 3 个源码/测试文件和 handoff/GIT_NOTES 更新。
-- 后续移动端界面修改继续同时检查 vivo X90 Pro、iPhone 18 Pro、iPhone 18 Pro Max 参考尺寸。
+1. 提交本次 CSS、测试和 Git notes 更新。
+2. 推送 `main` 到 `origin`。
+3. 后续移动端修改继续按 vivo X90 Pro、iPhone 18 Pro、iPhone 18 Pro Max 参考尺寸验收。
+
+## Notes For Next Session
+- Arco Modal 的 `class="compare-dialog"` 位于 `.arco-modal-container`；选择器需要同时约束 container、wrapper、modal body。
+- Android API 37 模拟器可通过 `adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>` 连接 WebView CDP；使用真实 `adb shell input swipe` 加截图验证滚动归属。

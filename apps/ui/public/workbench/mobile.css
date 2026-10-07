@@ -1244,6 +1244,90 @@
   .chapter-compare .rewritten-panel .compare-paragraph:last-child {
     margin-bottom: 0;
   }
+
+  /* Keep the comparison reader above the chapter surface and give it one
+     dedicated touch scroll owner.  The legacy modal keeps its wrapper
+     scrollable by default; on Android that lets a swipe fall through to the
+     annotated chapter behind the dialog.  The modal body now owns vertical
+     scrolling while the wrapper and the comparison content remain clipped. */
+  .compare-dialog,
+  .compare-dialog .arco-modal-container {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 1000 !important;
+    pointer-events: auto !important;
+  }
+
+  body:has(.compare-dialog) {
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+  }
+
+  .compare-dialog .arco-modal-mask {
+    pointer-events: auto !important;
+  }
+
+  .compare-dialog .arco-modal-wrapper {
+    position: absolute !important;
+    inset: 0 !important;
+    display: flex !important;
+    align-items: stretch !important;
+    justify-content: center !important;
+    overflow: hidden !important;
+    padding: 0 !important;
+  }
+
+  .compare-dialog .arco-modal,
+  .compare-dialog.arco-modal {
+    position: relative !important;
+    top: 0 !important;
+    width: 100vw !important;
+    max-width: none !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+  }
+
+  .compare-dialog .arco-modal-header,
+  .compare-dialog.arco-modal > .arco-modal-header {
+    flex: 0 0 auto !important;
+  }
+
+  .compare-dialog .arco-modal-body,
+  .compare-dialog.arco-modal > .arco-modal-body {
+    flex: 1 1 auto !important;
+    height: calc(100vh - 48px) !important;
+    height: calc(100dvh - 48px) !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain !important;
+    -webkit-overflow-scrolling: touch !important;
+    touch-action: pan-y !important;
+    pointer-events: auto !important;
+  }
+
+  .compare-dialog .chapter-compare,
+  .compare-dialog.arco-modal > .chapter-compare {
+    height: auto !important;
+    min-height: 100% !important;
+  }
+
+  .compare-dialog .chapter-compare .compare-container,
+  .compare-dialog.arco-modal > .chapter-compare .compare-container,
+  .compare-dialog .chapter-compare .rewritten-panel,
+  .compare-dialog .chapter-compare .rewritten-panel .panel-content,
+  .compare-dialog .chapter-compare .rewritten-panel .text-layer {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
 }
 
 @media (max-width: 390px) {

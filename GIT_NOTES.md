@@ -365,3 +365,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Final desktop executable SHA-256: `7C2C2D8D7F97AD256D9C647DD4C6178433C335859030106D9F3652CEC0953023`.
 - Runtime databases, APKs, screenshots and `.codex/` diagnostics remain untracked.
 - Implementation commit: `5c1be15` (`fix: preserve templates when content blobs are missing`).
+
+## Android comparison reader scroll containment (2026-10-07)
+
+- Root cause: the mobile no-border comparison override changed the legacy flex column to ordinary block flow while keeping the modal body clipped; the rewritten text layer then expanded to its full content height, so Android swipes reached the annotated chapter behind the dialog.
+- `apps/ui/public/workbench/mobile.css` now fixes the comparison modal/container to the viewport, hides wrapper overflow, locks the background with `body:has(.compare-dialog)`, assigns vertical scrolling to `.arco-modal-body`, and uses `overscroll-behavior: contain`, `touch-action: pan-y`, and touch momentum scrolling. Inner comparison layers stay in content flow.
+- Added a static UI regression test in `apps/ui/test/ui-baseline.test.mjs`. UI unit tests passed 58/58; UI typecheck, Rust format, bridge syntax, diff check, and strict release check passed.
+- Rebuilt desktop `target/release/renovel-native.exe` (SHA-256 `A68BAE8A590DDD62D8653029F48D16A0E6C8D097421F5080E1F2A8C13D95708D`) and Android arm64 release `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` (SHA-256 `8EAAF421E8AE603713ADCBC101CAFE75DE9818046E6B65D420889DB35DE18260`, v2 signature verified).
+- Android API 37 emulator acceptance: modal body scrollTop moved `0 -> 520.76` after a real swipe, underlying `.stage-content-scroll` remained `0`, and closing the modal restored document overflow. Screenshots are `.codex/android-compare-fixed-before.png` and `.codex/android-compare-fixed-after-swipe.png`.
+- Build gotcha: stop an exact running `renovel-native.exe` before replacing `target/release/renovel-native.exe`; reusable lesson recorded in self-evolution memory.
