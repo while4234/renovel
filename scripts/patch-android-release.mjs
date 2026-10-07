@@ -1,0 +1,114 @@
+import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const gradlePath = path.join(
+  root,
+  "apps",
+  "native",
+  "src-tauri",
+  "gen",
+  "android",
+  "app",
+  "build.gradle.kts",
+);
+const signerSource = path.join(root, ".codex", "toolchains", "android-user", "debug.keystore");
+const signerTarget = path.join(root, ".codex", "toolchains", "renovel-debug.keystore");
+
+// Keep direct `tauri android build` invocations usable as well as the wrapper.
+// The source key is an existing local test signer; never create or rotate it.
+if (!process.env.RENOVEL_ANDROID_SIGNING_STORE) {
+  await mkdir(path.dirname(signerTarget), { recursive: true });
+  const targetExists = await access(signerTarget).then(() => true, () => false);
+  if (!targetExists && await access(signerSource).then(() => true, () => false)) {
+    await copyFile(signerSource, signerTarget);
+  }
+}
+
+const source = await readFile(gradlePath, "utf8").then((value) => value.replace(/^\uFEFF/u, "")).catch((error) => {
+  if (error?.code === "ENOENT") return null;
+  throw error;
+});
+
+if (source === null) process.exit(0);
+
+const releaseStart = source.indexOf('getByName("release")');
+const compileOptionsStart = source.indexOf("    compileOptions", releaseStart);
+if (releaseStart < 0 || compileOptionsStart <= releaseStart) {
+  throw new Error("generated Android Gradle file has an unexpected buildTypes layout");
+}
+
+// The native API is bound to loopback and the current Release manifest keeps
+// cleartext disabled. Do not carry an old, broad cleartext exception into a
+// release build; a future secure transport change must be explicit.
+const releaseBlock = source.slice(releaseStart, compileOptionsStart)
+  .replace(/\r?\n\s*\/\/ The native Rust API[\s\S]*?manifestPlaceholders\["usesCleartextTraffic"\] = "true"\s*/u, "\n")
+  .replace(/\r?\n\s*\/\/ The Rust API[^\r\n]*\r?\n\s*\/\/ Release must[^\r\n]*/u, "\n")
+  .replace(/\r?\n\s*manifestPlaceholders\["usesCleartextTraffic"\] = "true"\s*/u, "\n");
+
+let patched = source.slice(0, releaseStart) + releaseBlock + source.slice(compileOptionsStart);
+
+const signingMarker = "// RENOVEL_LOCAL_SIGNING_BEGIN";
+const signingPrelude = `${signingMarker}
+val renovelSigningStore = file(System.getenv("RENOVEL_ANDROID_SIGNING_STORE")
+    ?: "../../../../../../.codex/toolchains/renovel-debug.keystore")
+val renovelSigningPassword = System.getenv("RENOVEL_ANDROID_SIGNING_STORE_PASSWORD")
+    ?: "android"
+val renovelSigningAlias = System.getenv("RENOVEL_ANDROID_SIGNING_KEY_ALIAS")
+    ?: "androiddebugkey"
+val renovelSigningKeyPassword = System.getenv("RENOVEL_ANDROID_SIGNING_KEY_PASSWORD")
+    ?: "android"
+// RENOVEL_LOCAL_SIGNING_END
+
+`;
+if (!patched.includes(signingMarker)) {
+  const importBoundary = patched.match(/\r?\n\r?\n/u);
+  if (!importBoundary || importBoundary.index === undefined) throw new Error("generated Android Gradle imports are missing");
+  const importEnd = importBoundary.index + importBoundary[0].length;
+  patched = patched.slice(0, importEnd) + signingPrelude + patched.slice(importEnd);
+} else {
+  const preludeStart = patched.indexOf(signingMarker);
+  const preludeEndMarker = "// RENOVEL_LOCAL_SIGNING_END";
+  const preludeEnd = patched.indexOf(preludeEndMarker, preludeStart);
+  if (preludeStart < 0 || preludeEnd < preludeStart) throw new Error("local signing prelude is incomplete");
+  const end = preludeEnd + preludeEndMarker.length;
+  patched = patched.slice(0, preludeStart) + signingPrelude.trimEnd() + patched.slice(end);
+}
+
+const androidOpen = patched.indexOf("android {");
+if (androidOpen < 0) throw new Error("generated Android Gradle android block is missing");
+const signingConfigMarker = "// RENOVEL_LOCAL_SIGNING_CONFIG";
+if (!patched.includes(signingConfigMarker)) {
+  const signingConfig = `${signingConfigMarker}
+    signingConfigs {
+        create("renovelLocal") {
+            storeFile = renovelSigningStore
+            storePassword = renovelSigningPassword
+            keyAlias = renovelSigningAlias
+            keyPassword = renovelSigningKeyPassword
+        }
+    }
+`;
+  patched = patched.slice(0, androidOpen + "android {".length) + "\n" + signingConfig + patched.slice(androidOpen + "android {".length);
+}
+
+// Both variants must use the same project-local signer. This preserves the
+// app-private database across an internal Debug -> Release upgrade while the
+// production keystore remains independently configurable through env vars.
+const localSigning = 'signingConfig = signingConfigs.getByName("renovelLocal")';
+const debugBlockStart = patched.indexOf('getByName("debug")');
+const releaseBlockStart = patched.indexOf('getByName("release")', debugBlockStart);
+const compileStart = patched.indexOf("    compileOptions", releaseBlockStart);
+if (debugBlockStart < 0 || releaseBlockStart < 0 || compileStart <= releaseBlockStart) {
+  throw new Error("generated Android Gradle build type blocks are missing");
+}
+const normalizeBuildType = (block) => {
+  const withoutSigning = block.replace(/\r?\n\s*signingConfig = signingConfigs\.getByName\("(?:debug|renovelLocal)"\)\s*/gu, "\n");
+  return withoutSigning.replace(/\{/u, `{\n            ${localSigning}`);
+};
+const debugBlock = normalizeBuildType(patched.slice(debugBlockStart, releaseBlockStart));
+const releaseBlockWithSigning = normalizeBuildType(patched.slice(releaseBlockStart, compileStart));
+patched = patched.slice(0, debugBlockStart) + debugBlock + releaseBlockWithSigning + patched.slice(compileStart);
+
+await writeFile(gradlePath, patched, "utf8");

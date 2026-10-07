@@ -302,3 +302,15 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - The arm64 Release APK was rebuilt from the final `apps/ui/dist/workbench` assets with `assembleArm64Release -x :app:rustBuildArm64Release`. Artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `28442896A7974036D79D3D459D4053C089AD58AAC35CAC69F8E0FAB101A6A298`.
 - Validation: 48 UI tests, UI typecheck, contract checks, UI build, APK asset hash comparison, v2 signature verification, and emulator install/launch smoke test passed.
 - `npm.cmd run lint:rust` still reports the pre-existing formatting difference in `apps/native/src-tauri/src/host.rs`; that unrelated working-tree change was not staged.
+
+## 2026-10-07 — Android Release signing and data persistence repair
+
+- Added `scripts/android-build.mjs` and `scripts/patch-android-release.mjs` for a standard Tauri arm64 Release build with project-local D: toolchains, symlink preflight, split-per-ABI output, deterministic internal signing, package/manifest checks, and no C: dependency installation.
+- Windows Developer Mode was enabled through `ms-settings:developers`; the registry value `AllowDevelopmentWithoutDevLicense=0x1` and the real Tauri JNI symlink were verified.
+- Debug and Release now use the same internal certificate (`9bd96c4a…`). `adb install -r` upgraded the Release package without clearing the existing Android model catalog. Release configuration import was verified through DocumentsUI and the password prompt.
+- Hardened Windows legacy SQLite migration so an existing `.renovel-data/renovel.db` is never paired with an old WAL/SHM family; added atomic migration regression tests.
+- Release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `F298F87B703FB9C12C7C03296EDAC926EEF634D60241711ECDBA3439032B2FE8`.
+- Validation: 48 UI tests, UI typecheck, Rust format check, `cargo test -p renovel-native --quiet` (11 passed), Desktop ↔ Android sync simulation, standard Tauri Release build, APK v2 verification, `adb install -r`, and Android configuration import.
+- Internal APK signing is for local acceptance; production builds must set the four `RENOVEL_ANDROID_SIGNING_*` variables and protect the keystore.
+- Implementation commit: `01f9034` (`fix: preserve Android release data across upgrades`).
+

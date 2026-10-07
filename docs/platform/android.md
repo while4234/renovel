@@ -4,14 +4,17 @@ The Android build uses the same Rust runtime and storage service as the desktop 
 
 ## Local setup
 
-Install the Android SDK command-line tools, platform-tools, an Android platform and build-tools version supported by the Tauri release. Set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) to the SDK directory, then install the Rust Android target needed by the device ABI. From the repository root:
+The repository keeps the Android SDK, NDK, Rustup, Cargo, Gradle and npm caches under `D:\workspace\reNovel\.codex\toolchains`. If a local dependency is missing, install it there; do not redirect the build to a global or `C:` cache. The wrapper also checks that Windows can create symbolic links before invoking the standard Tauri build. Enable Windows Developer Mode (or grant `SeCreateSymbolicLinkPrivilege`) before running it.
+
+From the repository root, build the arm64 Release APK with the standard Tauri pipeline:
 
 ```powershell
-npm.cmd install
-npx.cmd tauri android init
-npx.cmd tauri android dev
-npx.cmd tauri android build
+npm.cmd run build:android:release
 ```
+
+For a deliberately large, debuggable package use `npm.cmd run build:android:debug`; its Rust `.so` contains debug symbols and can be hundreds of megabytes. Release enables Rust/Android optimization and is the package intended for installation. Both internal variants are signed with the fixed project-local key at `.codex\toolchains\renovel-debug.keystore`, copied once from the existing legacy key at `.codex\toolchains\android-user\debug.keystore`, so an internal Debug → Release update retains the app-private database. A production keystore can be supplied with `RENOVEL_ANDROID_SIGNING_STORE`, `RENOVEL_ANDROID_SIGNING_STORE_PASSWORD`, `RENOVEL_ANDROID_SIGNING_KEY_ALIAS` and `RENOVEL_ANDROID_SIGNING_KEY_PASSWORD`; never commit that key or its credentials.
+
+The build runs `npx tauri android build --apk --split-per-abi --target aarch64 --ci` without skipping the Rust JNI task. It verifies the APK signature, stable application ID `com.while4234.renovel`, and Release manifest after packaging. Android uninstall or clear-data still removes app-private data by platform design, so those operations are not an upgrade path.
 
 The generated `apps/native/src-tauri/gen/` project is build output and is intentionally not committed. The tracked `tauri-plugin-android-bridge` library is copied into that project by its Tauri plugin build script.
 

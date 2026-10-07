@@ -310,23 +310,63 @@ fn copy_directory_if_missing(source: &Path, destination: &Path) -> io::Result<()
 }
 
 #[cfg(target_os = "windows")]
+fn migrate_legacy_database_if_missing(target: &Path, legacy: &Path) -> io::Result<()> {
+    let target_db = target.join("renovel.db");
+    if target_db.exists() {
+        return Ok(());
+    }
+
+    // Stage the complete SQLite family before publishing anything. Publish
+    // the database last so a failed copy can never leave a visible new DB
+    // paired with missing legacy WAL pages.
+    let staging = target.join(".legacy-database-migration");
+    fs::create_dir_all(&staging)?;
+    for name in ["renovel.db", "renovel.db-wal", "renovel.db-shm"] {
+        let source = legacy.join(name);
+        let staged = staging.join(name);
+        if source.is_file() {
+            fs::copy(source, staged)?;
+        } else if staged.exists() {
+            fs::remove_file(staged)?;
+        }
+    }
+    for name in ["renovel.db-wal", "renovel.db-shm"] {
+        let staged = staging.join(name);
+        let destination = target.join(name);
+        if staged.is_file() {
+            fs::copy(staged, destination)?;
+        } else if destination.exists() {
+            // A previous interrupted attempt may have left only sidecars.
+            // They cannot belong to a target DB because none exists yet.
+            fs::remove_file(destination)?;
+        }
+    }
+    fs::rename(staging.join("renovel.db"), target_db)?;
+    for name in ["renovel.db-wal", "renovel.db-shm"] {
+        let staged = staging.join(name);
+        if staged.exists() {
+            fs::remove_file(staged)?;
+        }
+    }
+    fs::remove_dir(staging)?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
 fn migrate_legacy_data_dir(target: &Path, legacy: &Path) -> io::Result<bool> {
     let legacy_db = legacy.join("renovel.db");
     if !legacy_db.is_file() {
         return Ok(false);
     }
     fs::create_dir_all(target)?;
-    for name in [
-        "renovel.db",
-        "renovel.db-wal",
-        "renovel.db-shm",
-        "web-auth.json",
-    ] {
-        let source = legacy.join(name);
-        let destination = target.join(name);
-        if source.is_file() && !destination.exists() {
-            fs::copy(source, destination)?;
-        }
+    // WAL/SHM belong to one exact SQLite file. After the target has its own
+    // database, copying an old WAL into it can replay unrelated legacy pages
+    // and make newer projects/configuration disappear on the next reopen.
+    migrate_legacy_database_if_missing(target, legacy)?;
+    let legacy_auth = legacy.join("web-auth.json");
+    let target_auth = target.join("web-auth.json");
+    if legacy_auth.is_file() && !target_auth.exists() {
+        fs::copy(legacy_auth, target_auth)?;
     }
     let source_blobs = legacy.join("blobs");
     if source_blobs.is_dir() {
@@ -338,18 +378,11 @@ fn migrate_legacy_data_dir(target: &Path, legacy: &Path) -> io::Result<bool> {
 fn native_data_dir<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<PathBuf, NativeHostError> {
     #[cfg(target_os = "windows")]
     {
-        let target = app
+        return app
             .path()
             .home_dir()
-            .map_err(|error| NativeHostError::AppData(error.to_string()))?
-            .join(WINDOWS_DATA_DIR_NAME);
-        let legacy = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| NativeHostError::AppData(error.to_string()))?;
-        migrate_legacy_data_dir(&target, &legacy)
-            .map_err(|error| NativeHostError::AppData(error.to_string()))?;
-        return Ok(target);
+            .map(|home| home.join(WINDOWS_DATA_DIR_NAME))
+            .map_err(|error| NativeHostError::AppData(error.to_string()));
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -370,6 +403,17 @@ impl NativeAppState {
             Err(NativeHostError::AlreadyRunning) => return Ok(None),
             Err(error) => return Err(error),
         };
+        #[cfg(target_os = "windows")]
+        {
+            // Migration also writes the shared data directory, so it must
+            // be protected by the same lock as normal database startup.
+            let legacy = app
+                .path()
+                .app_data_dir()
+                .map_err(|error| NativeHostError::AppData(error.to_string()))?;
+            migrate_legacy_data_dir(&data_dir, &legacy)
+                .map_err(|error| NativeHostError::AppData(error.to_string()))?;
+        }
         let (marker, recovered_from_crash) = RecoveryMarker::begin(data_dir.join("session.json"))?;
         let storage = Arc::new(
             Storage::open(data_dir.join("renovel.db"), data_dir.join("blobs"))
@@ -854,5 +898,73 @@ mod tests {
             fs::read(target.path().join("blobs/second")).expect("new blob"),
             b"second blob"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn legacy_migration_never_attaches_an_old_wal_to_an_existing_database() {
+        let legacy = TempDir::new().expect("legacy directory");
+        let target = TempDir::new().expect("target directory");
+        fs::write(legacy.path().join("renovel.db"), b"old database").expect("legacy db");
+        fs::write(legacy.path().join("renovel.db-wal"), b"old pages").expect("legacy wal");
+        fs::write(legacy.path().join("renovel.db-shm"), b"old index").expect("legacy shm");
+        fs::write(target.path().join("renovel.db"), b"current database").expect("target db");
+
+        assert!(migrate_legacy_data_dir(target.path(), legacy.path()).expect("migration"));
+
+        assert_eq!(
+            fs::read(target.path().join("renovel.db")).expect("current database"),
+            b"current database"
+        );
+        assert!(!target.path().join("renovel.db-wal").exists());
+        assert!(!target.path().join("renovel.db-shm").exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn first_legacy_migration_publishes_database_and_sidecars_as_one_family() {
+        let legacy = TempDir::new().expect("legacy directory");
+        let target = TempDir::new().expect("target directory");
+        for (name, bytes) in [
+            ("renovel.db", b"legacy database".as_slice()),
+            ("renovel.db-wal", b"legacy pages".as_slice()),
+            ("renovel.db-shm", b"legacy index".as_slice()),
+        ] {
+            fs::write(legacy.path().join(name), bytes).expect("legacy file");
+        }
+
+        assert!(migrate_legacy_data_dir(target.path(), legacy.path()).expect("migration"));
+
+        for name in ["renovel.db", "renovel.db-wal", "renovel.db-shm"] {
+            assert_eq!(
+                fs::read(target.path().join(name)).expect("target file"),
+                fs::read(legacy.path().join(name)).expect("legacy file"),
+                "{name} must come from the same legacy database family"
+            );
+        }
+        assert!(!target.path().join(".legacy-database-migration").exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn failed_legacy_staging_does_not_publish_a_partial_database() {
+        let legacy = TempDir::new().expect("legacy directory");
+        let target = TempDir::new().expect("target directory");
+        fs::write(legacy.path().join("renovel.db"), b"legacy database").expect("legacy db");
+        fs::write(legacy.path().join("renovel.db-wal"), b"legacy pages").expect("legacy wal");
+        // A destination directory makes the second staged copy fail after
+        // the database has been staged, before any target file is published.
+        fs::create_dir_all(
+            target
+                .path()
+                .join(".legacy-database-migration/renovel.db-wal"),
+        )
+        .expect("blocked staging file");
+
+        assert!(migrate_legacy_data_dir(target.path(), legacy.path()).is_err());
+
+        assert!(!target.path().join("renovel.db").exists());
+        assert!(!target.path().join("renovel.db-wal").exists());
+        assert!(!target.path().join("renovel.db-shm").exists());
     }
 }
