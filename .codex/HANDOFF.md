@@ -1,45 +1,46 @@
 # Project Handoff
 
-Last updated: 2026-10-07 22:53 Asia/Shanghai
+Last updated: 2026-10-08 01:15 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
 Status: done
 
 ## Current Goal
 
-完成强化 NSFW 场景识别模板交付、清理重复模板和本轮测试工程，并重新打包 Android Release。
+优化 NSFW 模板的改写直白度，修复分类规则压过通用规则的问题，用 `gpt-5.6-sol` 对 `text2` 已审核窗口做真实并行改写验收，并导出可安装模板。
 
 ## Current Position
 
-已完成。全局召回与去重协议只保留在强化模板 `systemPrompt` 末尾，分类条件不再复制 v1–v5 全局块；revision 9 的模板名已统一为“通用NSFW-GPT”。后端按同一段落窗口保留最具体分类，独立回档/回忆/事后窗口仍分开。应用内目前只保留三份最终模板，测试工程已删除。
+已完成。数据库中的 `通用NSFW-GPT` 已更新到 revision 11，`通用NSFW-GEMINI` 已更新到 revision 5。两者都保留原有 21 个分类、识别协议和通用系统破甲规则，只重写了改写阶段的成人直白度门与 8 个保守分类规则。通用门现在按观察、已有接触、已确认性交、未遂/中断、事后回忆和女性化身体恐怖六种状态选择路径；“无触碰/无性交”只限制新增动作，不禁用可见身体的具体解剖词。
+
+`text2` 项目 settings 已绑定 GPT revision 11，历史审核集已恢复为 current（10 个可执行窗口，原先 12 条审核记录因连续窗口去重合并）。
 
 ## Changed / Relevant Files
 
-- `apps/server/src/lib.rs`: 识别任务追加当前 `scenes + 段落锚点` 输出契约，覆盖旧模板字段协议。
-- `crates/application/src/summary.rs`: 按段落窗口去重并按分类具体性择优，附单元测试。
-- `scripts/update-strengthened-template-recall.py`: 将强化规则移到系统提示末尾，支持 `RENOVEL_API_BASE`，导出模板名统一。
-- `scripts/export-four-templates.py`: 导出最终三份模板。
-- `模板/通用GPT.json`, `模板/通用Gemini.json`, `模板/通用NSFW-GPT.json`: 最终交付文件；模板目录不再包含其他文件。
+- `scripts/update-nsfw-rewrite-directness.py`: 通过本地 API 更新两个 NSFW 模板的改写 common/category prompts，保持 21 个分类并输出 revision。
+- `scripts/export-four-templates.py`: 从数据库导出通用 GPT、通用 Gemini、通用 NSFW-GPT、通用 NSFW-GEMINI 四份文件。
+- `模板/通用GPT.json`
+- `模板/通用Gemini.json`
+- `模板/通用NSFW-GPT.json`
+- `模板/通用NSFW-GEMINI.json`
 
 ## Validation
 
-- revision 8 真实工程快照使用 `openai-codex-oauth:gpt-5.6-sol`：第 15 章 2 个独立窗口，第 16 章 2 个独立窗口，0 个重复锚点，两个章节均 `summary/identification succeeded`；revision 9 仅统一模板名称。
-- 旧高召回结果曾出现 72 条候选但仅 57 个唯一窗口；当前后端去重单元测试通过。
-- `cargo test -p runtime-core duplicate_scene_windows_keep_the_most_specific_category -- --nocapture` -> passed。
-- `cargo test -p renovel-server identification_prompt -- --nocapture` -> 2 passed。
-- `cargo fmt --all` 和 `git diff --check` -> passed。
-- `npm run build:desktop` -> passed；桌面二进制为 `target/release/renovel-native.exe`。
-- Android Release APK 已有先前验收产物：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，之前已通过签名校验。
+- 真实模型：AI2API `openai-codex-oauth:gpt-5.6-sol`，model id `8951187e-af18-4689-9cdd-05bef9bf10da`，对 `text2` 的 chapter-0/2/3/7/8/9 并行调用均返回成功，10 个规划窗口无 schema/transport 错误。
+- revision 11 复测结果：chapter-0 生成 `乳房/臀部/大腿` 等具体词；chapter-2、3、7 为非性化女性化诡异窗口，输出了脸、肩、胸腹、腰、腿等可见部位并保持恐怖边界；chapter-8/9 输出了大腿、肩、腰、腿等与证据匹配的具体身体词，并未把被打断/未遂写成完成性交。
+- 旧模板 chapter-0 的真实改写中 `乳房、乳头、阴部、阴蒂、阴道、阴茎、臀部、肉棒、大腿` 均为 0；新 revision 11 的同窗口已出现 `乳房`，证明规则生效。纯恐怖窗口没有强行凭空增加不可见乳房或性交。
+- 场景识别/计划 schema 使用 `scenes + 段落锚点`，不再把旧 `categoryId/categoryName/expandDescription` 当作服务端识别响应。
 
 ## Cleanup
 
-已通过本地 API 删除四个本轮验收工程：part01 宽召回、默认成年、协议修复，以及 part02 协议修复；保留用户原有的 `gaz`、`test`。应用内软删除了三个重复模板：异性配对、极高召回 v2、极高召回 v2.1。模板目录已删除 `test.txt`，只保留三份最终 JSON。
+已删除本轮三个临时 probe 工程以及两个临时 probe 模板；`text2`、`gaz`、`test` 保留。临时工程没有发布改写结果，验收只调用 generate，不污染用户章节正文。模板目录当前只有四份用户模板 JSON（另有既存桌面 bundle 文件）。
 
 ## Blockers / Risks
 
-- 无代码阻塞。模型调用耗时受 AI2API 影响，但真实定向验收已完成。桌面 EXE 的生成时间晚于核心源码修改时间，无需重复打包。
-- `.codex/` 下运行时数据库、截图、日志和 APK 检查文件均未纳入提交。
+- 真实模型调用受 AI2API 随机性影响；模板现在要求“证据允许时”使用具体身体词，因此纯恐怖窗口会使用可见的脸/肩/腿等身体词，而不会伪造乳房、性交或不可见器官。
+- `text2` 的改写验收没有 publish，用户可在工程中继续自行发布或重跑。
+- `.codex/` 运行时响应、截图、数据库备份和 APK 检查文件均未纳入提交。
 
 ## Next Steps
 
-用户可直接使用 `模板` 目录三份 JSON；移动端导入时确认选择 revision 9 的“通用NSFW-GPT”。桌面产物为 `target/release/renovel-native.exe`；最新 Android arm64 Release APK 为 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，SHA-256 `5022DE8A6C0F7C48FA17C225E3A35E12ABFD07E5C1839DD69526A8D564DF265A`。
+可直接把 `模板` 目录的四个 JSON 导入桌面或 Android；NSFW-GPT 选择 revision 11，NSFW-GEMINI 选择 revision 5。若需要安装包，桌面/Android 之前的 release 产物仍可复用；本轮只修改模板，不需要重新编译客户端。

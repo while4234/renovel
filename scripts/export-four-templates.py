@@ -1,8 +1,9 @@
-"""Export the three supported prompt templates from the local Renovel store.
+"""Export the supported prompt templates from the local Renovel store.
 
 The database is the source of truth for imported templates.  This exporter
-keeps only the user-facing three-template set in the repository's 模板 folder;
-the obsolete high-recall variants are intentionally not exported.
+keeps only the user-facing general pair and the two NSFW variants in the
+repository's 模板 folder; obsolete probe/high-recall variants are not
+exported.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ EXPORTS = {
     # The strengthened template is the NSFW template shipped to users.  Its
     # latest revision contains the tested high-recall, adult-default policy.
     "6b7249f6-ce77-463b-8c4a-2145d7502ddf": "通用NSFW-GPT.json",
+    "7d6d7934-6979-42c3-810e-e6b1db1bb975": "通用NSFW-GEMINI.json",
 }
 
 

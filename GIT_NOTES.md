@@ -399,3 +399,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Rebuilt `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` with `npm.cmd run build:android:release` after confirming the previous APK predated the core source changes.
 - Build completed successfully; APK size is 30,164,960 bytes and SHA-256 is `5022DE8A6C0F7C48FA17C225E3A35E12ABFD07E5C1839DD69526A8D564DF265A`.
 - `apksigner` verification passed with APK Signature Scheme v2.
+
+## 2026-10-08 — NSFW rewrite directness acceptance
+
+- Root cause confirmed: the eight newer category rewrite prompts were appended after the common NSFW rules and contained conservative wording such as “do not turn appearance into sexual behavior”. They therefore overrode the adult-directness rule even when the scene was already approved.
+- Added `scripts/update-nsfw-rewrite-directness.py`, a compact state-based rewrite gate for observation, existing contact, confirmed sex, interrupted/attempted contact, aftermath/memory, and feminized body horror. It keeps factual boundaries and does not alter the identification schema or generic server output contract.
+- Updated both active NSFW templates through the local API: `通用NSFW-GPT` revision 11 and `通用NSFW-GEMINI` revision 5. Updated `scripts/export-four-templates.py` to export the two general templates plus both NSFW templates.
+- Real parallel `gpt-5.6-sol` generate acceptance on `text2` chapters 0/2/3/7/8/9 completed all 10 deduplicated windows successfully. The body-observation window generated `乳房/臀部/大腿`; non-sexual supernatural windows used visible face/shoulder/torso/waist/leg anatomy without inventing breasts or intercourse; interrupted/threat windows kept their boundaries.
+- The temporary probe templates/projects were removed. Runtime responses, screenshots, databases, and APK diagnostics remain untracked.
