@@ -338,4 +338,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Current Windows portable executable: `target/release/renovel-native.exe`, SHA-256 `88F116D02CA105CC75ABCA8B242EA309AC304BBB08A86BF6ED064544FA6E3EC2`.
 - Pre-existing `.codex/` diagnostics and screenshots remain untracked; no credentials, tokens, or raw novel/template content were staged.
 
+## 2026-10-07 — high-recall NSFW scene template
+
+- Added `模板/通用NSFW-GPT-强化场景识别.json` as a new template; `模板/通用GPT.json` was not modified.
+- Preserved the source template's breakthrough/system prompt, summary prompt, and rewrite common prompt byte-for-byte as prompt values. Kept the original 13 category IDs, added 8 recall categories, and aligned all category rewrite prompts with A/B/C evidence boundaries.
+- Offline simulation over the stored test2 ten-chapter corpus compared the archived runtime baseline 4/10 (40%) with 8/10 (80%) high-recall candidates; excluding the adult-mode boundary candidate in chapter 2 leaves 7/10 (70%).
+- Validation: Python generation/JSON/hash assertions, Python syntax compilation, and `node scripts/run-cargo.mjs test -p renovel-templates` (11 passed). The provider was not called; the report records that limitation and the missing user-example chapter titles.
+
 
