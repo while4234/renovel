@@ -1103,3 +1103,156 @@
     overflow: hidden !important;
   }
 }
+
+/*
+ * Chapter actions and comparison reading surface
+ *
+ * The legacy chapter header keeps its action row at desktop width. At the
+ * narrowest supported phone widths that lets the third action overflow and
+ * exposes only "查看" instead of "查看对比". A three-track grid gives each
+ * action a predictable touch target and keeps all labels visible from 390 to
+ * 440 CSS px.
+ */
+@media (max-width: 768px) {
+  .chapter-header {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    padding: 12px !important;
+    gap: 10px !important;
+  }
+
+  .chapter-header .chapter-info {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .chapter-header .chapter-actions {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+    width: 100%;
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .chapter-header .chapter-actions > *,
+  .chapter-header .chapter-actions > * > .m-btn {
+    min-width: 0 !important;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .chapter-header .chapter-actions .m-btn {
+    min-height: 44px;
+    height: auto;
+    padding: 0 4px;
+    justify-content: center;
+    gap: 4px;
+    overflow: hidden;
+    font-size: clamp(11px, 3.15vw, 13px);
+    line-height: 1.2;
+    white-space: nowrap;
+    text-overflow: clip;
+  }
+
+  .chapter-header .chapter-actions .m-btn .arco-icon {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+  }
+
+  /* Remove the inset panel frame on the reading side. The modal itself is
+     still the visual boundary; the text can use the full available width. */
+  .compare-dialog .arco-modal,
+  .chapter-compare .compare-panel,
+  .chapter-compare .compare-container > .compare-panel {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .compare-dialog .arco-modal {
+    width: calc(100vw - 24px) !important;
+    max-width: 720px;
+  }
+
+  .chapter-compare .compare-container {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0;
+    padding: 0 14px 18px !important;
+    overflow: hidden !important;
+  }
+
+  .chapter-compare .compare-container > .compare-panel:first-child,
+  .chapter-compare .compare-panel.original-panel {
+    display: none !important;
+  }
+
+  .chapter-compare .compare-container > .compare-panel:nth-child(2),
+  .chapter-compare .compare-panel.rewritten-panel {
+    display: flex !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-width: 0;
+    min-height: 0;
+    background: transparent !important;
+    overflow: visible !important;
+  }
+
+  .chapter-compare .rewritten-panel .panel-meta {
+    width: 100%;
+    height: auto;
+    min-height: 38px;
+    padding: 4px 0 !important;
+    border-bottom: 0 !important;
+  }
+
+  .chapter-compare .rewritten-panel .panel-content {
+    width: 100%;
+    min-width: 0;
+    overflow: visible;
+  }
+
+  .chapter-compare .rewritten-panel .text-layer {
+    width: 100% !important;
+    min-width: 0;
+    padding: 10px 0 22px !important;
+    border: 0 !important;
+    font-size: clamp(16px, 4.2vw, 18px) !important;
+    line-height: 1.78 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .chapter-compare .rewritten-panel .compare-paragraph {
+    max-width: 100%;
+    margin: 0 0 1rem;
+    font-size: inherit !important;
+    line-height: inherit !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: pre-wrap;
+  }
+
+  .chapter-compare .rewritten-panel .compare-paragraph:last-child {
+    margin-bottom: 0;
+  }
+}
+
+@media (max-width: 390px) {
+  .chapter-header .chapter-actions {
+    gap: 4px;
+  }
+
+  .chapter-header .chapter-actions .m-btn {
+    padding-inline: 2px;
+    font-size: 11px;
+  }
+}

@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build && node ../../scripts/patch-legacy-progress.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test:unit": "node --test test/contracts.test.mjs test/ui-baseline.test.mjs test/workbench.test.mjs test/quality.test.mjs test/android-release-config.test.mjs"
+    "test:unit": "node --test test/contracts.test.mjs test/ui-baseline.test.mjs test/workbench.test.mjs test/quality.test.mjs test/android-release-config.test.mjs test/merge-reader.test.mjs"
   },
   "dependencies": {
     "@renovel/contracts": "0.1.0",

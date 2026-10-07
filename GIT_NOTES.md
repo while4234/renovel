@@ -346,3 +346,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: Python generation/JSON/hash assertions, Python syntax compilation, and `node scripts/run-cargo.mjs test -p renovel-templates` (11 passed). The provider was not called; the report records that limitation and the missing user-example chapter titles.
 
 
+
+## 2026-10-07 — merge output reader and mobile adaptation
+
+- Reworked merge output into a clean reader surface: scene annotation nodes are removed only in the merge stage, and chapter prose ends with accessible `上一章` / `下一章` buttons. Navigation uses the complete backend chapter order, handles the virtualized chapter list, disables first/last boundaries, and resets the reading scroll position after a chapter change.
+- Updated the Android/mobile workbench layout so `查看原文`、`重新改写`、`查看对比` stay on one row with 44px targets; the comparison reader uses the full available width without the inset border. Added the long-term reference contract for vivo X90 Pro, iPhone 18 Pro, and iPhone 18 Pro Max in `docs/platform/mobile-adaptation.md`.
+- Updated the Android release packager to copy current UI dist assets into generated Android assets before Gradle packaging, preventing stale embedded workbench files.
+- Validation: UI unit tests 56/56, bridge syntax check, UI/desktop builds, Android arm64 Release APK build and v2 signature verification, APK resource byte-match checks, and real Android/desktop reader acceptance with annotation=false and working chapter navigation. Screenshots remain under `.codex/` and are intentionally untracked.
+- Release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `1D4D1CC01E77C7972B1B3D6DB3CD06EB43AC04CBE54E158544784E976407DAAD`.
+- No credentials, runtime databases, provider scripts, raw novel text, or acceptance screenshots were staged.

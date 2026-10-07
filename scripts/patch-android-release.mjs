@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installReleaseNetworkSecurity } from "./android-network-security.mjs";
@@ -16,6 +16,23 @@ const gradlePath = path.join(
 );
 const signerSource = path.join(root, ".codex", "toolchains", "android-user", "debug.keystore");
 const signerTarget = path.join(root, ".codex", "toolchains", "renovel-debug.keystore");
+
+const uiDist = path.join(root, "apps", "ui", "dist");
+const androidAssets = path.join(root, "apps", "native", "src-tauri", "gen", "android", "app", "src", "main", "assets");
+
+async function syncUiAssets() {
+  if (!await access(uiDist).then(() => true, () => false)) return;
+  await mkdir(androidAssets, { recursive: true });
+  // Tauri Android init copies the UI once. Subsequent builds reuse the
+  // generated project, so explicitly refresh the three UI-owned entries on
+  // every build; otherwise the APK can silently embed an older workbench.
+  for (const entry of ["index.html", "assets", "workbench"]) {
+    const source = path.join(uiDist, entry);
+    const target = path.join(androidAssets, entry);
+    await rm(target, { recursive: true, force: true });
+    await cp(source, target, { recursive: true, force: true });
+  }
+}
 
 // Keep direct `tauri android build` invocations usable as well as the wrapper.
 // The source key is an existing local test signer; never create or rotate it.
@@ -113,3 +130,4 @@ patched = patched.slice(0, debugBlockStart) + debugBlock + releaseBlockWithSigni
 
 await writeFile(gradlePath, patched, "utf8");
 await installReleaseNetworkSecurity(path.dirname(gradlePath));
+await syncUiAssets();

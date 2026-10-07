@@ -147,6 +147,36 @@ test("Android portrait keeps scene annotations in flow and expands rewritten com
   assert.match(mobileCss, /\.chapter-compare \.rewritten-panel \.text-layer[\s\S]*font-size:\s*1rem\s*!important/);
 });
 
+test("Android portrait keeps all chapter actions visible on one row", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+
+  assert.match(mobileCss, /\.chapter-header \.chapter-actions[\s\S]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(mobileCss, /\.chapter-header \.chapter-actions \.m-btn[\s\S]*white-space:\s*nowrap/);
+  assert.match(mobileCss, /\.chapter-header \.chapter-actions \.m-btn[\s\S]*min-height:\s*44px/);
+  assert.match(mobileCss, /@media \(max-width:\s*390px\)[\s\S]*\.chapter-header \.chapter-actions[\s\S]*gap:\s*4px/);
+});
+
+test("Android portrait comparison uses the full reading width without inset borders", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+
+  assert.match(mobileCss, /\.compare-dialog \.arco-modal[\s\S]*width:\s*calc\(100vw\s*-\s*24px\)\s*!important/);
+  assert.match(mobileCss, /\.chapter-compare \.compare-panel[\s\S]*border:\s*0\s*!important/);
+  assert.match(mobileCss, /\.chapter-compare \.compare-container[\s\S]*padding:\s*0\s+14px\s+18px\s*!important/);
+  assert.match(mobileCss, /\.chapter-compare \.rewritten-panel \.text-layer[\s\S]*padding:\s*10px\s+0\s+22px\s*!important/);
+  assert.match(mobileCss, /\.chapter-compare \.rewritten-panel \.compare-paragraph:last-child[\s\S]*margin-bottom:\s*0/);
+});
+
+test("mobile adaptation contract records the three required reference devices", async () => {
+  const contract = await read("docs/platform/mobile-adaptation.md");
+
+  for (const device of ["vivo X90 Pro", "iPhone 18 Pro", "iPhone 18 Pro Max"]) {
+    assert.match(contract, new RegExp(device.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
+  }
+  assert.match(contract, /390[–-]440 CSS px/);
+  assert.match(contract, /查看原文/);
+  assert.match(contract, /查看对比/);
+});
+
 test("Android portrait progress timeline reserves label space and is rebuilt idempotently", async () => {
   const mobileCss = await read("apps/ui/public/workbench/mobile.css");
   const progressCss = await read("apps/ui/public/workbench/assets/Progress-BU3DqSiX.css");

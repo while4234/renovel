@@ -1,5 +1,7 @@
 # Android host
 
+Mobile UI changes follow the project-wide [mobile adaptation contract](./mobile-adaptation.md): validate vivo X90 Pro, iPhone 18 Pro, and iPhone 18 Pro Max reference widths together before treating a mobile change as complete.
+
 The Android build uses the same Rust runtime and storage service as the desktop host. App data stays under the Tauri app-data directory (`renovel.db` and `blobs`), keyed by the stable package identifier `com.while4234.renovel`; normal APK updates therefore reopen the same catalog. Android uninstall/clear-data still removes app-private data by platform design, so user backups remain necessary before those operations. The Android host does not expose that directory to the user or turn a document-provider URI into a filesystem path.
 
 ## Local setup

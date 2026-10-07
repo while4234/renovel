@@ -506,8 +506,288 @@
     return parent;
   }
 
+  // Merge output is the reader-facing stage.  It reuses the legacy stage
+  // renderer, so keep the scene-review decorations out of this view while
+  // leaving them available in the identify/rewrite stages.
+  function isMergeOutputView() {
+    var stageMain = document.querySelector(".stage-main-view");
+    if (!stageMain) return false;
+    var prose = stageMain.querySelector(".prose-content");
+    if (!prose) return false;
+    // StageDetailMerge is the only legacy stage whose chapter header carries
+    // the source-tag badge. The active stage label covers bundles that omit
+    // that badge while the chapter is loading.
+    if (stageMain.querySelector(".source-tag")) return true;
+    var activeLabel = document.querySelector(".stage-node.is-active .label-text");
+    return Boolean(activeLabel && roleText(activeLabel).indexOf("合并输出") >= 0);
+  }
+
+  function removeSceneDecorations(prose) {
+    if (!prose) return;
+    var parent = prose.parentNode;
+    var scope = parent || prose;
+    Array.prototype.slice.call(scope.querySelectorAll(".renovel-scene-annotations")).forEach(function (panel) {
+      if (panel.parentNode) panel.parentNode.removeChild(panel);
+    });
+    Array.prototype.slice.call(scope.querySelectorAll(".renovel-scene-label")).forEach(function (label) {
+      if (label.parentNode) label.parentNode.removeChild(label);
+    });
+    Array.prototype.slice.call(scope.querySelectorAll(".renovel-scene-match")).forEach(function (paragraph) {
+      paragraph.classList.remove("renovel-scene-match");
+    });
+    if (parent && parent.classList) parent.classList.remove("renovel-scene-flow");
+    prose.removeAttribute("data-renovel-scene-key");
+    prose.removeAttribute("data-renovel-scene-loading");
+  }
+
+  function installMergeReaderStyles() {
+    if (document.getElementById("renovel-merge-reader-style")) return;
+    var style = document.createElement("style");
+    style.id = "renovel-merge-reader-style";
+    style.textContent = [
+      "[data-renovel-reading-view=merge] .chapter-reader-nav{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin:22px 0 8px;padding:14px 0 2px;border-top:1px solid rgba(148,163,184,.18)}",
+      "[data-renovel-reading-view=merge] .chapter-reader-nav button{flex:1 1 0;min-width:0;min-height:44px;padding:9px 14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;line-height:1.3}",
+      "[data-renovel-reading-view=merge] .chapter-reader-nav button:disabled{opacity:.42;cursor:not-allowed}",
+      "@media (max-width:520px){[data-renovel-reading-view=merge] .chapter-reader-nav{gap:8px;margin-top:18px;padding-top:12px}[data-renovel-reading-view=merge] .chapter-reader-nav button{padding:9px 8px;font-size:13px}}",
+    ].join("");
+    document.head.appendChild(style);
+  }
+
+  var mergeReaderChapterOrderState = { projectId: "", chapters: null, loading: null };
+
+  function mergeReaderChapterTitle(chapter) {
+    if (!chapter || typeof chapter !== "object") return "";
+    return String(chapter.title || chapter.name || chapter.chapterTitle || chapter.chapter_title || "").replace(/\s+/g, " ").trim();
+  }
+
+  function mergeReaderChapterOrderValue(chapter, fallback) {
+    if (!chapter || typeof chapter !== "object") return fallback;
+    var value = Number(chapter.index ?? chapter.order ?? chapter.chapterIndex ?? chapter.chapter_index);
+    return Number.isFinite(value) ? value : fallback;
+  }
+
+  function mergeReaderChapterOrder(projectId) {
+    if (!projectId) return Promise.resolve(null);
+    if (mergeReaderChapterOrderState.projectId !== projectId) {
+      mergeReaderChapterOrderState = { projectId: projectId, chapters: null, loading: null };
+    }
+    if (mergeReaderChapterOrderState.chapters !== null) return Promise.resolve(mergeReaderChapterOrderState.chapters);
+    if (mergeReaderChapterOrderState.loading) return mergeReaderChapterOrderState.loading;
+    var requestState = mergeReaderChapterOrderState;
+    requestState.loading = Promise.resolve().then(function () {
+      return bridge().invoke("list_chapters", { projectId: projectId });
+    }).then(function (response) {
+      var data = response && response.success ? response.data || {} : {};
+      var chapters = Array.isArray(data.chapters) ? data.chapters.slice() : [];
+      chapters.sort(function (left, right) {
+        return mergeReaderChapterOrderValue(left, 0) - mergeReaderChapterOrderValue(right, 0);
+      });
+      if (mergeReaderChapterOrderState === requestState) requestState.chapters = chapters;
+      return chapters;
+    }).catch(function () {
+      // Keep a failed request from firing on every MutationObserver tick. A
+      // later project change resets the cache and permits a fresh request.
+      if (mergeReaderChapterOrderState === requestState) requestState.chapters = [];
+      return [];
+    }).finally(function () {
+      if (mergeReaderChapterOrderState === requestState) requestState.loading = null;
+    });
+    return requestState.loading;
+  }
+
+  function mergeReaderChapterNumber(title) {
+    var match = String(title || "").match(/第\s*(\d+)\s*(?:章|回|节|集|幕|卷)/);
+    return match ? Number(match[1]) : null;
+  }
+
+  function mergeReaderChapterOrderIndex(chapters, title) {
+    if (!Array.isArray(chapters) || !title) return -1;
+    var exactIndex = chapters.findIndex(function (chapter) { return mergeReaderChapterTitle(chapter) === title; });
+    if (exactIndex >= 0) return exactIndex;
+    var chapterNumber = mergeReaderChapterNumber(title);
+    if (chapterNumber !== null) {
+      var numberedIndex = chapters.findIndex(function (chapter) {
+        var value = mergeReaderChapterOrderValue(chapter, -1);
+        return value === chapterNumber || value === chapterNumber - 1;
+      });
+      if (numberedIndex >= 0) return numberedIndex;
+    }
+    return -1;
+  }
+
+  function mergeReaderChapterItems() {
+    return Array.prototype.slice.call(document.querySelectorAll(".chapter-navigation .chapter-item"));
+  }
+
+  function mergeReaderMountedChapterItem(title) {
+    if (!title) return null;
+    return mergeReaderChapterItems().find(function (item) {
+      return roleText(item.querySelector(".chapter-title")) === title;
+    }) || null;
+  }
+
+  function mergeReaderScrollToChapter(index) {
+    var scroller = document.querySelector(".chapter-navigation .chapter-list");
+    if (!scroller || index < 0) return;
+    var component = scroller.__vueParentComponent;
+    var candidates = [];
+    while (component && candidates.length < 4) {
+      candidates.push(component.exposed, component.proxy);
+      component = component.parent;
+    }
+    var moved = candidates.some(function (candidate) {
+      if (!candidate || typeof candidate.scrollToItem !== "function") return false;
+      try {
+        candidate.scrollToItem(index);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+    if (!moved) {
+      // The production Vue build does not expose component instances on every
+      // WebView. ChapterNavigation uses a fixed 70px item size, so this is a
+      // safe fallback that still wakes the recycle scroller's scroll handler.
+      scroller.scrollTop = index * 70;
+      try {
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      } catch (_) {}
+    }
+  }
+
+  function mergeReaderResetContentScroll() {
+    var scrollTargets = Array.prototype.slice.call(document.querySelectorAll(".stage-content-scroll, .stage-content-box, .stage-main-view"));
+    scrollTargets.forEach(function (element) { element.scrollTop = 0; });
+    var prose = document.querySelector("[data-renovel-reading-view=merge] .prose-content");
+    var mobileViewport = (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 768px)").matches) || (window.innerWidth > 0 && window.innerWidth <= 768);
+    if (mobileViewport && prose && typeof prose.scrollIntoView === "function") {
+      try {
+        prose.scrollIntoView({ block: "start", inline: "nearest" });
+        return;
+      } catch (_) {
+        try { prose.scrollIntoView(); return; } catch (_) {}
+      }
+    }
+    if (!mobileViewport) return;
+    var documentScroller = document.scrollingElement || document.documentElement || document.body;
+    if (documentScroller) documentScroller.scrollTop = 0;
+    if (typeof window.scrollTo === "function") {
+      try { window.scrollTo(0, 0); } catch (_) {}
+    }
+  }
+
+  function mergeReaderAfterChapterChange() {
+    mergeReaderResetContentScroll();
+    [0, 50, 180].forEach(function (delay) {
+      window.setTimeout(mergeReaderResetContentScroll, delay);
+    });
+  }
+
+  function mergeReaderClickChapter(title) {
+    var item = mergeReaderMountedChapterItem(title);
+    if (!item) return false;
+    item.click();
+    if (typeof item.focus === "function") {
+      try { item.focus({ preventScroll: true }); } catch (_) { item.focus(); }
+    }
+    mergeReaderAfterChapterChange();
+    return true;
+  }
+
+  function mergeReaderRevealAndClick(index, title) {
+    mergeReaderScrollToChapter(index);
+    var attempts = 0;
+    var find = function () {
+      if (mergeReaderClickChapter(title)) return;
+      attempts += 1;
+      if (attempts < 12) window.setTimeout(find, 35);
+    };
+    find();
+  }
+
+  function mergeReaderNavigate(direction) {
+    var stageMain = document.querySelector("[data-renovel-reading-view=merge]");
+    if (!stageMain) return;
+    var title = roleText(stageMain.querySelector(".chapter-title"));
+    var projectId = currentProjectId();
+    if (!projectId) return;
+    var chapters = mergeReaderChapterOrderState.projectId === projectId ? mergeReaderChapterOrderState.chapters : null;
+    if (chapters === null) {
+      mergeReaderChapterOrder(projectId).then(function () { mergeReaderNavigate(direction); });
+      return;
+    }
+    var currentIndex = mergeReaderChapterOrderIndex(chapters, title);
+    var target = currentIndex + direction;
+    if (currentIndex < 0 || target < 0 || target >= chapters.length) return;
+    var targetTitle = mergeReaderChapterTitle(chapters[target]);
+    if (!targetTitle) return;
+    if (!mergeReaderClickChapter(targetTitle)) mergeReaderRevealAndClick(target, targetTitle);
+  }
+
+  function mergeReaderNavigation(contentRoot, title) {
+    var navigation = contentRoot.querySelector(".chapter-reader-nav");
+    if (!navigation) {
+      navigation = document.createElement("nav");
+      navigation.className = "chapter-reader-nav";
+      navigation.setAttribute("aria-label", "章节阅读导航");
+      var previous = document.createElement("button");
+      previous.type = "button";
+      previous.className = "m-btn ghost chapter-reader-prev";
+      previous.setAttribute("aria-label", "上一章");
+      previous.textContent = "上一章";
+      previous.addEventListener("click", function () { mergeReaderNavigate(-1); });
+      var next = document.createElement("button");
+      next.type = "button";
+      next.className = "m-btn ghost chapter-reader-next";
+      next.setAttribute("aria-label", "下一章");
+      next.textContent = "下一章";
+      next.addEventListener("click", function () { mergeReaderNavigate(1); });
+      navigation.appendChild(previous);
+      navigation.appendChild(next);
+      contentRoot.appendChild(navigation);
+    }
+    var projectId = currentProjectId();
+    var chapters = mergeReaderChapterOrderState.projectId === projectId ? mergeReaderChapterOrderState.chapters : null;
+    if (projectId && chapters === null) {
+      mergeReaderChapterOrder(projectId).then(function () {
+        if (isMergeOutputView()) syncMergeReader();
+      });
+    }
+    var currentIndex = chapters === null ? -1 : mergeReaderChapterOrderIndex(chapters, title);
+    var previousButton = navigation.querySelector(".chapter-reader-prev");
+    var nextButton = navigation.querySelector(".chapter-reader-next");
+    if (previousButton) previousButton.disabled = currentIndex <= 0;
+    if (nextButton) nextButton.disabled = currentIndex < 0 || currentIndex >= (chapters ? chapters.length : 1) - 1;
+    return navigation;
+  }
+
+  function syncMergeReader() {
+    var stageMain = document.querySelector(".stage-main-view");
+    var prose = stageMain && stageMain.querySelector(".prose-content");
+    if (!stageMain || !prose || !isMergeOutputView()) {
+      Array.prototype.slice.call(document.querySelectorAll("[data-renovel-reading-view=merge]")).forEach(function (root) {
+        root.removeAttribute("data-renovel-reading-view");
+        var navigation = root.querySelector(".chapter-reader-nav");
+        if (navigation && navigation.parentNode) navigation.parentNode.removeChild(navigation);
+      });
+      return;
+    }
+    var contentRoot = prose.parentNode;
+    if (!contentRoot) return;
+    removeSceneDecorations(prose);
+    installMergeReaderStyles();
+    stageMain.setAttribute("data-renovel-reading-view", "merge");
+    contentRoot.setAttribute("data-renovel-reading-view", "merge");
+    var title = roleText(stageMain.querySelector(".chapter-title"));
+    mergeReaderNavigation(contentRoot, title);
+  }
+
   function addSceneAnnotations() {
     var prose = document.querySelector(".prose-content");
+    if (isMergeOutputView()) {
+      removeSceneDecorations(prose);
+      return;
+    }
     var titleElement = document.querySelector(".chapter-title");
     var projectId = currentProjectId();
     if (!prose || !titleElement || !projectId) return;
@@ -528,6 +808,10 @@
       if (panel.parentNode === proseParent) panel.parentNode.removeChild(panel);
     });
     bridge().invoke("get_project", { id: projectId }).then(function (response) {
+      if (isMergeOutputView()) {
+        removeSceneDecorations(prose);
+        return;
+      }
       var data = response && response.success ? response.data || {} : {};
       var chapters = Array.isArray(data.chapters) ? data.chapters : [];
       var chapter = chapters.find(function (item) { return plain(item && item.title) === title; });
@@ -578,6 +862,10 @@
           matched.push({ marker: item, text: needle });
         }
       });
+      if (isMergeOutputView()) {
+        removeSceneDecorations(prose);
+        return;
+      }
       var panel = document.createElement("div");
       panel.className = "renovel-scene-annotations";
       var heading = document.createElement("div");
@@ -617,6 +905,7 @@
     annotationTimer = window.setTimeout(function () {
       annotationTimer = 0;
       addSceneAnnotations();
+      syncMergeReader();
     }, 180);
   }
   function startSceneAnnotations() {
