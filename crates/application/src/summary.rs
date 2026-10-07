@@ -1363,16 +1363,52 @@ fn format_location_validation_error(count: usize) -> String {
 }
 
 fn deduplicate_scene_evidence(scenes: &mut Vec<SceneEvidence>) {
-    let mut seen = HashSet::new();
-    scenes.retain(|scene| {
-        seen.insert((
-            scene.category_id.clone(),
-            scene.start_paragraph_id.clone(),
-            scene.end_paragraph_id.clone(),
-            scene.start_quote.clone(),
-            scene.end_quote.clone(),
-        ))
-    });
+    // Models often describe one continuous window from several category
+    // angles, sometimes with different quotes for the same paragraph range.
+    // Keep one source-bound candidate per paragraph window and prefer the
+    // most specific category.  Distinct paragraph windows (including a
+    // post-reset/recollection window) remain separate.
+    let mut unique = Vec::with_capacity(scenes.len());
+    for scene in scenes.drain(..) {
+        let duplicate = unique.iter().position(|existing: &SceneEvidence| {
+            existing.start_paragraph_id == scene.start_paragraph_id
+                && existing.end_paragraph_id == scene.end_paragraph_id
+        });
+        if let Some(index) = duplicate {
+            if scene_category_specificity(&scene.category_id)
+                > scene_category_specificity(&unique[index].category_id)
+            {
+                unique[index] = scene;
+            }
+        } else {
+            unique.push(scene);
+        }
+    }
+    *scenes = unique;
+}
+
+fn scene_category_specificity(category_id: &str) -> u8 {
+    match category_id {
+        // Female supernatural/body-horror contact is the narrowest match.
+        "cat_1775000000008" => 100,
+        "cat_1773666462532" => 90,
+        "cat_1775000000006" => 85,
+        "cat_1775000000003" => 80,
+        "cat_1772521879421" => 75,
+        "cat_1775000000004" => 70,
+        "cat_1772426253406" => 65,
+        "cat_1772426241398" => 60,
+        "cat_1772426282389" => 55,
+        "cat_1772426282742" => 50,
+        "cat_1772426281246" => 45,
+        "cat_1775000000002" => 40,
+        "cat_1775000000001" => 35,
+        "cat_1772521947906" => 30,
+        "cat_1774323431828" => 25,
+        "cat_1772426227957" => 20,
+        "cat_1772422371559" => 15,
+        _ => 1,
+    }
 }
 
 fn paragraphs(text: &str) -> Vec<(String, usize, usize)> {
@@ -2291,6 +2327,40 @@ mod tests {
         assert!(reversed.review_required);
         assert_eq!(reversed.start_byte, None);
         assert_eq!(reversed.end_byte, None);
+    }
+
+    #[test]
+    fn duplicate_scene_windows_keep_the_most_specific_category() {
+        let mut scenes = vec![
+            SceneEvidence {
+                category_id: "cat_1775000000002".to_owned(),
+                start_paragraph_id: "p4".to_owned(),
+                end_paragraph_id: "p9".to_owned(),
+                start_quote: "身体".to_owned(),
+                end_quote: "身体".to_owned(),
+                evidence: "观察".to_owned(),
+            },
+            SceneEvidence {
+                category_id: "cat_1775000000008".to_owned(),
+                start_paragraph_id: "p4".to_owned(),
+                end_paragraph_id: "p9".to_owned(),
+                start_quote: "诡异".to_owned(),
+                end_quote: "诡异".to_owned(),
+                evidence: "超自然接触".to_owned(),
+            },
+            SceneEvidence {
+                category_id: "cat_1775000000002".to_owned(),
+                start_paragraph_id: "p10".to_owned(),
+                end_paragraph_id: "p10".to_owned(),
+                start_quote: "另一段".to_owned(),
+                end_quote: "另一段".to_owned(),
+                evidence: "独立窗口".to_owned(),
+            },
+        ];
+        deduplicate_scene_evidence(&mut scenes);
+        assert_eq!(scenes.len(), 2);
+        assert_eq!(scenes[0].category_id, "cat_1775000000008");
+        assert_eq!(scenes[1].start_paragraph_id, "p10");
     }
 
     #[test]

@@ -375,3 +375,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Android API 37 emulator acceptance: modal body scrollTop moved `0 -> 520.76` after a real swipe, underlying `.stage-content-scroll` remained `0`, and closing the modal restored document overflow. Screenshots are `.codex/android-compare-fixed-before.png` and `.codex/android-compare-fixed-after-swipe.png`.
 - Build gotcha: stop an exact running `renovel-native.exe` before replacing `target/release/renovel-native.exe`; reusable lesson recorded in self-evolution memory.
 - Implementation commit: `9e41bb3` (`fix: contain Android comparison scrolling`).
+
+## 2026-10-07 — NSFW scene-window deduplication and schema alignment
+
+- Added the server-side identification output contract in `apps/server/src/lib.rs`; legacy `categoryName/expandDescription` instructions are now normalized into the current `scenes` plus paragraph-anchor schema.
+- Added deterministic scene-window deduplication in `crates/application/src/summary.rs`: one category per continuous paragraph window, preferring the most specific category while preserving independent reset/flashback/after-event windows. Unit coverage passes.
+- Moved the strengthened recall/dedup protocol to the end of the strengthened template `systemPrompt`; removed duplicated v1–v5 blocks from category conditions. Revision 9 is named `通用NSFW-GPT`.
+- Exported the final three ignored user artifacts under `模板/`: `通用GPT.json`, `通用Gemini.json`, and `通用NSFW-GPT.json`; pre-existing `test.txt` remains unchanged.
+- Real revision-8 acceptance with `openai-codex-oauth:gpt-5.6-sol`: chapter 15 produced two non-overlapping windows (body/clothing observation and supernatural body contact); chapter 16 produced two non-overlapping windows (pre-/post-death-reset contact). Both chapters completed summary and identification with zero schema errors.
+- Deleted the v4/v5/v6/v7/v8 test projects and recent wizard placeholders created during this task; preserved the user's pre-existing projects. Runtime databases, source copies, screenshots, and `.codex/` diagnostics remain untracked.
+- Validation: `cargo fmt --all`, targeted runtime/server tests, and `git diff --check` passed. Desktop release binary was rebuilt successfully before live acceptance.

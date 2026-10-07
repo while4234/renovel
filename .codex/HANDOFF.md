@@ -1,47 +1,45 @@
 # Project Handoff
 
-Last updated: 2026-10-07 20:24 Asia/Shanghai
+Last updated: 2026-10-07 21:20 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-修复 Android 查看对比弹层无法滚动、触摸滑到底层标注阅读页的问题，并完成桌面端与 Android 重新打包和真实模拟器验收。
+
+精简强化 NSFW 场景识别的全局规则，避免同一连续事件被多个分类重复召回；修复识别输出契约冲突，并完成真实 gpt-5.6-sol 定向验收。
 
 ## Current Position
-已完成。对比弹层现在覆盖完整移动端视口，弹层 body 是唯一纵向滚动容器；背景页面锁定，滑动不会再改变底层章节。
 
-## Recent Actions
-- 更新 `apps/ui/public/workbench/mobile.css`：固定对比弹层、隐藏 wrapper 溢出、锁定 body、启用 body `overflow-y:auto`、`overscroll-behavior: contain` 和 `touch-action: pan-y`。
-- 将对比内容内部层改为内容流，由 modal body 负责滚动，避免块布局撑开滚动层。
-- 添加 UI 回归测试，覆盖背景锁定、弹层高度、滚动、触摸和 overscroll 约束。
-- Android 模拟器安装 arm64 Release APK，打开真实“查看对比”界面并执行触摸滑动；弹层 `scrollTop` 从 0 变为 520.76，底层章节 `scrollTop` 保持 0；关闭后 overflow 恢复。
+已完成。全局召回与去重协议只保留在强化模板 `systemPrompt` 末尾，分类条件不再复制 v1–v5 全局块；revision 9 的模板名已统一为“通用NSFW-GPT”。后端按同一段落窗口保留最具体分类，独立回档/回忆/事后窗口仍分开。
 
 ## Changed / Relevant Files
-- `apps/ui/public/workbench/mobile.css`: 移动端比较弹层滚动和背景锁定规则。
-- `apps/ui/test/ui-baseline.test.mjs`: Android 对比滚动回归断言。
-- `GIT_NOTES.md`: 本次修复、构建产物和验收记录。
-- `.codex/android-compare-fixed-before.png`: 模拟器弹层初始截图（未跟踪验收产物）。
-- `.codex/android-compare-fixed-after-swipe.png`: 模拟器向下滑动后的截图（未跟踪验收产物）。
+
+- `apps/server/src/lib.rs`: 识别任务追加当前 `scenes + 段落锚点` 输出契约，覆盖旧模板字段协议。
+- `crates/application/src/summary.rs`: 按段落窗口去重并按分类具体性择优，附单元测试。
+- `scripts/update-strengthened-template-recall.py`: 将强化规则移到系统提示末尾，支持 `RENOVEL_API_BASE`，导出模板名统一。
+- `scripts/export-four-templates.py`: 导出最终三份模板。
+- `模板/通用GPT.json`, `模板/通用Gemini.json`, `模板/通用NSFW-GPT.json`: 最终交付文件；`模板/test.txt` 为既有文件，未改动。
 
 ## Validation
-- `npm.cmd --prefix apps/ui run test:unit` -> 58/58 passed。
-- `npm.cmd run typecheck` -> passed。
-- `npm.cmd run lint:rust` -> passed。
-- `node --check apps/ui/public/workbench/bridge.js` and `git diff --check` -> passed。
-- `npm.cmd run build:desktop` -> passed; `target/release/renovel-native.exe`, SHA-256 `A68BAE8A590DDD62D8653029F48D16A0E6C8D097421F5080E1F2A8C13D95708D`.
-- `npm.cmd run build:android:release` -> passed; `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `8EAAF421E8AE603713ADCBC101CAFE75DE9818046E6B65D420889DB35DE18260`.
-- APK v2 signature verification -> passed。
-- `npm.cmd run release:check -- --strict` -> passed。
+
+- revision 8 真实工程快照使用 `openai-codex-oauth:gpt-5.6-sol`：第 15 章 2 个独立窗口，第 16 章 2 个独立窗口，0 个重复锚点，两个章节均 `summary/identification succeeded`；revision 9 仅统一模板名称。
+- 旧高召回结果曾出现 72 条候选但仅 57 个唯一窗口；当前后端去重单元测试通过。
+- `cargo test -p runtime-core duplicate_scene_windows_keep_the_most_specific_category -- --nocapture` -> passed。
+- `cargo test -p renovel-server identification_prompt -- --nocapture` -> 2 passed。
+- `cargo fmt --all` 和 `git diff --check` -> passed。
+- `npm run build:desktop` -> passed；桌面二进制为 `target/release/renovel-native.exe`。
+- Android Release APK 已有先前验收产物：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，之前已通过签名校验。
+
+## Cleanup
+
+已删除本轮创建的 v4/v5/v6/v7/v8 测试工程及相关 wizard 占位工程；保留用户原有的 `gaz`、`test` 和四个历史验收工程。模板目录只保留三份最终 JSON 与既有 `test.txt`。
 
 ## Blockers / Risks
-- none
-- `.codex/` runtime databases, screenshots, logs, and APK checks remain untracked and must not be committed.
+
+- 无代码阻塞。模型调用耗时受 AI2API 影响，但真实定向验收已完成。
+- `.codex/` 下运行时数据库、截图、日志和 APK 检查文件均未纳入提交。
 
 ## Next Steps
-1. 当前修复和验证记录已提交并推送到 `origin/main`。
-2. 后续移动端修改继续按 vivo X90 Pro、iPhone 18 Pro、iPhone 18 Pro Max 参考尺寸验收。
 
-## Notes For Next Session
-- Arco Modal 的 `class="compare-dialog"` 位于 `.arco-modal-container`；选择器需要同时约束 container、wrapper、modal body。
-- Android API 37 模拟器可通过 `adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>` 连接 WebView CDP；使用真实 `adb shell input swipe` 加截图验证滚动归属。
+用户可直接使用 `模板` 目录三份 JSON；移动端导入时确认选择 revision 9 的“通用NSFW-GPT”。

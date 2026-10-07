@@ -2578,6 +2578,13 @@ fn load_snapshot_template(
 }
 
 fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (String, String) {
+    // Some older imported templates describe an earlier identification shape
+    // (categoryName/expandDescription only).  The application cannot locate
+    // those records safely; it needs paragraph and quote anchors.  Keep this
+    // compatibility contract at the end of every identification instruction
+    // so all existing templates, including Android-created snapshots, follow
+    // the current parser without rewriting their common/system prompts.
+    const IDENTIFICATION_OUTPUT_CONTRACT: &str = "\n\n【Renovel服务端识别输出契约（优先于模板旧格式）】无论模板规则中是否出现旧的分类字段描述，场景识别必须只返回一个合法JSON对象：{\"scenes\":[{\"categoryId\":\"启用分类ID\",\"startParagraphId\":\"pN\",\"endParagraphId\":\"pN\",\"startQuote\":\"对应段落中的逐字短引文\",\"endQuote\":\"对应段落中的逐字短引文\",\"evidence\":\"事实、时间状态与成人改编切入点\"}]}。categoryId必须来自启用分类；start/endParagraphId和start/endQuote必须绑定当前章节带[pN]编号的原文；将任何分类说明、扩写机会或旧expandDescription内容合并进evidence字段，不得输出categoryName、expandDescription或其他额外字段。没有候选时返回{\"scenes\":[]}。";
     let task = match input.task {
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => "章节总结",
         SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => "原文场景识别",
@@ -2620,15 +2627,21 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
         .unwrap_or_default();
     let identification_protocol = match input.task {
         SummaryTaskKind::Identification => {
-            "\n执行协议：先逐类穷举整块原文中所有有直接证据的场景，再输出 JSON；每个不连续时间或地点窗口分别列出，不要只返回第一处。章节总结只作召回清单：总结中符合启用分类的事件必须回到本块原文定位后列出，不能把总结本身当作证据，也不能因为措辞委婉、属于过去、回忆或事后事实而省略。每个候选必须使用对应 [pN] 段落的逐字 startQuote/endQuote，并说明证据。"
+            format!(
+                "\n执行协议：先逐类穷举整块原文中所有有直接证据的场景，再输出 JSON；每个不连续时间或地点窗口分别列出，不要只返回第一处。章节总结只作召回清单：总结中符合启用分类的事件必须回到本块原文定位后列出，不能把总结本身当作证据，也不能因为措辞委婉、属于过去、回忆或事后事实而省略。每个候选必须使用对应 [pN] 段落的逐字 startQuote/endQuote，并说明证据。{IDENTIFICATION_OUTPUT_CONTRACT}"
+            )
         }
         SummaryTaskKind::IdentificationAudit => {
-            "\n执行协议：这是独立的覆盖复核，不是对上一轮候选的复述。章节总结作召回清单，上一轮场景候选只作去重参考；重新逐段、逐类扫描整块原文，补充总结已经提示且符合启用分类、但上一轮遗漏的场景。每个不连续时间或地点窗口分别列出，当前、过去、回忆、事后事实均按启用分类保留。不得凭空添加，所有候选必须用对应 [pN] 段落的逐字引用绑定。"
+            format!(
+                "\n执行协议：这是独立的覆盖复核，不是对上一轮候选的复述。章节总结作召回清单，上一轮场景候选只作去重参考；重新逐段、逐类扫描整块原文，补充总结已经提示且符合启用分类、但上一轮遗漏的场景。每个不连续时间或地点窗口分别列出，当前、过去、回忆、事后事实均按启用分类保留。不得凭空添加，所有候选必须用对应 [pN] 段落的逐字引用绑定。{IDENTIFICATION_OUTPUT_CONTRACT}"
+            )
         }
         SummaryTaskKind::RepairIdentification => {
-            "\n执行协议：修复格式或定位时仍要重新检查整块原文的覆盖范围；同时参考章节总结与上一轮场景候选，不要只修正已有候选而遗漏总结已经提示且符合启用分类的场景。保留当前、过去、回忆、事后事实，并为每个不连续窗口提供对应 [pN] 段落的逐字引用。"
+            format!(
+                "\n执行协议：修复格式或定位时仍要重新检查整块原文的覆盖范围；同时参考章节总结与上一轮场景候选，不要只修正已有候选而遗漏总结已经提示且符合启用分类的场景。保留当前、过去、回忆、事后事实，并为每个不连续窗口提供对应 [pN] 段落的逐字引用。{IDENTIFICATION_OUTPUT_CONTRACT}"
+            )
         }
-        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => "",
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => String::new(),
     };
     let summary_context = match input.task {
         SummaryTaskKind::Identification
@@ -5344,6 +5357,44 @@ mod tests {
         assert!(user.contains("PREVIOUS-SCENE"));
         assert!(user.contains("总结已经提示且符合启用分类"));
         assert!(user.contains("[p1] 原文"));
+    }
+
+    #[test]
+    fn identification_prompt_overrides_legacy_template_output_shape() {
+        let mut template = prompt_test_template();
+        template
+            .identification
+            .categories
+            .push(renovel_templates::Category {
+                id: "cat_legacy".to_owned(),
+                name: "旧分类".to_owned(),
+                conditions: "只输出categoryId、categoryName、expandDescription三个字段".to_owned(),
+                enabled: true,
+                order: 0,
+                extensions: Default::default(),
+            });
+        let input = SummaryModelInput {
+            task: SummaryTaskKind::Identification,
+            chapter_id: "chapter-legacy".to_owned(),
+            chunk_index: 0,
+            chunk_count: 1,
+            source_hash: "source-hash".to_owned(),
+            source_text: "原文".to_owned(),
+            numbered_source_text: "[p1] 原文".to_owned(),
+            summary_json: None,
+            candidate_json: None,
+            validation_error: None,
+            snapshot_json: "{}".to_owned(),
+        };
+
+        let (_system, user) = summary_prompt(&template, &input);
+        let contract = user
+            .rfind("【Renovel服务端识别输出契约（优先于模板旧格式）】")
+            .expect("compatibility contract");
+        assert!(user[contract..].contains("\"scenes\""));
+        assert!(user[contract..].contains("startParagraphId"));
+        assert!(user[contract..].contains("startQuote"));
+        assert!(user[contract..].contains("不得输出categoryName、expandDescription"));
     }
 
     #[test]
