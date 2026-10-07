@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-08 07:34 +08:00
+Last updated: 2026-10-08 07:45 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: done
@@ -14,7 +14,7 @@ non-explicit source windows.
 ## Current Position
 
 V2 is registered in the local Renovel catalog at template id
-`2bbdf06f-92b7-4499-880e-eae2002d6796`, revision 2, and exported to
+`2bbdf06f-92b7-4499-880e-eae2002d6796`, revision 4, and exported to
 `模板/通用NSFW-GPTV2.json`. The original four templates remain unchanged.
 
 ## Recent Actions
@@ -24,6 +24,11 @@ V2 is registered in the local Renovel catalog at template id
   recall policy.
 - Allowed sparse face/shape/feminized-supernatural windows to be identified;
   absence of intercourse/masturbation evidence is no longer a rewrite veto.
+- Kept the V2 identification object unchanged in the latest adjustment. The
+  latest change is rewrite-only: adult expansion is the default whenever no
+  obvious timeline, identity, physical-result, or explicit-minor conflict is
+  created. Consent, refusal, coercion, non-consent, and interrupted states are
+  plot decisions, not template-level filters.
 - Registered V2 and ran the real summary/identification pipeline with the
   configured AI2API `gpt-5.6-sol` model on part02 chapters 14, 16 and 22.
 - The three-chapter probe completed with 13 candidates (6, 3 and 4); all
@@ -50,6 +55,8 @@ V2 is registered in the local Renovel catalog at template id
 - `python -m py_compile` passed for all four changed scripts.
 - Local API catalog shows exactly five active templates: the original general
   pair, two stable NSFW templates, and V2.
+- Server revision 4 and the exported V2 file match; the rewrite prompt has no
+  inherited “keep interrupted” or “do not add sex” hard gate.
 - The live V2 probe used model `openai-codex-oauth:gpt-5.6-sol` and returned
   13 source-anchored scene candidates across three non-explicit chapters.
 - Live rewrite probe returned only `{"replacements":[...]}` with one replacement

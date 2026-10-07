@@ -427,3 +427,16 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
   `text2`, `gaz`, and `test` remain as projects created or retained for use.
 - Validation: Python syntax compilation, live template catalog check, live
   scenes/paragraph-anchor identification, and live rewrite schema acceptance.
+
+## 2026-10-08 — NSFW-GPTV2 rewrite-only expansion override
+
+- Kept V2's 21-category identification rules unchanged for this adjustment.
+- Removed the inherited interrupted-attempt hard gate from the V2 system text
+  and added a final rewrite-priority override. Missing source intercourse,
+  masturbation, breasts, or genital detail no longer blocks adult expansion
+  when the approved window can be expanded without an obvious plot conflict.
+- Consent, refusal, coercion, non-consent, and interrupted states are now
+  selected from plot context rather than filtered by the template; explicit
+  minor protection remains the only safety gate.
+- Updated the active V2 catalog row to revision 4 and re-exported
+  `模板/通用NSFW-GPTV2.json`; server document and local export match.
