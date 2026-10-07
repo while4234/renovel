@@ -393,3 +393,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Deleted the four acceptance projects created during this task; the pre-existing `gaz` and `test` projects remain.
 - Removed the non-template `模板/test.txt`; the template directory now contains exactly the three final JSON files.
 - Verified the desktop binary is newer than `apps/server/src/lib.rs` and `crates/application/src/summary.rs`; no rebuild was necessary.
+
+## 2026-10-07 — Android Release rebuild
+
+- Rebuilt `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` with `npm.cmd run build:android:release` after confirming the previous APK predated the core source changes.
+- Build completed successfully; APK size is 30,164,960 bytes and SHA-256 is `5022DE8A6C0F7C48FA17C225E3A35E12ABFD07E5C1839DD69526A8D564DF265A`.
+- `apksigner` verification passed with APK Signature Scheme v2.

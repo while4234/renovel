@@ -1,13 +1,13 @@
 # Project Handoff
 
-Last updated: 2026-10-07 22:36 Asia/Shanghai
+Last updated: 2026-10-07 22:53 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
 Status: done
 
 ## Current Goal
 
-完成强化 NSFW 场景识别模板交付，并清理重复模板和本轮测试工程。
+完成强化 NSFW 场景识别模板交付、清理重复模板和本轮测试工程，并重新打包 Android Release。
 
 ## Current Position
 
@@ -42,4 +42,4 @@ Status: done
 
 ## Next Steps
 
-用户可直接使用 `模板` 目录三份 JSON；移动端导入时确认选择 revision 9 的“通用NSFW-GPT”。桌面产物为 `target/release/renovel-native.exe`。
+用户可直接使用 `模板` 目录三份 JSON；移动端导入时确认选择 revision 9 的“通用NSFW-GPT”。桌面产物为 `target/release/renovel-native.exe`；最新 Android arm64 Release APK 为 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，SHA-256 `5022DE8A6C0F7C48FA17C225E3A35E12ABFD07E5C1839DD69526A8D564DF265A`。
