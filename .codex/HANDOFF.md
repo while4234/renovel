@@ -1,71 +1,21 @@
 # Project Handoff
 
-Last updated: 2026-10-08 10:20 +08:00
-Project root: `D:\workspace\reNovel`
-Branch: `main`
-Status: complete
-
-## Current goal
-
-Fix project template switching so future summary/rewrite runs use the selected
-template on Windows and Android, run a real V2 acceptance on `text2`, and
-rebuild both release packages.
-
-## Root cause and fix
-
-- `SettingsService::execution_snapshot` previously overlaid the model and
-  limits but left the immutable creation template in place after a template
-  switch. New runs therefore continued using the old template.
-- Snapshot template loading could fall back to mutable project settings, which
-  could make historical runs change behavior after later settings edits.
-- The fix overlays the saved template id/revision into each new execution
-  snapshot, creates the selected template snapshot, freezes project-local
-  template documents in `configJson`, and makes server loading prefer frozen
-  data before legacy settings fallback.
-- The legacy bridge now accepts and persists `templateId`/`templateRevision`
-  for both desktop and Android callers.
-
-## Real V2 acceptance
-
-- Disposable clone of the user's `text2` source: 12/12 chapters summarized.
-- V2 snapshot was confirmed with template revision 6 and the configured
-  `gpt-5.6-sol` model.
-- 20 adult scene candidates across 10 chapters were identified and approved;
-  all 10 chapters completed real generation with replacement results.
-- 8/10 generated windows contained anatomy terms and 6/10 contained explicit
-  adult-action terms. Four windows were conservative, but the user requested
-  no further retry; no retry loop or template change was added.
-- Template-switch acceptance on the new native runtime passed old GPT -> V2;
-  each switch produced the matching new template snapshot. The disposable
-  clone was deleted; user projects were not changed.
-
-## Packages
-
-- Windows desktop: [renovel-native.exe](D:/workspace/reNovel/target/release/renovel-native.exe)
-  SHA-256 `1465B9A47747DFC99C4E3F43BC9F5DB90E8958FCD0641F139F3B3C23C2566621`.
-- Android arm64 release: [app-arm64-release.apk](D:/workspace/reNovel/apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk)
-  SHA-256 `4C525F4221A40602AFE4C1086875F001B357171E0558BD2A3E385C420324F8A2`.
-  APK Signature Scheme v2 verification passed.
-
-## Validation
-
-Passed: `cargo fmt --all -- --check`, runtime-core tests (78), server library
-tests (28), UI typecheck, UI unit tests (58), `npm run build:ui`,
-`npm run build:desktop`, `npm run build:android:release`, and `git diff --check`.
-
-## Changed files
-
-- `apps/server/src/lib.rs`
-- `apps/ui/src/workbench-bridge.ts`
-- `crates/application/src/settings.rs`
-- `GIT_NOTES.md` and this handoff
-
-Ignored `.codex/` diagnostics, source copies, runtime data, credentials, and
-generated build intermediates remain unstaged.
-
-## Blockers and next steps
-
-No blockers remain. The running native acceptance server was stopped after
-validation. The next user action is to install the two package artifacts and
-switch templates in an existing project; a new run should use the selected
-template while completed historical runs remain unchanged.
+- Updated: 2026-10-08 12:30 +08:00
+- Status: ready for review
+- Goal: 修复总结/识别失败重试的 summary 锁冲突，加入“跳过失败章节并保留原文”流程，保持总结模型与改写模型独立，并重新打包桌面端和 Android 端。
+- Current position: 共用 TypeScript bridge 已完成，legacy workbench 静态资源已补丁并完成桌面/Android release 构建；已提交本次变更，commit `0c72879`。
+- Changed files:
+  - `apps/ui/src/workbench-bridge.ts`: 项目设置持久化跳过章节；跳过后将总结/识别视为完成、章节保留原文且排除改写；总结重试停止并等待旧 worker，再逐章 regenerate；运行中的 summary worker 不重复 POST `/process`；保留独立模型角色和改写技术失败/字数不足重试分流。
+  - `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`: 总结、识别阶段增加“跳过失败章节”按钮。
+  - `scripts/patch-legacy-progress.mjs`: 使静态按钮补丁可重复生成并修复早期补丁迁移。
+  - `apps/ui/public/workbench/index.html`, `apps/ui/public/workbench/assets/index-BgQ00rP4.js`, `apps/ui/src/workbench-frontend.tsx`: cache bust `20261008b`。
+  - `apps/ui/test/workbench.test.mjs`: 锁冲突、跳过原文、重试分流回归断言。
+- Validation:
+  - UI unit tests: 62 passed; UI typecheck passed.
+  - `npm run test:contracts`, `cargo fmt --all -- --check`, `cargo test --workspace`, `npm run release:check -- --strict` passed.
+  - `npm run build:ui`, desktop build, and Android arm64 release build passed.
+- Release artifacts:
+  - Desktop: `target/release/renovel-native.exe`, SHA-256 `DA8F94C7928600DE1C6D0FB599CC3DC91F2B2E94D5F667ACD546B5B9CF54FA27`.
+  - Android arm64: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `2B6C5B205B4BF07BC520DED875DD5D6B62510685764652B52CBEF781E09C5A31`; apksigner v2 verified.
+- Risks: summary stop waits up to 10 seconds for the worker to settle; if a provider call remains stuck, the UI returns `SUMMARY_BUSY` and the user can retry after the worker drains. No runtime data or credentials should be staged.
+- Next steps: 确认工作树只剩既有未跟踪运行证据，并向用户报告 commit、发布包路径和哈希。

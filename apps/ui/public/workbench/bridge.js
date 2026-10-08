@@ -21,6 +21,21 @@
   // are only used to enrich the existing create/update payloads.
   var roleModelCache = null;
   var roleModelLoad = null;
+  // The legacy wizard unmounts the model step when the user moves to the
+  // confirmation step. Keep the two role bindings in the bridge so the
+  // create command still carries the values selected before that unmount.
+  var roleSelections = { summary: "", rewrite: "" };
+  var roleSelectionRoute = "";
+
+  function roleRouteKey() {
+    return String(location.hash || location.pathname || "");
+  }
+
+  function resetRoleSelectionsOnRouteChange() {
+    var route = roleRouteKey();
+    if (roleSelectionRoute && route !== roleSelectionRoute) roleSelections = { summary: "", rewrite: "" };
+    roleSelectionRoute = route;
+  }
 
   function roleProjectId() {
     var hash = String(location.hash || "");
@@ -88,6 +103,7 @@
   }
 
   function roleInsertControls() {
+    resetRoleSelectionsOnRouteChange();
     if (document.querySelector(".renovel-model-role-panel")) return;
     var labels = Array.prototype.slice.call(document.querySelectorAll(".label,.select-label"));
     var modelLabel = labels.find(function (element) { return roleText(element).indexOf("选择 AI 模型") >= 0; });
@@ -105,6 +121,12 @@
     panel.appendChild(hint);
     var summary = roleSelect("总结模型", "renovel-summary-model");
     var rewrite = roleSelect("改写模型", "renovel-rewrite-model");
+    summary.select.addEventListener("change", function () {
+      roleSelections.summary = String(summary.select.value || "");
+    });
+    rewrite.select.addEventListener("change", function () {
+      roleSelections.rewrite = String(rewrite.select.value || "");
+    });
     panel.appendChild(summary.wrapper);
     panel.appendChild(rewrite.wrapper);
     modelLabel.parentNode.insertBefore(panel, modelLabel);
@@ -122,6 +144,8 @@
       var legacy = roleCurrentLegacyModel();
       if (!rewriteId) rewriteId = legacy;
       if (!summaryId) summaryId = rewriteId;
+      if (roleSelections.summary) summaryId = roleSelections.summary;
+      if (roleSelections.rewrite) rewriteId = roleSelections.rewrite;
       [summary.select, rewrite.select].forEach(function (select, index) {
         models.forEach(function (model) {
           var option = document.createElement("option");
@@ -133,6 +157,8 @@
       });
       if (!summary.select.value && models[0]) summary.select.value = String(models[0].id || "");
       if (!rewrite.select.value && models[0]) rewrite.select.value = String(models[0].id || "");
+      roleSelections.summary = String(summary.select.value || "");
+      roleSelections.rewrite = String(rewrite.select.value || "");
     });
   }
 
@@ -140,12 +166,14 @@
     if (!args || typeof args !== "object") return args;
     var summary = document.querySelector(".renovel-summary-model");
     var rewrite = document.querySelector(".renovel-rewrite-model");
-    if (!summary || !rewrite || !summary.value || !rewrite.value) return args;
+    var summaryValue = summary && summary.value ? String(summary.value) : roleSelections.summary;
+    var rewriteValue = rewrite && rewrite.value ? String(rewrite.value) : roleSelections.rewrite;
+    if (!summaryValue || !rewriteValue) return args;
     if (command === "update_project" && args.data && typeof args.data === "object") {
-      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewrite.value, summaryModelId: summary.value, rewriteModelId: rewrite.value }) });
+      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewriteValue, summaryModelId: summaryValue, rewriteModelId: rewriteValue }) });
     }
     if (command === "create_project" && args.data && typeof args.data === "object") {
-      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewrite.value, summaryModelId: summary.value, rewriteModelId: rewrite.value }) });
+      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewriteValue, summaryModelId: summaryValue, rewriteModelId: rewriteValue }) });
     }
     return args;
   }

@@ -19,6 +19,11 @@ const patches = [
     replacement: "Ee=S(()=>g.value?.currentStage||k.EXTRACT_BOOK),wt=S(()=>a.value?Ve(a.value):null),Rt=S(()=>a.value===k.REWRITE&&Re.value.some(fe=>fe.needsRewrite&&isQualityTooShort(g.value,fe))),Et=S(()=>{if(a.value!==Ee.value||u.value||g.value?.status===Y.COMPLETED)return!1;const M=Ve(a.value);return Rt.value||!(M.percentage===100&&M.total>0)}),It=S(()=>u.value),St=S(()=>{if(!a.value||u.value||a.value>=k.MERGE_BOOK||Rt.value)return!1;const M=Ve(a.value);return a.value<Ee.value||a.value===Ee.value&&(g.value?.status===Y.COMPLETED||M.percentage===100&&M.total>0)}),bt=S(()=>{",
   },
   {
+    name: "separate technical failure count from quality-short count",
+    original: "t=S(()=>h.currentChapters.filter(g=>g.needsRewrite?g.stageStatus?.[4]?.status===x.ERROR:!1).length)",
+    replacement: "t=S(()=>h.currentChapters.filter(g=>g.needsRewrite&&!isQualityTooShort(h.currentProject,g)&&g.stageStatus?.[4]?.status===x.ERROR).length)",
+  },
+  {
     name: "merge-stage rollback visibility",
     original: "bt=S(()=>{if(!a.value||u.value||a.value>=k.MERGE_BOOK)return!1;const V=g.value?.status===Y.COMPLETED&&(g.value?.currentStage??k.COMPLETED)===k.COMPLETED?k.MERGE_BOOK:Ee.value;return a.value<V})",
     replacement: "bt=S(()=>{if(!a.value||u.value)return!1;const V=g.value?.status===Y.COMPLETED&&(g.value?.currentStage??k.COMPLETED)===k.COMPLETED?k.MERGE_BOOK:Ee.value;return a.value===k.MERGE_BOOK&&V===k.MERGE_BOOK||a.value<V})",
@@ -43,6 +48,58 @@ for (const patch of patches) {
     throw new Error(`legacy Progress asset is not at the expected revision (${patch.name})`);
   }
   patched = patched.replace(patch.original, patch.replacement);
+  changed = true;
+}
+
+// Repair the first version of the identify-stage patch, which used a function
+// declaration inside the setup `const` chain and therefore produced invalid
+// JavaScript. Keep this migration idempotent for already patched checkouts.
+if (patched.includes(',async function skip(){')) {
+  patched = patched.replace(',async function skip(){', ',skip=async()=>{');
+  changed = true;
+}
+
+// The legacy bundle has no source tree in this repository, so keep the two
+// summary-stage action buttons in this reproducible patch. The bridge command
+// persists the selected IDs and advances the project to rewrite while leaving
+// their original text untouched.
+if (!patched.includes('skip_summary_failures')) {
+  const retryStart = patched.indexOf('async function g(){if(h.currentProject?.id)try{const _=await Z("retry_failed"');
+  const exportStart = retryStart < 0 ? -1 : patched.indexOf('async function u(){', retryStart);
+  if (retryStart < 0 || exportStart < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary skip handler)");
+  }
+  const skipHandler = 'async function skip(){if(h.currentProject?.id)try{const _=await Z("skip_summary_failures",{projectId:h.currentProject.id});_.success?(z.success("已跳过失败章节，已进入改写阶段"),h.getChapters(h.currentProject.id)):z.error(_.error?.message||"跳过失败章节失败")}catch(_){z.error("跳过失败章节失败: "+(_ instanceof Error?_.message:"未知错误"))}}';
+  patched = `${patched.slice(0, exportStart)}${skipHandler}${patched.slice(exportStart)}`;
+
+  const summaryActionMarker = ')):U("",!0),l.value?(p(),w("div",Eo';
+  const summaryActionIndex = patched.indexOf(summaryActionMarker, retryStart);
+  if (summaryActionIndex < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary skip button)");
+  }
+  const skipButton = ')):U("",!0),i.value>0?(p(),w("div",{key:4,class:"action-section skip-summary-action"},[e("button",{class:"action-btn warning",disabled:!t.value||f.value,onClick:skip},[D(A($e),{size:14}),e("span",null,"跳过失败章节")],8,["disabled"])])):U("",!0),l.value?(p(),w("div",Eo';
+  patched = `${patched.slice(0, summaryActionIndex)}${skipButton}${patched.slice(summaryActionIndex + summaryActionMarker.length)}`;
+
+  const identifyStart = patched.indexOf('Bo=ie({__name:"StagePanelIdentify"');
+  const identifyEnd = identifyStart < 0 ? -1 : patched.indexOf('}),zo=le(Bo', identifyStart);
+  if (identifyStart < 0 || identifyEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (identify skip button)");
+  }
+  let identify = patched.slice(identifyStart, identifyEnd);
+  const identifyComputedMarker = 'i=S(()=>r.currentChapters.filter(t=>t.stageStatus?.[3]?.status!==x.COMPLETED).map(t=>({id:t.id,title:t.title,status:t.stageStatus?.[3]?.status||x.PENDING,errorInfo:t.stageStatus?.[3]?.errorInfo||""}))),E=S(()=>';
+  const identifyComputedReplacement = 'i=S(()=>r.currentChapters.filter(t=>t.stageStatus?.[3]?.status!==x.COMPLETED).map(t=>({id:t.id,title:t.title,status:t.stageStatus?.[3]?.status||x.PENDING,errorInfo:t.stageStatus?.[3]?.errorInfo||""}))),o=S(()=>r.currentProject?.status===Y.RUNNING),async function skip(){if(!r.currentProject?.id||i.value.length===0)return;try{const t=await Z("skip_summary_failures",{projectId:r.currentProject.id,chapterIds:i.value.map(s=>s.id)});t.success?(z.success("已跳过失败章节，已进入改写阶段"),r.getChapters(r.currentProject.id)):z.error(t.error?.message||"跳过失败章节失败")}catch(t){z.error("跳过失败章节失败: "+(t instanceof Error?t.message:"未知错误"))}},E=S(()=>';
+  if (!identify.includes(identifyComputedMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (identify skip handler)");
+  }
+  identify = identify.replace(identifyComputedMarker, identifyComputedReplacement);
+  const identifyActionMarker = '])):U("",!0),Object.keys(E.value).length>0?';
+  const identifyActionIndex = identify.indexOf(identifyActionMarker);
+  if (identifyActionIndex < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (identify skip button)");
+  }
+  const identifyButton = '])):U("",!0),i.value.length>0?(p(),w("div",{key:4,class:"action-section"},[e("button",{class:"action-btn warning",disabled:o.value,onClick:skip},[D(A($e),{size:14}),e("span",null,"跳过失败章节")],8,["disabled"])])):U("",!0),Object.keys(E.value).length>0?';
+  identify = `${identify.slice(0, identifyActionIndex)}${identifyButton}${identify.slice(identifyActionIndex + identifyActionMarker.length)}`;
+  patched = `${patched.slice(0, identifyStart)}${identify}${patched.slice(identifyEnd)}`;
   changed = true;
 }
 

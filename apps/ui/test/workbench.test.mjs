@@ -48,10 +48,10 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(progress, /a\.value<=Ee\.value&&\(await E\.gotoStage/);
   assert.match(bridge, /let rewriteReady = await executeRewrite\(projectId, requestedIds\.size \? requestedIds : undefined\)/);
   assert.match(bridge, /const nextStage = recoveryStage \?\? 4/);
-  assert.match(bridge, /if \(workspaceRewriteIsReady\(workspace\)\)/);
+  assert.match(bridge, /if \(workspaceRewriteIsReady\(workspace, skippedChapterIds\)\)/);
   assert.match(bridge, /currentStage: 5/);
   assert.match(bridge, /explicit Continue action/);
-  assert.match(bridge, /rewriteReady = workspaceRewriteIsReady\(refreshedWorkspace\)/);
+  assert.match(bridge, /rewriteReady = workspaceRewriteIsReady\(refreshedWorkspace, skippedChapterIds\)/);
   assert.match(bridge, /const USABLE_REWRITE_QUALITY = new Set/);
   assert.match(bridge, /status: qualityRequiresRewrite \? "error"/);
   // A rollback can leave the selected stage at 4 with a pending project even
@@ -127,7 +127,14 @@ test("summary and identification failures expose chapter details and distinct ev
   assert.match(bridge, /chapterIds: progressError\?\.chapterIds/);
   assert.match(bridge, /summaryExecutions/);
   assert.match(bridge, /cancelRequested/);
+  assert.match(bridge, /locked for summary/);
+  assert.match(bridge, /stopActiveSummaryRun/);
+  assert.match(bridge, /case "skip_summary_failures"/);
+  assert.match(bridge, /summarySkipChapterIds/);
+  assert.match(bridge, /summary_failed_keep_original/);
   assert.match(progress, /失败章节/);
+  assert.match(progress, /skip_summary_failures/);
+  assert.match(progress, /跳过失败章节/);
   assert.match(progress, /SUMMARY_INCOMPLETE/);
   assert.match(pipeline, /Promise\.race/);
   assert.match(pipeline, /stageName:e\.payload\.stageName/);
@@ -231,20 +238,58 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(legacyBridge, /renovel-summary-model/);
   assert.match(legacyBridge, /renovel-rewrite-model/);
   assert.match(legacyBridge, /get_project_settings/);
-  assert.match(legacyBridge, /summaryModelId: summary.value/);
-  assert.match(legacyBridge, /rewriteModelId: rewrite.value/);
+  assert.match(legacyBridge, /summaryModelId: summaryValue/);
+  assert.match(legacyBridge, /rewriteModelId: rewriteValue/);
   assert.match(legacyBridge, /\[0-9a-f\]\{8\}-\[0-9a-f\]\{4\}/i);
   assert.match(legacyBridge, /location\.pathname/);
   assert.match(legacyBridge, /resolveRoleProjectId/);
   assert.match(legacyBridge, /list_projects/);
 });
 
+test("legacy wizard keeps role selections after the model step is unmounted", async () => {
+  const legacyBridge = await read("apps/ui/public/workbench/bridge.js");
+  assert.match(legacyBridge, /var roleSelections = \{ summary: "", rewrite: "" \}/);
+  assert.match(legacyBridge, /summary\.select\.addEventListener\("change"/);
+  assert.match(legacyBridge, /rewrite\.select\.addEventListener\("change"/);
+  assert.match(legacyBridge, /var summaryValue = summary && summary\.value \? String\(summary\.value\) : roleSelections\.summary/);
+  assert.match(legacyBridge, /var rewriteValue = rewrite && rewrite\.value \? String\(rewrite\.value\) : roleSelections\.rewrite/);
+  assert.match(legacyBridge, /summaryModelId: summaryValue, rewriteModelId: rewriteValue/);
+});
+
 test("only quality-short candidates enter the legacy rewrite queue", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /const qualityRequiresRewrite = qualityStatus === "too_short"/);
-  assert.match(bridge, /const needsRewrite = qualityRequiresRewrite \|\| \(hasSummary/);
+  assert.match(bridge, /const needsRewrite = !summarySkipped && \(qualityRequiresRewrite \|\| \(hasSummary/);
   assert.match(bridge, /\["passed", "too_long", "no_scene_skipped"\]\.includes\(qualityStatus\)/);
   assert.match(bridge, /qualityStatus: qualityStatus \|\| null/);
+});
+
+test("skipped summary failures remain original and are excluded from rewrite", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /function summarySkipChapterIdsFromSettings/);
+  assert.match(bridge, /strategy\.summarySkipChapterIds/);
+  assert.match(bridge, /summarySkipped/);
+  assert.match(bridge, /ignored: true, skipReason: "summary_failed_keep_original"/);
+  assert.match(bridge, /filter\(\(chapter\) => !skippedChapterIds\.has\(stringValue\(chapter\.id\)\)\)/);
+  assert.match(bridge, /chapters\.every\(\(chapter\) => skippedChapterIds\.has\(stringValue\(chapter\.id\)\)/);
+  assert.match(bridge, /stage: 4/);
+});
+
+test("summary retry stops the prior worker before per-chapter regeneration", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const settledStatus = await stopActiveSummaryRun\(projectId\)/);
+  assert.match(bridge, /return invoke\("regenerate_summary", \{ projectId, chapterIds: progress\.failedChapterIds \}\)/);
+  assert.match(bridge, /message\.toLowerCase\(\)\.includes\("locked for summary"\)/);
+  assert.match(bridge, /processSettled = true/);
+});
+
+test("technical retry excludes too-short rewrite results", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  assert.match(bridge, /const TECHNICAL_REWRITE_FAILURE_STATUSES = new Set/);
+  assert.match(bridge, /return TECHNICAL_REWRITE_FAILURE_STATUSES\.has\(status\) && qualityStatus !== "too_short"/);
+  assert.match(bridge, /if \(isTechnicalRewriteFailure\(rewrite\)\) requestedIds\.add\(chapterId\)/);
+  assert.match(progress, /g\.needsRewrite&&!isQualityTooShort\(h\.currentProject,g\)&&g\.stageStatus\?\.\[4\]\?\.status===x\.ERROR/);
 });
 
 test("legacy update_chapter cannot authorize a chapter without source-bound scenes", async () => {
