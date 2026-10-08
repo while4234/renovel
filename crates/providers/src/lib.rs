@@ -8,14 +8,15 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    future::Future,
     sync::{Arc, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
-use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header};
+use reqwest::{header, Client, Method, RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -287,7 +288,12 @@ pub enum ProviderError {
 
 impl ProviderError {
     pub fn safe_summary(&self) -> String {
-        self.to_string()
+        match self {
+            Self::Server { status: 524 } => {
+                "上游网关超时（HTTP 524）：提供商未在网关期限内返回响应".to_owned()
+            }
+            _ => self.to_string(),
+        }
     }
 }
 
@@ -651,9 +657,9 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         for attempt in 0..=MAX_EMPTY_COMPLETION_RETRIES {
             let request_builder =
                 self.build_completion_request(url.clone(), &request, secret.expose())?;
-            let response =
+            let body =
                 execute_with_deadline(request_builder, self.config.timeout(), cancellation).await?;
-            match parse_completion_response(self.config.protocol, response).await {
+            match parse_completion_response(self.config.protocol, &body) {
                 Ok(response) => return Ok(response),
                 Err(error)
                     if attempt < MAX_EMPTY_COMPLETION_RETRIES
@@ -698,10 +704,9 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         for _page in 0..MAX_MODEL_PAGES {
             let url = self.models_url(cursor.as_deref())?;
             let builder = self.build_auth_request(Method::GET, url, secret.expose())?;
-            let response =
-                execute_with_deadline(builder, self.config.timeout(), cancellation).await?;
+            let body = execute_with_deadline(builder, self.config.timeout(), cancellation).await?;
             let (page_models, next_cursor, has_more) =
-                parse_model_page(self.config.protocol, response).await?;
+                parse_model_page(self.config.protocol, &body)?;
             for model in page_models {
                 if !models.iter().any(|known: &ModelInfo| known.id == model.id) {
                     models.push(model);
@@ -977,13 +982,32 @@ async fn execute_with_deadline(
     builder: RequestBuilder,
     timeout: Duration,
     cancellation: &CancellationToken,
-) -> Result<reqwest::Response, ProviderError> {
-    let future = builder.send();
+) -> Result<Vec<u8>, ProviderError> {
+    // One deadline covers connection, response headers, and the complete body.
+    // `reqwest::Client`'s timeout is deliberately not used here because this
+    // cancellation token must be able to interrupt both phases as well.
+    let deadline = Instant::now() + timeout;
+    let response = await_with_deadline(builder.send(), deadline, cancellation).await?;
+    let response = ensure_status(response)?;
+    await_with_deadline(response.bytes(), deadline, cancellation)
+        .await
+        .map(|body| body.to_vec())
+}
+
+async fn await_with_deadline<F, T>(
+    future: F,
+    deadline: Instant,
+    cancellation: &CancellationToken,
+) -> Result<T, ProviderError>
+where
+    F: Future<Output = Result<T, reqwest::Error>>,
+{
     tokio::pin!(future);
+    let remaining = deadline.saturating_duration_since(Instant::now());
     tokio::select! {
         _ = cancellation.cancelled() => Err(ProviderError::Cancelled),
-        result = tokio::time::timeout(timeout, &mut future) => match result {
-            Ok(Ok(response)) => ensure_status(response).await,
+        result = tokio::time::timeout(remaining, &mut future) => match result {
+            Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) if error.is_timeout() => Err(ProviderError::Timeout),
             Ok(Err(_)) => Err(ProviderError::Transport),
             Err(_) => Err(ProviderError::Timeout),
@@ -991,7 +1015,7 @@ async fn execute_with_deadline(
     }
 }
 
-async fn ensure_status(response: reqwest::Response) -> Result<reqwest::Response, ProviderError> {
+fn ensure_status(response: reqwest::Response) -> Result<reqwest::Response, ProviderError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -1020,11 +1044,11 @@ async fn ensure_status(response: reqwest::Response) -> Result<reqwest::Response,
     })
 }
 
-async fn parse_completion_response(
+fn parse_completion_response(
     protocol: Protocol,
-    response: reqwest::Response,
+    body: &[u8],
 ) -> Result<UnifiedResponse, ProviderError> {
-    let payload: Value = response.json().await.map_err(|_| ProviderError::Decode)?;
+    let payload: Value = serde_json::from_slice(body).map_err(|_| ProviderError::Decode)?;
     match protocol {
         Protocol::OpenAiChatCompletions => parse_chat_response(payload),
         Protocol::OpenAiResponses => parse_responses_response(payload),
@@ -1186,11 +1210,11 @@ fn usage_from_openai(value: &Value) -> Usage {
     }
 }
 
-async fn parse_model_page(
+fn parse_model_page(
     protocol: Protocol,
-    response: reqwest::Response,
+    body: &[u8],
 ) -> Result<(Vec<ModelInfo>, Option<String>, bool), ProviderError> {
-    let payload: Value = response.json().await.map_err(|_| ProviderError::Decode)?;
+    let payload: Value = serde_json::from_slice(body).map_err(|_| ProviderError::Decode)?;
     let data = payload["data"].as_array().ok_or(ProviderError::Decode)?;
     let models = data
         .iter()
@@ -1367,17 +1391,19 @@ fn join_path(base: &str, route: &str) -> String {
 mod tests {
     use super::*;
     use axum::{
-        Router,
         body::Body,
         extract::Query,
         http::{HeaderMap, StatusCode},
         response::Response,
         routing::{get, post},
+        Router,
     };
     use std::{
         collections::BTreeMap,
+        convert::Infallible,
         sync::atomic::{AtomicUsize, Ordering},
     };
+    use tokio_stream::wrappers::ReceiverStream;
 
     fn config(protocol: Protocol, base_url: &str) -> ProviderConfig {
         ProviderConfig {
@@ -1417,6 +1443,22 @@ mod tests {
         let handle =
             tokio::spawn(async move { axum::serve(listener, router).await.expect("server") });
         (format!("http://{address}"), handle)
+    }
+
+    fn delayed_body(first: &'static str, second: &'static str, delay: Duration) -> Body {
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        tokio::spawn(async move {
+            if sender
+                .send(Ok::<_, Infallible>(first.to_owned()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            tokio::time::sleep(delay).await;
+            let _ = sender.send(Ok::<_, Infallible>(second.to_owned())).await;
+        });
+        Body::from_stream(ReceiverStream::new(receiver))
     }
 
     #[tokio::test]
@@ -1614,6 +1656,15 @@ mod tests {
                 get(|| async { (StatusCode::SERVICE_UNAVAILABLE, Body::from("secret-value")) }),
             )
             .route(
+                "/v1/models/gateway-timeout",
+                get(|| async {
+                    (
+                        StatusCode::from_u16(524).expect("status"),
+                        Body::from("secret-value"),
+                    )
+                }),
+            )
+            .route(
                 "/v1/chat/completions",
                 post(|| async {
                     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1657,6 +1708,23 @@ mod tests {
             server_client.list_models().await,
             Err(ProviderError::Server { status: 503 })
         ));
+        let mut gateway_timeout = config(Protocol::OpenAiChatCompletions, &base);
+        gateway_timeout.models_route = Some("v1/models/gateway-timeout".to_owned());
+        let gateway_timeout_client =
+            ProviderClient::new(gateway_timeout, client.secrets.clone()).expect("client");
+        let gateway_error = gateway_timeout_client
+            .list_models()
+            .await
+            .expect_err("gateway timeout");
+        assert!(matches!(
+            gateway_error,
+            ProviderError::Server { status: 524 }
+        ));
+        assert_eq!(
+            gateway_error.safe_summary(),
+            "上游网关超时（HTTP 524）：提供商未在网关期限内返回响应"
+        );
+        assert!(!gateway_error.safe_summary().contains("secret-value"));
         assert!(matches!(
             client.complete(request(), &CancellationToken::new()).await,
             Err(ProviderError::Timeout)
@@ -1679,6 +1747,85 @@ mod tests {
         assert_eq!(discovery.models[0].id, "manual-model");
         let debug = format!("{:?}", SecretValue::new("secret-value"));
         assert!(!debug.contains("secret-value"));
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn response_body_uses_same_deadline_and_cancellation() {
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions/body-timeout",
+                post(|| async {
+                    Response::new(delayed_body(
+                        r#"{"id":"delayed","choices":[{"message":{"content":"partial"}}]}"#,
+                        "",
+                        Duration::from_millis(1_250),
+                    ))
+                }),
+            )
+            .route(
+                "/v1/models/body-timeout",
+                get(|| async {
+                    Response::new(delayed_body(
+                        r#"{"data":["#,
+                        r#"{"id":"demo"}]}"#,
+                        Duration::from_millis(1_250),
+                    ))
+                }),
+            )
+            .route(
+                "/v1/chat/completions/body-cancel",
+                post(|| async {
+                    Response::new(delayed_body(
+                        r#"{"id":"delayed","choices":[{"message":{"content":"partial"}}]}"#,
+                        "",
+                        Duration::from_secs(5),
+                    ))
+                }),
+            );
+        let (base, handle) = test_server(app).await;
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/test", SecretValue::new("secret-value"))
+            .await
+            .expect("secret");
+
+        let mut completion_config = config(Protocol::OpenAiChatCompletions, &base);
+        completion_config.completion_route = Some("v1/chat/completions/body-timeout".to_owned());
+        completion_config.timeout_seconds = 1;
+        let completion_client =
+            ProviderClient::new(completion_config, secrets.clone()).expect("client");
+        assert!(matches!(
+            completion_client
+                .complete(request(), &CancellationToken::new())
+                .await,
+            Err(ProviderError::Timeout)
+        ));
+
+        let mut models_config = config(Protocol::OpenAiChatCompletions, &base);
+        models_config.models_route = Some("v1/models/body-timeout".to_owned());
+        models_config.timeout_seconds = 1;
+        let models_client = ProviderClient::new(models_config, secrets.clone()).expect("client");
+        assert!(matches!(
+            models_client.list_models().await,
+            Err(ProviderError::Timeout)
+        ));
+
+        let mut cancellation_config = config(Protocol::OpenAiChatCompletions, &base);
+        cancellation_config.completion_route = Some("v1/chat/completions/body-cancel".to_owned());
+        cancellation_config.timeout_seconds = 10;
+        let cancellation_client =
+            ProviderClient::new(cancellation_config, secrets).expect("client");
+        let cancellation = CancellationToken::new();
+        let cancellation_trigger = cancellation.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            cancellation_trigger.cancel();
+        });
+        assert!(matches!(
+            cancellation_client.complete(request(), &cancellation).await,
+            Err(ProviderError::Cancelled)
+        ));
         handle.abort();
     }
 
