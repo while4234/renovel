@@ -1,21 +1,13 @@
 # Project Handoff
 
-- Updated: 2026-10-08 12:30 +08:00
-- Status: ready for review
-- Goal: 修复总结/识别失败重试的 summary 锁冲突，加入“跳过失败章节并保留原文”流程，保持总结模型与改写模型独立，并重新打包桌面端和 Android 端。
-- Current position: 共用 TypeScript bridge 已完成，legacy workbench 静态资源已补丁并完成桌面/Android release 构建；已提交本次变更，commit `cc41515`。
-- Changed files:
-  - `apps/ui/src/workbench-bridge.ts`: 项目设置持久化跳过章节；跳过后将总结/识别视为完成、章节保留原文且排除改写；总结重试停止并等待旧 worker，再逐章 regenerate；运行中的 summary worker 不重复 POST `/process`；保留独立模型角色和改写技术失败/字数不足重试分流。
-  - `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`: 总结、识别阶段增加“跳过失败章节”按钮。
-  - `scripts/patch-legacy-progress.mjs`: 使静态按钮补丁可重复生成并修复早期补丁迁移。
-  - `apps/ui/public/workbench/index.html`, `apps/ui/public/workbench/assets/index-BgQ00rP4.js`, `apps/ui/src/workbench-frontend.tsx`: cache bust `20261008b`。
-  - `apps/ui/test/workbench.test.mjs`: 锁冲突、跳过原文、重试分流回归断言。
-- Validation:
-  - UI unit tests: 62 passed; UI typecheck passed.
-  - `npm run test:contracts`, `cargo fmt --all -- --check`, `cargo test --workspace`, `npm run release:check -- --strict` passed.
-  - `npm run build:ui`, desktop build, and Android arm64 release build passed.
-- Release artifacts:
-  - Desktop: `target/release/renovel-native.exe`, SHA-256 `DA8F94C7928600DE1C6D0FB599CC3DC91F2B2E94D5F667ACD546B5B9CF54FA27`.
-  - Android arm64: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `2B6C5B205B4BF07BC520DED875DD5D6B62510685764652B52CBEF781E09C5A31`; apksigner v2 verified.
-- Risks: summary stop waits up to 10 seconds for the worker to settle; if a provider call remains stuck, the UI returns `SUMMARY_BUSY` and the user can retry after the worker drains. No runtime data or credentials should be staged.
-- Next steps: 确认工作树只剩既有未跟踪运行证据，并向用户报告 commit、发布包路径和哈希。
+- Updated: 2026-10-08 19:45 +08:00
+- Status: release-ready; implementation committed and final acceptance completed.
+- Goal: 修复总结/识别失败重试、跳过保留原文、模型切换、合并放行、524/transport 错误处理、场景唯一锚点和处理状态挂死，并重新打包桌面端与 Android 端。
+- Current position: shared UI bridge, server retry path, provider deadline/error classification, summary scene dedup, static legacy bundle patch, and regression harness are complete. Implementation commit is `b17fc73`.
+- Changed files: `apps/server/src/lib.rs`, `apps/ui/src/workbench-bridge.ts`, `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`, `apps/ui/package.json`, `apps/ui/test/workbench.test.mjs`, `apps/ui/test/workbench-execution.test.mjs`, `crates/application/src/summary.rs`, `crates/providers/src/lib.rs`, `scripts/patch-legacy-progress.mjs`, `Cargo.lock`.
+- Real desktop acceptance: final `target/release/renovel-native.exe` was launched against the existing local data store. Project `8990b314-13d4-48af-a7c4-e55d45083d88`, run `55d6376a-3eb0-4b0d-9c0c-75332343b6f8`: 11 chapters, 11 summary successes, 11 identification successes, 0 errors, completed. Current project model is AI2API id `8951187e-af18-4689-9cdd-05bef9bf10da`; the old run’s immutable snapshot retains its historical LOVE-GPT id, while manual current-model retries use the project’s current binding.
+- Validation: full Cargo workspace tests passed; UI targeted execution/workbench tests 35/35; contracts, Rust formatting, diff checks, UI build, desktop build, and Android arm64 release build passed. APK `apksigner` verification passed with v2 signature.
+- Release artifacts: desktop `D:\workspace\reNovel\target\release\renovel-native.exe`, SHA-256 `060A7A10C7A5B14EA1E4F73E70F068D3E46289E622EAC67938BF21650397A86D`; Android `D:\workspace\reNovel\apps\native\src-tauri\gen\android\app\build\outputs\apk\arm64\release\app-arm64-release.apk`, SHA-256 `2CC87A8BC2B6811F2A79A8E4B27544A48BE1CCC993208A30B2AB6949AA1CFA91`.
+- Root-cause notes: LOVE’s 524 was an upstream gateway timeout observed before the application deadline; AI2API’s overload response is a separate provider error. Provider reads are now bounded by one deadline and expose safe transport detail. Unique scene anchors and skip approval filtering prevent `SCENE_APPROVAL_FAILED` for skipped chapters.
+- Evidence: ignored `.codex/final-acceptance-ai2api.json` contains only IDs, counts, statuses, and model metadata; no novel text or credentials were staged.
+- Next step: deliver both artifact paths and acceptance results; do not stage `.codex/` runtime evidence, `assets/`, or experiment documents.
