@@ -33,12 +33,13 @@ fresh local server/data directory.
 
 ## Real acceptance
 
-`.codex/real_acceptance.py` starts the built server on a loopback port with a
-fresh ignored data directory, uploads both original files, confirms each split,
-validates and creates each project, reads `/api/projects/{id}/workspace`, and
-submits the same draft twice to verify idempotency. The resulting report is in
-`.codex/real-acceptance-summary.json`; both workspace chapter counts matched the
-preview counts.
+The one-off acceptance harness started the built server on a loopback port with
+a fresh ignored data directory, uploaded both original files, confirmed each
+split, validated and created each project, read `/api/projects/{id}/workspace`,
+and submitted the same draft twice to verify idempotency. The harness, auth
+database, and raw source cache were removed after the run. The resulting report
+is in `.codex/real-acceptance-summary.json`; both workspace chapter counts
+matched the preview counts.
 
 ## Packages
 
