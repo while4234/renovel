@@ -670,7 +670,17 @@ impl SummaryService {
         if chapter.source_hash != task.source_hash {
             return Err(SummaryError::SourceChanged);
         }
-        let result = self.process_chapter_with_mode(run_id, chapter_id, true);
+        // A failed identification already has a usable summary revision.  Do
+        // not throw that summary away when the user retries the chapter: the
+        // identification request is the failing operation, and regenerating
+        // the summary only makes a gateway timeout more likely.  Keep the
+        // explicit full regeneration behavior for chapters whose summary is
+        // missing/failed or whose two stages already succeeded.
+        let regenerate_summary = !matches!(
+            task.summary_status.as_str(),
+            "succeeded" | "succeeded_with_review"
+        ) || matches!(task.identification_status.as_str(), "succeeded");
+        let result = self.process_chapter_with_mode(run_id, chapter_id, regenerate_summary);
         if self.storage.get_summary_run(run_id)?.stop_requested {
             self.storage.settle_summary_stop(run_id)?;
         }
@@ -943,7 +953,12 @@ impl SummaryService {
                 scenes.extend(audit.scenes);
             }
         }
-        deduplicate_scene_evidence(&mut scenes);
+        // Coverage/audit passes can report the same paragraph window with a
+        // shorter, repeated quote. Prefer an evidence record that uniquely
+        // resolves against the immutable source before applying category
+        // specificity; otherwise a high-priority audit candidate can replace
+        // a valid primary anchor and force an unnecessary review failure.
+        deduplicate_scene_evidence(&mut scenes, Some(&chapter.text));
         let located = locate_scenes(&chapter.text, scenes, &chapter.source_hash);
         let mut final_located = located;
         let unresolved_before_retry = unresolved_scene_count(&final_located);
@@ -1362,7 +1377,7 @@ fn format_location_validation_error(count: usize) -> String {
     )
 }
 
-fn deduplicate_scene_evidence(scenes: &mut Vec<SceneEvidence>) {
+fn deduplicate_scene_evidence(scenes: &mut Vec<SceneEvidence>, source_text: Option<&str>) {
     // Models often describe one continuous window from several category
     // angles, sometimes with different quotes for the same paragraph range.
     // Keep one source-bound candidate per paragraph window and prefer the
@@ -1375,9 +1390,21 @@ fn deduplicate_scene_evidence(scenes: &mut Vec<SceneEvidence>) {
                 && existing.end_paragraph_id == scene.end_paragraph_id
         });
         if let Some(index) = duplicate {
-            if scene_category_specificity(&scene.category_id)
-                > scene_category_specificity(&unique[index].category_id)
-            {
+            let should_replace = match source_text {
+                Some(text) => {
+                    let scene_is_bound = scene_is_source_bound(text, &scene);
+                    let existing_is_bound = scene_is_source_bound(text, &unique[index]);
+                    (scene_is_bound && !existing_is_bound)
+                        || (scene_is_bound == existing_is_bound
+                            && scene_category_specificity(&scene.category_id)
+                                > scene_category_specificity(&unique[index].category_id))
+                }
+                None => {
+                    scene_category_specificity(&scene.category_id)
+                        > scene_category_specificity(&unique[index].category_id)
+                }
+            };
+            if should_replace {
                 unique[index] = scene;
             }
         } else {
@@ -1385,6 +1412,13 @@ fn deduplicate_scene_evidence(scenes: &mut Vec<SceneEvidence>) {
         }
     }
     *scenes = unique;
+}
+
+fn scene_is_source_bound(text: &str, scene: &SceneEvidence) -> bool {
+    locate_scenes(text, vec![scene.clone()], "")
+        .scenes
+        .first()
+        .is_some_and(|located| !located.review_required)
 }
 
 fn scene_category_specificity(category_id: &str) -> u8 {
@@ -2357,10 +2391,47 @@ mod tests {
                 evidence: "独立窗口".to_owned(),
             },
         ];
-        deduplicate_scene_evidence(&mut scenes);
+        deduplicate_scene_evidence(&mut scenes, None);
         assert_eq!(scenes.len(), 2);
         assert_eq!(scenes[0].category_id, "cat_1775000000008");
         assert_eq!(scenes[1].start_paragraph_id, "p10");
+    }
+
+    #[test]
+    fn duplicate_scene_window_prefers_unique_anchor_over_ambiguous_specific_category() {
+        let text = "Begin. Contact. Middle. Contact. Finish.";
+        let mut scenes = vec![
+            SceneEvidence {
+                category_id: "generic".to_owned(),
+                start_paragraph_id: "p1".to_owned(),
+                end_paragraph_id: "p1".to_owned(),
+                start_quote: "Begin.".to_owned(),
+                end_quote: "Finish.".to_owned(),
+                evidence: "unique primary anchor".to_owned(),
+            },
+            SceneEvidence {
+                category_id: "cat_1775000000008".to_owned(),
+                start_paragraph_id: "p1".to_owned(),
+                end_paragraph_id: "p1".to_owned(),
+                start_quote: "Contact.".to_owned(),
+                end_quote: "Contact.".to_owned(),
+                evidence: "ambiguous audit anchor".to_owned(),
+            },
+        ];
+        let ambiguous = scenes[1].clone();
+        assert!(
+            locate_scenes(text, vec![ambiguous], &hash_text(text)).scenes[0].review_required,
+            "repeated quotes remain review-required when no unique alternative exists"
+        );
+
+        deduplicate_scene_evidence(&mut scenes, Some(text));
+
+        assert_eq!(scenes.len(), 1);
+        assert_eq!(scenes[0].category_id, "generic");
+        let located = locate_scenes(text, scenes, &hash_text(text));
+        assert!(!located.scenes[0].review_required);
+        assert_eq!(located.scenes[0].start_byte, Some(0));
+        assert_eq!(located.scenes[0].end_byte, Some(text.len()));
     }
 
     #[test]
@@ -2395,8 +2466,12 @@ mod tests {
         assert_eq!(first.summary_status, "succeeded");
         assert_eq!(first.identification_status, "refused");
         assert_eq!(model.summary_calls.load(Ordering::SeqCst), 1);
+        // The user-facing retry endpoint calls regenerate_chapter.  It must
+        // take the identification-only path when the existing summary is
+        // still valid, otherwise every retry repeats the expensive summary
+        // request that already succeeded.
         let second = service
-            .process_chapter(run.id, "chapter-0")
+            .regenerate_chapter(run.id, "chapter-0")
             .expect("identification retry");
         assert_eq!(second.summary_status, "succeeded");
         assert_eq!(second.identification_status, "succeeded");

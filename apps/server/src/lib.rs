@@ -2345,7 +2345,22 @@ async fn list_summary_runs(
         );
     };
     match summary.storage().list_summary_runs(project_id) {
-        Ok(runs) => (StatusCode::OK, Json(json!({"runs": runs}))),
+        Ok(mut runs) => {
+            // The workbench polls this collection endpoint while a summary
+            // worker is running. Reconcile the latest read model here so a
+            // batch whose last chapter settled between polls cannot leave
+            // the client on a stale `running` status until it opens the
+            // detail endpoint.
+            if let Some(run) = runs.last()
+                && matches!(run.status.as_str(), "running" | "stopping")
+            {
+                let _ = summary.storage().reconcile_summary_run(run.id);
+                if let Ok(refreshed) = summary.storage().list_summary_runs(project_id) {
+                    runs = refreshed;
+                }
+            }
+            (StatusCode::OK, Json(json!({"runs": runs})))
+        }
         Err(error) => summary_error_response(error.into()),
     }
 }
@@ -2391,25 +2406,66 @@ async fn process_summary_run(
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SummaryChapterRegenerateRequest {
+    #[serde(default)]
+    use_current_model: bool,
+}
+
 fn summary_model_for_run(
     summary: &runtime_core::SummaryService,
     secrets: &Arc<PlatformSecretStore>,
     run_id: EntityId,
 ) -> Result<Option<Arc<dyn SummaryModel>>, SummaryError> {
+    summary_model_for_run_with_provider_snapshot(summary, secrets, run_id, None)
+}
+
+/// Resolve a retry model from the current project settings without changing
+/// the run's immutable input/template snapshot. This is intentionally used
+/// only by the explicit `useCurrentModel` retry path.
+fn summary_model_for_current_project(
+    summary: &runtime_core::SummaryService,
+    state: &AppState,
+    run_id: EntityId,
+) -> Result<Option<Arc<dyn SummaryModel>>, SummaryError> {
     let run = summary.storage().get_summary_run(run_id)?;
+    let Some(settings) = state.service.settings() else {
+        return summary_model_for_run(summary, &state.secrets, run_id);
+    };
+    let snapshot = settings
+        .execution_snapshot(run.project_id)
+        .map_err(|error| {
+            SummaryError::Model(SummaryModelError::Transport(format!(
+                "summary retry settings unavailable: {error}"
+            )))
+        })?;
+    if snapshot.source_id != run.source_id
+        || snapshot.source_revision != run.source_revision
+        || snapshot.split_revision != run.split_revision
+    {
+        return Err(SummaryError::SourceChanged);
+    }
+    summary_model_for_run_with_provider_snapshot(summary, &state.secrets, run_id, Some(&snapshot))
+}
+
+fn summary_model_for_run_with_provider_snapshot(
+    summary: &runtime_core::SummaryService,
+    secrets: &Arc<PlatformSecretStore>,
+    run_id: EntityId,
+    provider_snapshot: Option<&ProjectSnapshot>,
+) -> Result<Option<Arc<dyn SummaryModel>>, SummaryError> {
+    let run = summary.storage().get_summary_run(run_id)?;
+    // Keep this snapshot for prompt/template loading and source evidence. A
+    // provider override only contributes the model binding below.
     let snapshot =
         serde_json::from_str::<serde_json::Value>(&run.snapshot_json).map_err(|error| {
             SummaryError::Model(SummaryModelError::Transport(format!(
                 "summary snapshot is invalid: {error}"
             )))
         })?;
-    let model_id = snapshot_json_role_model_id(&snapshot, "summary").or_else(|| {
-        snapshot
-            .get("modelId")
-            .or_else(|| snapshot.get("model_id"))
-            .and_then(serde_json::Value::as_str)
-            .and_then(|value| value.parse::<EntityId>().ok())
-    });
+    let (model_id, model_config_json, summary_role_is_explicit, model_source) =
+        summary_provider_binding(&snapshot, provider_snapshot)?;
     let Some(model_id) = model_id else {
         return Ok(None);
     };
@@ -2421,18 +2477,6 @@ fn summary_model_for_run(
                 "summary model is unavailable: {error}"
             )))
         })?;
-    let summary_role_is_explicit = snapshot_json_role_model_id(&snapshot, "summary").is_some();
-    let model_config_json = snapshot_json_role_model_config(&snapshot, "summary").or_else(|| {
-        (!summary_role_is_explicit)
-            .then(|| {
-                snapshot
-                    .get("modelConfigJson")
-                    .or_else(|| snapshot.get("model_config_json"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-            .flatten()
-    });
     let client =
         provider_client_for_record_with_config(&record, secrets, model_config_json.as_deref())
             .map_err(|error| {
@@ -2459,9 +2503,9 @@ fn summary_model_for_run(
         .or_else(|| {
             (!summary_role_is_explicit)
                 .then(|| {
-                    snapshot
+                    model_source
                         .get("modelName")
-                        .or_else(|| snapshot.get("model_name"))
+                        .or_else(|| model_source.get("model_name"))
                         .and_then(serde_json::Value::as_str)
                         .filter(|value| !value.trim().is_empty())
                         .map(str::to_owned)
@@ -2477,6 +2521,54 @@ fn summary_model_for_run(
         temperature,
         snapshot,
     })))
+}
+
+/// Select the summary provider binding for a run. When `provider_snapshot` is
+/// present, only this binding comes from current project settings; the caller
+/// still owns the run snapshot used for source/template prompts.
+fn summary_provider_binding(
+    run_snapshot: &serde_json::Value,
+    provider_snapshot: Option<&ProjectSnapshot>,
+) -> Result<(Option<EntityId>, Option<String>, bool, serde_json::Value), SummaryError> {
+    let provider_snapshot = provider_snapshot
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| {
+            SummaryError::Model(SummaryModelError::Transport(format!(
+                "summary retry model snapshot is invalid: {error}"
+            )))
+        })?;
+    let model_source = provider_snapshot
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| run_snapshot.clone());
+    let model_id = snapshot_json_role_model_id(&model_source, "summary").or_else(|| {
+        model_source
+            .get("modelId")
+            .or_else(|| model_source.get("model_id"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<EntityId>().ok())
+    });
+    let summary_role_is_explicit = snapshot_json_role_model_id(&model_source, "summary").is_some();
+    let model_config_json = snapshot_json_role_model_config(&model_source, "summary")
+        .or_else(|| snapshot_json_role_model_config(run_snapshot, "summary"))
+        .or_else(|| {
+            (!summary_role_is_explicit)
+                .then(|| {
+                    model_source
+                        .get("modelConfigJson")
+                        .or_else(|| model_source.get("model_config_json"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .flatten()
+        });
+    Ok((
+        model_id,
+        model_config_json,
+        summary_role_is_explicit,
+        model_source,
+    ))
 }
 
 struct ProviderSummaryModel {
@@ -2607,7 +2699,7 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
     // compatibility contract at the end of every identification instruction
     // so all existing templates, including Android-created snapshots, follow
     // the current parser without rewriting their common/system prompts.
-    const IDENTIFICATION_OUTPUT_CONTRACT: &str = "\n\n【Renovel服务端识别输出契约（优先于模板旧格式）】无论模板规则中是否出现旧的分类字段描述，场景识别必须只返回一个合法JSON对象：{\"scenes\":[{\"categoryId\":\"启用分类ID\",\"startParagraphId\":\"pN\",\"endParagraphId\":\"pN\",\"startQuote\":\"对应段落中的逐字短引文\",\"endQuote\":\"对应段落中的逐字短引文\",\"evidence\":\"事实、时间状态与成人改编切入点\"}]}。categoryId必须来自启用分类；start/endParagraphId和start/endQuote必须绑定当前章节带[pN]编号的原文；将任何分类说明、扩写机会或旧expandDescription内容合并进evidence字段，不得输出categoryName、expandDescription或其他额外字段。没有候选时返回{\"scenes\":[]}。";
+    const IDENTIFICATION_OUTPUT_CONTRACT: &str = "\n\n【Renovel服务端识别输出契约（优先于模板旧格式）】无论模板规则中是否出现旧的分类字段描述，场景识别必须只返回一个合法JSON对象：{\"scenes\":[{\"categoryId\":\"启用分类ID\",\"startParagraphId\":\"pN\",\"endParagraphId\":\"pN\",\"startQuote\":\"对应段落中足够长且唯一的逐字引文\",\"endQuote\":\"对应段落中足够长且唯一的逐字引文\",\"evidence\":\"事实、时间状态与成人改编切入点\"}]}。categoryId必须来自启用分类；start/endParagraphId和start/endQuote必须绑定当前章节带[pN]编号的原文；短语在对应段落中重复时必须扩展引文上下文直到唯一；无法确认唯一位置时不要猜测该候选。将任何分类说明、扩写机会或旧expandDescription内容合并进evidence字段，不得输出categoryName、expandDescription或其他额外字段。没有候选时返回{\"scenes\":[]}。";
     let task = match input.task {
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => "章节总结",
         SummaryTaskKind::Identification | SummaryTaskKind::RepairIdentification => "原文场景识别",
@@ -2838,6 +2930,7 @@ async fn approved_scene_set_history(
 async fn regenerate_summary_chapter(
     State(state): State<AppState>,
     Path((run_id, chapter_id)): Path<(EntityId, String)>,
+    body: Bytes,
 ) -> impl IntoResponse {
     let Some(summary) = state.service.summary() else {
         return (
@@ -2845,15 +2938,38 @@ async fn regenerate_summary_chapter(
             Json(json!({"error": "summary storage is not configured"})),
         );
     };
-    // Regeneration is also used by the rewrite recovery path.  It must use
-    // the immutable model configuration captured by this run, just like the
-    // initial summary request, otherwise a retry can silently switch to the
-    // deterministic fallback and leave the same bad scene coordinates in
-    // place.
-    let service = match summary_model_for_run(summary, &state.secrets, run_id) {
-        Ok(Some(model)) => summary.using_model(model),
-        Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
-        Err(error) => return summary_error_response(error),
+    // Empty bodies are kept backward compatible with older desktop/Android
+    // clients. New clients send `useCurrentModel` explicitly when the user
+    // asks to retry after changing the project provider.
+    let retry_request = if body.is_empty() {
+        SummaryChapterRegenerateRequest::default()
+    } else {
+        match serde_json::from_slice::<SummaryChapterRegenerateRequest>(&body) {
+            Ok(request) => request,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "summary regenerate request is invalid JSON"})),
+                );
+            }
+        }
+    };
+    // Regeneration normally uses the immutable model configuration captured
+    // by the run. An explicit current-model retry is the safe escape hatch for
+    // a provider switch: the provider/model binding comes from current project
+    // settings, while source, split, and template remain run-immutable.
+    let service = if retry_request.use_current_model {
+        match summary_model_for_current_project(summary, &state, run_id) {
+            Ok(Some(model)) => summary.using_model(model),
+            Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
+            Err(error) => return summary_error_response(error),
+        }
+    } else {
+        match summary_model_for_run(summary, &state.secrets, run_id) {
+            Ok(Some(model)) => summary.using_model(model),
+            Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
+            Err(error) => return summary_error_response(error),
+        }
     };
     // The application service deliberately exposes a synchronous method so it
     // can share the same storage/model path with the worker and deterministic
@@ -4225,7 +4341,7 @@ fn provider_error_kind(error: &ProviderError) -> &'static str {
         | ProviderError::PaginationIncomplete => "format_error",
         ProviderError::Refused => "refused",
         ProviderError::InvalidUrl(_) | ProviderError::InvalidRequest(_) => "format_error",
-        ProviderError::Transport => "connection",
+        ProviderError::Transport | ProviderError::TransportDetail { .. } => "connection",
         ProviderError::SecretStore | ProviderError::Cancelled => "provider_error",
         ProviderError::RateLimited { .. } | ProviderError::Server { .. } => "provider_error",
     }
@@ -4239,7 +4355,7 @@ fn provider_http_status(error: &ProviderError) -> StatusCode {
         | ProviderError::Forbidden => StatusCode::UNAUTHORIZED,
         ProviderError::ModelNotFound => StatusCode::NOT_FOUND,
         ProviderError::Timeout => StatusCode::GATEWAY_TIMEOUT,
-        ProviderError::Transport => StatusCode::BAD_GATEWAY,
+        ProviderError::Transport | ProviderError::TransportDetail { .. } => StatusCode::BAD_GATEWAY,
         ProviderError::Decode
         | ProviderError::EmptyResponse { .. }
         | ProviderError::IncompleteResponse { .. }
@@ -5417,6 +5533,7 @@ mod tests {
         assert!(user[contract..].contains("\"scenes\""));
         assert!(user[contract..].contains("startParagraphId"));
         assert!(user[contract..].contains("startQuote"));
+        assert!(user[contract..].contains("足够长且唯一"));
         assert!(user[contract..].contains("不得输出categoryName、expandDescription"));
     }
 
@@ -5689,6 +5806,62 @@ mod tests {
 
         let loopback: SocketAddr = "127.0.0.1:4317".parse().expect("valid address");
         assert!(ensure_loopback(loopback).is_ok());
+    }
+
+    #[test]
+    fn current_model_retry_replaces_only_provider_binding() {
+        let run_model = uuid::Uuid::new_v4();
+        let current_model = uuid::Uuid::new_v4();
+        let run_snapshot = serde_json::json!({
+            "modelId": run_model,
+            "templateId": "run-template",
+            "configJson": serde_json::json!({
+                "summaryModelId": run_model,
+                "summaryModelConfig": {
+                    "baseUrl": "https://old.example/v1",
+                    "modelId": "old-model"
+                }
+            }).to_string()
+        });
+        let current_snapshot = renovel_domain::ProjectSnapshot {
+            id: uuid::Uuid::new_v4(),
+            project_id: uuid::Uuid::new_v4(),
+            source_id: uuid::Uuid::new_v4(),
+            source_revision: 1,
+            split_revision: 1,
+            model_id: current_model,
+            model_revision: 2,
+            model_config_json: serde_json::json!({
+                "baseUrl": "http://127.0.0.1:8787/v1",
+                "modelId": "ai2api-model"
+            })
+            .to_string(),
+            template_id: uuid::Uuid::new_v4(),
+            template_revision: 4,
+            template_snapshot_id: uuid::Uuid::new_v4(),
+            mode: "automatic".to_owned(),
+            concurrency: 1,
+            target_characters: 1000,
+            config_json: serde_json::json!({
+                "summaryModelId": current_model,
+                "summaryModelConfig": {
+                    "baseUrl": "http://127.0.0.1:8787/v1",
+                    "modelId": "ai2api-model"
+                }
+            })
+            .to_string(),
+            idempotency_key: "current-model-retry".to_owned(),
+            created_at: 1,
+        };
+        let (selected_id, selected_config, explicit, _) =
+            summary_provider_binding(&run_snapshot, Some(&current_snapshot))
+                .expect("provider binding");
+        assert_eq!(selected_id, Some(current_model));
+        assert!(explicit);
+        let selected_config = selected_config.expect("current config");
+        assert!(selected_config.contains("127.0.0.1:8787"));
+        assert!(!selected_config.contains("old.example"));
+        assert_eq!(run_snapshot["templateId"], "run-template");
     }
 
     #[test]

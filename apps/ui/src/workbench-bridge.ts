@@ -68,9 +68,19 @@ function chapterRewriteIsUsable(chapter: Record<string, unknown>): boolean {
   return Boolean(rewritten && rewritten !== original && USABLE_REWRITE_QUALITY.has(qualityStatus));
 }
 
+function chapterRewriteIsTerminalFallback(chapter: Record<string, unknown>): boolean {
+  const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+  const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
+  const status = stringValue(rewrite.status).toLowerCase();
+  return qualityStatus === "too_short"
+    || ["failed", "error", "cancelled", "stale"].includes(status);
+}
+
 function workspaceRewriteIsReady(workspace: Record<string, unknown>, skippedChapterIds: ReadonlySet<string> = summarySkipChapterIdsFromWorkspace(workspace)): boolean {
   const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record);
-  return chapters.every((chapter) => skippedChapterIds.has(stringValue(chapter.id)) || chapterRewriteIsUsable(chapter));
+  return chapters.every((chapter) => skippedChapterIds.has(stringValue(chapter.id))
+    || chapterRewriteIsUsable(chapter)
+    || chapterRewriteIsTerminalFallback(chapter));
 }
 
 type RewriteAllocationBudget = { windowId: string; targetDelta: number };
@@ -878,6 +888,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // client-side cancellation fence so the stop command releases the UI
   // immediately while the durable stop request drains the worker safely.
   const summaryExecutions = new Map<string, SummaryExecution>();
+  // A manual chapter retry is a long-running request. Keep a small
+  // project-level fence so a second click cannot submit the same chapter
+  // while the first request still owns the server-side regeneration lock.
+  const summaryRegenerationExecutions = new Map<string, Set<string>>();
   const summaryTerminalStatuses = new Set([
     "completed",
     "completed_with_issues",
@@ -920,6 +934,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // workbench UI keep the red failure dot and retry affordance after its
   // normal workspace refresh.
   const rewriteChapterOutcomes = new Map<string, Map<string, Record<string, unknown>>>();
+  // A rewrite batch is terminal after every scheduled job has settled, even
+  // when one or more jobs failed or produced a too-short result.  Keep this
+  // separate from the per-chapter outcome map: the former answers whether the
+  // user may continue to merge, while the latter drives retry affordances.
+  const rewriteBatchTerminal = new Map<string, boolean>();
   const applyRewriteOutcome = (projectId: string, chapter: Record<string, unknown>): Record<string, unknown> => {
     const outcome = rewriteChapterOutcomes.get(projectId)?.get(stringValue(chapter.id));
     if (!outcome) return chapter;
@@ -946,6 +965,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const resetProjectExecutionState = async (projectId: string, stage: number): Promise<void> => {
     projectErrorOverrides.delete(projectId);
     rewriteRecoveryStages.delete(projectId);
+    rewriteBatchTerminal.delete(projectId);
 
     const rewriteExecution = rewriteExecutions.get(projectId);
     if (rewriteExecution && stage <= 4) {
@@ -1064,6 +1084,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const snapshot = record(workspace.snapshot);
     const source = record(workspace.source);
     const split = record(workspace.split);
+    // A skipped summary/identification chapter deliberately keeps its source
+    // text and never has a succeeded identification revision.  Do not send
+    // it through the scene-review endpoint: the server correctly rejects a
+    // review selection whose identification is still failed, which used to
+    // make Continue at merge report SCENE_APPROVAL_FAILED for the skipped
+    // chapter (for example, chapter-4).
+    const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
     const candidatesPayload = await options.requestJson<{ candidates?: unknown[] }>(
       `/api/summary-runs/${encodeURIComponent(runId)}/scene-candidates`,
       init,
@@ -1088,9 +1115,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const categoryEnabled = new Map(categories.map((category) => [stringValue(category.id), category.enabled !== false]));
     const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : [])
       .map(record)
+      .filter((chapter) => !skippedChapterIds.has(stringValue(chapter.id)))
       .filter((chapter) => !selectedChapterIds || selectedChapterIds.has(stringValue(chapter.id)));
     const candidates = (candidatesPayload.candidates ?? [])
       .map(record)
+      .filter((candidate) => !skippedChapterIds.has(stringValue(candidate.chapterId ?? candidate.chapter_id)))
       .filter((candidate) => !selectedChapterIds || selectedChapterIds.has(stringValue(candidate.chapterId ?? candidate.chapter_id)));
     const decisions = candidates.map((candidate) => {
       const sourceRecord = record(candidate.source);
@@ -2023,6 +2052,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.projectId);
           const chapterIds = Array.isArray(value.chapterIds) ? value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean) : [];
           if (!projectId || chapterIds.length === 0) throw new Error("缺少要重新生成的章节");
+          const activeRegeneration = summaryRegenerationExecutions.get(projectId);
+          if (activeRegeneration) {
+            const activeIds = [...activeRegeneration];
+            emit("pipeline-progress", {
+              projectId,
+              stage: 2,
+              stageName: "内容总结",
+              operation: "summary",
+              status: "running",
+              chapterId: activeIds[0] ?? "",
+              chapterTitle: `正在重试总结：${activeIds.join("、")}`,
+              activeChapterTitles: activeIds,
+            });
+            return result({ success: true, alreadyRunning: true, chapterIds: activeIds });
+          }
           const settledStatus = await stopActiveSummaryRun(projectId);
           if (settledStatus && !["paused", ...summaryTerminalStatuses].includes(settledStatus)) {
             return failure("上一轮总结仍在停止，请稍后再重试", "SUMMARY_BUSY");
@@ -2039,19 +2083,55 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectStageOverrides.set(projectId, 2);
           projectStatusOverrides.set(projectId, "running");
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 2 });
+          summaryRegenerationExecutions.set(projectId, new Set(chapterIds));
+          const retryChapterTitles = new Map<string, string>();
           try {
+            // Hydrate titles before the first request so the progress panel can
+            // identify the chapter currently being retried instead of showing
+            // only a generic running state. A refresh failure must not prevent
+            // the retry itself; the chapter id remains a safe fallback label.
+            try {
+              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+              for (const rawChapter of Array.isArray(workspace.chapters) ? workspace.chapters : []) {
+                const chapter = record(rawChapter);
+                const chapterId = stringValue(chapter.id);
+                if (chapterId) retryChapterTitles.set(chapterId, stringValue(chapter.title, chapterId));
+              }
+            } catch {
+              // The regeneration endpoint remains authoritative. If this
+              // optional title refresh races a workspace update, use IDs.
+            }
             for (const chapterId of chapterIds) {
-              emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, status: "running" });
-              const response = await options.requestJson<{ chapter?: unknown }>(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, { method: "POST" });
+              const chapterTitle = retryChapterTitles.get(chapterId) ?? chapterId;
+              emit("pipeline-progress", {
+                projectId,
+                stage: 2,
+                stageName: "内容总结",
+                operation: "summary",
+                status: "running",
+                chapterId,
+                chapterTitle: `正在重试总结：${chapterTitle}`,
+                activeChapterTitles: [chapterTitle],
+              });
+              emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: "running", chapterTitle });
+              const response = await options.requestJson<{ chapter?: unknown }>(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                // Manual retry is an explicit recovery action. Resolve the
+                // provider from current project settings while the server
+                // keeps this run's source/split/template snapshot immutable.
+                body: JSON.stringify({ useCurrentModel: true }),
+              });
               const chapter = record(response.chapter);
+              const responseTitle = stringValue(chapter.title ?? chapter.chapterTitle ?? chapter.chapter_title, chapterTitle);
+              retryChapterTitles.set(chapterId, responseTitle);
               const summaryStatus = toStageStatus(chapter.summaryStatus ?? chapter.summary_status);
               const identificationStatus = stringValue(chapter.identificationStatus ?? chapter.identification_status) === "succeeded_with_review" ? "error" : toStageStatus(chapter.identificationStatus ?? chapter.identification_status);
-              emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStatus });
-              emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStatus });
+              emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStatus, chapterTitle: responseTitle });
+              emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStatus, chapterTitle: responseTitle });
               if (summaryStatus !== "completed" || identificationStatus !== "completed") {
                 const failedStage = summaryStatus !== "completed" ? 2 : 3;
-                const chapterTitle = stringValue(chapter.title ?? chapter.chapterTitle ?? chapter.chapter_title, chapterId);
-                const message = `第${chapterTitle}章${failedStage === 2 ? "内容总结" : "场景定位"}未完成：${stringValue(chapter.errorMessage ?? chapter.error_message, "场景引用无法唯一绑定到原文，请重新生成总结")}`;
+                const message = `第${responseTitle}章${failedStage === 2 ? "内容总结" : "场景定位"}未完成：${stringValue(chapter.errorMessage ?? chapter.error_message, "场景引用无法唯一绑定到原文，请重新生成总结")}`;
                 const detail = {
                   projectId,
                   stage: failedStage,
@@ -2072,12 +2152,32 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             await persistDefaultSceneReview(projectId, runId, new Set(chapterIds));
             return result(true);
           } finally {
-            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
-            const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-            const progress = inspectSummaryProgress(workspace, skippedChapterIds);
-            projectStageOverrides.set(projectId, progress.nextStage);
+            if (summaryRegenerationExecutions.get(projectId)?.size === chapterIds.length) {
+              summaryRegenerationExecutions.delete(projectId);
+            }
+            let nextStage: 2 | 3 | 4 = 2;
+            try {
+              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+              const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
+              nextStage = inspectSummaryProgress(workspace, skippedChapterIds).nextStage;
+            } catch {
+              // Keep the retry stage visible even if the final workspace read
+              // races a provider publication or a transient network error.
+            }
+            projectStageOverrides.set(projectId, nextStage);
             projectStatusOverrides.set(projectId, "pending");
-            emit("pipeline-project-status", { projectId, status: "pending", currentStage: progress.nextStage });
+            const terminalProgressStage: 2 | 3 = nextStage === 3 || nextStage === 4 ? 3 : 2;
+            emit("pipeline-progress", {
+              projectId,
+              stage: terminalProgressStage,
+              stageName: terminalProgressStage === 2 ? "内容总结" : "场景识别",
+              operation: terminalProgressStage === 2 ? "summary" : "identification",
+              status: "pending",
+              chapterId: "",
+              chapterTitle: "",
+              activeChapterTitles: [],
+            });
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
             emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
           }
         }
@@ -2165,7 +2265,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             if (rewriteExecutions.has(projectId)) return result(true);
             const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
             const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-            if (workspaceRewriteIsReady(workspace, skippedChapterIds)) {
+            // A completed rewrite batch may contain provider failures or
+            // quality-short results. Those chapters are intentionally kept as
+            // original-text fallbacks and remain available to their separate
+            // retry buttons; they must not block the explicit Continue action.
+            if (rewriteBatchTerminal.get(projectId) === true || workspaceRewriteIsReady(workspace, skippedChapterIds)) {
               projectStageOverrides.set(projectId, 5);
               projectStatusOverrides.set(projectId, "pending");
               emit("pipeline-project-status", { projectId, status: "pending", currentStage: 5 });
@@ -2270,11 +2374,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             try {
               const refreshedWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
               const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-              rewriteReady = workspaceRewriteIsReady(refreshedWorkspace, skippedChapterIds);
+              rewriteReady = rewriteBatchTerminal.get(projectId) === true
+                || workspaceRewriteIsReady(refreshedWorkspace, skippedChapterIds);
             } catch {
-              // Keep the conservative stage-4 result when the post-run refresh
-              // cannot prove that every requested chapter passed the gate.
-              rewriteReady = false;
+              // The batch terminal marker is local to this bridge session. If
+              // the refresh races a provider publication, keep that marker as
+              // the source of truth instead of hiding a valid Continue action.
+              rewriteReady = rewriteBatchTerminal.get(projectId) === true;
             }
           }
           const recoveryStage = rewriteRecoveryStages.get(projectId);
@@ -2579,31 +2685,25 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     let processSettled = terminalStatuses.has(runStatus) && initialProgress.identificationReady;
     let processError: unknown;
     if (!processSettled) {
-      const activeRun = ["running", "processing"].includes(runStatus);
-      if (activeRun) {
-        // Another invocation may already own the durable summary lock. Reuse
-        // that worker and only observe its read model; posting /process again
-        // would produce the "locked for summary" error shown by Android.
-        processSettled = true;
-      } else {
-        // The server processes the parallel pool in the request handler and
-        // returns only after all work is done. Keep that request in flight, but
-        // poll the read model independently so each queued/running/completed
-        // chapter is reflected in the workbench immediately.
-        void options.requestJson(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/process`, { method: "POST" })
-          .then(() => { processSettled = true; })
-          .catch((error) => {
-            const message = error instanceof Error ? error.message : String(error);
-            if (message.toLowerCase().includes("locked for summary")) {
-              // A concurrent worker is authoritative; continue polling it.
-              processError = undefined;
-              processSettled = true;
-            } else {
-              processError = error;
-              processSettled = true;
-            }
-          });
-      }
+      // `start_summary_run` persists a newly created run as `running` before
+      // the worker request is sent. A previous version treated every running
+      // row as an already active worker, so a fresh Android project stayed at
+      // 0/N forever. Always dispatch /process for an unfinished run; the
+      // server-side project lock makes a concurrent invocation harmless and
+      // the lock response is handled below as an observer-only path.
+      void options.requestJson(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/process`, { method: "POST" })
+        .then(() => { processSettled = true; })
+        .catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          if (message.toLowerCase().includes("locked for summary")) {
+            // A concurrent worker is authoritative; continue polling it.
+            processError = undefined;
+            processSettled = true;
+          } else {
+            processError = error;
+            processSettled = true;
+          }
+        });
     }
 
     type SummaryRefresh = { status: string; progress: SummaryProgress };
@@ -2705,6 +2805,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         failures: progressError?.failures ?? latestProgress.failureDetails,
         timestamp: new Date().toISOString(),
       };
+      // The legacy progress store only clears its running flag when it sees a
+      // terminal progress/stage event.  A run with failed chapters is still a
+      // settled batch, so emit an empty pending frame before the error.  The
+      // active chapter list is deliberately empty: no provider task is still
+      // running at this point and leaving the previous list here makes the
+      // Android/desktop panel remain on “处理中...” after the batch ended.
+      emit("pipeline-progress", {
+        projectId,
+        stage,
+        stageName: stage === 2 ? "内容总结" : "场景识别",
+        operation: stage === 2 ? "summary" : "identification",
+        status: "pending",
+        chapterId: "",
+        chapterTitle: "",
+        activeChapterTitles: [],
+        completedChapterCount: stage === 2 ? latestProgress.summaryCompleted : latestProgress.identificationCompleted,
+        totalChapterCount: latestProgress.chapterCount,
+      });
       projectErrorOverrides.set(projectId, detail);
       projectStageOverrides.set(projectId, stage);
       projectStatusOverrides.set(projectId, "pending");
@@ -2820,6 +2938,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         .filter((chapter) => !execution.chapterIds || execution.chapterIds.has(stringValue(chapter.id)));
       const selectedChapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)));
       const chapterTitles = new Map(chapters.map((chapter) => [stringValue(chapter.id), stringValue(chapter.title, stringValue(chapter.id))]));
+      if (chapters.length === 0) {
+        emit("pipeline-stage-start", { projectId, stage: 4, stageName: "AI改写", operation: "rewrite" });
+        emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: 0, totalChapterCount: 0, skippedChapterCount: skippedChapterIds.size });
+        rewriteBatchTerminal.set(projectId, true);
+        return true;
+      }
       let unresolvedScenes = 0;
       const unresolvedDetails: Record<string, unknown>[] = [];
       const decisions = (candidates.candidates ?? [])
@@ -2935,6 +3059,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       }
       const total = jobs.length;
       if (total === 0) {
+        rewriteBatchTerminal.set(projectId, true);
         emit("pipeline-stage-complete", { projectId, stage: 4 });
         return true;
       }
@@ -3125,12 +3250,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         emit("pipeline-error", { projectId, stage: 4, message: `改写完成 ${completedCount}/${total} 章：${failures.map((failure) => `${failure.title}（${failure.error}）`).join("；")}`, code: "REWRITE_INCOMPLETE" });
       }
       emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: completedCount, totalChapterCount: total, qualityFailures });
-      // A technically complete run with a too-short response must remain on
-      // the rewrite stage so the right panel can show the quality failure and
-      // the user can retry it.  Only a fully passing run may advance to merge.
-      return failures.length === 0 && qualityFailures === 0;
+      // Completion is about the batch settling, not every chapter passing its
+      // quality gate. Failed/short chapters keep their separate retry actions.
+      rewriteBatchTerminal.set(projectId, true);
+      return true;
     } catch (error) {
       if (isAbort(error)) {
+        rewriteBatchTerminal.set(projectId, false);
         publishCancellation();
         return false;
       }
@@ -3141,6 +3267,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const executeRewrite = async (projectId: string, chapterIds?: Set<string>): Promise<boolean> => {
     const existing = rewriteExecutions.get(projectId);
     if (existing) return false;
+    rewriteBatchTerminal.set(projectId, false);
+    if (!chapterIds) rewriteChapterOutcomes.delete(projectId);
     const execution: RewriteExecution = {
       projectId,
       chapterIds,

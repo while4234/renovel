@@ -1,0 +1,389 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+let bridgeModulePromise;
+
+async function loadBridgeModule() {
+  bridgeModulePromise ??= (async () => {
+    const bundled = await build({
+      absWorkingDir: root,
+      entryPoints: [path.join(root, "apps/ui/src/workbench-bridge.ts")],
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "es2022",
+      write: false,
+    });
+    const source = bundled.outputFiles[0]?.text;
+    assert.ok(source, "esbuild must produce the bridge module");
+    return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+  })();
+  return bridgeModulePromise;
+}
+
+function summary(status = "running") {
+  const done = status === "succeeded" || status === "completed";
+  return {
+    summaryStatus: done ? "succeeded" : status,
+    identificationStatus: done ? "succeeded" : status,
+    summaryJson: done ? JSON.stringify({ plot: "neutral" }) : "",
+    identificationJson: done ? JSON.stringify({ scenes: [] }) : "",
+  };
+}
+
+function settings(summarySkipChapterIds = []) {
+  return {
+    revision: 1,
+    baseJson: "{}",
+    aiJson: "{}",
+    strategyJson: JSON.stringify({ summarySkipChapterIds }),
+    configJson: "{}",
+  };
+}
+
+function neutralChapter(id, status = "running", title = id) {
+  return {
+    id,
+    title,
+    order: id === "chapter-0" ? 0 : 1,
+    text: `原文 ${id}`,
+    summary: summary(status),
+  };
+}
+
+function createSummaryBackend({ initialRunStatus = "running", conflict = false, terminalWithIssues = false } = {}) {
+  const calls = [];
+  const events = [];
+  let runStatus = initialRunStatus;
+  let processCalls = 0;
+  let continueCalls = 0;
+  let workspaceCalls = 0;
+  let summaryRunCalls = 0;
+  let approvedScenePosts = [];
+  let workerStarted = false;
+
+  const run = () => ({
+    id: "run-neutral",
+    status: runStatus,
+    sourceId: "source-neutral",
+    sourceRevision: 1,
+    splitRevision: 1,
+  });
+
+  const workspace = () => {
+    workspaceCalls += 1;
+    // Keep the first observation in-flight so the bridge must publish the
+    // active chapter title before it sees the terminal worker state.
+    if (workerStarted && workspaceCalls >= 4) {
+      runStatus = terminalWithIssues ? "completed_with_issues" : "completed";
+    }
+    const chapterStatus = runStatus === "completed"
+      ? "succeeded"
+      : runStatus === "completed_with_issues"
+        ? "failed"
+        : "running";
+    return {
+      project: { id: "project-neutral", name: "中性验收工程", status: "running", currentStage: 2 },
+      snapshot: { id: "snapshot-neutral", templateId: "" },
+      source: { id: "source-neutral", revision: 1 },
+      split: { id: "split-neutral", revision: 1 },
+      summaryRun: run(),
+      chapters: [neutralChapter("chapter-0", chapterStatus, "第一章")],
+    };
+  };
+
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
+    if (url === "/api/projects/project-neutral/workspace") return workspace();
+    if (url === "/api/projects/project-neutral/summary-runs" && method === "GET") {
+      summaryRunCalls += 1;
+      return { runs: [run()] };
+    }
+    if (url === "/api/summary-runs/run-neutral/process" && method === "POST") {
+      processCalls += 1;
+      workerStarted = true;
+      if (conflict) {
+        // Simulate another worker owning the durable project lock. It keeps
+        // processing while the bridge observes the workspace and retries no
+        // provider request of its own.
+        throw new Error("project project-neutral is locked for summary: another worker is running");
+      }
+      return { run: run() };
+    }
+    if (url === "/api/summary-runs/run-neutral/continue" && method === "POST") {
+      continueCalls += 1;
+      runStatus = "running";
+      return { run: run() };
+    }
+    if (url === "/api/summary-runs/run-neutral/scene-candidates" && method === "GET") return { candidates: [] };
+    if (url === "/api/summary-runs/run-neutral/approved-scenes" && method === "POST") {
+      approvedScenePosts.push(JSON.parse(init.body));
+      return { set: { scenes: [], categoryRules: [] } };
+    }
+    throw new Error(`unexpected fake backend request: ${method} ${url}`);
+  };
+
+  const bridgeOptions = {
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  };
+  return {
+    bridgeOptions,
+    calls,
+    events,
+    get processCalls() { return processCalls; },
+    get continueCalls() { return continueCalls; },
+    get workspaceCalls() { return workspaceCalls; },
+    get summaryRunCalls() { return summaryRunCalls; },
+    get approvedScenePosts() { return approvedScenePosts; },
+  };
+}
+
+async function runSummaryPipeline(options) {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const backend = createSummaryBackend(options);
+  const bridge = createWorkbenchBridge(backend.bridgeOptions);
+  const result = await bridge.invoke("start_pipeline", { request: { projectId: "project-neutral" } });
+  return { result, backend };
+}
+
+test("a newly created running summary run dispatches its worker and reports the active chapter", async () => {
+  const { result, backend } = await runSummaryPipeline();
+  assert.equal(result.success, true);
+  assert.equal(result.data?.success ?? true, true);
+  assert.equal(backend.processCalls, 1);
+  assert.ok(backend.workspaceCalls >= 3, "the bridge must poll the worker until the terminal state");
+  const progress = backend.events.find((event) => event.event === "pipeline-progress" && event.payload.stage === 2);
+  assert.ok(progress, "summary progress event is emitted");
+  assert.equal(progress.payload.chapterTitle, "正在总结：第一章");
+  assert.equal(backend.events.some((event) => event.event === "pipeline-error"), false);
+});
+
+test("a paused summary run is resumed before the worker is dispatched", async () => {
+  const { result, backend } = await runSummaryPipeline({ initialRunStatus: "paused" });
+  assert.equal(result.success, true);
+  assert.equal(result.data?.success ?? true, true);
+  assert.equal(backend.continueCalls, 1);
+  assert.equal(backend.processCalls, 1);
+  assert.equal(backend.events.some((event) => event.event === "pipeline-error"), false);
+});
+
+test("a concurrent summary worker lock is observed without hanging or surfacing a false failure", async () => {
+  const { result, backend } = await runSummaryPipeline({ conflict: true });
+  assert.equal(result.success, true);
+  assert.equal(result.data?.success ?? true, true);
+  assert.equal(backend.processCalls, 1);
+  assert.ok(backend.summaryRunCalls >= 2, "the bridge continues polling the authoritative worker after a lock response");
+  assert.equal(backend.events.some((event) => event.event === "pipeline-error"), false);
+});
+
+test("a terminal summary batch with failed chapters clears the processing indicator", async () => {
+  const { result, backend } = await runSummaryPipeline({ terminalWithIssues: true });
+  assert.equal(result.success, true);
+  assert.equal(result.data?.success ?? true, true);
+  const terminalProgress = backend.events.find((event) => event.event === "pipeline-progress" && event.payload.status === "pending");
+  assert.ok(terminalProgress, "terminal summary progress must clear the running state");
+  assert.deepEqual(terminalProgress.payload.activeChapterTitles, []);
+  assert.equal(terminalProgress.payload.chapterId, "");
+  assert.equal(terminalProgress.payload.completedChapterCount, 0);
+  assert.equal(terminalProgress.payload.totalChapterCount, 1);
+  assert.ok(backend.events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "pending"
+    && event.payload.currentStage === 2));
+});
+
+test("summary chapter retries expose the active chapter and clear it when settled", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const events = [];
+  const calls = [];
+  const chapter = neutralChapter("chapter-0", "succeeded", "中性重试章节");
+  const workspace = {
+    project: { id: "project-neutral", name: "中性验收工程", status: "pending", currentStage: 2 },
+    snapshot: { id: "snapshot-neutral", templateId: "" },
+    source: { id: "source-neutral", revision: 1 },
+    split: { id: "split-neutral", revision: 1 },
+    summaryRun: { id: "run-neutral", status: "completed", sourceId: "source-neutral", sourceRevision: 1, splitRevision: 1 },
+    chapters: [chapter],
+  };
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
+    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
+    if (url === "/api/summary-runs/run-neutral/chapters/chapter-0/regenerate" && method === "POST") {
+      return {
+        chapter: {
+          id: "chapter-0",
+          title: "中性重试章节",
+          summaryStatus: "succeeded",
+          identificationStatus: "succeeded",
+          summaryJson: JSON.stringify({ plot: "neutral" }),
+          identificationJson: JSON.stringify({ scenes: [] }),
+        },
+      };
+    }
+    if (url === "/api/summary-runs/run-neutral/scene-candidates") return { candidates: [] };
+    if (url === "/api/summary-runs/run-neutral/approved-scenes" && method === "POST") return { set: { scenes: [], categoryRules: [] } };
+    throw new Error(`unexpected summary retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const result = await bridge.invoke("regenerate_summary", { projectId: "project-neutral", chapterIds: ["chapter-0"] });
+  assert.equal(result.success, true);
+  const running = events.find((event) => event.event === "pipeline-progress" && event.payload.status === "running");
+  assert.ok(running, "retry progress event is emitted");
+  assert.equal(running.payload.chapterId, "chapter-0");
+  assert.deepEqual(running.payload.activeChapterTitles, ["中性重试章节"]);
+  assert.equal(running.payload.chapterTitle, "正在重试总结：中性重试章节");
+  const terminal = events.find((event) => event.event === "pipeline-progress" && event.payload.status === "pending");
+  assert.ok(terminal, "retry completion clears the progress indicator");
+  assert.deepEqual(terminal.payload.activeChapterTitles, []);
+  assert.equal(terminal.payload.chapterId, "");
+  const retryCall = calls.find((call) => call.url.endsWith("/regenerate"));
+  assert.equal(JSON.parse(retryCall.init.body).useCurrentModel, true);
+});
+
+function createNavigationBackend(summarySkipChapterIds) {
+  const calls = [];
+  const events = [];
+  const chapters = [
+    { ...neutralChapter("chapter-0", "succeeded", "第一章"), summary: summary("succeeded") },
+    { ...neutralChapter("chapter-4", "succeeded", "第五章"), summary: summary("succeeded") },
+  ];
+  const workspace = {
+    project: { id: "project-neutral", name: "中性验收工程", status: "pending", currentStage: 4 },
+    snapshot: { id: "snapshot-neutral", templateId: "" },
+    source: { id: "source-neutral", revision: 1 },
+    split: { id: "split-neutral", revision: 1 },
+    summaryRun: { id: "run-neutral", status: "completed", sourceId: "source-neutral", sourceRevision: 1, splitRevision: 1 },
+    summarySkipChapterIds,
+    chapters,
+  };
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url === "/api/projects/project-neutral/settings") return { settings: settings(summarySkipChapterIds) };
+    if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
+    if (url === "/api/summary-runs/run-neutral/scene-candidates") {
+      return {
+        candidates: chapters.map((chapter) => ({
+          id: `candidate-${chapter.id}`,
+          chapterId: chapter.id,
+          reviewRequired: false,
+          source: { categoryId: "neutral", startParagraphId: "p1", endParagraphId: "p1", startQuote: "中性", endQuote: "中性" },
+        })),
+      };
+    }
+    if (url === "/api/summary-runs/run-neutral/approved-scenes" && method === "POST") {
+      const body = JSON.parse(init.body);
+      if (body.chapterIds.includes("chapter-4")) throw new Error("skipped chapter must not be reviewed");
+      calls.push({ approvedBody: body });
+      return { set: { scenes: [], categoryRules: [] } };
+    }
+    throw new Error(`unexpected fake navigation request: ${method} ${url}`);
+  };
+  return {
+    calls,
+    events,
+    bridgeOptions: {
+      requestJson,
+      authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+      iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+    },
+  };
+}
+
+test("stage navigation keeps skipped summary failures out of default scene approval", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const backend = createNavigationBackend(["chapter-4"]);
+  const bridge = createWorkbenchBridge(backend.bridgeOptions);
+  const result = await bridge.invoke("goto_stage", { projectId: "project-neutral", stage: 5 });
+  assert.equal(result.success, true);
+  assert.equal(result.data?.success ?? true, true);
+  const approval = backend.calls.find((call) => call.approvedBody)?.approvedBody;
+  assert.deepEqual(approval.chapterIds, ["chapter-0"]);
+  assert.deepEqual(approval.decisions.map((decision) => decision.chapterId ?? decision.candidateId), ["candidate-chapter-0"]);
+});
+
+test("stage navigation skips the approval request when every chapter is original fallback", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const backend = createNavigationBackend(["chapter-0", "chapter-4"]);
+  const bridge = createWorkbenchBridge(backend.bridgeOptions);
+  const result = await bridge.invoke("goto_stage", { projectId: "project-neutral", stage: 5 });
+  assert.equal(result.success, true);
+  assert.equal(result.data?.success ?? true, true);
+  assert.equal(backend.calls.some((call) => call.approvedBody), false);
+});
+
+test("completed rewrite batches can continue to merge with original fallback chapters", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const events = [];
+  const failingChapters = [
+    {
+      ...neutralChapter("chapter-failed", "succeeded", "失败章节"),
+      needsRewrite: true,
+      rewriteReason: { scenes: [{ id: "scene-failed" }] },
+      currentRewrite: { status: "error", errorInfo: "provider timeout" },
+    },
+    {
+      ...neutralChapter("chapter-short", "succeeded", "短结果章节"),
+      needsRewrite: true,
+      rewriteReason: { scenes: [{ id: "scene-short" }] },
+      currentRewrite: { status: "completed", text: "短结果", qualityStatus: "too_short" },
+    },
+  ];
+  // Prime the bridge's batch-terminal marker with a settled rewrite batch
+  // that has no approved scene windows. The subsequent workspace deliberately
+  // exposes one provider failure and one too-short candidate; Continue must
+  // still enter merge and let export fall back to each source text.
+  let chapters = failingChapters.map((chapter) => ({
+    ...chapter,
+    needsRewrite: false,
+    rewriteReason: {},
+    currentRewrite: {},
+  }));
+  const workspace = {
+    project: { id: "project-neutral", name: "中性验收工程", status: "pending", currentStage: 4 },
+    snapshot: { id: "snapshot-neutral", templateId: "" },
+    source: { id: "source-neutral", revision: 1 },
+    split: { id: "split-neutral", revision: 1 },
+    summaryRun: { id: "run-neutral", status: "completed", sourceId: "source-neutral", sourceRevision: 1, splitRevision: 1 },
+    chapters,
+  };
+  const requestJson = async (url) => {
+    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
+    if (url === "/api/summary-runs/run-neutral/scene-candidates") return { candidates: [] };
+    if (url === "/api/summary-runs/run-neutral/approved-scenes") return { set: { scenes: [], categoryRules: [] } };
+    throw new Error(`unexpected fake merge request: ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const rewriteResult = await bridge.invoke("start_rewrite_stage", { projectId: "project-neutral" });
+  assert.equal(rewriteResult.success, true);
+  chapters = failingChapters;
+  const result = await bridge.invoke("start_pipeline", { request: { projectId: "project-neutral" } });
+  assert.equal(result.success, true);
+  assert.equal(result.data?.success ?? true, true);
+  assert.ok(events.some((event) => event.event === "pipeline-project-status" && event.payload.currentStage === 5));
+});

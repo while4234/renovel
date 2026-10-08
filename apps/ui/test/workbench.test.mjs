@@ -48,10 +48,12 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(progress, /a\.value<=Ee\.value&&\(await E\.gotoStage/);
   assert.match(bridge, /let rewriteReady = await executeRewrite\(projectId, requestedIds\.size \? requestedIds : undefined\)/);
   assert.match(bridge, /const nextStage = recoveryStage \?\? 4/);
-  assert.match(bridge, /if \(workspaceRewriteIsReady\(workspace, skippedChapterIds\)\)/);
+  assert.match(bridge, /if \(rewriteBatchTerminal\.get\(projectId\) === true \|\| workspaceRewriteIsReady\(workspace, skippedChapterIds\)\)/);
   assert.match(bridge, /currentStage: 5/);
   assert.match(bridge, /explicit Continue action/);
-  assert.match(bridge, /rewriteReady = workspaceRewriteIsReady\(refreshedWorkspace, skippedChapterIds\)/);
+  assert.match(bridge, /rewriteReady = rewriteBatchTerminal\.get\(projectId\) === true/);
+  assert.match(bridge, /rewriteBatchTerminal\.set\(projectId, true\)/);
+  assert.match(bridge, /return true;/);
   assert.match(bridge, /const USABLE_REWRITE_QUALITY = new Set/);
   assert.match(bridge, /status: qualityRequiresRewrite \? "error"/);
   // A rollback can leave the selected stage at 4 with a pending project even
@@ -60,6 +62,8 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(progress, /Rt=S\(\(\)=>a\.value===k\.REWRITE/);
   assert.match(progress, /M\.percentage===100&&M\.total>0/);
   assert.match(progress, /isQualityTooShort\(g\.value,fe\)/);
+  assert.match(progress, /Wt=S\(\(\)=>a\.value===k\.REWRITE/);
+  assert.match(progress, /!Wt\.value/);
   // The merge stage itself must expose a visible rollback action. Selecting
   // AI rewrite used to show the action only as an icon, while selecting merge
   // exposed no rollback control at all.
@@ -281,6 +285,36 @@ test("summary retry stops the prior worker before per-chapter regeneration", asy
   assert.match(bridge, /return invoke\("regenerate_summary", \{ projectId, chapterIds: progress\.failedChapterIds \}\)/);
   assert.match(bridge, /message\.toLowerCase\(\)\.includes\("locked for summary"\)/);
   assert.match(bridge, /processSettled = true/);
+  assert.match(bridge, /useCurrentModel: true/);
+  assert.match(bridge, /const summaryRegenerationExecutions = new Map/);
+  assert.match(bridge, /alreadyRunning: true/);
+});
+
+test("a newly created running summary run still dispatches its worker", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const start = bridge.indexOf("let processSettled = terminalStatuses.has(runStatus)");
+  const end = bridge.indexOf("type SummaryRefresh", start);
+  assert.ok(start >= 0 && end > start);
+  const processDispatch = bridge.slice(start, end);
+  assert.match(processDispatch, /void options\.requestJson\(`\/api\/summary-runs\/\$\{encodeURIComponent\(stringValue\(run\.id\)\)\}\/process`/);
+  assert.doesNotMatch(processDispatch, /const activeRun = \["running", "processing"\]/);
+});
+
+test("terminal summary failures publish a pending progress frame", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /terminal progress\/stage event/);
+  assert.match(bridge, /activeChapterTitles: \[\]/);
+  assert.match(bridge, /completedChapterCount: stage === 2 \? latestProgress\.summaryCompleted : latestProgress\.identificationCompleted/);
+  assert.match(bridge, /status: "pending", currentStage: stage/);
+});
+
+test("summary retries publish the active chapter and clear it in finally", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const retryChapterTitles = new Map<string, string>\(\)/);
+  assert.match(bridge, /chapterTitle: `正在重试总结：\$\{chapterTitle\}`/);
+  assert.match(bridge, /activeChapterTitles: \[chapterTitle\]/);
+  assert.match(bridge, /activeChapterTitles: \[\]/);
+  assert.match(bridge, /projectStageOverrides\.set\(projectId, nextStage\)/);
 });
 
 test("technical retry excludes too-short rewrite results", async () => {
@@ -302,6 +336,11 @@ test("legacy update_chapter cannot authorize a chapter without source-bound scen
 test("completed identification persists default scene approvals before rewrite", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /const persistDefaultSceneReview = async/);
+  // Skipped summary failures keep their source text and cannot satisfy the
+  // scene-review service's succeeded-identification precondition. They must
+  // be excluded from the automatic approval request before merge navigation.
+  assert.match(bridge, /const skippedChapterIds = await readSummarySkipChapterIds\(options\.requestJson, projectId\);[\s\S]*?filter\(\(chapter\) => !skippedChapterIds\.has\(stringValue\(chapter\.id\)\)\)/);
+  assert.match(bridge, /filter\(\(candidate\) => !skippedChapterIds\.has\(stringValue\(candidate\.chapterId \?\? candidate\.chapter_id\)\)\)/);
   assert.match(bridge, /approved-scenes/);
   assert.match(bridge, /await persistDefaultSceneReview\(projectId, stringValue\(run\.id\)\)/);
   assert.match(bridge, /await persistDefaultSceneReview\(projectId, runId, new Set\(chapterIds\)\)/);

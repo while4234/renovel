@@ -14,9 +14,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use reqwest::{header, Client, Method, RequestBuilder, StatusCode, Url};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -272,6 +272,8 @@ pub enum ProviderError {
     Cancelled,
     #[error("provider transport failed")]
     Transport,
+    #[error("provider transport failed ({reason})")]
+    TransportDetail { reason: &'static str },
     #[error("provider response was not valid JSON")]
     Decode,
     #[error("provider returned an empty response (finish reason: {finish_reason:?})")]
@@ -292,6 +294,7 @@ impl ProviderError {
             Self::Server { status: 524 } => {
                 "上游网关超时（HTTP 524）：提供商未在网关期限内返回响应".to_owned()
             }
+            Self::TransportDetail { reason } => format!("提供商连接失败：{reason}"),
             _ => self.to_string(),
         }
     }
@@ -616,7 +619,9 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
             http: Client::builder()
                 .connect_timeout(Duration::from_secs(15))
                 .build()
-                .map_err(|_| ProviderError::Transport)?,
+                .map_err(|_| ProviderError::TransportDetail {
+                    reason: "客户端初始化失败",
+                })?,
         })
     }
 
@@ -1009,9 +1014,23 @@ where
         result = tokio::time::timeout(remaining, &mut future) => match result {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) if error.is_timeout() => Err(ProviderError::Timeout),
-            Ok(Err(_)) => Err(ProviderError::Transport),
+            Ok(Err(error)) => Err(ProviderError::TransportDetail {
+                reason: transport_error_reason(&error),
+            }),
             Err(_) => Err(ProviderError::Timeout),
         },
+    }
+}
+
+fn transport_error_reason(error: &reqwest::Error) -> &'static str {
+    if error.is_connect() {
+        "连接建立失败"
+    } else if error.is_body() {
+        "响应体读取失败"
+    } else if error.is_request() {
+        "请求连接中断"
+    } else {
+        "连接中断"
     }
 }
 
@@ -1391,12 +1410,12 @@ fn join_path(base: &str, route: &str) -> String {
 mod tests {
     use super::*;
     use axum::{
+        Router,
         body::Body,
         extract::Query,
         http::{HeaderMap, StatusCode},
         response::Response,
         routing::{get, post},
-        Router,
     };
     use std::{
         collections::BTreeMap,
@@ -1840,6 +1859,19 @@ mod tests {
         assert_ne!(
             refusal.safe_summary(),
             "上游网关超时（HTTP 524）：提供商未在网关期限内返回响应"
+        );
+    }
+
+    #[test]
+    fn transport_detail_is_safe_and_distinct_from_refusal() {
+        let transport = ProviderError::TransportDetail {
+            reason: "响应体读取失败",
+        };
+        assert_eq!(transport.safe_summary(), "提供商连接失败：响应体读取失败");
+        assert!(!transport.safe_summary().contains("http"));
+        assert_ne!(
+            transport.safe_summary(),
+            "provider refused to return content"
         );
     }
 
