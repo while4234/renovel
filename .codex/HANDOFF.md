@@ -1,13 +1,52 @@
 # Project Handoff
 
-- Updated: 2026-10-08 19:45 +08:00
-- Status: release-ready; implementation committed and final acceptance completed.
-- Goal: 修复总结/识别失败重试、跳过保留原文、模型切换、合并放行、524/transport 错误处理、场景唯一锚点和处理状态挂死，并重新打包桌面端与 Android 端。
-- Current position: shared UI bridge, server retry path, provider deadline/error classification, summary scene dedup, static legacy bundle patch, and regression harness are complete. Implementation commit is `b17fc73`.
-- Changed files: `apps/server/src/lib.rs`, `apps/ui/src/workbench-bridge.ts`, `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`, `apps/ui/package.json`, `apps/ui/test/workbench.test.mjs`, `apps/ui/test/workbench-execution.test.mjs`, `crates/application/src/summary.rs`, `crates/providers/src/lib.rs`, `scripts/patch-legacy-progress.mjs`, `Cargo.lock`.
-- Real desktop acceptance: final `target/release/renovel-native.exe` was launched against the existing local data store. Project `8990b314-13d4-48af-a7c4-e55d45083d88`, run `55d6376a-3eb0-4b0d-9c0c-75332343b6f8`: 11 chapters, 11 summary successes, 11 identification successes, 0 errors, completed. Current project model is AI2API id `8951187e-af18-4689-9cdd-05bef9bf10da`; the old run’s immutable snapshot retains its historical LOVE-GPT id, while manual current-model retries use the project’s current binding.
-- Validation: full Cargo workspace tests passed; UI targeted execution/workbench tests 35/35; contracts, Rust formatting, diff checks, UI build, desktop build, and Android arm64 release build passed. APK `apksigner` verification passed with v2 signature.
-- Release artifacts: desktop `D:\workspace\reNovel\target\release\renovel-native.exe`, SHA-256 `060A7A10C7A5B14EA1E4F73E70F068D3E46289E622EAC67938BF21650397A86D`; Android `D:\workspace\reNovel\apps\native\src-tauri\gen\android\app\build\outputs\apk\arm64\release\app-arm64-release.apk`, SHA-256 `2CC87A8BC2B6811F2A79A8E4B27544A48BE1CCC993208A30B2AB6949AA1CFA91`.
-- Root-cause notes: LOVE’s 524 was an upstream gateway timeout observed before the application deadline; AI2API’s overload response is a separate provider error. Provider reads are now bounded by one deadline and expose safe transport detail. Unique scene anchors and skip approval filtering prevent `SCENE_APPROVAL_FAILED` for skipped chapters.
-- Evidence: ignored `.codex/final-acceptance-ai2api.json` contains only IDs, counts, statuses, and model metadata; no novel text or credentials were staged.
-- Next step: deliver both artifact paths and acceptance results; do not stage `.codex/` runtime evidence, `assets/`, or experiment documents.
+Last updated: 2026-10-08 22:33 +08:00
+Project root: `D:\workspace\reNovel`
+Branch: `main`
+Status: ready_for_review
+
+## Current Goal
+
+Keep the approved adult-window rewrite behavior in the existing templates, remove only conflicting legacy category wording from prompt assembly, synchronize the rewritten rules into `通用NSFW-GEMINI`, export both templates, and verify desktop/Android package freshness.
+
+## Current Position
+
+The existing `通用NSFW-GPT` template is revision 91. Its validated common rewrite supplement and the polished lower-body anatomy wording are stored in the template. `apps/server/src/lib.rs` only removes the two legacy category-level directness veto phrases during rewrite and allocation prompt assembly; it does not inject a new runtime supplement or rewrite the system prompt. The user manually accepted the desktop `text2` chapter-1 rewrite test.
+
+## Recent Actions
+
+- Fixed the desktop release build by running `npm.cmd run build:desktop`, which builds `apps/ui/dist` before compiling the Tauri binary.
+- Updated `通用NSFW-GEMINI` in place to revision 53 by synchronizing the polished common rewrite rule only. Gemini `systemPrompt`, scene-identification rules, category prompts, and `summaryPrompt` were preserved byte-for-byte in the last update.
+- Replaced the two ignored exports in `D:\workspace\reNovel\模板` and verified they match the live API documents exactly.
+- Checked package timestamps and hashes: desktop is current; Android arm64 release predates the current `apps/server/src/lib.rs` and is not current.
+
+## Changed / Relevant Files
+
+- `apps/server/src/lib.rs` — narrow category conflict cleanup and focused unit test.
+- `模板/通用NSFW-GPT.json` — exported live revision 91 (ignored runtime artifact).
+- `模板/通用NSFW-GEMINI.json` — exported live revision 53 (ignored runtime artifact).
+- `.codex/HANDOFF.md` and `GIT_NOTES.md` — continuation and validation notes.
+
+## Validation
+
+- `cargo fmt --all -- --check` passed.
+- `cargo test -p renovel-server` passed (30 library tests and 3 binary tests in the earlier validation run; rerun before final commit).
+- Template API invariant passed: the latest update changed only each template's `rewriting.commonPrompt`; `systemPrompt`, identification, `categoryPrompts`, and `summaryPrompt` stayed unchanged.
+- Export parse/equality checks passed for both files.
+- `npm.cmd run build:desktop` succeeded and produced the current release executable.
+- Package audit: desktop EXE mtime 21:55 is newer than current server/UI sources; Android arm64 APK mtime 19:33 is older than the 21:41 server-source change.
+
+## Blockers / Risks
+
+- The Android arm64 release APK is stale relative to the current source and must be rebuilt before distribution as the latest Android package. No Android rebuild was requested in this handoff step.
+- Template exports are ignored artifacts and are intentionally not staged.
+
+## Next Steps
+
+1. If an up-to-date Android deliverable is required, run `npm.cmd run build:android:release` and repeat the package audit.
+2. Review or distribute the current desktop build and the two exported templates.
+
+## Notes For Next Session
+
+- Keep directness behavior in the editable template; keep code cleanup limited to legacy category compatibility wording.
+- Do not stage `.codex/`, `assets/`, ignored template exports, raw prompt data, or runtime databases.

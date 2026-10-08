@@ -17,6 +17,17 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 - crates/storage/src/lib.rs preserves current rewrite pointers/results when settings change and safely reopens persisted results.
 - apps/server/src/lib.rs uses effective snapshots for new summary/rewrite work and projects measured quality into workspace responses.
 
+## Prompt conflict experiment (2026-10-08)
+
+- `apps/server/src/lib.rs` applies only a narrow prompt-assembly compatibility filter to rewrite and allocation calls: it removes the two legacy category-level directness veto phrases while preserving the source-bound window, output-shape, age/relationship, and action-boundary contracts. The directness supplement is persisted in the existing template, not injected as a built-in rule.
+- The exact `text2` chapter-1 prompt and conflict inventory remain ignored under `.codex/`; no raw prompt, novel text, credentials, or template export is tracked.
+- Deletion-only was not enough: a real AI2API retry against the immutable `通用NSFW-GPT` rev9 snapshot returned 1480 characters with no tracked anatomy terms. Adding the concise common-rule supplement produced 1763 characters with `乳房=1, 臀部=1, 大腿=2` and no explicit sexual action.
+- The existing catalog row `通用NSFW-GPT` was patched in place through revision 91; no new template/rule was created. The user manually accepted the desktop `text2` chapter-1 rewrite using the updated template.
+- `通用NSFW-GEMINI` was patched in place through revision 53. The latest update changed only `rewriting.commonPrompt`; its `systemPrompt`, scene-identification rules, category prompts, and `summaryPrompt` were preserved unchanged. The two ignored exports under `模板/` were replaced and verified equal to the live API documents.
+- The polished lower-body rule allows reasonable adult anatomical detail even with clothing covering the body, uses “外阴外轮廓” for the covered contour, permits more specific terms only for explicit exposure, and lets the model judge detail level without requiring the source to name the organ first.
+- `npm.cmd run build:desktop` produced a release EXE newer than the current server/UI sources. The Android arm64 release APK predates the current `apps/server/src/lib.rs`, so it is not the latest package and needs a rebuild before distribution.
+- Validation for this change: `cargo fmt --all -- --check`, `cargo test -p renovel-server` (30 library + 3 binary tests), focused prompt-normalization/order tests, template API invariants, export equality, and release package timestamp/hash audit.
+
 ## Validation
 
 - Provider deadline fix (2026-10-08, commits `3899f65` and `4a72410`): completion and model-list response bodies now share the configured request deadline and cancellation token; HTTP 524 is summarized as an upstream gateway timeout without exposing response bodies, and model refusals remain a distinct error. `cargo test -p renovel-providers` (9 tests) passed, including delayed-body timeout/cancellation coverage.

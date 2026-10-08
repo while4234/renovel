@@ -939,6 +939,19 @@ const FLESHOUT_REWRITE_CORE: &str = r#"你是一名专业的小说定点扩写�
 const RENOVEL_REWRITE_OUTPUT_OVERRIDE: &str = r#"【reNovel 输出协议覆盖】
 本次调用只接受并只返回 {"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}；模板中旧应用的 anchor/expanded 示例不适用于本次请求，不得返回 anchor/expanded，也不得增加其他字段。窗口外原文继续逐字冻结。"#;
 
+/// Remove only legacy category-level vetoes that conflict with the template's
+/// common adult-window contract. Current templates store the corrected common
+/// text; this keeps immutable older snapshots from reintroducing the narrower
+/// wording without adding any new style rule.
+fn remove_category_directness_conflicts(prompt: &str) -> String {
+    prompt
+        .replace(
+            "不凭空增加裸露程度，不改变人物年龄或关系，不把单纯外貌描写写成性行为。",
+            "不改变人物年龄或关系。",
+        )
+        .replace("不凭空增加裸露、触碰或性交。", "")
+}
+
 /// This protocol is intentionally short and adult-neutral.  It is injected by
 /// the application only for multi-window chapters; editable templates remain
 /// the source of style and content rules.
@@ -1306,7 +1319,10 @@ fn rewrite_allocation_system_prompt(template: &TemplateDocument, plan: &RewriteP
         if let Some(prompt) = template.rewriting.category_prompts.get(&category_id)
             && !prompt.trim().is_empty()
         {
-            sections.push(format!("## 场景分类规则：{category_id}\n{}", prompt.trim()));
+            sections.push(format!(
+                "## 场景分类规则：{category_id}\n{}",
+                remove_category_directness_conflicts(prompt.trim())
+            ));
         }
     }
     sections.join("\n\n")
@@ -1616,7 +1632,10 @@ fn rewrite_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> Str
         if let Some(prompt) = template.rewriting.category_prompts.get(&category_id)
             && !prompt.trim().is_empty()
         {
-            sections.push(format!("## 场景分类规则：{category_id}\n{}", prompt.trim()));
+            sections.push(format!(
+                "## 场景分类规则：{category_id}\n{}",
+                remove_category_directness_conflicts(prompt.trim())
+            ));
         }
     }
     sections.push(RENOVEL_REWRITE_OUTPUT_OVERRIDE.to_owned());
@@ -5574,6 +5593,17 @@ mod tests {
                 "generic core must not add adult-specific rule: {marker}"
             );
         }
+    }
+
+    #[test]
+    fn rewrite_prompt_removes_legacy_category_directness_vetoes() {
+        let category =
+            "扩写身体展示；不凭空增加裸露程度，不改变人物年龄或关系，不把单纯外貌描写写成性行为。";
+        let normalized = remove_category_directness_conflicts(category);
+        assert!(!normalized.contains("不凭空增加裸露程度"));
+        assert!(!normalized.contains("不把单纯外貌描写写成性行为"));
+        assert!(normalized.contains("不改变人物年龄或关系"));
+        assert!(normalized.contains("扩写身体展示"));
     }
 
     #[test]
