@@ -561,3 +561,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - No code was modified. The first user-selected segment was created as `夜行歌 第1部分` with a 20-chapter split, summary model AI2API, and rewrite model GCLI.
 - Summary reached 15/20 before chapter 14 returned `provider returned HTTP 400`; the run was stopped. Remaining segments were not created.
 - Mechanical error and UX observations are recorded in `.codex/novel-batch-operation-report-20261009.md`; runtime data and source text were not staged.
+
+## 2026-10-09 — Read-only retry and UX analysis
+
+- Provider HTTP 400 is not covered by the provider retry loop; summary manual retries lack a shared three-attempt cap and do not expose attempt metadata.
+- Legacy UI progress, stop-state, skip-state, and dual-model confirmation have separate read models; detailed evidence is in `.codex/novel-batch-operation-report-20261009.md`.
+- No source code was changed.

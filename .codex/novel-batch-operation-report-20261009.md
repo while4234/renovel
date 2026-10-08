@@ -27,3 +27,17 @@
 ## 后续
 
 需要先修复或确认模板/流水线的合规执行范围，再决定是否继续剩余片段。当前没有修改代码。
+
+## 代码级错误分析（只读）
+
+`crates/providers/src/lib.rs` 的自动重试只覆盖空响应、不完整响应和解码错误；HTTP 400 会落到 `ProviderError::Server`，因此不会进入 provider 层的三次自动重试。`apps/server/src/lib.rs` 与 `crates/application/src/summary.rs` 会把它持久化为章节级 `provider_error`，界面最终只看到 `provider returned HTTP 400`。
+
+总结失败的手动重试路径没有统一的三次上限。`summary_attempts` 只追加尝试序号，当前 UI 不显示尝试次数；识别主流程、审计和修复还共用部分 stage 记录，不能直接把序号当成用户重试次数。通用 pipeline 虽有三次 attempt 上限，但没有接入总结/改写的这条界面路径。
+
+`apps/ui/src/workbench-bridge.ts` 的跳过逻辑主要写入项目设置并做前端状态覆盖，后端总结任务仍可能保留 `completed_with_issues`。刷新后可能再次看到原始失败，建议后续把“保留原文并跳过”作为持久化的阶段结果。
+
+服务端对上游 Provider Server 错误统一折叠为通用 provider_error，错误响应不携带上游 HTTP 状态或 retryable 信息。后续修复可在不暴露敏感地址的前提下保留状态码、阶段、operation 类型、attemptNo/maxAttempts 和最后一次时间。
+
+## 分析边界
+
+以上代码级结论来自只读源码检查，没有修改代码，没有读取数据库、凭据、小说正文、模板正文或模型响应。

@@ -41,3 +41,11 @@ Status: blocked
 ## Notes For Next Session
 - 不要重复点击已停止的“开始”按钮，除非确认用户希望恢复该工程。
 - 不要写入原 ZIP；解压目录可复用。
+
+## Additional Read-Only Analysis
+
+- `crates/providers/src/lib.rs`: HTTP 400 is a `ProviderError::Server` path and is outside the provider retry loop.
+- `crates/application/src/summary.rs`: chapter failure is persisted as a provider error; summary manual retry has no shared three-attempt cap.
+- `apps/ui/src/workbench-bridge.ts`: skip is primarily a project-setting/UI override; stop maps the legacy status to `pending`.
+- `apps/ui/public/workbench/bridge.js` and the legacy hashed wizard: the role selector patch enriches create/update payloads, but legacy confirmation still shows one model.
+- Detailed findings: `.codex/novel-batch-operation-report-20261009.md`.
