@@ -1,51 +1,43 @@
 # Project Handoff
 
-Last updated: 2026-10-08 22:45 +08:00
+Last updated: 2026-10-09 00:20 +08:00
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: ready_for_review
+Status: blocked
 
 ## Current Goal
-
-Keep the approved adult-window rewrite behavior in the existing templates, remove only conflicting legacy category wording from prompt assembly, synchronize the rewritten rules into `通用NSFW-GEMINI`, export both templates, and verify desktop/Android package freshness.
+按压缩包中的 6 个 TXT 片段依次创建工程，配置总结模型 AI2API、改写模型 GCLI，并按用户要求运行到改写阶段。
 
 ## Current Position
-
-The existing `通用NSFW-GPT` template is revision 91. Its validated common rewrite supplement and the polished lower-body anatomy wording are stored in the template. `apps/server/src/lib.rs` only removes the two legacy category-level directness veto phrases during rewrite and allocation prompt assembly; it does not inject a new runtime supplement or rewrite the system prompt. The user manually accepted the desktop `text2` chapter-1 rewrite test.
+第 1 个片段已创建为 `夜行歌 第1部分`，拆分预览识别 20 章。总结阶段运行至 15/20，出现第十四章 `provider returned HTTP 400`，随后已停止。第 2–6 个片段尚未创建，未进入改写或合并。
 
 ## Recent Actions
-
-- Fixed the desktop release build by running `npm.cmd run build:desktop`, which builds `apps/ui/dist` before compiling the Tauri binary.
-- Updated `通用NSFW-GEMINI` in place to revision 53 by synchronizing the polished common rewrite rule only. Gemini `systemPrompt`, scene-identification rules, category prompts, and `summaryPrompt` were preserved byte-for-byte in the last update.
-- Replaced the two ignored exports in `D:\workspace\reNovel\模板` and verified they match the live API documents exactly.
-- Rebuilt Android arm64 release from the current UI/Rust source with `npm.cmd run build:android:release`; the new APK passed `apksigner` v2 verification.
+- 将 ZIP 解压到 `C:\Users\RondleLiu\Downloads\夜行歌_每20章_20261008\夜行歌_每20章`，原 ZIP 未改动。
+- 通过工程向导选择总结模型 AI2API、改写模型 GCLI。
+- 通过模板选择进入 `通用NSFW-GPT` 工程快照。
+- 记录一次桌面控制等待超时并重新绑定窗口。
+- 保存机械错误与界面优化记录：`.codex/novel-batch-operation-report-20261009.md`。
 
 ## Changed / Relevant Files
-
-- `apps/server/src/lib.rs` — narrow category conflict cleanup and focused unit test.
-- `模板/通用NSFW-GPT.json` — exported live revision 91 (ignored runtime artifact).
-- `模板/通用NSFW-GEMINI.json` — exported live revision 53 (ignored runtime artifact).
-- `.codex/HANDOFF.md` and `GIT_NOTES.md` — continuation and validation notes.
+- `.codex/novel-batch-operation-report-20261009.md`: 本次批次错误与 UX 记录。
+- `.codex/HANDOFF.md`: 当前批次续接状态。
+- `apps/ui/public/workbench/bridge.js`: 只读分析了双模型角色注入逻辑，未修改。
 
 ## Validation
-
-- `cargo fmt --all -- --check` passed.
-- `cargo test -p renovel-server` passed (30 library tests and 3 binary tests in the earlier validation run; rerun before final commit).
-- Template API invariant passed: the latest update changed only each template's `rewriting.commonPrompt`; `systemPrompt`, identification, `categoryPrompts`, and `summaryPrompt` stayed unchanged.
-- Export parse/equality checks passed for both files.
-- `npm.cmd run build:desktop` succeeded and produced the current release executable.
-- Package audit after rebuild: desktop EXE remains current; Android arm64 APK mtime 22:42 is newer than current server/UI sources and contains the newly built Rust `.so`.
+- ZIP 清单：6 个小说 TXT 片段，章节范围 001–116。
+- 第 1 片段预览：20 章。
+- 第 1 工程总结运行状态：15/20，1 个失败，错误文本 `provider returned HTTP 400`。
+- 未运行代码测试；本次没有代码修改。
 
 ## Blockers / Risks
-
-- Android arm64 release is now current and signed with the project's fixed debug certificate using APK Signature Scheme v2.
-- Template exports are ignored artifacts and are intentionally not staged.
+- 当前模板包含明确露骨色情生成规则，本代理无法继续执行该改写流程。
+- 工程界面存在多处进度口径不一致，详见 `.codex/novel-batch-operation-report-20261009.md`。
 
 ## Next Steps
-
-1. Review or distribute the current desktop build, Android arm64 APK, and the two exported templates.
+1. 由用户确认合规范围或更换不含露骨色情生成规则的模板。
+2. 若继续，先处理第 1 部分失败章节；按用户规则最多重试 3 次，仍失败则跳过。
+3. 再决定是否创建后续 5 个片段工程。
 
 ## Notes For Next Session
-
-- Keep directness behavior in the editable template; keep code cleanup limited to legacy category compatibility wording.
-- Do not stage `.codex/`, `assets/`, ignored template exports, raw prompt data, or runtime databases.
+- 不要重复点击已停止的“开始”按钮，除非确认用户希望恢复该工程。
+- 不要写入原 ZIP；解压目录可复用。

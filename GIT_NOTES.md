@@ -555,3 +555,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation passed: full Cargo workspace tests, UI targeted tests 35/35, contracts, format/diff checks, UI production build, desktop release build, and Android arm64 release build. Android APK signature verified with apksigner v2.
 - Final artifacts: `target/release/renovel-native.exe` SHA-256 `060A7A10C7A5B14EA1E4F73E70F068D3E46289E622EAC67938BF21650397A86D`; `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `2CC87A8BC2B6811F2A79A8E4B27544A48BE1CCC993208A30B2AB6949AA1CFA91`.
 - 524 failures observed on the old LOVE provider were upstream gateway timeouts, not the app’s 300-second deadline; AI2API overload responses were classified separately. Implementation commit: `b17fc73` (`fix: stabilize retries and provider recovery`).
+
+## 2026-10-09 — Mechanical novel batch record
+
+- No code was modified. The first user-selected segment was created as `夜行歌 第1部分` with a 20-chapter split, summary model AI2API, and rewrite model GCLI.
+- Summary reached 15/20 before chapter 14 returned `provider returned HTTP 400`; the run was stopped. Remaining segments were not created.
+- Mechanical error and UX observations are recorded in `.codex/novel-batch-operation-report-20261009.md`; runtime data and source text were not staged.
