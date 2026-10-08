@@ -4,6 +4,7 @@ Last updated: 2026-10-09 00:00 +08:00
 Project root: `D:\workspace\reNovel`
 Branch: `main`
 Status: ready for review
+Implementation commit: `d097869` (`feat: configure reasoning depth by model capability`)
 
 ## Current Goal
 让用户配置的模型按模型关键词自动识别思考深度；支持带供应商前缀的模型 ID、主流 GPT/Claude/Gemini/DeepSeek/Kimi/GLM/Qwen 模型族，并在不支持时禁止显式配置。
@@ -39,5 +40,4 @@ Status: ready for review
 
 ## Next Steps
 1. Review the staged diff for the legacy selector and service contract.
-2. Commit only the listed source/docs/test files plus this handoff and `GIT_NOTES.md`.
-3. Optionally run native UI acceptance against a configured local model.
+2. Optionally run native UI acceptance against a configured local model.

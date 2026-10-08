@@ -2,6 +2,7 @@
 
 ## Latest reasoning-depth matching (2026-10-09)
 
+- Implementation commit: `d097869` (`feat: configure reasoning depth by model capability`).
 - Added capability-registry keyword matching with stable prefix handling, including `openai-codex-oauth:gpt-5.6-sol`, plus GPT/Claude Opus/Gemini/DeepSeek/Kimi/GLM/Qwen family profiles.
 - Model save validation rejects explicit reasoning for unknown or locked profiles. Model DTOs expose the matched capability and selectable depths; saved depth is used by Chat Completions, Responses, and Anthropic requests.
 - The React model form and the legacy/native workbench selector share the same conservative family rules. Desktop/Android encrypted model bundles carry the optional reasoning field.
