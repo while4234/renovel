@@ -459,3 +459,30 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
   `replacements` item with no schema error.
 - Removed all disposable `__probe_nsfw_gpt_v2_*` projects after acceptance.
 - Implementation commit: `b348b5e` (`feat: require maximal adult action expansion`).
+
+## 2026-10-08 — Novel chapter splitter and cross-platform repackaging
+
+- `crates/text/src/split.rs` now auto-enables short numeric headings only for a
+  left-aligned sequential series, ignores indented numeric metadata, and keeps
+  competing Chinese body phrases such as `第一集` out of that series.
+- Bracketed volume titles such as `【天山篇】` become volume nodes, titled
+  `番外 ...` headings become special chapters, and unnamed volumes retain a
+  stable volume index without fabricated volume numbers.
+- Real wizard acceptance uploaded the two user TXT files to a fresh local
+  server, confirmed both split revisions, validated both drafts, created both
+  projects, read back workspace chapter counts, and verified idempotent create.
+  Results: `夜行歌` GB18030 / 124 chapters / 4 volumes / no warnings; `飞越泡沫时代`
+  UTF-16 LE / 1338 chapters / 1 volume / four source numbering warnings requiring
+  confirmation.
+- Validation passed: Rust workspace tests, text targeted tests (28), UI unit tests
+  (58), contracts, lint, typecheck, format/diff checks, `test:pr24-flow`, and strict
+  release check.
+- Rebuilt desktop executable:
+  `target/release/renovel-native.exe` (SHA-256
+  `D7AE62C8882D0A3C597C4E8CB3077DB281FEAFF29E89E71BC839106DF2CCE496`).
+- Rebuilt signed arm64 Android release APK:
+  `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`
+  (SHA-256 `AABFDF22AEA62436F0DADE4D86774D0002472B07A7FA8F569A105CE718728184`).
+- Real acceptance artifacts and the generated test data stay under ignored
+  `.codex/`; novel source text and credentials were not staged.
+- Implementation commit: `ef66534` (`fix: improve novel chapter splitting`).

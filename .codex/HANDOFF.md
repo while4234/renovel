@@ -1,94 +1,70 @@
 # Project Handoff
 
-Last updated: 2026-10-08 08:05 +08:00
-Project root: D:\workspace\reNovel
-Branch: main
-Status: done
+Last updated: 2026-10-08 09:00 +08:00
+Project root: `D:\workspace\reNovel`
+Branch: `main`
+Status: complete
 
-## Current Goal
+## Current goal
 
-Provide a separate `通用NSFW-GPTV2` template with broad recall across all 21
-categories and permissive adult-fiction rewrite expansion from sparse,
-non-explicit source windows.
+Make chapter splitting reliable for the two supplied TXT novels, then rebuild
+the Windows desktop and Android packages and perform a real project-creation
+acceptance.
 
-## Current Position
+## Current position
 
-V2 is registered in the local Renovel catalog at template id
-`2bbdf06f-92b7-4499-880e-eae2002d6796`, revision 6, and exported to
-`模板/通用NSFW-GPTV2.json`. The original four templates remain unchanged.
+The splitter changes are in `crates/text/src/split.rs` and are committed as
+`ef66534` (`fix: improve novel chapter splitting`). Generated desktop and
+Android release artifacts are present and the real acceptance passed against a
+fresh local server/data directory.
 
-## Recent Actions
+## Split behavior verified
 
-- Added a V2 builder with a global default-adult gate: only explicit minor
-  markers exclude a female character; all 21 categories use the same broad
-  recall policy.
-- Allowed sparse face/shape/feminized-supernatural windows to be identified;
-  absence of intercourse/masturbation evidence is no longer a rewrite veto.
-- Kept the V2 identification object unchanged in the latest adjustment. The
-  latest change is rewrite-only: adult expansion is the default whenever no
-  obvious timeline, identity, physical-result, or explicit-minor conflict is
-  created. Consent, refusal, coercion, non-consent, and interrupted states are
-  plot decisions, not template-level filters.
-- Strengthened the rewrite-only gate after a live run showed anatomy-only
-  output: every approved window must choose an explicit adult-sex path when no
-  hard plot conflict exists. Category rules now repeat this in one short,
-  non-conflicting sentence and clarify that non-sexual horror/attack evidence
-  is not a rewrite veto.
-- Registered V2 and ran the real summary/identification pipeline with the
-  configured AI2API `gpt-5.6-sol` model on part02 chapters 14, 16 and 22.
-- The three-chapter probe completed with 13 candidates (6, 3 and 4); all
-  summary and identification statuses succeeded with the current scenes and
-  paragraph-anchor schema.
-- Approved one pure supernatural-horror window and ran the real rewrite path;
-  plan created one window and generation returned one valid `replacements`
-  item of 1535 characters.
-- Removed duplicate V2 probe templates and deleted the disposable probe
-  projects; user projects `text2`, `gaz` and `test` remain.
+- `《夜行歌》（校对版全本+番外）作者：紫微流年.txt`: GB18030, 124 chapters,
+  4 volumes, 133 nodes, no warnings, no confirmation gate.
+- `飞越泡沫时代-斜线和弦.txt`: UTF-16 LE, 1338 chapters, 1 volume, 1472 nodes,
+  confirmation required. Four warnings correctly identify source numbering
+  anomalies around 954/965 and 1289/1291.
+- Numeric-series auto detection requires a left-aligned sequential run. Indented
+  numeric metadata and Chinese prose phrases such as `第一集`/`第二回` are not
+  treated as chapter boundaries.
+- Bracketed volume headings (`【...篇】`, `〖...部〗`, `《...卷》`) and titled
+  `番外 ...` headings are retained as structured boundaries.
 
-## Changed / Relevant Files
+## Real acceptance
 
-- `scripts/build-nsfw-gpt-v2.py`: deterministic V2 document builder.
-- `scripts/probe-nsfw-gpt-v2.py`: disposable real-model summary/identification
-  acceptance probe; reuses the existing V2 row when rerun.
-- `scripts/accept-nsfw-gpt-v2-rewrite.py`: review -> plan -> generate probe.
-- `scripts/export-four-templates.py`: now exports the five supported JSON
-  templates, including V2.
-- `模板/通用NSFW-GPTV2.json`: final ignored template artifact.
+`.codex/real_acceptance.py` starts the built server on a loopback port with a
+fresh ignored data directory, uploads both original files, confirms each split,
+validates and creates each project, reads `/api/projects/{id}/workspace`, and
+submits the same draft twice to verify idempotency. The resulting report is in
+`.codex/real-acceptance-summary.json`; both workspace chapter counts matched the
+preview counts.
+
+## Packages
+
+- Windows desktop: `target/release/renovel-native.exe`, SHA-256
+  `D7AE62C8882D0A3C597C4E8CB3077DB281FEAFF29E89E71BC839106DF2CCE496`.
+- Android arm64 release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`,
+  SHA-256 `AABFDF22AEA62436F0DADE4D86774D0002472B07A7FA8F569A105CE718728184`.
+- Android APK v2 signing verification passed.
 
 ## Validation
 
-- `python -m py_compile` passed for all four changed scripts.
-- Local API catalog shows exactly five active templates: the original general
-  pair, two stable NSFW templates, and V2.
-- Server revision 4 and the exported V2 file match; the rewrite prompt has no
-  inherited “keep interrupted” or “do not add sex” hard gate.
-- Server revision 6 and the local export match; all 21 category prompts carry
-  the same short mandatory-expansion reinforcement without contradictory gates.
-- The live V2 probe used model `openai-codex-oauth:gpt-5.6-sol` and returned
-  13 source-anchored scene candidates across three non-explicit chapters.
-- Live rewrite probe returned only `{"replacements":[...]}` with one replacement
-  and no schema error.
-- New live revision-6 run on part02 chapter 16 used gpt-5.6-sol, produced four
-  candidates, and generated one attack/death-window replacement where sexual
-  terms appeared before the retained death result.
+Passed: `cargo test -p renovel-text` (28), `cargo test --workspace
+--no-fail-fast`, UI unit tests (58), contracts, lint, typecheck,
+`cargo fmt --all -- --check`, `git diff --check`, `npm run test:pr24-flow`,
+`npm run build`, `npm run build:desktop`, `npm run build:android:release`, and
+`npm run release:check -- --strict`.
 
-## Blockers / Risks
+## Changed files
 
-- Provider output remains probabilistic; V2 intentionally trades precision for
-  recall and requires human review before any rewrite is published.
-- The V2 output is an ignored local template artifact, matching the repository's
-  existing `模板/` policy; the exporter can recreate it from the local DB.
+- Tracked source: `crates/text/src/split.rs`.
+- Tracking notes: `GIT_NOTES.md` and this handoff.
+- `.codex/` acceptance scripts, reports, logs, databases, screenshots, and
+  generated packages are ignored and must not be staged.
 
-## Next Steps
+## Blockers and next steps
 
-1. Import `模板/通用NSFW-GPTV2.json` on desktop/Android and bind it to a new
-   project for user-controlled review.
-2. If the user wants broader or narrower escalation, adjust only the V2
-   builder constants and rerun the probe before exporting a new revision.
-
-## Notes For Next Session
-
-- Keep the original `通用NSFW-GPT`, `通用NSFW-GEMINI`, `通用GPT` and
-  `通用Gemini` documents unchanged.
-- Never treat an explicit minor marker as adult by default; V2's default-adult
-  rule applies only when no such marker is present.
+No blockers remain. Report the package paths and acceptance counts. Do not
+stage user novels, runtime data, credentials, or unrelated pre-existing
+`.codex/` artifacts.

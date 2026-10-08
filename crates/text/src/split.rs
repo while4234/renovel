@@ -223,6 +223,18 @@ where
     };
 
     let lines = source_lines(text);
+    // Short numeric headings (for example `001. Title`) are common in
+    // serialized web novels but are too ambiguous to enable unconditionally:
+    // dates and prose such as `1.5 公里` can look similar.  Auto mode enables
+    // the rule only when the file contains a left-aligned, sequential series.
+    // Explicit `allow_short_numeric` remains available for one-off formats.
+    let mut effective_options = options.clone();
+    let auto_numeric_series = effective_options.preset == SplitPreset::Auto
+        && !effective_options.allow_short_numeric
+        && looks_like_short_numeric_series(&lines);
+    if auto_numeric_series {
+        effective_options.allow_short_numeric = true;
+    }
     let mut marks = Vec::new();
     for (line_index, line) in lines.iter().enumerate() {
         if line_index % 256 == 0 && is_cancelled() {
@@ -230,7 +242,7 @@ where
         }
         let Some(mark) = (match custom.as_ref() {
             Some(regex) => custom_mark(line, regex),
-            None => builtin_mark(line, options),
+            None => builtin_mark(line, &effective_options),
         }) else {
             continue;
         };
@@ -240,6 +252,18 @@ where
                 maximum: options.max_nodes,
             });
         }
+    }
+    if auto_numeric_series {
+        // Once a strong numeric chapter series has been established, prose
+        // beginning with phrases such as `第一集` or `第二回` is body text,
+        // not a second chapter dialect.  Keep explicit extra/prologue marks,
+        // volumes and matter boundaries, but discard competing Chinese
+        // chapter matches so the series remains the sole story boundary.
+        marks.retain(|mark| {
+            mark.kind != MarkKind::Chapter
+                || mark.rule == "short-numeric"
+                || mark.rule.contains("matter-chapter")
+        });
     }
     demote_repeated_metadata_headings(&lines, &mut marks);
 
@@ -308,24 +332,24 @@ where
             preset: SplitPreset::Chinese,
             score: nodes
                 .iter()
-                .filter(|node| node.rule.starts_with("chinese"))
+                .filter(|node| node.is_chapter() && node.rule.starts_with("chinese"))
                 .count() as u32
                 * 12,
             matched_headers: nodes
                 .iter()
-                .filter(|node| node.rule.starts_with("chinese"))
+                .filter(|node| node.is_chapter() && node.rule.starts_with("chinese"))
                 .count(),
         },
         PresetScore {
             preset: SplitPreset::English,
             score: nodes
                 .iter()
-                .filter(|node| node.rule.starts_with("english"))
+                .filter(|node| node.is_chapter() && node.rule.starts_with("english"))
                 .count() as u32
                 * 12,
             matched_headers: nodes
                 .iter()
-                .filter(|node| node.rule.starts_with("english"))
+                .filter(|node| node.is_chapter() && node.rule.starts_with("english"))
                 .count(),
         },
     ];
@@ -472,6 +496,22 @@ fn source_lines(text: &str) -> Vec<SourceLine<'_>> {
     lines
 }
 
+fn looks_like_short_numeric_series(lines: &[SourceLine<'_>]) -> bool {
+    let candidates = lines
+        .iter()
+        .filter(|line| line.content == line.content.trim_start())
+        .filter_map(|line| parse_short_numeric(line.content.trim()).map(|(number, _)| number))
+        .collect::<Vec<_>>();
+    if candidates.len() < 3 {
+        return false;
+    }
+    let sequential_pairs = candidates
+        .windows(2)
+        .filter(|pair| pair[1] == pair[0].saturating_add(1))
+        .count();
+    sequential_pairs >= 2
+}
+
 fn custom_mark(line: &SourceLine<'_>, regex: &Regex) -> Option<BoundaryMark> {
     let trimmed = normalize_full_width(line.content.trim());
     let matched = regex.find(&trimmed)?;
@@ -497,6 +537,13 @@ fn builtin_mark(line: &SourceLine<'_>, options: &SplitOptions) -> Option<Boundar
         return None;
     }
     if let Some(parsed) = parse_builtin_label(title, options) {
+        // Indented numeric-looking lines are frequently source-site metadata
+        // or recommendation entries.  They may be enabled explicitly for a
+        // custom source, but the built-in short-number rule must stay
+        // left-aligned so auto detection does not split those entries.
+        if parsed.rule == "short-numeric" && line.content != line.content.trim_start() {
+            return None;
+        }
         return Some(BoundaryMark {
             line_index: 0,
             start: line.start,
@@ -513,6 +560,15 @@ fn builtin_mark(line: &SourceLine<'_>, options: &SplitOptions) -> Option<Boundar
 }
 
 fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabel> {
+    if is_bracketed_volume_title(title) {
+        return Some(ParsedLabel {
+            kind: MarkKind::Volume,
+            rule: "chinese-bracketed-volume".to_owned(),
+            score: 94,
+            volume_number: None,
+            chapter_number: None,
+        });
+    }
     let normalized_owned = normalize_heading_title(title);
     let normalized = normalized_owned.trim();
     let lower = normalized.to_ascii_lowercase();
@@ -1046,6 +1102,14 @@ fn is_special_chapter_label(value: &str) -> bool {
     ) {
         return true;
     }
+    // Web-novel extras commonly carry a descriptive title (`番外 成婚`)
+    // instead of the numbered/separator forms handled below.
+    if value
+        .strip_prefix("番外")
+        .is_some_and(|suffix| !suffix.trim().is_empty())
+    {
+        return true;
+    }
     for prefix in [
         "序章", "序幕", "楔子", "引子", "尾声", "终章", "番外", "外传",
     ] {
@@ -1071,6 +1135,19 @@ fn is_special_chapter_label(value: &str) -> bool {
         }
     }
     false
+}
+
+fn is_bracketed_volume_title(value: &str) -> bool {
+    let trimmed = value.trim();
+    let Some((open, close)) = matching_outer_brackets(trimmed) else {
+        return false;
+    };
+    let inner = trimmed[open.len_utf8()..trimmed.len() - close.len_utf8()].trim();
+    inner.chars().count() > 1
+        && inner
+            .chars()
+            .next_back()
+            .is_some_and(|character| matches!(character, '篇' | '部' | '卷'))
 }
 
 fn is_non_story_heading(value: &str) -> bool {
@@ -1355,7 +1432,7 @@ fn build_nodes(
     let mut pending: Option<(usize, BoundaryMark)> = None;
     let mut volume_index = 0_usize;
     let mut chapter_index = 0_usize;
-    let mut current_volume: Option<(usize, u32)> = None;
+    let mut current_volume: Option<(usize, Option<u32>)> = None;
     let mut seen_titles = HashSet::new();
     let mut last_chapter_number: HashMap<Option<usize>, u32> = HashMap::new();
     let mut seen_chapter_number: HashMap<Option<usize>, BTreeMap<u32, usize>> = HashMap::new();
@@ -1366,15 +1443,17 @@ fn build_nodes(
         }
         if let Some((start, previous)) = pending.take() {
             let kind = node_kind(&previous, start == 0, mark.start == text.len());
-            nodes.push(node_from_mark(
-                text,
-                start,
-                mark.start,
-                &previous,
-                kind,
-                current_volume,
-                chapter_index,
-            ));
+            if !(start == mark.start && previous.rule == "volume-matter") {
+                nodes.push(node_from_mark(
+                    text,
+                    start,
+                    mark.start,
+                    &previous,
+                    kind,
+                    current_volume,
+                    chapter_index,
+                ));
+            }
             if previous.kind == MarkKind::Chapter {
                 chapter_index += 1;
             }
@@ -1392,10 +1471,8 @@ fn build_nodes(
             ));
         }
         if mark.kind == MarkKind::Volume {
-            if mark.volume_number.is_some() {
-                volume_index += 1;
-                current_volume = mark.volume_number.map(|number| (volume_index, number));
-            }
+            volume_index += 1;
+            current_volume = Some((volume_index, mark.volume_number));
             nodes.push(node_from_mark(
                 text,
                 mark.start,
@@ -1422,10 +1499,10 @@ fn build_nodes(
         }
         if mark.kind == MarkKind::Chapter
             && let Some(number) = mark.volume_number
-            && current_volume.map(|(_, current)| current) != Some(number)
+            && current_volume.and_then(|(_, current)| current) != Some(number)
         {
             volume_index += 1;
-            current_volume = Some((volume_index, number));
+            current_volume = Some((volume_index, Some(number)));
         }
         let title_key = semantic_title(&mark.title);
         if !title_key.is_empty() && !seen_titles.insert(title_key) {
@@ -1513,7 +1590,7 @@ fn node_from_mark(
     end: usize,
     mark: &BoundaryMark,
     kind: DocumentNodeKind,
-    current_volume: Option<(usize, u32)>,
+    current_volume: Option<(usize, Option<u32>)>,
     chapter_index: usize,
 ) -> DocumentNode {
     DocumentNode {
@@ -1524,7 +1601,7 @@ fn node_from_mark(
         byte_end: end,
         volume_number: mark
             .volume_number
-            .or_else(|| current_volume.map(|(_, number)| number)),
+            .or_else(|| current_volume.and_then(|(_, number)| number)),
         chapter_number: mark.chapter_number,
         volume_index: current_volume.map(|(index, _)| index),
         chapter_index: (kind == DocumentNodeKind::Chapter).then_some(chapter_index),
@@ -1538,7 +1615,7 @@ fn matter_node(
     start: usize,
     end: usize,
     kind: DocumentNodeKind,
-    current_volume: Option<(usize, u32)>,
+    current_volume: Option<(usize, Option<u32>)>,
 ) -> DocumentNode {
     DocumentNode {
         kind,
@@ -1546,7 +1623,7 @@ fn matter_node(
         text: text[start..end].to_owned(),
         byte_start: start,
         byte_end: end,
-        volume_number: current_volume.map(|(_, number)| number),
+        volume_number: current_volume.and_then(|(_, number)| number),
         chapter_number: None,
         volume_index: current_volume.map(|(index, _)| index),
         chapter_index: None,
@@ -1620,7 +1697,7 @@ fn choose_preset(scores: &[PresetScore], requested: SplitPreset) -> SplitPreset 
     }
     scores
         .iter()
-        .filter(|score| score.preset != SplitPreset::Auto)
+        .filter(|score| score.preset != SplitPreset::Auto && score.score > 0)
         .max_by_key(|score| score.score)
         .map(|score| score.preset)
         .unwrap_or(SplitPreset::Auto)
@@ -1830,6 +1907,49 @@ mod tests {
                 .iter()
                 .any(|node| node.rule == "source-site-heading-noise")
         );
+    }
+
+    #[test]
+    fn bracketed_volumes_and_titled_extras_are_split_without_number_reset_warnings() {
+        let text = "【天山篇】\n第一章 开端\n正文一\n【江南篇】\n第一章 转折\n正文二\n番外 成婚\n番外 命运\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 4);
+        assert_eq!(preview.volume_count, 2);
+        assert!(preview.warnings.is_empty());
+        assert_eq!(
+            preview
+                .nodes
+                .iter()
+                .filter(|node| node.rule == "chinese-bracketed-volume")
+                .count(),
+            2
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.title.as_deref() == Some("番外 成婚"))
+        );
+    }
+
+    #[test]
+    fn auto_numeric_series_ignores_indented_metadata_and_chinese_body_phrases() {
+        let text = "001. One\n正文。\n第一集结束，片尾曲响起。\n002. Two\n正文。\n    003. 推荐条目\n003. Three\n正文。\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 3);
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.text.contains("第一集结束，片尾曲响起。"))
+        );
+        assert!(preview.nodes.iter().all(|node| {
+            !node
+                .title
+                .as_deref()
+                .is_some_and(|title| title.contains("推荐条目"))
+        }));
+        assert_eq!(preview.preset, SplitPreset::Auto);
     }
 
     #[test]
