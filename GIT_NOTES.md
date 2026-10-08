@@ -486,3 +486,31 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Real acceptance artifacts and the generated test data stay under ignored
   `.codex/`; novel source text and credentials were not staged.
 - Implementation commit: `8f75044` (`fix: improve novel chapter splitting`).
+
+## 2026-10-08 — Project template switching and V2 acceptance
+
+- Root cause: new execution snapshots overlaid model/limits but not the
+  mutable template binding, so a project created with one template continued
+  to use that creation template after the user switched templates. Historical
+  snapshot loading also consulted mutable settings before the immutable
+  template snapshot.
+- `crates/application/src/settings.rs` now resolves the selected template id
+  and revision for each future execution snapshot and freezes project-local
+  prompt copies in `configJson`. `apps/server/src/lib.rs` prefers the frozen
+  document and immutable template snapshot, retaining the settings fallback
+  only for legacy snapshots. The legacy UI bridge persists template binding
+  fields for desktop and Android callers.
+- Real V2 `text2` clone acceptance with `gpt-5.6-sol`: 12/12 summaries,
+  20 approved candidates across 10 chapters, and 10/10 real generation
+  chapters with replacement results. No additional retry was performed per
+  user request; conservative windows were recorded rather than hidden.
+- New native runtime switching acceptance passed old GPT -> NSFW-GPTV2 and
+  produced matching fresh template snapshots; the disposable clone was
+  deleted and user projects were preserved.
+- Current release artifacts: desktop `target/release/renovel-native.exe`,
+  SHA-256 `1465B9A47747DFC99C4E3F43BC9F5DB90E8958FCD0641F139F3B3C23C2566621`;
+  signed arm64 Android release APK,
+  SHA-256 `4C525F4221A40602AFE4C1086875F001B357171E0558BD2A3E385C420324F8A2`.
+- Validation: runtime-core 78 tests, server 28 tests, UI unit tests 58,
+  UI typecheck, UI build, desktop build, Android release build, format, and
+  diff checks all passed. Do not stage `.codex/` diagnostics or runtime data.

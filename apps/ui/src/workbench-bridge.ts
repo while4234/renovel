@@ -273,6 +273,8 @@ type ProjectSettingsPatch = {
   modelId?: string;
   summaryModelId?: string;
   rewriteModelId?: string;
+  templateId?: string;
+  templateRevision?: number;
   /**
    * The legacy bundled workbench sometimes sends a modelId-only project
    * update while it is merely refreshing/resetting a stage.  Once a project
@@ -321,11 +323,14 @@ async function writeProjectSettings(
   if (patch.templateDocument) strategy.templateDocument = patch.templateDocument;
   if (Number.isFinite(patch.concurrency)) strategy.concurrency = patch.concurrency;
   if (Number.isFinite(patch.targetCharacters)) strategy.targetCharacters = patch.targetCharacters;
+  const base = parseJson(settings.baseJson);
+  if (patch.templateId?.trim()) base.templateId = patch.templateId.trim();
+  if (Number.isFinite(patch.templateRevision)) base.templateRevision = patch.templateRevision;
   const payload = await requestJson<ProjectSettingsResponse>(`/api/projects/${encodeURIComponent(projectId)}/settings`, {
     method: "PUT",
     body: JSON.stringify({
       expectedRevision: settings.revision,
-      baseJson: settings.baseJson,
+      baseJson: JSON.stringify(base),
       aiJson: JSON.stringify(ai),
       strategyJson: JSON.stringify(strategy),
       configJson: settings.configJson,
@@ -353,12 +358,16 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
   // prefer the effective snapshot binding when hydrating the workbench. This
   // keeps the settings dialog aligned with the model used by the next run.
   const effectiveModelId = stringValue(frozenSnapshot.modelId ?? frozenSnapshot.model_id, stringValue(project.modelId ?? project.model_id));
+  const effectiveTemplateId = stringValue(frozenSnapshot.templateId ?? frozenSnapshot.template_id);
+  const effectiveTemplateRevision = numberValue(frozenSnapshot.templateRevision ?? frozenSnapshot.template_revision, 0);
   const targetCharacters = numberValue(frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters, 1000);
   const concurrency = numberValue(frozenSnapshot.concurrency, 1);
   return {
     ...project,
     id: stringValue(project.id),
     modelId: effectiveModelId,
+    templateId: effectiveTemplateId || undefined,
+    templateRevision: effectiveTemplateRevision || undefined,
     name: stringValue(project.name, "未命名项目"),
     createdAt: new Date(createdAt > 10_000_000_000 ? createdAt : createdAt * 1000).toISOString(),
     updatedAt: new Date(updatedAt > 10_000_000_000 ? updatedAt : updatedAt * 1000).toISOString(),
@@ -1862,7 +1871,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             return invoke("get_project", { id: projectId });
           }
           const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
-          const currentDocument = await fetchProjectTemplateDocument(projectId, record(workspace.snapshot));
+          const selectedTemplateId = stringValue(data.templateId).trim();
+          const currentDocument = selectedTemplateId
+            ? await fetchDocument(selectedTemplateId)
+            : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot));
+          const selectedTemplateRevision = numberValue(
+            data.templateRevision,
+            selectedTemplateId ? numberValue(templates.get(selectedTemplateId)?.currentRevision, NaN) : NaN,
+          );
           const custom = record(data.customPrompts);
           const nextDocument = Object.keys(custom).length ? templateDocument(legacyTemplate(currentDocument), custom) : currentDocument;
           const hasExplicitRoleUpdate = Boolean(
@@ -1873,6 +1889,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             summaryModelId: stringValue(data.summaryModelId).trim() || undefined,
             rewriteModelId: stringValue(data.rewriteModelId).trim() || undefined,
             preserveExplicitRolesOnLegacyModel: !hasExplicitRoleUpdate,
+            templateId: selectedTemplateId || undefined,
+            templateRevision: Number.isFinite(selectedTemplateRevision) ? selectedTemplateRevision : undefined,
             concurrency: numberValue(data.concurrency, NaN),
             targetCharacters: numberValue(data.expandWordCount, NaN),
             templateDocument: nextDocument,

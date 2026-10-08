@@ -2527,6 +2527,43 @@ fn load_snapshot_template(
     storage: &Storage,
     snapshot: &serde_json::Value,
 ) -> Result<TemplateDocument, String> {
+    // Effective run snapshots may carry a project-local prompt copy in their
+    // frozen config. Prefer it before consulting the template library so
+    // custom project rules are replayed exactly as they were started.
+    if let Some(document) = snapshot
+        .get("configJson")
+        .or_else(|| snapshot.get("config_json"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|config| serde_json::from_str::<serde_json::Value>(config).ok())
+        .and_then(|config| config.get("templateDocument").cloned())
+    {
+        let bytes = serde_json::to_vec(&document)
+            .map_err(|error| format!("project template serialization failed: {error}"))?;
+        return parse_template(&bytes)
+            .map(|parsed| parsed.document)
+            .map_err(|error| error.to_string());
+    }
+
+    // Run snapshots are immutable. Prefer the project-local template snapshot
+    // before consulting mutable project settings; otherwise changing a
+    // template after a run started would silently alter that historical run.
+    if let Some(snapshot_id) = snapshot
+        .get("templateSnapshotId")
+        .or_else(|| snapshot.get("template_snapshot_id"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.parse::<EntityId>().ok())
+    {
+        let bytes = storage
+            .read_template_snapshot(snapshot_id)
+            .map_err(|error| error.to_string())?;
+        return parse_template(&bytes)
+            .map(|parsed| parsed.document)
+            .map_err(|error| error.to_string());
+    }
+
+    // Legacy/manual snapshots may not carry templateSnapshotId. Keep the
+    // project-settings fallback for those records and for clients that still
+    // send only an embedded template document.
     if let Some(project_id) = snapshot
         .get("projectId")
         .or_else(|| snapshot.get("project_id"))
@@ -2538,20 +2575,6 @@ fn load_snapshot_template(
     {
         let bytes = serde_json::to_vec(document)
             .map_err(|error| format!("project template serialization failed: {error}"))?;
-        return parse_template(&bytes)
-            .map(|parsed| parsed.document)
-            .map_err(|error| error.to_string());
-    }
-
-    if let Some(snapshot_id) = snapshot
-        .get("templateSnapshotId")
-        .or_else(|| snapshot.get("template_snapshot_id"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(|value| value.parse::<EntityId>().ok())
-    {
-        let bytes = storage
-            .read_template_snapshot(snapshot_id)
-            .map_err(|error| error.to_string())?;
         return parse_template(&bytes)
             .map(|parsed| parsed.document)
             .map_err(|error| error.to_string());
@@ -5669,7 +5692,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_template_prefers_project_local_prompt_copy() {
+    fn snapshot_template_prefers_immutable_project_snapshot() {
         let directory = TempDir::new().expect("directory");
         let storage = Storage::open(
             directory.path().join("renovel.db"),
@@ -5758,10 +5781,10 @@ mod tests {
             &storage,
             &serde_json::to_value(&snapshot).expect("snapshot JSON"),
         )
-        .expect("local template");
-        assert_eq!(loaded.name, "Project copy");
-        assert_eq!(loaded.system_prompt, "project system");
-        assert_eq!(loaded.rewriting.common_prompt, "project rewrite");
+        .expect("immutable template");
+        assert_eq!(loaded.name, "Global template");
+        assert_eq!(loaded.system_prompt, "global system");
+        assert_eq!(loaded.rewriting.common_prompt, "global rewrite");
     }
 
     #[tokio::test]

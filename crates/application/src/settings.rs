@@ -75,11 +75,11 @@ impl SettingsService {
     /// Resolve the configuration that a newly started task must use.
     ///
     /// Project creation snapshots remain immutable so an already started run
-    /// can always be replayed from its original inputs.  Project settings are
+    /// can always be replayed from its original inputs. Project settings are
     /// the mutable binding for future runs; this method overlays the saved
-    /// model binding and execution limits onto a clone of that creation
-    /// snapshot.  Callers persist the returned value in their own run
-    /// snapshot, so later settings/model edits cannot change an active run.
+    /// model, template and execution limits onto a clone of that creation
+    /// snapshot. Callers persist the returned value in their own run
+    /// snapshot, so later settings edits cannot change an active run.
     pub fn execution_snapshot(
         &self,
         project_id: EntityId,
@@ -116,9 +116,84 @@ impl SettingsService {
                 message: error.to_string(),
             })?;
 
+        // Project-level prompt edits live in strategy.templateDocument. Carry
+        // that validated copy into the effective run snapshot so a later
+        // settings edit cannot change an already-started run. The immutable
+        // global template snapshot remains the fallback when no project copy
+        // is present.
+        let strategy = parse_group("strategy", &settings.strategy_json)?;
+        if let Some(document) = strategy.get("templateDocument") {
+            let config = serde_json::from_str::<Value>(&snapshot.config_json).map_err(|error| {
+                SettingsError::InvalidJson {
+                    group: "config".to_owned(),
+                    message: error.to_string(),
+                }
+            })?;
+            let mut config_object =
+                config
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| SettingsError::InvalidJson {
+                        group: "config".to_owned(),
+                        message: "project snapshot config must be a JSON object".to_owned(),
+                    })?;
+            config_object.insert("templateDocument".to_owned(), document.clone());
+            snapshot.config_json =
+                serde_json::to_string(&Value::Object(config_object)).map_err(|error| {
+                    SettingsError::InvalidJson {
+                        group: "config".to_owned(),
+                        message: error.to_string(),
+                    }
+                })?;
+        }
+
+        // Template selection is mutable project settings just like the model
+        // selection.  Older code only overlaid model/config limits, leaving
+        // the immutable creation template in place after a user switched
+        // templates.  Resolve the selected template revision now and create
+        // (or reuse) a project-local snapshot so every newly started summary
+        // or rewrite run receives the selected document. Existing runs keep
+        // the template snapshot serialized when they started.
+        let base = parse_group("base", &settings.base_json)?;
+        let selected_template_id = base
+            .get("templateId")
+            .or_else(|| base.get("template_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let selected_template_revision = base
+            .get("templateRevision")
+            .or_else(|| base.get("template_revision"))
+            .and_then(Value::as_i64);
+        match (selected_template_id, selected_template_revision) {
+            (Some(template_id), Some(template_revision)) if template_revision > 0 => {
+                let template_id =
+                    template_id
+                        .parse::<EntityId>()
+                        .map_err(|_| SettingsError::InvalidJson {
+                            group: "base".to_owned(),
+                            message: "templateId must be a valid template ID".to_owned(),
+                        })?;
+                let template_snapshot = self.storage.create_template_snapshot(
+                    project_id,
+                    template_id,
+                    template_revision,
+                )?;
+                snapshot.template_id = template_id;
+                snapshot.template_revision = template_revision;
+                snapshot.template_snapshot_id = template_snapshot.id;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(SettingsError::InvalidJson {
+                    group: "base".to_owned(),
+                    message: "templateId and templateRevision must be provided together".to_owned(),
+                });
+            }
+        }
+
         // Strategy settings are also mutable, but invalid values must not
         // silently replace the valid creation limits used by the snapshot.
-        let strategy = parse_group("strategy", &settings.strategy_json)?;
         if let Some(concurrency) = positive_i64(&strategy, "concurrency")
             && (1..=64).contains(&concurrency)
         {
@@ -976,6 +1051,89 @@ mod tests {
         // settings must never mutate the model used by an already-started run.
         assert_eq!(creation_snapshot.model_id, old_model.id);
         assert_eq!(creation_snapshot.model_id != effective.model_id, true);
+    }
+
+    #[test]
+    fn saved_template_binding_is_used_for_new_execution_snapshot() {
+        let directory = TempDir::new().expect("directory");
+        let storage =
+            Arc::new(Storage::open_in_memory(directory.path().join("blobs")).expect("storage"));
+        let project = storage.create_project("template binding").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"fixture chapter", "UTF-8")
+            .expect("source revision");
+        let split_revision = storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "template-binding-split",
+                "{}",
+                br#"{"nodes":[{"kind":"chapter","title":"fixture","text":"fixture chapter","byte_start":0,"byte_end":15,"chapter_index":0}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = storage
+            .create_model(
+                "mock",
+                "template-binding-model",
+                "Template binding model",
+                r#"{"baseUrl":"http://127.0.0.1:1","protocol":"openai_chat_completions"}"#,
+            )
+            .expect("model");
+        let (old_template, old_revision) = storage
+            .create_template_with_revision("old template", None, br#"{"schemaVersion":2}"#)
+            .expect("old template");
+        let (new_template, new_revision) = storage
+            .create_template_with_revision("new template", None, br#"{"schemaVersion":2}"#)
+            .expect("new template");
+        let creation_snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "template binding snapshot".to_owned(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split_revision.revision,
+                model_id: model.id,
+                template_id: old_template.id,
+                template_revision: old_revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 2,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "template-binding-snapshot".to_owned(),
+            })
+            .expect("creation snapshot");
+        let service = SettingsService::new(Arc::clone(&storage));
+        let current = service.get(creation_snapshot.project_id).expect("settings");
+        let mut base = parse_group("base", &current.base_json).expect("base");
+        base["templateId"] = Value::String(new_template.id.to_string());
+        base["templateRevision"] = Value::from(new_revision.revision);
+        service
+            .save(
+                creation_snapshot.project_id,
+                &ProjectSettingsPayload {
+                    expected_revision: current.revision,
+                    base_json: serde_json::to_string(&base).expect("base json"),
+                    ai_json: current.ai_json.clone(),
+                    strategy_json: current.strategy_json.clone(),
+                    config_json: current.config_json.clone(),
+                },
+            )
+            .expect("save template settings");
+
+        let effective = service
+            .execution_snapshot(creation_snapshot.project_id)
+            .expect("effective snapshot");
+        assert_eq!(effective.template_id, new_template.id);
+        assert_eq!(effective.template_revision, new_revision.revision);
+        assert_ne!(
+            effective.template_snapshot_id,
+            creation_snapshot.template_snapshot_id
+        );
+        // Existing creation snapshots remain immutable for replay/audit.
+        assert_eq!(creation_snapshot.template_id, old_template.id);
+        assert_eq!(creation_snapshot.template_revision, old_revision.revision);
     }
 
     #[test]

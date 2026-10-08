@@ -1,71 +1,71 @@
 # Project Handoff
 
-Last updated: 2026-10-08 09:00 +08:00
+Last updated: 2026-10-08 10:20 +08:00
 Project root: `D:\workspace\reNovel`
 Branch: `main`
 Status: complete
 
 ## Current goal
 
-Make chapter splitting reliable for the two supplied TXT novels, then rebuild
-the Windows desktop and Android packages and perform a real project-creation
-acceptance.
+Fix project template switching so future summary/rewrite runs use the selected
+template on Windows and Android, run a real V2 acceptance on `text2`, and
+rebuild both release packages.
 
-## Current position
+## Root cause and fix
 
-The splitter changes are in `crates/text/src/split.rs` and are committed as
-`8f75044` (`fix: improve novel chapter splitting`). Generated desktop and
-Android release artifacts are present and the real acceptance passed against a
-fresh local server/data directory.
+- `SettingsService::execution_snapshot` previously overlaid the model and
+  limits but left the immutable creation template in place after a template
+  switch. New runs therefore continued using the old template.
+- Snapshot template loading could fall back to mutable project settings, which
+  could make historical runs change behavior after later settings edits.
+- The fix overlays the saved template id/revision into each new execution
+  snapshot, creates the selected template snapshot, freezes project-local
+  template documents in `configJson`, and makes server loading prefer frozen
+  data before legacy settings fallback.
+- The legacy bridge now accepts and persists `templateId`/`templateRevision`
+  for both desktop and Android callers.
 
-## Split behavior verified
+## Real V2 acceptance
 
-- `《夜行歌》（校对版全本+番外）作者：紫微流年.txt`: GB18030, 124 chapters,
-  4 volumes, 133 nodes, no warnings, no confirmation gate.
-- `飞越泡沫时代-斜线和弦.txt`: UTF-16 LE, 1338 chapters, 1 volume, 1472 nodes,
-  confirmation required. Four warnings correctly identify source numbering
-  anomalies around 954/965 and 1289/1291.
-- Numeric-series auto detection requires a left-aligned sequential run. Indented
-  numeric metadata and Chinese prose phrases such as `第一集`/`第二回` are not
-  treated as chapter boundaries.
-- Bracketed volume headings (`【...篇】`, `〖...部〗`, `《...卷》`) and titled
-  `番外 ...` headings are retained as structured boundaries.
-
-## Real acceptance
-
-The one-off acceptance harness started the built server on a loopback port with
-a fresh ignored data directory, uploaded both original files, confirmed each
-split, validated and created each project, read `/api/projects/{id}/workspace`,
-and submitted the same draft twice to verify idempotency. The harness, auth
-database, and raw source cache were removed after the run. The resulting report
-is in `.codex/real-acceptance-summary.json`; both workspace chapter counts
-matched the preview counts.
+- Disposable clone of the user's `text2` source: 12/12 chapters summarized.
+- V2 snapshot was confirmed with template revision 6 and the configured
+  `gpt-5.6-sol` model.
+- 20 adult scene candidates across 10 chapters were identified and approved;
+  all 10 chapters completed real generation with replacement results.
+- 8/10 generated windows contained anatomy terms and 6/10 contained explicit
+  adult-action terms. Four windows were conservative, but the user requested
+  no further retry; no retry loop or template change was added.
+- Template-switch acceptance on the new native runtime passed old GPT -> V2;
+  each switch produced the matching new template snapshot. The disposable
+  clone was deleted; user projects were not changed.
 
 ## Packages
 
-- Windows desktop: `target/release/renovel-native.exe`, SHA-256
-  `D7AE62C8882D0A3C597C4E8CB3077DB281FEAFF29E89E71BC839106DF2CCE496`.
-- Android arm64 release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`,
-  SHA-256 `AABFDF22AEA62436F0DADE4D86774D0002472B07A7FA8F569A105CE718728184`.
-- Android APK v2 signing verification passed.
+- Windows desktop: [renovel-native.exe](D:/workspace/reNovel/target/release/renovel-native.exe)
+  SHA-256 `1465B9A47747DFC99C4E3F43BC9F5DB90E8958FCD0641F139F3B3C23C2566621`.
+- Android arm64 release: [app-arm64-release.apk](D:/workspace/reNovel/apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk)
+  SHA-256 `4C525F4221A40602AFE4C1086875F001B357171E0558BD2A3E385C420324F8A2`.
+  APK Signature Scheme v2 verification passed.
 
 ## Validation
 
-Passed: `cargo test -p renovel-text` (28), `cargo test --workspace
---no-fail-fast`, UI unit tests (58), contracts, lint, typecheck,
-`cargo fmt --all -- --check`, `git diff --check`, `npm run test:pr24-flow`,
-`npm run build`, `npm run build:desktop`, `npm run build:android:release`, and
-`npm run release:check -- --strict`.
+Passed: `cargo fmt --all -- --check`, runtime-core tests (78), server library
+tests (28), UI typecheck, UI unit tests (58), `npm run build:ui`,
+`npm run build:desktop`, `npm run build:android:release`, and `git diff --check`.
 
 ## Changed files
 
-- Tracked source: `crates/text/src/split.rs`.
-- Tracking notes: `GIT_NOTES.md` and this handoff.
-- `.codex/` acceptance scripts, reports, logs, databases, screenshots, and
-  generated packages are ignored and must not be staged.
+- `apps/server/src/lib.rs`
+- `apps/ui/src/workbench-bridge.ts`
+- `crates/application/src/settings.rs`
+- `GIT_NOTES.md` and this handoff
+
+Ignored `.codex/` diagnostics, source copies, runtime data, credentials, and
+generated build intermediates remain unstaged.
 
 ## Blockers and next steps
 
-No blockers remain. Report the package paths and acceptance counts. Do not
-stage user novels, runtime data, credentials, or unrelated pre-existing
-`.codex/` artifacts.
+No blockers remain. The running native acceptance server was stopped after
+validation. The next user action is to install the two package artifacts and
+switch templates in an existing project; a new run should use the selected
+template while completed historical runs remain unchanged.
