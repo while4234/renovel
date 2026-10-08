@@ -19,6 +19,8 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 
 ## Validation
 
+- Provider deadline fix (2026-10-08, commit `3899f65`): completion and model-list response bodies now share the configured request deadline and cancellation token; HTTP 524 is summarized as an upstream gateway timeout without exposing response bodies. `cargo test -p renovel-providers` (8 tests) passed, including delayed-body timeout/cancellation coverage.
+
 - Latest fix validation: `cargo fmt --all -- --check`, `cargo test -p renovel-server` (23 library + 3 binary tests), UI typecheck, and UI unit tests (31/31) passed.
 - Latest desktop rebuild: `npm.cmd run build:desktop` passed and produced `D:\workspace\reNovel\target\release\renovel-native.exe`. Native Computer Use verified the no-scene guard message after clicking 恢复改写.
 - Cargo format check, Rust workspace tests, server/storage/runtime integration tests, contracts, UI unit tests, and UI typecheck passed across the current project history.
