@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-08 22:33 +08:00
+Last updated: 2026-10-08 22:45 +08:00
 Project root: `D:\workspace\reNovel`
 Branch: `main`
 Status: ready_for_review
@@ -18,7 +18,7 @@ The existing `通用NSFW-GPT` template is revision 91. Its validated common rewr
 - Fixed the desktop release build by running `npm.cmd run build:desktop`, which builds `apps/ui/dist` before compiling the Tauri binary.
 - Updated `通用NSFW-GEMINI` in place to revision 53 by synchronizing the polished common rewrite rule only. Gemini `systemPrompt`, scene-identification rules, category prompts, and `summaryPrompt` were preserved byte-for-byte in the last update.
 - Replaced the two ignored exports in `D:\workspace\reNovel\模板` and verified they match the live API documents exactly.
-- Checked package timestamps and hashes: desktop is current; Android arm64 release predates the current `apps/server/src/lib.rs` and is not current.
+- Rebuilt Android arm64 release from the current UI/Rust source with `npm.cmd run build:android:release`; the new APK passed `apksigner` v2 verification.
 
 ## Changed / Relevant Files
 
@@ -34,17 +34,16 @@ The existing `通用NSFW-GPT` template is revision 91. Its validated common rewr
 - Template API invariant passed: the latest update changed only each template's `rewriting.commonPrompt`; `systemPrompt`, identification, `categoryPrompts`, and `summaryPrompt` stayed unchanged.
 - Export parse/equality checks passed for both files.
 - `npm.cmd run build:desktop` succeeded and produced the current release executable.
-- Package audit: desktop EXE mtime 21:55 is newer than current server/UI sources; Android arm64 APK mtime 19:33 is older than the 21:41 server-source change.
+- Package audit after rebuild: desktop EXE remains current; Android arm64 APK mtime 22:42 is newer than current server/UI sources and contains the newly built Rust `.so`.
 
 ## Blockers / Risks
 
-- The Android arm64 release APK is stale relative to the current source and must be rebuilt before distribution as the latest Android package. No Android rebuild was requested in this handoff step.
+- Android arm64 release is now current and signed with the project's fixed debug certificate using APK Signature Scheme v2.
 - Template exports are ignored artifacts and are intentionally not staged.
 
 ## Next Steps
 
-1. If an up-to-date Android deliverable is required, run `npm.cmd run build:android:release` and repeat the package audit.
-2. Review or distribute the current desktop build and the two exported templates.
+1. Review or distribute the current desktop build, Android arm64 APK, and the two exported templates.
 
 ## Notes For Next Session
 

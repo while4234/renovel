@@ -25,8 +25,15 @@ Credentials, .env files, private keys, node_modules, Rust targets, generated And
 - The existing catalog row `通用NSFW-GPT` was patched in place through revision 91; no new template/rule was created. The user manually accepted the desktop `text2` chapter-1 rewrite using the updated template.
 - `通用NSFW-GEMINI` was patched in place through revision 53. The latest update changed only `rewriting.commonPrompt`; its `systemPrompt`, scene-identification rules, category prompts, and `summaryPrompt` were preserved unchanged. The two ignored exports under `模板/` were replaced and verified equal to the live API documents.
 - The polished lower-body rule allows reasonable adult anatomical detail even with clothing covering the body, uses “外阴外轮廓” for the covered contour, permits more specific terms only for explicit exposure, and lets the model judge detail level without requiring the source to name the organ first.
-- `npm.cmd run build:desktop` produced a release EXE newer than the current server/UI sources. The Android arm64 release APK predates the current `apps/server/src/lib.rs`, so it is not the latest package and needs a rebuild before distribution.
-- Validation for this change: `cargo fmt --all -- --check`, `cargo test -p renovel-server` (30 library + 3 binary tests), focused prompt-normalization/order tests, template API invariants, export equality, and release package timestamp/hash audit.
+- `npm.cmd run build:desktop` produced a release EXE newer than the current server/UI sources. `npm.cmd run build:android:release` then rebuilt the Android arm64 release from the current UI/Rust source; the new APK is newer than `apps/server/src/lib.rs` and passed APK Signature Scheme v2 verification.
+- Validation for this change: `cargo fmt --all -- --check`, `cargo test -p renovel-server` (30 library + 3 binary tests), focused prompt-normalization/order tests, template API invariants, export equality, release package timestamp/hash audit, and the full Android release build.
+- Android release artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,187,464 bytes, SHA-256 `0D90E7D7213FE89D12D627F6DA2BCA1F345699E7734CDC735923C2FCA0DFA434`, built 2026-10-08 22:42 +08:00. The embedded Rust library was rebuilt at 22:41.
+
+## Android release rebuild (2026-10-08)
+
+- `npm.cmd run build:android:release` completed successfully with the project-local Android SDK/NDK and fixed signer.
+- `apksigner verify --verbose --print-certs` passed; APK Signature Scheme v2 is true, with one Android Debug signer.
+- The build regenerated `apps/ui/dist`, compiled the arm64 Rust library, packaged the APK, and ran the manifest/network-policy checks from `scripts/android-build.mjs`.
 
 ## Validation
 
