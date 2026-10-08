@@ -1,51 +1,43 @@
-# Project Handoff
+# Git Handoff
 
-Last updated: 2026-10-09 00:20 +08:00
+Last updated: 2026-10-09 00:00 +08:00
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: blocked
+Status: ready for review
 
 ## Current Goal
-按压缩包中的 6 个 TXT 片段依次创建工程，配置总结模型 AI2API、改写模型 GCLI，并按用户要求运行到改写阶段。
+让用户配置的模型按模型关键词自动识别思考深度；支持带供应商前缀的模型 ID、主流 GPT/Claude/Gemini/DeepSeek/Kimi/GLM/Qwen 模型族，并在不支持时禁止显式配置。
 
 ## Current Position
-第 1 个片段已创建为 `夜行歌 第1部分`，拆分预览识别 20 章。总结阶段运行至 15/20，出现第十四章 `provider returned HTTP 400`，随后已停止。第 2–6 个片段尚未创建，未进入改写或合并。
-
-## Recent Actions
-- 将 ZIP 解压到 `C:\Users\RondleLiu\Downloads\夜行歌_每20章_20261008\夜行歌_每20章`，原 ZIP 未改动。
-- 通过工程向导选择总结模型 AI2API、改写模型 GCLI。
-- 通过模板选择进入 `通用NSFW-GPT` 工程快照。
-- 记录一次桌面控制等待超时并重新绑定窗口。
-- 保存机械错误与界面优化记录：`.codex/novel-batch-operation-report-20261009.md`。
+能力注册表、服务端模型保存/DTO、实际 provider 请求、React 模型页和旧工作台模型对话框已接通。模型 ID 如 `openai-codex-oauth:gpt-5.6-sol` 会匹配到 GPT 能力；未知模型保持默认并由服务端拒绝显式档位。
 
 ## Changed / Relevant Files
-- `.codex/novel-batch-operation-report-20261009.md`: 本次批次错误与 UX 记录。
-- `.codex/HANDOFF.md`: 当前批次续接状态。
-- `apps/ui/public/workbench/bridge.js`: 只读分析了双模型角色注入逻辑，未修改。
+- `crates/capabilities/src/lib.rs`: 关键词/前缀匹配、模型族 profile、能力 registry revision 2。
+- `apps/server/src/lib.rs`: reasoning 配置解析、保存校验、能力 DTO、请求参数和 DeepSeek 温度冲突处理。
+- `crates/providers/src/lib.rs`: Anthropic effort 输出和按档位计算 thinking budget。
+- `apps/ui/src/model-capabilities.ts`: 前端关键词识别与档位类型。
+- `apps/ui/src/App.tsx`: React 模型表单与详情能力提示。
+- `apps/ui/src/workbench-bridge.ts`: 旧工作台桥接、配置迁移、旧模型目录同步。
+- `apps/ui/public/workbench/reasoning-config.js`: 旧模型对话框的动态思考深度控件。
+- `apps/ui/public/workbench/index.html`, `apps/ui/src/workbench-frontend.tsx`: 旧工作台脚本缓存版本。
+- `apps/ui/src/desktop-bundle.ts`: 配置包保留 reasoning 字段。
+- `docs/rebuild-plan/MODEL_CAPABILITIES_2026-09-30.md`: 关键词匹配行为说明。
 
 ## Validation
-- ZIP 清单：6 个小说 TXT 片段，章节范围 001–116。
-- 第 1 片段预览：20 章。
-- 第 1 工程总结运行状态：15/20，1 个失败，错误文本 `provider returned HTTP 400`。
-- 未运行代码测试；本次没有代码修改。
+- `cargo fmt --all -- --check` passed.
+- `cargo test -p renovel-capabilities -p renovel-providers -p renovel-server --no-fail-fast` passed: 8 + 11 + 31 library tests, plus 3 server binary tests.
+- `npm.cmd --prefix apps/ui run typecheck` passed.
+- `npm.cmd --prefix apps/ui run build` passed.
+- `npm.cmd --prefix apps/ui run test:unit` passed: 74 tests.
+- `node --check apps/ui/public/workbench/reasoning-config.js` passed.
+- `cargo clippy ... -- -D warnings` remains blocked by four pre-existing `collapsible_if` errors in `crates/storage/src/sync_package.rs`; changed crates compiled and targeted tests pass.
 
 ## Blockers / Risks
-- 当前模板包含明确露骨色情生成规则，本代理无法继续执行该改写流程。
-- 工程界面存在多处进度口径不一致，详见 `.codex/novel-batch-operation-report-20261009.md`。
+- No live provider calls were made; wire behavior is covered by local provider tests.
+- Native visual acceptance of the injected legacy selector has not been rerun in this session.
+- Existing unrelated `.codex/` acceptance artifacts remain untracked and must stay out of the commit.
 
 ## Next Steps
-1. 由用户确认合规范围或更换不含露骨色情生成规则的模板。
-2. 若继续，先处理第 1 部分失败章节；按用户规则最多重试 3 次，仍失败则跳过。
-3. 再决定是否创建后续 5 个片段工程。
-
-## Notes For Next Session
-- 不要重复点击已停止的“开始”按钮，除非确认用户希望恢复该工程。
-- 不要写入原 ZIP；解压目录可复用。
-
-## Additional Read-Only Analysis
-
-- `crates/providers/src/lib.rs`: HTTP 400 is a `ProviderError::Server` path and is outside the provider retry loop.
-- `crates/application/src/summary.rs`: chapter failure is persisted as a provider error; summary manual retry has no shared three-attempt cap.
-- `apps/ui/src/workbench-bridge.ts`: skip is primarily a project-setting/UI override; stop maps the legacy status to `pending`.
-- `apps/ui/public/workbench/bridge.js` and the legacy hashed wizard: the role selector patch enriches create/update payloads, but legacy confirmation still shows one model.
-- Detailed findings: `.codex/novel-batch-operation-report-20261009.md`.
+1. Review the staged diff for the legacy selector and service contract.
+2. Commit only the listed source/docs/test files plus this handoff and `GIT_NOTES.md`.
+3. Optionally run native UI acceptance against a configured local model.

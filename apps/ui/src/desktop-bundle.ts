@@ -18,6 +18,7 @@ export type DesktopBundleModel = {
   temperature: number;
   maxTokens: number;
   timeout: number;
+  reasoning?: "default" | "none" | "low" | "medium" | "high" | "xhigh" | "max";
   apiKey: string;
 };
 

@@ -50,4 +50,10 @@ Anthropic：x-api-key/版本头、顶层 system、messages、max_tokens、thinki
 
 上述未验证项不能用猜测填入 production profile；暂时隐藏/省略不确定参数，给出原因，并要求后续有证据后解锁。生产表不是营销模型清单。
 
+## 5. 用户网关的关键词匹配（2026-10-09）
+
+模型配置现在先尝试精确 profile，再按稳定的模型关键词匹配模型族，允许供应商前缀包裹真实 ID，例如 `openai-codex-oauth:gpt-5.6-sol` 仍按 GPT-5.6 Sol 处理。AI2API、LOVE、GCLI 和自定义 OpenAI 兼容网关不作为能力白名单；能力跟随模型片段匹配。
+
+当前族 profile 覆盖 GPT、Claude Opus、Gemini、DeepSeek V4/Flash、Kimi K3、GLM 和 Qwen。未知模型、`preview`/`beta`/`experimental` 后缀和锁定默认 profile 不显示思考深度选择，服务端也拒绝保存显式档位。GCLI 的 Gemini 兼容网关通过 Chat Completions 传递选中的 effort；原生 Gemini 方言仍保持单独的锁定策略。
+
 ---

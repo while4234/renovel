@@ -16,6 +16,9 @@ use axum::{
     response::{IntoResponse, Response, Sse, sse::Event, sse::KeepAlive},
     routing::{get, post},
 };
+use renovel_capabilities::{
+    CapabilityRegistry, Dialect, ReasoningSelection, ResolvedCapability, stable_reasoning_options,
+};
 use renovel_domain::{EntityId, ProjectSnapshot, ProjectWizardDraft, RewriteChapter, RewritePlan};
 use renovel_providers::{
     Message, MessageRole, PlatformSecretStore, Protocol, ProviderClient, ProviderConfig,
@@ -511,6 +514,8 @@ struct ModelCreation {
     allow_insecure_http: Option<bool>,
     #[serde(default)]
     timeout_seconds: Option<u64>,
+    #[serde(default, alias = "reasoningEffort", alias = "reasoning_effort")]
+    reasoning: Option<ReasoningSelection>,
     #[serde(default)]
     credential_ref: Option<String>,
     #[serde(default)]
@@ -1058,16 +1063,18 @@ async fn allocate_rewrite(
         .and_then(serde_json::Value::as_u64)
         .map(|value| value.clamp(1, 128_000) as u32)
         .unwrap_or(12_000);
-    let configured_temperature = model_config
-        .get("temperature")
-        .and_then(serde_json::Value::as_f64)
-        .filter(|value| (0.0..=2.0).contains(value))
-        .map(|value| value as f32);
+    let model_name = frozen_model_name_from_config(model_config_json)
+        .unwrap_or_else(|| record.model.model_id.clone());
+    let configured_temperature = configured_temperature_for_model(
+        model_config_json,
+        &record.model.provider,
+        &model_name,
+        protocol,
+    );
     let system_prompt = rewrite_allocation_system_prompt(&template, &request.plan);
     let prompt = rewrite_allocation_prompt(&request.plan, &request.chapters);
     let provider_request = ProviderRequest {
-        model: frozen_model_name_from_config(model_config_json)
-            .unwrap_or_else(|| record.model.model_id.clone()),
+        model: model_name,
         system: Some(system_prompt),
         messages: vec![Message {
             role: MessageRole::User,
@@ -1077,7 +1084,7 @@ async fn allocate_rewrite(
         temperature: (protocol != Protocol::OpenAiResponses)
             .then_some(configured_temperature)
             .flatten(),
-        reasoning_effort: (protocol == Protocol::OpenAiResponses).then_some(ReasoningEffort::High),
+        reasoning_effort: reasoning_effort_from_config(model_config_json),
         response_format: None,
     };
     let allocation_plan_id = format!("{}:allocation", request.plan.plan_id);
@@ -1201,16 +1208,18 @@ async fn generate_rewrite(
         .and_then(serde_json::Value::as_u64)
         .map(|value| value.clamp(1, 128_000) as u32)
         .unwrap_or(12_000);
-    let configured_temperature = model_config
-        .get("temperature")
-        .and_then(serde_json::Value::as_f64)
-        .filter(|value| (0.0..=2.0).contains(value))
-        .map(|value| value as f32);
+    let model_name = frozen_model_name_from_config(model_config_json)
+        .unwrap_or_else(|| record.model.model_id.clone());
+    let configured_temperature = configured_temperature_for_model(
+        model_config_json,
+        &record.model.provider,
+        &model_name,
+        protocol,
+    );
     let system_prompt = rewrite_system_prompt(&template, &request.plan);
     let prompt = rewrite_prompt(&request.plan, &request.chapters);
     let provider_request = ProviderRequest {
-        model: frozen_model_name_from_config(model_config_json)
-            .unwrap_or_else(|| record.model.model_id.clone()),
+        model: model_name,
         system: Some(system_prompt),
         messages: vec![Message {
             role: MessageRole::User,
@@ -1224,7 +1233,7 @@ async fn generate_rewrite(
         temperature: (protocol != Protocol::OpenAiResponses)
             .then_some(configured_temperature)
             .flatten(),
-        reasoning_effort: (protocol == Protocol::OpenAiResponses).then_some(ReasoningEffort::High),
+        reasoning_effort: reasoning_effort_from_config(model_config_json),
         response_format: None,
     };
     let generation = match state.rewrite_requests.begin(&request.plan.plan_id) {
@@ -2511,11 +2520,6 @@ fn summary_model_for_run_with_provider_snapshot(
         .and_then(serde_json::Value::as_u64)
         .map(|value| value.clamp(1, 128_000) as u32)
         .unwrap_or(4096);
-    let temperature = summary_config
-        .get("temperature")
-        .and_then(serde_json::Value::as_f64)
-        .filter(|value| (0.0..=2.0).contains(value))
-        .map(|value| value as f32);
     let model_name = model_config_json
         .as_deref()
         .and_then(frozen_model_name_from_config)
@@ -2532,12 +2536,26 @@ fn summary_model_for_run_with_provider_snapshot(
                 .flatten()
         })
         .unwrap_or_else(|| record.model.model_id.clone());
+    let temperature = configured_temperature_for_model(
+        model_config_json
+            .as_deref()
+            .unwrap_or(record.model.config_json.as_str()),
+        &record.model.provider,
+        &model_name,
+        client.config().protocol,
+    );
+    let reasoning_effort = reasoning_effort_from_config(
+        model_config_json
+            .as_deref()
+            .unwrap_or(record.model.config_json.as_str()),
+    );
     Ok(Some(Arc::new(ProviderSummaryModel {
         storage: Arc::clone(summary.storage()),
         client: Arc::new(client),
         model_name,
         max_tokens,
         temperature,
+        reasoning_effort,
         snapshot,
     })))
 }
@@ -2596,6 +2614,7 @@ struct ProviderSummaryModel {
     model_name: String,
     max_tokens: u32,
     temperature: Option<f32>,
+    reasoning_effort: Option<ReasoningEffort>,
     snapshot: serde_json::Value,
 }
 
@@ -2618,10 +2637,9 @@ impl SummaryModel for ProviderSummaryModel {
             temperature: (self.client.config().protocol != Protocol::OpenAiResponses)
                 .then_some(self.temperature)
                 .flatten(),
-            // Anthropic's Messages API has a different thinking contract;
-            // only the Responses adapter receives the OpenAI reasoning field.
-            reasoning_effort: (self.client.config().protocol == Protocol::OpenAiResponses)
-                .then_some(ReasoningEffort::High),
+            // The provider adapter translates the selected effort for the
+            // active protocol, including Anthropic's thinking contract.
+            reasoning_effort: self.reasoning_effort,
             response_format: None,
         };
         let response = run_provider_sync(Arc::clone(&self.client), request)
@@ -3910,6 +3928,148 @@ struct PreparedModelConfig {
     credential_ref: Option<String>,
 }
 
+fn capability_dialect(protocol: Protocol) -> Dialect {
+    match protocol {
+        Protocol::OpenAiChatCompletions => Dialect::OpenAiChatCompletions,
+        Protocol::OpenAiResponses => Dialect::OpenAiResponses,
+        Protocol::AnthropicMessages => Dialect::AnthropicMessages,
+    }
+}
+
+fn capability_provider_scope(provider: &str) -> Option<String> {
+    let normalized = provider
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', ' '], "-");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+fn resolve_model_capability(
+    provider: &str,
+    model_id: &str,
+    protocol: Protocol,
+) -> ResolvedCapability {
+    CapabilityRegistry::bundled().resolve(
+        capability_provider_scope(provider).as_deref(),
+        model_id,
+        Some(capability_dialect(protocol)),
+    )
+}
+
+fn parse_reasoning_selection(value: &str) -> Option<ReasoningSelection> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "default" | "auto" | "automatic" | "provider_default" => Some(ReasoningSelection::Default),
+        "none" | "off" | "disabled" => Some(ReasoningSelection::None),
+        "low" => Some(ReasoningSelection::Low),
+        "medium" | "balanced" => Some(ReasoningSelection::Medium),
+        "high" => Some(ReasoningSelection::High),
+        "xhigh" | "extra_high" | "extra-high" => Some(ReasoningSelection::Xhigh),
+        "max" | "maximum" => Some(ReasoningSelection::Max),
+        _ => None,
+    }
+}
+
+fn configured_reasoning_value(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<ReasoningSelection>, String> {
+    for key in [
+        "reasoning",
+        "reasoningEffort",
+        "reasoning_effort",
+        "thinkingLevel",
+        "thinking_level",
+    ] {
+        let Some(value) = object.get(key) else {
+            continue;
+        };
+        let raw = value
+            .as_str()
+            .ok_or_else(|| format!("{key} must be a string"))?;
+        let selection = parse_reasoning_selection(raw)
+            .ok_or_else(|| format!("unsupported reasoning selection: {raw}"))?;
+        return Ok(Some(selection));
+    }
+    Ok(None)
+}
+
+fn reasoning_effort_from_config(config_json: &str) -> Option<ReasoningEffort> {
+    let config = serde_json::from_str::<serde_json::Value>(config_json).ok()?;
+    let object = config.as_object()?;
+    match configured_reasoning_value(object).ok().flatten()? {
+        ReasoningSelection::Default => None,
+        ReasoningSelection::None => Some(ReasoningEffort::None),
+        ReasoningSelection::Low => Some(ReasoningEffort::Low),
+        ReasoningSelection::Medium => Some(ReasoningEffort::Medium),
+        ReasoningSelection::High => Some(ReasoningEffort::High),
+        ReasoningSelection::Xhigh => Some(ReasoningEffort::Xhigh),
+        ReasoningSelection::Max => Some(ReasoningEffort::Max),
+    }
+}
+
+fn configured_temperature_for_model(
+    config_json: &str,
+    provider: &str,
+    model_id: &str,
+    protocol: Protocol,
+) -> Option<f32> {
+    let config = serde_json::from_str::<serde_json::Value>(config_json).ok()?;
+    let value = config
+        .get("temperature")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|value| (0.0..=2.0).contains(value))
+        .map(|value| value as f32);
+    let selection = config
+        .as_object()
+        .and_then(|object| configured_reasoning_value(object).ok().flatten())
+        .unwrap_or(ReasoningSelection::Default);
+    let capability = resolve_model_capability(provider, model_id, protocol);
+    if capability.profile().temperature_incompatible_with_reasoning
+        && !selection.is_default()
+        && !selection.is_none()
+    {
+        None
+    } else {
+        value
+    }
+}
+
+fn model_capability_dto(
+    provider: &str,
+    model_id: &str,
+    protocol: Protocol,
+    config: &serde_json::Value,
+) -> serde_json::Value {
+    let registry = CapabilityRegistry::bundled();
+    let resolved = registry.resolve(
+        capability_provider_scope(provider).as_deref(),
+        model_id,
+        Some(capability_dialect(protocol)),
+    );
+    let profile = resolved.profile();
+    let options = stable_reasoning_options(profile);
+    let mut reasoning_options = vec![ReasoningSelection::Default];
+    reasoning_options.extend(options.iter().copied());
+    reasoning_options.dedup();
+    let reasoning =
+        configured_reasoning_value(config.as_object().unwrap_or(&serde_json::Map::new()))
+            .ok()
+            .flatten()
+            .unwrap_or(ReasoningSelection::Default);
+    json!({
+        "profileId": profile.profile_id,
+        "displayName": profile.display_name,
+        "verified": resolved.is_verified_profile(),
+        "evidence": profile.evidence,
+        "thinkingMode": profile.thinking_mode,
+        "reasoningSupported": !options.is_empty(),
+        "reasoningOptions": reasoning_options,
+        "defaultReasoning": profile.default_reasoning,
+        "reasoning": reasoning,
+        "registryVersion": registry.version(),
+        "registryRevision": registry.revision(),
+    })
+}
+
 fn prepare_model_config(
     input: &ModelCreation,
     existing: Option<&renovel_storage::ModelRecord>,
@@ -3946,6 +4106,41 @@ fn prepare_model_config(
         "protocol".to_owned(),
         serde_json::to_value(protocol).map_err(|error| error.to_string())?,
     );
+    let configured_reasoning = configured_reasoning_value(object)?;
+    let reasoning = input.reasoning.or(configured_reasoning);
+    let resolved_capability = resolve_model_capability(&input.provider, &input.model_id, protocol);
+    if let Some(selection) = reasoning.filter(|selection| !selection.is_default()) {
+        if !resolved_capability
+            .profile()
+            .reasoning_options
+            .contains(&selection)
+        {
+            return Err(format!(
+                "model {} does not support reasoning selection {}",
+                input.model_id,
+                serde_json::to_string(&selection).unwrap_or_else(|_| "unknown".to_owned())
+            ));
+        }
+    }
+    for key in [
+        "reasoningEffort",
+        "reasoning_effort",
+        "thinkingLevel",
+        "thinking_level",
+    ] {
+        object.remove(key);
+    }
+    match reasoning {
+        Some(ReasoningSelection::Default) | None => {
+            object.remove("reasoning");
+        }
+        Some(selection) => {
+            object.insert(
+                "reasoning".to_owned(),
+                serde_json::to_value(selection).map_err(|error| error.to_string())?,
+            );
+        }
+    }
     if let Some(temperature) = object.get("temperature") {
         let upper_bound = if protocol == Protocol::AnthropicMessages {
             1.0
@@ -4127,6 +4322,18 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         .unwrap_or_else(|| protocol_for_model(&record.model.provider, &record.model.model_id));
     let protocol =
         serde_json::to_value(protocol).unwrap_or_else(|_| json!("openai_chat_completions"));
+    let protocol_value = serde_json::from_value::<Protocol>(protocol.clone())
+        .unwrap_or_else(|_| protocol_for_model(&record.model.provider, &record.model.model_id));
+    let capability = model_capability_dto(
+        &record.model.provider,
+        &record.model.model_id,
+        protocol_value,
+        &config,
+    );
+    let reasoning = capability
+        .get("reasoning")
+        .cloned()
+        .unwrap_or_else(|| json!("default"));
     json!({
         "id": record.model.id,
         "provider": record.model.provider,
@@ -4140,6 +4347,11 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "allowInsecureHttp": config.get("allowInsecureHttp").or_else(|| config.get("allow_insecure_http")).and_then(serde_json::Value::as_bool).unwrap_or(false),
         "completionRoute": config.get("completionRoute").or_else(|| config.get("completion_route")),
         "modelsRoute": config.get("modelsRoute").or_else(|| config.get("models_route")),
+        "reasoning": reasoning,
+        "reasoningSupported": capability.get("reasoningSupported"),
+        "reasoningOptions": capability.get("reasoningOptions"),
+        "defaultReasoning": capability.get("defaultReasoning"),
+        "capability": capability,
         "credentialRefMasked": record.credential_ref.as_ref().map(|_| "••••••••"),
         "apiKeyMasked": record.credential_ref.as_ref().map(|_| "••••••••"),
         // This is an opaque lookup handle, never the credential value.  The
@@ -5839,6 +6051,37 @@ mod tests {
     }
 
     #[test]
+    fn model_reasoning_uses_saved_depth_and_avoids_deepseek_sampling_conflicts() {
+        let config = serde_json::json!({
+            "temperature": 0.7,
+            "reasoning": "high"
+        })
+        .to_string();
+        assert_eq!(
+            reasoning_effort_from_config(&config),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(
+            configured_temperature_for_model(
+                &config,
+                "deepseek",
+                "deepseek-v4",
+                Protocol::OpenAiChatCompletions,
+            ),
+            None
+        );
+        assert_eq!(
+            configured_temperature_for_model(
+                &config,
+                "ai2api",
+                "gpt-5.4",
+                Protocol::OpenAiChatCompletions,
+            ),
+            Some(0.7)
+        );
+    }
+
+    #[test]
     fn current_model_retry_replaces_only_provider_binding() {
         let run_model = uuid::Uuid::new_v4();
         let current_model = uuid::Uuid::new_v4();
@@ -7295,6 +7538,70 @@ mod tests {
                 .is_some_and(|value| value.contains('•'))
         );
         assert_eq!(created_json["model"]["revision"], 1);
+
+        let prefixed_reasoning_model = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/models")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "openai-codex-oauth",
+                            "modelId": "openai-codex-oauth:gpt-5.6-sol",
+                            "displayName": "Prefixed GPT",
+                            "baseUrl": format!("http://{address}"),
+                            "apiKey": "not-real",
+                            "allowInsecureHttp": true,
+                            "reasoning": "high"
+                        }))
+                        .expect("prefixed reasoning body"),
+                    ))
+                    .expect("prefixed reasoning request"),
+            )
+            .await
+            .expect("prefixed reasoning response");
+        assert_eq!(prefixed_reasoning_model.status(), StatusCode::CREATED);
+        let prefixed_reasoning_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(prefixed_reasoning_model.into_body(), usize::MAX)
+                .await
+                .expect("prefixed reasoning body"),
+        )
+        .expect("prefixed reasoning JSON");
+        assert_eq!(prefixed_reasoning_json["model"]["reasoning"], "high");
+        assert_eq!(
+            prefixed_reasoning_json["model"]["capability"]["reasoningSupported"],
+            true
+        );
+
+        let unsupported_reasoning_model = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/models")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "custom",
+                            "modelId": "plain-model",
+                            "displayName": "Plain model",
+                            "baseUrl": format!("http://{address}"),
+                            "apiKey": "not-real",
+                            "allowInsecureHttp": true,
+                            "reasoning": "high"
+                        }))
+                        .expect("unsupported reasoning body"),
+                    ))
+                    .expect("unsupported reasoning request"),
+            )
+            .await
+            .expect("unsupported reasoning response");
+        assert_eq!(
+            unsupported_reasoning_model.status(),
+            StatusCode::BAD_REQUEST
+        );
 
         let tested = app
             .clone()

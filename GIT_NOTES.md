@@ -1,5 +1,12 @@
 # Git Notes
 
+## Latest reasoning-depth matching (2026-10-09)
+
+- Added capability-registry keyword matching with stable prefix handling, including `openai-codex-oauth:gpt-5.6-sol`, plus GPT/Claude Opus/Gemini/DeepSeek/Kimi/GLM/Qwen family profiles.
+- Model save validation rejects explicit reasoning for unknown or locked profiles. Model DTOs expose the matched capability and selectable depths; saved depth is used by Chat Completions, Responses, and Anthropic requests.
+- The React model form and the legacy/native workbench selector share the same conservative family rules. Desktop/Android encrypted model bundles carry the optional reasoning field.
+- Validation: Rust format and targeted capability/provider/server tests passed (8 + 11 + 31 library tests, plus 3 server binary tests); UI typecheck, build, 74 unit tests, and legacy selector syntax check passed. Workspace Clippy remains blocked by four pre-existing `collapsible_if` errors in `crates/storage/src/sync_package.rs`.
+
 ## Repository purpose
 
 RENovel uses one shared Rust runtime and React workbench across Web, Windows desktop, and Android hosts.

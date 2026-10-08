@@ -2,6 +2,14 @@ import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, typ
 import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 import { sourceUploadHeaders } from "./source-upload";
+import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels } from "./model-capabilities";
+
+declare global {
+  interface Window {
+    __RENOVEL_MODEL_REASONING__?: string;
+    __RENOVEL_MODEL_REASONING_CATALOG__?: unknown[];
+  }
+}
 
 /**
  * Compatibility boundary for the novel workbench bundle.
@@ -1263,22 +1271,46 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const modelData = (raw: Record<string, unknown>): Record<string, unknown> => {
     const config = parseJson(raw.configJson ?? raw.config_json);
     const provider = stringValue(raw.provider, "custom");
+    const modelId = stringValue(raw.modelId ?? raw.model_id);
+    const protocol = normalizeModelProtocol(raw.protocol ?? config.protocol, provider);
+    const capability = normalizeServerCapability(raw.capability, inferModelCapability(provider, modelId, protocol));
+    const reasoning = normalizeReasoningSelection(raw.reasoning ?? config.reasoning ?? config.reasoningEffort ?? config.reasoning_effort);
     const timeoutSeconds = numberValue(raw.timeoutSeconds ?? raw.timeout_seconds ?? raw.timeout ?? config.timeoutSeconds ?? config.timeout_seconds, 300);
     return {
       id: stringValue(raw.id),
       name: stringValue(raw.displayName ?? raw.display_name, stringValue(raw.modelId ?? raw.model_id, "模型")),
       provider,
-      protocol: normalizeModelProtocol(raw.protocol ?? config.protocol, provider),
+      protocol,
       apiKey: stringValue(raw.apiKeyMasked ?? raw.api_key_masked, raw.credentialRef ? "••••••••" : ""),
       baseUrl: stringValue(raw.baseUrl ?? raw.base_url, stringValue(config.baseUrl ?? config.base_url)),
-      model: stringValue(raw.modelId ?? raw.model_id),
+      model: modelId,
       temperature: numberValue(raw.temperature ?? config.temperature, 0.7),
       maxTokens: numberValue(raw.maxTokens ?? raw.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
       timeout: timeoutSeconds > 0 ? timeoutSeconds : 300,
+      reasoning,
+      reasoningSupported: capability.reasoningSupported,
+      reasoningOptions: capability.reasoningOptions,
+      reasoningLabel: capability.reasoningSupported ? reasoningLabels[reasoning] : "不可配置",
       credentialRef: stringValue(raw.credentialRef ?? raw.credential_ref),
       revision: numberValue(raw.revision, 1),
       isDefault: Boolean(raw.isDefault ?? raw.is_default),
     };
+  };
+
+  const syncLegacyReasoningCatalog = (models: unknown[]): void => {
+    const frameWindow = options.iframe?.()?.contentWindow;
+    if (!frameWindow) return;
+    frameWindow.__RENOVEL_MODEL_REASONING_CATALOG__ = models.map((raw) => {
+      const model = modelData(record(raw));
+      return {
+        id: model.id,
+        provider: model.provider,
+        model: model.model,
+        reasoning: model.reasoning,
+        reasoningSupported: model.reasoningSupported,
+        reasoningOptions: model.reasoningOptions,
+      };
+    });
   };
 
   // The native shell owns the OS/Android credential store while the server
@@ -1311,8 +1343,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const loadModelCatalog = async (): Promise<unknown[]> => {
     const payload = await options.requestJson<{ models?: unknown[] }>("/api/models");
     const models = payload.models ?? [];
+    syncLegacyReasoningCatalog(models);
     await hydrateNativeModelCredentials(models);
     return models;
+  };
+
+  const reasoningFromLegacyEditor = (): string | undefined => {
+    const frameWindow = options.iframe?.()?.contentWindow;
+    const value = frameWindow?.__RENOVEL_MODEL_REASONING__;
+    return typeof value === "string" && value.trim() ? value : undefined;
   };
 
   const modelCreate = async (data: Record<string, unknown>, modelId?: string): Promise<Record<string, unknown>> => {
@@ -1339,15 +1378,30 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const unchangedProvider = provider === stringValue(existingModel.provider);
     const savedProtocol = unchangedProvider ? existingModel.protocol ?? existingConfig.protocol : undefined;
     const protocol = normalizeModelProtocol(data.protocol ?? savedProtocol, provider);
+    const capability = inferModelCapability(provider, requestedModelId, protocol);
+    const requestedReasoning = normalizeReasoningSelection(data.reasoning ?? existingModel.reasoning ?? existingConfig.reasoning ?? existingConfig.reasoningEffort ?? existingConfig.reasoning_effort);
+    const reasoning = capability.reasoningOptions.includes(requestedReasoning) ? requestedReasoning : "default";
+    const nextConfig = {
+      ...existingConfig,
+      protocol,
+      temperature: numberValue(data.temperature, 0.7),
+      maxTokens: numberValue(data.maxTokens, 128_000),
+      timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)),
+    } as Record<string, unknown>;
+    delete nextConfig.reasoningEffort;
+    delete nextConfig.reasoning_effort;
+    if (capability.reasoningSupported && reasoning !== "default") nextConfig.reasoning = reasoning;
+    else delete nextConfig.reasoning;
     const body: Record<string, unknown> = {
       provider,
       modelId: requestedModelId,
       displayName: stringValue(data.name, requestedModelId || "模型"),
       protocol,
       baseUrl: stringValue(data.baseUrl) || undefined,
+      reasoning: capability.reasoningSupported ? reasoning : undefined,
       credentialRef: stringValue(existingModel.credentialRef ?? existingModel.credential_ref) || undefined,
       expectedRevision: resolvedModelId ? numberValue(existingModel.revision, 1) : undefined,
-      configJson: JSON.stringify({ ...existingConfig, protocol, temperature: numberValue(data.temperature, 0.7), maxTokens: numberValue(data.maxTokens, 128_000), timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)) }),
+      configJson: JSON.stringify(nextConfig),
     };
     const hasNewApiKey = hasInlineApiKey(data);
     if (hasNewApiKey) body.apiKey = apiKey;
@@ -1396,6 +1450,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         temperature: numberValue(model.temperature ?? config.temperature, 0.7),
         maxTokens: numberValue(model.maxTokens ?? model.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
         timeout: Math.max(1, numberValue(model.timeoutSeconds ?? model.timeout_seconds ?? model.timeout ?? config.timeoutSeconds ?? config.timeout_seconds, 300)),
+        reasoning: normalizeReasoningSelection(model.reasoning ?? config.reasoning ?? config.reasoningEffort ?? config.reasoning_effort),
         apiKey: secret ?? "",
       });
     }
@@ -1450,6 +1505,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         temperature: numberValue(model.temperature, 0.7),
         maxTokens: numberValue(model.maxTokens, 128_000),
         timeout: numberValue(model.timeout, 300),
+        reasoning: normalizeReasoningSelection(model.reasoning),
       }));
     }
     const importedTemplates: string[] = [];
@@ -1581,10 +1637,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const models = (await loadModelCatalog()).map((model) => modelData(record(model)));
           return result({ config: { ai: { defaultModelId: state.defaultModelId ?? models.find((model) => Boolean(model.isDefault))?.id ?? models[0]?.id ?? null } } });
         }
-        case "create_ai_model":
-          return result({ model: await modelCreate(record(value.data)) });
-        case "update_ai_model":
-          return result({ model: await modelCreate(record(value.data), stringValue(value.id)) });
+        case "create_ai_model": {
+          const data = { ...record(value.data) };
+          const reasoning = reasoningFromLegacyEditor();
+          if (reasoning) data.reasoning = reasoning;
+          return result({ model: await modelCreate(data) });
+        }
+        case "update_ai_model": {
+          const data = { ...record(value.data) };
+          const reasoning = reasoningFromLegacyEditor();
+          if (reasoning) data.reasoning = reasoning;
+          return result({ model: await modelCreate(data, stringValue(value.id)) });
+        }
         case "export_desktop_bundle": {
           const exported = await exportDesktopBundle();
           return result(exported);

@@ -8,6 +8,7 @@ import { TemplateDocumentEditor, type TemplateDocumentState } from "./template-e
 import { NovelWorkbench } from "./workbench-frontend";
 import { appFetch, isAndroidRuntime, isNativeRuntime, listenMobileLifecycle, listenNativeClose, loadNativeCredential, mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, persistNativeCredential, removeNativeCredential } from "./native";
 import { sourceUploadHeaders } from "./source-upload";
+import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels, type ModelCapability, type ModelProtocol, type ReasoningSelection } from "./model-capabilities";
 
 declare global {
   interface Window { __RENOVEL_CSRF_TOKEN__?: string | null }
@@ -20,7 +21,7 @@ type Model = {
   id: string;
   displayName: string;
   provider: string;
-  protocol: "openai_chat_completions" | "openai_responses" | "anthropic_messages";
+  protocol: ModelProtocol;
   modelId: string;
   revision: number;
   baseUrl: string;
@@ -28,6 +29,8 @@ type Model = {
   hasApiKey: boolean;
   credentialRef?: string;
   isDefault: boolean;
+  reasoning: ReasoningSelection;
+  capability: ModelCapability;
   status?: "untested" | "testing" | "online" | "offline";
 };
 type Template = {
@@ -117,8 +120,6 @@ function parseConfig(config: unknown): Record<string, unknown> {
   try { return readRecord(JSON.parse(config)); } catch { return {}; }
 }
 
-type ModelProtocol = Model["protocol"];
-
 function normalizeModelProtocol(value: unknown, provider: unknown): ModelProtocol {
   const protocol = typeof value === "string" ? value.trim().toLowerCase().replace(/-/g, "_") : "";
   if (protocol === "anthropic_messages" || protocol === "anthropic") return "anthropic_messages";
@@ -134,11 +135,16 @@ function normalizeModel(raw: RawModel): Model {
   const config = parseConfig(raw.configJson ?? raw.config_json);
   const apiKeyMasked = readString(raw, "apiKeyMasked", "api_key_masked", "credentialRefMasked", "credential_ref_masked", "keyMasked", "key_masked") || readString(config, "apiKeyMasked", "api_key_masked", "credentialRefMasked", "credential_ref_masked", "keyMasked", "key_masked") || (readString(config, "apiKey", "api_key") ? "••••••••" : "");
   const provider = readString(raw, "provider") || "custom";
+  const modelId = readString(raw, "modelId", "model_id");
+  const protocol = normalizeModelProtocol(raw.protocol ?? config.protocol, provider);
+  const inferredCapability = inferModelCapability(provider, modelId, protocol);
+  const capability = normalizeServerCapability(raw.capability, inferredCapability);
+  const reasoning = normalizeReasoningSelection(raw.reasoning ?? config.reasoning ?? config.reasoningEffort ?? config.reasoning_effort ?? capability.reasoning);
   return {
     id: readString(raw, "id"),
     provider,
-    protocol: normalizeModelProtocol(raw.protocol ?? config.protocol, provider),
-    modelId: readString(raw, "modelId", "model_id"),
+    protocol,
+    modelId,
     displayName: readString(raw, "displayName", "display_name") || readString(raw, "modelId", "model_id"),
     revision: readNumber(raw, "revision") || 1,
     baseUrl: readString(raw, "baseUrl", "base_url") || readString(config, "baseUrl", "base_url"),
@@ -146,6 +152,8 @@ function normalizeModel(raw: RawModel): Model {
     hasApiKey: Boolean(raw.hasApiKey ?? raw.has_api_key ?? raw.credentialRefMasked ?? raw.credential_ref_masked ?? apiKeyMasked),
     credentialRef: readString(raw, "credentialRef", "credential_ref") || undefined,
     isDefault: Boolean(raw.isDefault ?? raw.is_default ?? raw.default),
+    reasoning,
+    capability: { ...capability, reasoning },
     status: "untested",
   };
 }
@@ -286,8 +294,17 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
   const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? "");
   const [apiKey, setApiKey] = useState("");
+  const [reasoning, setReasoning] = useState<ReasoningSelection>(initial?.reasoning ?? "default");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const inferredCapability = inferModelCapability(provider, modelId, protocol);
+  const capability = initial
+    && initial.provider === provider
+    && initial.modelId === modelId
+    && initial.protocol === protocol
+    ? initial.capability
+    : inferredCapability;
+  const selectedReasoning = capability.reasoningOptions.includes(reasoning) ? reasoning : "default";
 
   const submit = async () => {
     try {
@@ -296,6 +313,7 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
       const config: Record<string, string> = {};
       if (baseUrl.trim()) config.baseUrl = baseUrl.trim();
       config.protocol = protocol;
+      if (capability.reasoningSupported && selectedReasoning !== "default") config.reasoning = selectedReasoning;
       const body = {
         provider: provider.trim(),
         protocol,
@@ -303,6 +321,7 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
         displayName: displayName.trim(),
         baseUrl: baseUrl.trim() || undefined,
         apiKey: apiKey || undefined,
+        reasoning: capability.reasoningSupported ? selectedReasoning : undefined,
         configJson: JSON.stringify(config),
       };
       const payload = await requestJson<{ model: RawModel }>(initial ? `/api/models/${encodeURIComponent(initial.id)}` : "/api/models", {
@@ -327,6 +346,7 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
       <label className="field"><span>协议</span><select className="text-input" value={protocol} onChange={(event) => setProtocol(event.target.value as ModelProtocol)}><option value="openai_chat_completions">OpenAI Chat Completions</option><option value="openai_responses">OpenAI Responses</option><option value="anthropic_messages">Anthropic Messages</option></select><span className="field-hint">Anthropic Messages 会将系统提示词放入 system，将章节上下文放入 messages。</span></label>
       <TextField label="模型 ID" value={modelId} onChange={(event) => setModelId(event.target.value)} placeholder="例如：gpt-4o-mini" />
       <TextField label="显示名称" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="例如：写作模型" />
+      {capability.reasoningSupported ? <label className="field"><span>思考深度</span><select className="text-input" value={selectedReasoning} onChange={(event) => setReasoning(normalizeReasoningSelection(event.target.value))}>{capability.reasoningOptions.map((option) => <option value={option} key={option}>{reasoningLabels[option]}</option>)}</select><span className="field-hint">已按模型关键词识别为“{capability.displayName}”；保存后会在对应协议请求中发送该档位。</span></label> : <div className="field"><span>思考深度</span><p className="field-hint">当前模型未识别到受支持的思考深度，保持模型默认行为。</p></div>}
       <TextField label="Base URL" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder={protocol === "anthropic_messages" ? "https://api.anthropic.com" : "https://api.example.com/v1"} hint={protocol === "anthropic_messages" ? "默认请求 /v1/messages；也支持兼容代理。" : "保存前会校验地址。"} />
       <TextField label={initial?.hasApiKey ? "API key（留空则保留现有 key）" : "API key"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={initial?.apiKeyMasked || "仅在需要时输入"} hint="页面只显示掩码，key 不写入向导草稿或 localStorage。" />
     </div>
@@ -438,7 +458,7 @@ function ModelsPage() {
     <div className="page-heading"><div><p className="eyebrow">工作空间 / 模型</p><h1>模型管理</h1><p className="page-description">集中管理可用于项目快照的模型连接。API key 只在录入和测试时短暂使用，列表中始终显示掩码。</p></div><Button onClick={openCreate}>新增模型</Button></div>
     {error ? <p className="field-error" role="alert">{error}</p> : null}{notice ? <p className="model-notice" role="status">{notice}</p> : null}
     <Card className="model-toolbar"><TextField label="搜索模型" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="名称、供应商或模型 ID" /><label className="field"><span>供应商筛选</span><select className="text-input" value={providerFilter} onChange={(event) => setProviderFilter(event.target.value)}><option value="all">全部供应商</option>{providers.map((provider) => <option key={provider} value={provider}>{provider}</option>)}</select></label><Button variant="secondary" onClick={() => void load()} loading={loading}>刷新列表</Button></Card>
-    {loading && !models.length ? <Card><LoadingState label="正在加载模型列表" /></Card> : error && !models.length ? <Card><ErrorState title="模型列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void load()}>重新加载</Button>} /></Card> : models.length === 0 ? <Card className="placeholder-card"><EmptyState icon="◎" title="还没有模型" description="添加一个 OpenAI、Anthropic 或本地模型后，项目向导就能使用它。" action={<Button onClick={openCreate}>新增第一个模型</Button>} /></Card> : <div className="model-management-layout"><Card className="model-list-card"><div className="card-heading"><div><h2>模型列表</h2><p className="field-hint">{filtered.length} 个匹配项</p></div></div>{filtered.length ? <div className="model-list" role="listbox" aria-label="模型列表">{filtered.map((model) => <button type="button" role="option" aria-selected={model.id === selectedId} className={`model-list-item ${model.id === selectedId ? "model-list-item-active" : ""}`} key={model.id} onClick={() => setSelectedId(model.id)}><span className="model-list-item-heading"><strong>{model.displayName}</strong>{model.isDefault ? <StatusBadge tone="success">默认</StatusBadge> : null}</span><span>{model.provider} · {model.modelId}</span><small>{model.apiKeyMasked || "未配置 API key"}</small></button>)}</div> : <EmptyState title="没有匹配模型" description="尝试清空搜索或切换供应商。" />}</Card><Card className="model-detail-card">{selected ? <><div className="card-heading"><div><p className="eyebrow">模型详情</p><h2>{selected.displayName}</h2><p className="field-hint">{selected.provider} · {selected.modelId}</p></div><StatusBadge tone={selected.status === "online" ? "success" : selected.status === "offline" ? "danger" : selected.status === "testing" ? "warning" : "neutral"}>{selected.status === "online" ? "连接正常" : selected.status === "offline" ? "连接失败" : selected.status === "testing" ? "测试中" : "未测试"}</StatusBadge></div><dl className="model-detail-list"><div><dt>供应商</dt><dd>{selected.provider}</dd></div><div><dt>协议</dt><dd>{selected.protocol === "anthropic_messages" ? "Anthropic Messages" : selected.protocol === "openai_responses" ? "OpenAI Responses" : "OpenAI Chat Completions"}</dd></div><div><dt>模型 ID</dt><dd>{selected.modelId}</dd></div><div><dt>Base URL</dt><dd>{selected.baseUrl || "未设置（使用供应商默认地址）"}</dd></div><div><dt>API key</dt><dd>{selected.apiKeyMasked || "未配置"}</dd></div><div><dt>当前修订</dt><dd>{selected.revision}</dd></div></dl><div className="model-actions"><Button variant="secondary" onClick={openEdit}>编辑</Button><Button variant="secondary" onClick={() => void testConnection()} loading={busyId === selected.id}>测试连接</Button><Button variant="secondary" onClick={() => void setDefault()} disabled={selected.isDefault || busyId === selected.id}>设为默认</Button><Button variant="danger" onClick={() => void removeModel()} disabled={busyId === selected.id}>删除</Button></div></> : <EmptyState title="选择一个模型" description="从左侧选择模型查看详情。" />}</Card></div>}
+    {loading && !models.length ? <Card><LoadingState label="正在加载模型列表" /></Card> : error && !models.length ? <Card><ErrorState title="模型列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void load()}>重新加载</Button>} /></Card> : models.length === 0 ? <Card className="placeholder-card"><EmptyState icon="◎" title="还没有模型" description="添加一个 OpenAI、Anthropic 或本地模型后，项目向导就能使用它。" action={<Button onClick={openCreate}>新增第一个模型</Button>} /></Card> : <div className="model-management-layout"><Card className="model-list-card"><div className="card-heading"><div><h2>模型列表</h2><p className="field-hint">{filtered.length} 个匹配项</p></div></div>{filtered.length ? <div className="model-list" role="listbox" aria-label="模型列表">{filtered.map((model) => <button type="button" role="option" aria-selected={model.id === selectedId} className={`model-list-item ${model.id === selectedId ? "model-list-item-active" : ""}`} key={model.id} onClick={() => setSelectedId(model.id)}><span className="model-list-item-heading"><strong>{model.displayName}</strong>{model.isDefault ? <StatusBadge tone="success">默认</StatusBadge> : null}</span><span>{model.provider} · {model.modelId}</span><small>{model.apiKeyMasked || "未配置 API key"}</small></button>)}</div> : <EmptyState title="没有匹配模型" description="尝试清空搜索或切换供应商。" />}</Card><Card className="model-detail-card">{selected ? <><div className="card-heading"><div><p className="eyebrow">模型详情</p><h2>{selected.displayName}</h2><p className="field-hint">{selected.provider} · {selected.modelId}</p></div><StatusBadge tone={selected.status === "online" ? "success" : selected.status === "offline" ? "danger" : selected.status === "testing" ? "warning" : "neutral"}>{selected.status === "online" ? "连接正常" : selected.status === "offline" ? "连接失败" : selected.status === "testing" ? "测试中" : "未测试"}</StatusBadge></div><dl className="model-detail-list"><div><dt>供应商</dt><dd>{selected.provider}</dd></div><div><dt>协议</dt><dd>{selected.protocol === "anthropic_messages" ? "Anthropic Messages" : selected.protocol === "openai_responses" ? "OpenAI Responses" : "OpenAI Chat Completions"}</dd></div><div><dt>模型 ID</dt><dd>{selected.modelId}</dd></div><div><dt>思考深度</dt><dd>{selected.capability.reasoningSupported ? `${reasoningLabels[selected.reasoning]}（${selected.capability.displayName}）` : "不可配置，使用模型默认"}</dd></div><div><dt>Base URL</dt><dd>{selected.baseUrl || "未设置（使用供应商默认地址）"}</dd></div><div><dt>API key</dt><dd>{selected.apiKeyMasked || "未配置"}</dd></div><div><dt>当前修订</dt><dd>{selected.revision}</dd></div></dl><div className="model-actions"><Button variant="secondary" onClick={openEdit}>编辑</Button><Button variant="secondary" onClick={() => void testConnection()} loading={busyId === selected.id}>测试连接</Button><Button variant="secondary" onClick={() => void setDefault()} disabled={selected.isDefault || busyId === selected.id}>设为默认</Button><Button variant="danger" onClick={() => void removeModel()} disabled={busyId === selected.id}>删除</Button></div></> : <EmptyState title="选择一个模型" description="从左侧选择模型查看详情。" />}</Card></div>}
     <Modal open={editorOpen} onClose={() => setEditorOpen(false)} title={editing ? "编辑模型" : "新增模型"} description="填写连接元数据；完整 API key 不会在列表、日志或向导草稿中显示。"><ModelEditorForm initial={editing} onCancel={() => setEditorOpen(false)} onSaved={saveModel} /></Modal>
   </div>;
 }

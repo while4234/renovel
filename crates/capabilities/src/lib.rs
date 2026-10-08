@@ -12,7 +12,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub const REGISTRY_VERSION: &str = "capabilities.v1";
-pub const REGISTRY_REVISION: u64 = 1;
+pub const REGISTRY_REVISION: u64 = 2;
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 300;
 pub const MIN_TIMEOUT_SECONDS: u64 = 10;
 pub const MAX_TIMEOUT_SECONDS: u64 = 1_800;
@@ -112,6 +112,13 @@ pub struct CapabilityProfile {
     pub provider_scope: Option<String>,
     pub exact_model_ids: Vec<String>,
     pub aliases: Vec<String>,
+    /// Case-insensitive model fragments used for safe family matching.
+    ///
+    /// Exact IDs remain the preferred evidence-backed match.  Keywords are
+    /// intentionally opt-in per profile so an unknown model never inherits a
+    /// nearby model's parameters by accident.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_keywords: Vec<String>,
     pub display_name: String,
     pub dialects: Vec<Dialect>,
     /// `Default` means the provider's own default is used and the field is
@@ -141,17 +148,67 @@ impl CapabilityProfile {
         dialect: Option<Dialect>,
     ) -> bool {
         let scope_matches = match self.provider_scope.as_deref() {
-            Some(expected) => provider_scope == Some(expected),
+            Some(expected) => provider_scope
+                .map(|actual| provider_scope_matches(actual, expected))
+                .unwrap_or(false),
             None => true,
         };
-        let model_matches = self
-            .exact_model_ids
-            .iter()
-            .chain(self.aliases.iter())
-            .any(|candidate| candidate == model_id);
+        let stable_model = !has_unstable_model_suffix(model_id);
+        let exact_match = stable_model
+            && (self.exact_model_ids.iter().any(|candidate| {
+                candidate.eq_ignore_ascii_case(model_id)
+                    || model_contains_keyword(model_id, candidate)
+            }) || self
+                .aliases
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(model_id)));
+        let keyword_match = !exact_match
+            && !has_unstable_model_suffix(model_id)
+            && self
+                .model_keywords
+                .iter()
+                .any(|keyword| model_contains_keyword(model_id, keyword));
+        let model_matches = exact_match || keyword_match;
         let dialect_matches = dialect.is_none_or(|value| self.dialects.contains(&value));
         scope_matches && model_matches && dialect_matches
     }
+}
+
+fn provider_scope_matches(actual: &str, expected: &str) -> bool {
+    let actual = actual.trim().to_ascii_lowercase();
+    let expected = expected.trim().to_ascii_lowercase();
+    actual == expected
+        || actual
+            .strip_prefix(&format!("{expected}-"))
+            .is_some_and(|suffix| !suffix.is_empty())
+        || actual
+            .strip_prefix(&format!("{expected}:"))
+            .is_some_and(|suffix| !suffix.is_empty())
+}
+
+fn has_unstable_model_suffix(model_id: &str) -> bool {
+    let normalized = model_id.trim().to_ascii_lowercase();
+    ["-preview", ":preview", "-beta", ":beta", "-experimental"]
+        .iter()
+        .any(|suffix| normalized.ends_with(suffix))
+}
+
+fn model_contains_keyword(model_id: &str, keyword: &str) -> bool {
+    let model = model_id.trim().to_ascii_lowercase();
+    let keyword = keyword.trim().to_ascii_lowercase();
+    if keyword.is_empty() {
+        return false;
+    }
+    let Some(start) = model.find(&keyword) else {
+        return false;
+    };
+    let end = start + keyword.len();
+    let boundary = |character: Option<char>| {
+        character
+            .map(|value| !value.is_ascii_alphanumeric())
+            .unwrap_or(true)
+    };
+    boundary(model[..start].chars().next_back()) && boundary(model[end..].chars().next())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,6 +511,7 @@ impl CapabilityRegistry {
                 provider_scope: Some("openai".to_owned()),
                 exact_model_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
                 aliases: aliases.iter().map(|id| (*id).to_owned()).collect(),
+                model_keywords: Vec::new(),
                 display_name: display_name.to_owned(),
                 dialects: vec![Dialect::OpenAiChatCompletions, Dialect::OpenAiResponses],
                 default_reasoning,
@@ -601,6 +659,7 @@ impl CapabilityRegistry {
             provider_scope: Some("anthropic".to_owned()),
             exact_model_ids: vec![id.to_owned()],
             aliases: Vec::new(),
+            model_keywords: Vec::new(),
             display_name: display.to_owned(),
             dialects: vec![Dialect::AnthropicMessages],
             default_reasoning: ReasoningSelection::Medium,
@@ -675,6 +734,7 @@ impl CapabilityRegistry {
             provider_scope: Some("kimi".to_owned()),
             exact_model_ids: vec!["kimi-k3".to_owned()],
             aliases: Vec::new(),
+            model_keywords: Vec::new(),
             display_name: "Kimi K3".to_owned(),
             dialects: vec![Dialect::OpenAiChatCompletions],
             default_reasoning: ReasoningSelection::Max,
@@ -703,6 +763,7 @@ impl CapabilityRegistry {
             provider_scope: Some("deepseek".to_owned()),
             exact_model_ids: vec!["deepseek-flash".to_owned()],
             aliases: Vec::new(),
+            model_keywords: Vec::new(),
             display_name: "DeepSeek V4.1 Flash".to_owned(),
             dialects: vec![Dialect::OpenAiChatCompletions],
             default_reasoning: ReasoningSelection::High,
@@ -729,6 +790,7 @@ impl CapabilityRegistry {
             provider_scope: Some("deepseek".to_owned()),
             exact_model_ids: vec!["deepseek-v4-pro".to_owned()],
             aliases: Vec::new(),
+            model_keywords: Vec::new(),
             display_name: "DeepSeek Pro".to_owned(),
             dialects: vec![Dialect::OpenAiChatCompletions],
             default_reasoning: ReasoningSelection::Default,
@@ -750,6 +812,7 @@ impl CapabilityRegistry {
             provider_scope: Some("gateway:gemini".to_owned()),
             exact_model_ids: vec!["gemini".to_owned()],
             aliases: Vec::new(),
+            model_keywords: Vec::new(),
             display_name: "Gemini gateway (V1 locked default)".to_owned(),
             dialects: vec![Dialect::GeminiGateway],
             default_reasoning: ReasoningSelection::Default,
@@ -766,6 +829,169 @@ impl CapabilityRegistry {
             checked_at: CHECKED_AT.to_owned(),
             evidence: EvidenceLevel::Documented,
         });
+
+        // User-configured gateways frequently expose the same model families
+        // under a vendor-specific provider name (for example AI2API, LOVE or
+        // GCLI).  These profiles deliberately use model keywords and no
+        // provider scope so the capability follows the model identifier while
+        // the exact provider-scoped profiles above remain authoritative.
+        let keyword_profile =
+            |profile_id: &str,
+             display_name: &str,
+             keywords: &[&str],
+             reasoning: &[ReasoningSelection],
+             default_reasoning: ReasoningSelection,
+             thinking_mode: ThinkingMode,
+             temperature: TemperaturePolicy| CapabilityProfile {
+                profile_id: profile_id.to_owned(),
+                provider_scope: None,
+                exact_model_ids: Vec::new(),
+                aliases: Vec::new(),
+                model_keywords: keywords.iter().map(|value| (*value).to_owned()).collect(),
+                display_name: display_name.to_owned(),
+                dialects: vec![
+                    Dialect::OpenAiChatCompletions,
+                    Dialect::OpenAiResponses,
+                    Dialect::AnthropicMessages,
+                ],
+                default_reasoning,
+                reasoning_options: reasoning.to_vec(),
+                thinking_mode,
+                temperature,
+                max_output_tokens: None,
+                structured_output: StructuredOutputSupport::Unknown,
+                temperature_incompatible_with_reasoning: false,
+                source_urls: Vec::new(),
+                checked_at: CHECKED_AT.to_owned(),
+                evidence: EvidenceLevel::ManuallyDeclared,
+            };
+        profiles.extend([
+            keyword_profile(
+                "family.gpt-reasoning",
+                "GPT reasoning family",
+                &["gpt-5", "gpt-6", "o1", "o3", "o4", "codex"],
+                &[
+                    ReasoningSelection::None,
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Xhigh,
+                    ReasoningSelection::Max,
+                ],
+                ReasoningSelection::Medium,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.claude-opus-reasoning",
+                "Claude Opus reasoning family",
+                &["claude-opus"],
+                &[
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Xhigh,
+                    ReasoningSelection::Max,
+                ],
+                ReasoningSelection::Medium,
+                ThinkingMode::Adaptive,
+                TemperaturePolicy::Editable { min: 0.0, max: 1.0 },
+            ),
+            keyword_profile(
+                "family.gemini-reasoning",
+                "Gemini thinking family",
+                &["gemini"],
+                &[
+                    ReasoningSelection::None,
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Max,
+                ],
+                ReasoningSelection::Medium,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.deepseek-reasoning",
+                "DeepSeek reasoning family",
+                &[
+                    "deepseek-v4",
+                    "deepseek-flash",
+                    "deepseek-reasoner",
+                    "deepseek-r1",
+                ],
+                &[
+                    ReasoningSelection::None,
+                    ReasoningSelection::Low,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Max,
+                ],
+                ReasoningSelection::High,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.kimi-k3-reasoning",
+                "Kimi K3 reasoning family",
+                &["kimi-k3"],
+                &[
+                    ReasoningSelection::Low,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Max,
+                ],
+                ReasoningSelection::Max,
+                ThinkingMode::AlwaysOn,
+                TemperaturePolicy::Fixed { value: 1.0 },
+            ),
+            keyword_profile(
+                "family.glm-reasoning",
+                "GLM reasoning family",
+                &["glm-4.5", "glm-4.6", "glm-5", "chatglm"],
+                &[
+                    ReasoningSelection::None,
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Max,
+                ],
+                ReasoningSelection::Medium,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 1.0 },
+            ),
+            keyword_profile(
+                "family.qwen-reasoning",
+                "Qwen reasoning family",
+                &[
+                    "qwen3",
+                    "qwen-3",
+                    "qwen-plus-thinking",
+                    "qwen-turbo-thinking",
+                ],
+                &[
+                    ReasoningSelection::None,
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Max,
+                ],
+                ReasoningSelection::Medium,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+        ]);
+        if let Some(profile) = profiles
+            .iter_mut()
+            .find(|profile| profile.profile_id == "family.gpt-reasoning")
+        {
+            profile.dialects = vec![Dialect::OpenAiChatCompletions, Dialect::OpenAiResponses];
+        }
+        if let Some(profile) = profiles
+            .iter_mut()
+            .find(|profile| profile.profile_id == "family.deepseek-reasoning")
+        {
+            profile.temperature_incompatible_with_reasoning = true;
+        }
         Self { profiles }
     }
 
@@ -803,6 +1029,7 @@ impl CapabilityRegistry {
                 provider_scope: provider_scope.map(str::to_owned),
                 exact_model_ids: vec![model_id.to_owned()],
                 aliases: Vec::new(),
+                model_keywords: Vec::new(),
                 display_name: "Custom model (capabilities unverified)".to_owned(),
                 dialects: dialect.into_iter().collect(),
                 default_reasoning: ReasoningSelection::Default,
@@ -1077,6 +1304,13 @@ mod tests {
         );
         assert!(sol.is_verified_profile());
         assert_eq!(sol.profile().default_reasoning, ReasoningSelection::Medium);
+        let prefixed_sol = registry.resolve(
+            Some("openai-codex-oauth"),
+            "openai-codex-oauth:gpt-5.6-sol",
+            Some(Dialect::OpenAiResponses),
+        );
+        assert!(prefixed_sol.is_verified_profile());
+        assert_eq!(prefixed_sol.profile().profile_id, "openai.gpt-5.6-sol");
         let terra = registry.resolve(
             Some("openai"),
             "gpt-5.6-terra",
@@ -1099,6 +1333,62 @@ mod tests {
                     Some("openai"),
                     "gpt-5.6-sol",
                     Some(Dialect::AnthropicMessages)
+                )
+                .is_verified_profile()
+        );
+    }
+
+    #[test]
+    fn keyword_profiles_follow_gateway_model_families_without_preview_guessing() {
+        let registry = CapabilityRegistry::bundled();
+        for (provider, model, dialect, profile_id) in [
+            (
+                "ai2api",
+                "gpt-5.4",
+                Dialect::OpenAiResponses,
+                "family.gpt-reasoning",
+            ),
+            (
+                "love",
+                "claude-opus-4-9",
+                Dialect::OpenAiChatCompletions,
+                "family.claude-opus-reasoning",
+            ),
+            (
+                "gcli",
+                "gemini-3.1-pro",
+                Dialect::OpenAiChatCompletions,
+                "family.gemini-reasoning",
+            ),
+            (
+                "custom",
+                "deepseek-v4",
+                Dialect::OpenAiChatCompletions,
+                "family.deepseek-reasoning",
+            ),
+            (
+                "custom",
+                "kimi-k3",
+                Dialect::OpenAiChatCompletions,
+                "family.kimi-k3-reasoning",
+            ),
+            (
+                "custom",
+                "glm-4.6",
+                Dialect::OpenAiChatCompletions,
+                "family.glm-reasoning",
+            ),
+        ] {
+            let resolved = registry.resolve(Some(provider), model, Some(dialect));
+            assert!(resolved.is_verified_profile(), "{provider}/{model}");
+            assert_eq!(resolved.profile().profile_id, profile_id);
+        }
+        assert!(
+            !registry
+                .resolve(
+                    Some("ai2api"),
+                    "gpt-5.4-preview",
+                    Some(Dialect::OpenAiResponses),
                 )
                 .is_verified_profile()
         );

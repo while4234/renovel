@@ -11,6 +11,7 @@ argon2.workspace = true
 rand_core.workspace = true
 runtime-contracts = { path = "../../crates/contracts" }
 runtime-core = { path = "../../crates/application" }
+renovel-capabilities = { path = "../../crates/capabilities" }
 renovel-domain = { path = "../../crates/domain" }
 renovel-providers = { path = "../../crates/providers" }
 renovel-storage = { path = "../../crates/storage" }

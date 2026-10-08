@@ -148,6 +148,20 @@ test("Android model dialog keeps the custom name field usable", async () => {
   assert.match(mobileCss, /\.model-dialog \.arco-modal-body[\s\S]*overflow-y:\s*auto/);
 });
 
+test("legacy model editor exposes keyword-matched reasoning depth", async () => {
+  const index = await read("apps/ui/public/workbench/index.html");
+  const reasoning = await read("apps/ui/public/workbench/reasoning-config.js");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(index, /reasoning-config\.js/);
+  assert.match(reasoning, /openai-codex-oauth|gpt-5/);
+  assert.match(reasoning, /deepseek-v4/);
+  assert.match(reasoning, /kimi-k3/);
+  assert.match(reasoning, /glm-4\.5/);
+  assert.match(reasoning, /__RENOVEL_MODEL_REASONING__/);
+  assert.match(bridge, /reasoningFromLegacyEditor/);
+  assert.match(bridge, /data\.reasoning = reasoning/);
+});
+
 test("Android portrait keeps scene annotations in flow and expands rewritten comparison", async () => {
   const mobileCss = await read("apps/ui/public/workbench/mobile.css");
   const bridge = await read("apps/ui/public/workbench/bridge.js");

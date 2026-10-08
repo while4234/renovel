@@ -849,10 +849,7 @@ fn chat_body(request: &ProviderRequest) -> Value {
         "temperature",
         request.temperature.map(Value::from),
     );
-    if let Some(effort) = request
-        .reasoning_effort
-        .filter(|effort| *effort != ReasoningEffort::None)
-    {
+    if let Some(effort) = request.reasoning_effort {
         body["reasoning_effort"] = Value::String(effort.wire_name().to_owned());
     }
     insert_optional(
@@ -885,10 +882,7 @@ fn responses_body(request: &ProviderRequest) -> Value {
         "temperature",
         request.temperature.map(Value::from),
     );
-    if let Some(effort) = request
-        .reasoning_effort
-        .filter(|effort| *effort != ReasoningEffort::None)
-    {
+    if let Some(effort) = request.reasoning_effort {
         body["reasoning"] = json!({ "effort": effort.wire_name() });
     }
     if let Some(format) = &request.response_format {
@@ -959,8 +953,16 @@ fn anthropic_body(request: &ProviderRequest) -> Result<Value, ProviderError> {
                 "max_tokens must exceed 1024 when Anthropic thinking is enabled".to_owned(),
             ));
         }
-        let budget_tokens = anthropic_thinking_budget(max_tokens);
+        let effort = request
+            .reasoning_effort
+            .expect("reasoning effort checked above");
+        let budget_tokens = anthropic_thinking_budget(max_tokens, effort);
         body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget_tokens });
+        // Claude Opus exposes the selected depth separately from the thinking
+        // toggle.  Keep the budget fallback for older compatible gateways,
+        // while sending the standard effort field when the endpoint supports
+        // adaptive thinking.
+        body["output_config"] = json!({ "effort": effort.wire_name() });
     } else {
         insert_optional(
             &mut body,
@@ -971,8 +973,15 @@ fn anthropic_body(request: &ProviderRequest) -> Result<Value, ProviderError> {
     Ok(body)
 }
 
-fn anthropic_thinking_budget(max_tokens: u32) -> u32 {
-    (max_tokens / 2)
+fn anthropic_thinking_budget(max_tokens: u32, effort: ReasoningEffort) -> u32 {
+    let ratio = match effort {
+        ReasoningEffort::Low => 0.25,
+        ReasoningEffort::Medium => 0.5,
+        ReasoningEffort::High => 0.75,
+        ReasoningEffort::Xhigh | ReasoningEffort::Max => 1.0,
+        ReasoningEffort::None => 0.0,
+    };
+    ((max_tokens as f32 * ratio).round() as u32)
         .max(MIN_ANTHROPIC_THINKING_BUDGET)
         .min(max_tokens - 1)
 }
@@ -1507,6 +1516,16 @@ mod tests {
         handle.abort();
     }
 
+    #[test]
+    fn explicit_none_reasoning_is_distinct_from_omitted_effort() {
+        let mut request = request();
+        request.reasoning_effort = Some(ReasoningEffort::None);
+        let chat = chat_body(&request);
+        assert_eq!(chat["reasoning_effort"], "none");
+        let responses = responses_body(&request);
+        assert_eq!(responses["reasoning"]["effort"], "none");
+    }
+
     #[tokio::test]
     async fn responses_and_anthropic_adapters_parse_distinct_wire_shapes() {
         let app = Router::new()
@@ -1524,6 +1543,7 @@ mod tests {
                 assert_eq!(value["messages"][0]["role"], "user");
                 assert_eq!(value["messages"][0]["content"], "hello");
                 assert!(value.get("thinking").is_some());
+                assert_eq!(value["output_config"]["effort"], "high");
                 assert!(value.get("temperature").is_none());
                 axum::Json(json!({"id":"msg-1","model":"demo","content":[{"type":"text","text":"anthropic"}],"stop_reason":"end_turn","usage":{"input_tokens":6,"output_tokens":7}}))
             }));
