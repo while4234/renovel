@@ -458,3 +458,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
   before the retained death result; the endpoint returned one valid
   `replacements` item with no schema error.
 - Removed all disposable `__probe_nsfw_gpt_v2_*` projects after acceptance.
+- Implementation commit: `b348b5e` (`feat: require maximal adult action expansion`).
