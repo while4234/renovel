@@ -523,4 +523,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Kept summary/rewrite model role bindings independent and kept technical rewrite retry separate from too-short quality retry.
 - Validation: UI unit tests 62 passed, UI typecheck, contracts, Rust workspace tests, format, strict release check, UI build, Windows desktop build, and Android arm64 release build passed.
 - Release artifacts: desktop `target/release/renovel-native.exe` SHA-256 `DA8F94C7928600DE1C6D0FB599CC3DC91F2B2E94D5F667ACD546B5B9CF54FA27`; Android arm64 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `2B6C5B205B4BF07BC520DED875DD5D6B62510685764652B52CBEF781E09C5A31`.
-- Implementation commit: `0c72879` (`fix: recover summary retries and skip failed chapters`).
+- Implementation commit: `cc41515` (`fix: recover summary retries and skip failed chapters`).

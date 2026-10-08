@@ -3,7 +3,7 @@
 - Updated: 2026-10-08 12:30 +08:00
 - Status: ready for review
 - Goal: 修复总结/识别失败重试的 summary 锁冲突，加入“跳过失败章节并保留原文”流程，保持总结模型与改写模型独立，并重新打包桌面端和 Android 端。
-- Current position: 共用 TypeScript bridge 已完成，legacy workbench 静态资源已补丁并完成桌面/Android release 构建；已提交本次变更，commit `0c72879`。
+- Current position: 共用 TypeScript bridge 已完成，legacy workbench 静态资源已补丁并完成桌面/Android release 构建；已提交本次变更，commit `cc41515`。
 - Changed files:
   - `apps/ui/src/workbench-bridge.ts`: 项目设置持久化跳过章节；跳过后将总结/识别视为完成、章节保留原文且排除改写；总结重试停止并等待旧 worker，再逐章 regenerate；运行中的 summary worker 不重复 POST `/process`；保留独立模型角色和改写技术失败/字数不足重试分流。
   - `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`: 总结、识别阶段增加“跳过失败章节”按钮。
