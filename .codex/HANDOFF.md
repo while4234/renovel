@@ -14,7 +14,7 @@ acceptance.
 ## Current position
 
 The splitter changes are in `crates/text/src/split.rs` and are committed as
-`ef66534` (`fix: improve novel chapter splitting`). Generated desktop and
+`8f75044` (`fix: improve novel chapter splitting`). Generated desktop and
 Android release artifacts are present and the real acceptance passed against a
 fresh local server/data directory.
 

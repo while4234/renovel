@@ -485,4 +485,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
   (SHA-256 `AABFDF22AEA62436F0DADE4D86774D0002472B07A7FA8F569A105CE718728184`).
 - Real acceptance artifacts and the generated test data stay under ignored
   `.codex/`; novel source text and credentials were not staged.
-- Implementation commit: `ef66534` (`fix: improve novel chapter splitting`).
+- Implementation commit: `8f75044` (`fix: improve novel chapter splitting`).
