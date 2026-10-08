@@ -441,3 +441,20 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Updated the active V2 catalog row to revision 4 and re-exported
   `模板/通用NSFW-GPTV2.json`; server document and local export match.
 - Implementation commit: `c68ad93` (`fix: make NSFW V2 rewrite expansion plot-driven`).
+
+## 2026-10-08 — NSFW-GPTV2 mandatory adult-action expansion
+
+- Simulation of the server's actual prompt order confirmed the strongest
+  arrangement is a mandatory rule in `rewriting.commonPrompt` plus one short,
+  same-direction reinforcement in every category prompt. Category prompts have
+  no contradictory “do not add sex” wording.
+- Updated V2 so approved windows must include an explicit adult-sex path when
+  there is no hard plot conflict; non-sexual horror, attack, pursuit, and death
+  evidence is treated as source context, not a rewrite veto. Original outcomes
+  remain in sequence after the inserted adult action.
+- Live `gpt-5.6-sol` acceptance on part02 chapter 16 with no source
+  intercourse/masturbation terms: V2 revision 6 identified four candidates and
+  generated one attack/death-window replacement. Adult sexual terms occurred
+  before the retained death result; the endpoint returned one valid
+  `replacements` item with no schema error.
+- Removed all disposable `__probe_nsfw_gpt_v2_*` projects after acceptance.

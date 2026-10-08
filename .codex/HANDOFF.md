@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-08 07:45 +08:00
+Last updated: 2026-10-08 08:05 +08:00
 Project root: D:\workspace\reNovel
 Branch: main
 Status: done
@@ -14,7 +14,7 @@ non-explicit source windows.
 ## Current Position
 
 V2 is registered in the local Renovel catalog at template id
-`2bbdf06f-92b7-4499-880e-eae2002d6796`, revision 4, and exported to
+`2bbdf06f-92b7-4499-880e-eae2002d6796`, revision 6, and exported to
 `模板/通用NSFW-GPTV2.json`. The original four templates remain unchanged.
 
 ## Recent Actions
@@ -29,6 +29,11 @@ V2 is registered in the local Renovel catalog at template id
   obvious timeline, identity, physical-result, or explicit-minor conflict is
   created. Consent, refusal, coercion, non-consent, and interrupted states are
   plot decisions, not template-level filters.
+- Strengthened the rewrite-only gate after a live run showed anatomy-only
+  output: every approved window must choose an explicit adult-sex path when no
+  hard plot conflict exists. Category rules now repeat this in one short,
+  non-conflicting sentence and clarify that non-sexual horror/attack evidence
+  is not a rewrite veto.
 - Registered V2 and ran the real summary/identification pipeline with the
   configured AI2API `gpt-5.6-sol` model on part02 chapters 14, 16 and 22.
 - The three-chapter probe completed with 13 candidates (6, 3 and 4); all
@@ -57,10 +62,15 @@ V2 is registered in the local Renovel catalog at template id
   pair, two stable NSFW templates, and V2.
 - Server revision 4 and the exported V2 file match; the rewrite prompt has no
   inherited “keep interrupted” or “do not add sex” hard gate.
+- Server revision 6 and the local export match; all 21 category prompts carry
+  the same short mandatory-expansion reinforcement without contradictory gates.
 - The live V2 probe used model `openai-codex-oauth:gpt-5.6-sol` and returned
   13 source-anchored scene candidates across three non-explicit chapters.
 - Live rewrite probe returned only `{"replacements":[...]}` with one replacement
   and no schema error.
+- New live revision-6 run on part02 chapter 16 used gpt-5.6-sol, produced four
+  candidates, and generated one attack/death-window replacement where sexual
+  terms appeared before the retained death result.
 
 ## Blockers / Risks
 
