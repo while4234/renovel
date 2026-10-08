@@ -1830,6 +1830,20 @@ mod tests {
     }
 
     #[test]
+    fn model_refusal_is_distinct_from_gateway_timeout() {
+        let refusal = parse_chat_response(json!({
+            "choices": [{"message": {"refusal": "blocked"}}]
+        }))
+        .expect_err("refusal");
+        assert!(matches!(refusal, ProviderError::Refused));
+        assert_eq!(refusal.safe_summary(), "provider refused to return content");
+        assert_ne!(
+            refusal.safe_summary(),
+            "上游网关超时（HTTP 524）：提供商未在网关期限内返回响应"
+        );
+    }
+
+    #[test]
     fn url_resolution_normalizes_v1_and_rejects_unsafe_targets() {
         let provider = config(Protocol::OpenAiResponses, "https://api.example.test/");
         let preview = RoutePreview::for_config(&provider).expect("preview");
