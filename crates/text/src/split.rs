@@ -581,7 +581,7 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
             chapter_number: None,
         });
     }
-    if matches!(normalized, "前言" | "前记" | "序言" | "序") {
+    if matches!(normalized, "前言" | "前记" | "序言" | "序" | "公告") {
         return Some(ParsedLabel {
             kind: MarkKind::FrontMatter,
             rule: "matter-front".to_owned(),
@@ -677,6 +677,22 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
             score: 98,
             volume_number: None,
             chapter_number: Some(chapter_number),
+        });
+    }
+    // A book-level `《书名》第N集 ... 作者：...` line is a volume marker.  Keep
+    // the existing episode-section rule above so `第一集 ... 第一节 ...`
+    // remains a chapter heading in formats that use episode/section nesting.
+    if title.trim_start().starts_with('《')
+        && (title.contains("作者：") || title.contains("作者:"))
+        && parse_chinese_prefix(normalized, '集').is_some()
+    {
+        let (volume_number, _) = parse_chinese_prefix(normalized, '集').expect("checked above");
+        return Some(ParsedLabel {
+            kind: MarkKind::Volume,
+            rule: "chinese-episode-volume".to_owned(),
+            score: 96,
+            volume_number: Some(volume_number),
+            chapter_number: None,
         });
     }
     for marker in ['章', '回', '话', '节', '幕', '集'] {
@@ -1153,7 +1169,7 @@ fn is_bracketed_volume_title(value: &str) -> bool {
 fn is_non_story_heading(value: &str) -> bool {
     ["预告", "灵异档案", "编者语"]
         .iter()
-        .any(|cue| value.contains(cue))
+        .any(|cue| value.trim_start().starts_with(cue))
 }
 
 fn is_source_site_heading_noise(value: &str) -> bool {
@@ -1846,6 +1862,62 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|node| node.rule == "chinese-parenthesized")
+        );
+    }
+
+    #[test]
+    fn recognizes_book_episode_volume_headers_without_promoting_rule_lines() {
+        let text = "《测试书》第一集 开始篇 作者：甲\n公告\n公告正文\n规定1第一条\n规则正文一\n規定２第二条\n规则正文二\n《测试书》第二集 续篇 作者：甲\n第一章 新的开始\n章节正文\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 1);
+        assert_eq!(preview.volume_count, 2);
+        assert_eq!(
+            preview
+                .nodes
+                .iter()
+                .filter(|node| node.kind == DocumentNodeKind::Chapter)
+                .map(|node| node.title.as_deref().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            vec!["第一章 新的开始"]
+        );
+        assert_eq!(
+            preview
+                .nodes
+                .iter()
+                .filter(|node| node.kind == DocumentNodeKind::Volume)
+                .count(),
+            2
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.kind == DocumentNodeKind::FrontMatter)
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.text.contains("规定1第一条") && node.text.contains("規定２第二条"))
+        );
+    }
+
+    #[test]
+    fn prose_mentions_of_non_story_cues_do_not_create_boundaries() {
+        let text = "第一章 开始\n正文里提到预告，但这里仍然属于本章。\n第二章 继续\n正文。\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 2);
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .all(|node| node.kind == DocumentNodeKind::Chapter)
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .all(|node| node.rule != "non-story-heading")
         );
     }
 
