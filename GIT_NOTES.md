@@ -2,11 +2,19 @@
 
 ## Android LAN AI2API provider URL fix (2026-10-09)
 
-- Implementation commit: `25ab6e2` (`fix: support Android LAN AI2API providers`).
+- Implementation commit: `8867a84` (`fix: support Android LAN AI2API providers`).
 - The shared provider bridge now accepts Android LAN input such as `192.168.1.6:8787/v1`, normalizes it to `http://192.168.1.6:8787/v1`, and enables the existing explicit local-HTTP provider flag only for private, loopback, link-local, or Tailscale-range literals. Remote HTTP remains fail-closed.
 - Updated both the legacy Android workbench bridge and the React model form; added provider URL and bridge payload regression tests.
 - UI typecheck and unit tests pass (80/80); provider tests pass (11/11); server library tests pass (30/30).
 - Android arm64 Release APK rebuilt and signature-verified (SHA-256: `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`).
+
+## Cross-platform release packaging (2026-10-09)
+
+- Rebuilt Windows desktop installers with `npm.cmd run build:desktop:installer`.
+- MSI: `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi`, 10,203,136 bytes, SHA-256 `1FAE3B92F3D6B952FE4E63FDEAAE89733A9E508666CFF468A95F0984B5B7F9A4`.
+- NSIS: `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe`, 6,458,428 bytes, SHA-256 `62B6637D419D1D95397E2E27E3B1130B8493C9A42623A6D63607548E4AFAC5F8`.
+- Rebuilt the signed Android arm64 Release APK with `npm.cmd run build:android:release`: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,389,982 bytes, SHA-256 `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`.
+- Validation: UI unit tests 80/80, provider tests 11/11, server library tests 30/30; Android APK Signature Scheme v2 verification passed.
 
 ## Provider reasoning verification and final dual-platform rebuild (2026-10-09)
 

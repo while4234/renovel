@@ -1,48 +1,50 @@
 # Project Handoff
 
-Last updated: 2026-10-09 22:52 +08:00
+Last updated: 2026-10-09 23:34 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: done
+Status: packaged; local commits ready to push
 
 ## Current Goal
-让 Android 端的 Custom OpenAI Compatible 模型配置可以稳定访问同一局域网中的 AI2API，例如 `192.168.1.6:8787/v1`。
+完成 AI2API 局域网模型配置修复，并重新打包电脑端与移动端后提交、推送代码。
 
 ## Current Position
-已完成 URL 规范化和局域网 HTTP 配置传递。安卓旧工作台与 React 模型页都会把裸地址补成 `http://...`；私有、回环、链路本地和 Tailscale 地址会带上后端已有的 `allowInsecureHttp` 显式配置，公网 HTTP 仍保持拒绝。
+reNovel 已支持 Android 端输入 `192.168.1.6:8787/v1` 或完整的 `http://192.168.1.6:8787/v1`。桥接层会规范化局域网地址并传递后端已有的 `allowInsecureHttp` 配置；公网 HTTP 仍保持拒绝。AI2API 已验证可从宿主机局域网地址访问。
 
 ## Recent Actions
-- 新增 `apps/ui/src/provider-url.ts`，统一规范化 Base URL 和本地 HTTP 判断。
-- 更新 `apps/ui/src/workbench-bridge.ts`，覆盖获取模型列表、测试连接、保存模型和已保存凭据匹配。
-- 更新 `apps/ui/src/App.tsx`，让新模型管理页使用同一规则。
-- 增加 URL 单测和安卓旧工作台桥接请求回归测试。
-- 重新生成 UI 与 Android arm64 Release APK。
+- 新增 `apps/ui/src/provider-url.ts`，统一 Base URL 规范化和本地 HTTP 判定。
+- 更新 `apps/ui/src/workbench-bridge.ts` 与 `apps/ui/src/App.tsx`，覆盖模型发现、测试、保存和凭据匹配。
+- 增加 URL 和安卓旧工作台桥接回归测试。
+- 重新打包 Windows MSI/NSIS 与 Android arm64 Release APK。
 
 ## Changed / Relevant Files
-- `apps/ui/src/provider-url.ts`: Base URL 规范化与本地 HTTP 判定。
-- `apps/ui/src/workbench-bridge.ts`: 旧安卓工作台到服务端模型接口的适配。
-- `apps/ui/src/App.tsx`: 新模型页的保存和配置读取。
-- `apps/ui/test/provider-url.test.mjs`: URL 规则测试。
-- `apps/ui/test/workbench-execution.test.mjs`: LAN AI2API 桥接请求测试。
-- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`: 最终构建产物（忽略目录）。
+- `apps/ui/src/provider-url.ts`
+- `apps/ui/src/workbench-bridge.ts`
+- `apps/ui/src/App.tsx`
+- `apps/ui/test/provider-url.test.mjs`
+- `apps/ui/test/workbench-execution.test.mjs`
+- `GIT_NOTES.md`
 
 ## Validation
-- `npm.cmd --prefix apps/ui run typecheck` -> passed。
-- `npm.cmd --prefix apps/ui run test:unit` -> 80 passed。
-- `node scripts/run-cargo.mjs test -p renovel-providers` -> 11 passed。
-- `node scripts/run-cargo.mjs test -p renovel-server --lib` -> 30 passed。
-- `npm.cmd run build:android:release` -> passed；APK v2 签名校验通过。
-- Android emulator `toybox nc -z 10.0.2.2 8787` -> passed，宿主 AI2API 端口可达。
-- APK SHA-256: `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`。
+- `npm.cmd run build:desktop:installer` -> passed; MSI and NSIS installers generated.
+- `npm.cmd run build:android:release` -> passed; APK v2 signature verification passed.
+- UI unit tests: 80 passed.
+- `node scripts/run-cargo.mjs test -p renovel-providers`: 11 passed.
+- `node scripts/run-cargo.mjs test -p renovel-server --lib`: 30 passed.
+- Desktop MSI SHA-256: `1FAE3B92F3D6B952FE4E63FDEAAE89733A9E508666CFF468A95F0984B5B7F9A4`.
+- Desktop NSIS SHA-256: `62B6637D419D1D95397E2E27E3B1130B8493C9A42623A6D63607548E4AFAC5F8`.
+- Android APK SHA-256: `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`.
 
 ## Blockers / Risks
-- 工作区存在与本任务无关的既有修改和大量 `.codex/` 诊断文件；提交时只暂存本任务文件与 Git Notes。
-- 尚未在用户的实体手机上安装最终 APK；需要安装本次 arm64 APK 后用 `http://192.168.1.6:8787/v1` 重新获取模型列表。
+- 工作区仍有与本任务无关的既有修改和大量 `.codex/` 诊断文件；它们未暂存、未提交。
+- 最终 APK 尚未安装到用户实体手机；需要安装后用 `http://192.168.1.6:8787/health` 和应用内模型列表做现场验证。
 
 ## Next Steps
-1. 将最终 APK 安装到实体 Android 手机并重新测试模型列表。
-2. 若手机仍超时，再检查 Windows 防火墙和路由器 AP 隔离；此时 URL 校验层已修复。
+1. 提交本次 Git Notes/Handoff 更新。
+2. 推送 `main` 到 `origin`。
+3. 推送完成后记录远程同步状态。
 
 ## Notes For Next Session
 - 不要把 API Key、OAuth 凭据或 `.codex/` 运行产物加入提交。
-- 输入完整 URL 推荐写成 `http://192.168.1.6:8787/v1`；即使省略协议，当前新桥接也会为局域网地址补全。
+- 电脑端安装包位于 `target/release/bundle/msi/` 和 `target/release/bundle/nsis/`。
+- Android arm64 APK 位于 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/`。
