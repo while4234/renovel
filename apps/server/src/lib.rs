@@ -955,6 +955,7 @@ fn remove_category_directness_conflicts(prompt: &str) -> String {
             "不改变人物年龄或关系。",
         )
         .replace("不凭空增加裸露、触碰或性交。", "")
+        .replace("只写原文支持的程度，", "")
 }
 
 /// This protocol is intentionally short and adult-neutral.  It is injected by
@@ -1373,7 +1374,13 @@ fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationCh
                 .category_rules
                 .iter()
                 .filter(|rule| rule.enabled)
-                .map(|rule| format!("{}: {}", rule.name, rule.rule))
+                .map(|rule| {
+                    format!(
+                        "{}: {}",
+                        rule.name,
+                        remove_category_directness_conflicts(rule.rule.trim())
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             format!(
@@ -1577,7 +1584,13 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
                 .category_rules
                 .iter()
                 .filter(|rule| rule.enabled)
-                .map(|rule| format!("{}: {}", rule.name, rule.rule))
+                .map(|rule| {
+                    format!(
+                        "{}: {}",
+                        rule.name,
+                        remove_category_directness_conflicts(rule.rule.trim())
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             let fixed_facts = window
@@ -5809,9 +5822,9 @@ mod tests {
 
     #[test]
     fn rewrite_prompt_removes_legacy_category_directness_vetoes() {
-        let category =
-            "扩写身体展示；不凭空增加裸露程度，不改变人物年龄或关系，不把单纯外貌描写写成性行为。";
+        let category = "扩写身体展示；只写原文支持的程度，不凭空增加裸露程度，不改变人物年龄或关系，不把单纯外貌描写写成性行为。";
         let normalized = remove_category_directness_conflicts(category);
+        assert!(!normalized.contains("只写原文支持的程度"));
         assert!(!normalized.contains("不凭空增加裸露程度"));
         assert!(!normalized.contains("不把单纯外貌描写写成性行为"));
         assert!(normalized.contains("不改变人物年龄或关系"));
