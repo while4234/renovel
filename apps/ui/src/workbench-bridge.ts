@@ -3,6 +3,7 @@ import { loadNativeCredential, persistNativeCredential, removeNativeCredential, 
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 import { sourceUploadHeaders } from "./source-upload";
 import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels } from "./model-capabilities";
+import { isLocalHttpProviderUrl, normalizeProviderBaseUrl } from "./provider-url";
 
 declare global {
   interface Window {
@@ -1333,7 +1334,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       provider,
       protocol,
       apiKey: stringValue(raw.apiKeyMasked ?? raw.api_key_masked, raw.credentialRef ? "••••••••" : ""),
-      baseUrl: stringValue(raw.baseUrl ?? raw.base_url, stringValue(config.baseUrl ?? config.base_url)),
+      baseUrl: normalizeProviderBaseUrl(stringValue(raw.baseUrl ?? raw.base_url, stringValue(config.baseUrl ?? config.base_url))),
       model: modelId,
       temperature: numberValue(raw.temperature ?? config.temperature, 0.7),
       maxTokens: numberValue(raw.maxTokens ?? raw.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
@@ -1408,6 +1409,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const modelCreate = async (data: Record<string, unknown>, modelId?: string): Promise<Record<string, unknown>> => {
     const provider = stringValue(data.provider, "custom").trim();
     const requestedModelId = stringValue(data.model, "").trim();
+    const baseUrl = normalizeProviderBaseUrl(stringValue(data.baseUrl));
     // The legacy Android dialog is also used to re-enter a model that was
     // already migrated from the desktop database.  The storage schema
     // intentionally has one row per provider/model pair, so turn that add
@@ -1432,6 +1434,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const capability = inferModelCapability(provider, requestedModelId, protocol);
     const requestedReasoning = normalizeReasoningSelection(data.reasoning ?? existingModel.reasoning ?? existingConfig.reasoning ?? existingConfig.reasoningEffort ?? existingConfig.reasoning_effort);
     const reasoning = capability.reasoningOptions.includes(requestedReasoning) ? requestedReasoning : "default";
+    const existingBaseUrl = normalizeProviderBaseUrl(stringValue(existingConfig.baseUrl ?? existingConfig.base_url));
+    const allowInsecureHttp = Boolean(baseUrl)
+      && (isLocalHttpProviderUrl(baseUrl)
+        || (baseUrl === existingBaseUrl && existingConfig.allowInsecureHttp === true));
     const nextConfig = {
       ...existingConfig,
       protocol,
@@ -1439,6 +1445,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       maxTokens: numberValue(data.maxTokens, 128_000),
       timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)),
     } as Record<string, unknown>;
+    if (baseUrl) {
+      nextConfig.baseUrl = baseUrl;
+      nextConfig.allowInsecureHttp = allowInsecureHttp;
+    }
     delete nextConfig.reasoningEffort;
     delete nextConfig.reasoning_effort;
     if (capability.reasoningSupported && reasoning !== "default") nextConfig.reasoning = reasoning;
@@ -1448,7 +1458,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       modelId: requestedModelId,
       displayName: stringValue(data.name, requestedModelId || "模型"),
       protocol,
-      baseUrl: stringValue(data.baseUrl) || undefined,
+      baseUrl: baseUrl || undefined,
+      allowInsecureHttp: baseUrl ? allowInsecureHttp : undefined,
       reasoning: capability.reasoningSupported ? reasoning : undefined,
       credentialRef: stringValue(existingModel.credentialRef ?? existingModel.credential_ref) || undefined,
       expectedRevision: resolvedModelId ? numberValue(existingModel.revision, 1) : undefined,
@@ -1584,7 +1595,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const selectedId = stringValue(config.id);
     const selectedModel = stringValue(config.model).trim();
     const selectedProvider = stringValue(config.provider).trim().toLowerCase();
-    const selectedBaseUrl = stringValue(config.baseUrl).trim().replace(/\/+$/, "");
+    const selectedBaseUrl = normalizeProviderBaseUrl(stringValue(config.baseUrl)).replace(/\/+$/, "");
     const selectedProtocol = stringValue(config.protocol).trim();
     const selectedCredentialRef = stringValue(config.credentialRef).trim();
     // The workbench model page predates the protocol field and sends only
@@ -1605,18 +1616,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       && protocolMatches
       && modelMatches
       && credentialMatches
-      && (!selectedBaseUrl || stringValue(model.baseUrl).trim().replace(/\/+$/, "") === selectedBaseUrl);
+      && (!selectedBaseUrl || normalizeProviderBaseUrl(stringValue(model.baseUrl)).replace(/\/+$/, "") === selectedBaseUrl);
   };
 
   const previewModelRequest = (config: Record<string, unknown>, fallbackModel = "dummy"): Record<string, unknown> => {
     const provider = stringValue(config.provider, "custom");
     const model = stringValue(config.model, fallbackModel) || fallbackModel;
     const apiKey = stringValue(config.apiKey).trim();
+    const baseUrl = normalizeProviderBaseUrl(stringValue(config.baseUrl));
     return {
       provider,
       modelId: model,
       displayName: stringValue(config.name, model),
-      baseUrl: stringValue(config.baseUrl).trim() || undefined,
+      baseUrl: baseUrl || undefined,
+      allowInsecureHttp: baseUrl ? isLocalHttpProviderUrl(baseUrl) : undefined,
       protocol: normalizeModelProtocol(config.protocol, provider),
       apiKey: hasInlineApiKey(config) ? apiKey : undefined,
       credentialRef: stringValue(config.credentialRef).trim() || undefined,
@@ -1632,19 +1645,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const attachSavedCredential = (config: Record<string, unknown>, models: unknown[]): Record<string, unknown> => {
     if (stringValue(config.credentialRef).trim() || hasInlineApiKey(config)) return config;
     const provider = stringValue(config.provider).trim().toLowerCase();
-    const baseUrl = stringValue(config.baseUrl).trim().replace(/\/+$/, "");
+    const baseUrl = normalizeProviderBaseUrl(stringValue(config.baseUrl)).replace(/\/+$/, "");
     const modelId = stringValue(config.model).trim();
     const candidates = models
       .map((raw) => record(raw))
       .filter((model) => stringValue(model.credentialRef ?? model.credential_ref).trim())
       .filter((model) => !provider || stringValue(model.provider).trim().toLowerCase() === provider)
-      .filter((model) => !baseUrl || stringValue(model.baseUrl ?? model.base_url).trim().replace(/\/+$/, "") === baseUrl)
+      .filter((model) => !baseUrl || normalizeProviderBaseUrl(stringValue(model.baseUrl ?? model.base_url)).replace(/\/+$/, "") === baseUrl)
       .filter((model) => !modelId || modelId === "dummy" || stringValue(model.modelId ?? model.model_id) === modelId)
       .sort((left, right) => {
         const score = (model: Record<string, unknown>) => {
           let value = 0;
           if (provider && stringValue(model.provider).trim().toLowerCase() === provider) value += 4;
-          if (baseUrl && stringValue(model.baseUrl ?? model.base_url).trim().replace(/\/+$/, "") === baseUrl) value += 2;
+          if (baseUrl && normalizeProviderBaseUrl(stringValue(model.baseUrl ?? model.base_url)).replace(/\/+$/, "") === baseUrl) value += 2;
           if (modelId && modelId !== "dummy" && stringValue(model.modelId ?? model.model_id) === modelId) value += 1;
           return value;
         };

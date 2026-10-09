@@ -9,6 +9,7 @@ import { NovelWorkbench } from "./workbench-frontend";
 import { appFetch, isAndroidRuntime, isNativeRuntime, listenMobileLifecycle, listenNativeClose, loadNativeCredential, mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, persistNativeCredential, removeNativeCredential } from "./native";
 import { sourceUploadHeaders } from "./source-upload";
 import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels, type ModelCapability, type ModelProtocol, type ReasoningSelection } from "./model-capabilities";
+import { isLocalHttpProviderUrl, normalizeProviderBaseUrl } from "./provider-url";
 
 declare global {
   interface Window { __RENOVEL_CSRF_TOKEN__?: string | null }
@@ -25,6 +26,7 @@ type Model = {
   modelId: string;
   revision: number;
   baseUrl: string;
+  allowInsecureHttp: boolean;
   apiKeyMasked: string;
   hasApiKey: boolean;
   credentialRef?: string;
@@ -147,7 +149,8 @@ function normalizeModel(raw: RawModel): Model {
     modelId,
     displayName: readString(raw, "displayName", "display_name") || readString(raw, "modelId", "model_id"),
     revision: readNumber(raw, "revision") || 1,
-    baseUrl: readString(raw, "baseUrl", "base_url") || readString(config, "baseUrl", "base_url"),
+    baseUrl: normalizeProviderBaseUrl(readString(raw, "baseUrl", "base_url") || readString(config, "baseUrl", "base_url")),
+    allowInsecureHttp: Boolean(raw.allowInsecureHttp ?? raw.allow_insecure_http ?? config.allowInsecureHttp ?? config.allow_insecure_http),
     apiKeyMasked,
     hasApiKey: Boolean(raw.hasApiKey ?? raw.has_api_key ?? raw.credentialRefMasked ?? raw.credential_ref_masked ?? apiKeyMasked),
     credentialRef: readString(raw, "credentialRef", "credential_ref") || undefined,
@@ -310,8 +313,13 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
     try {
       setSaving(true);
       setError("");
-      const config: Record<string, string> = {};
-      if (baseUrl.trim()) config.baseUrl = baseUrl.trim();
+      const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
+      const allowInsecureHttp = normalizedBaseUrl
+        ? isLocalHttpProviderUrl(normalizedBaseUrl)
+        : Boolean(initial?.allowInsecureHttp);
+      const config: Record<string, unknown> = {};
+      if (normalizedBaseUrl) config.baseUrl = normalizedBaseUrl;
+      config.allowInsecureHttp = allowInsecureHttp;
       config.protocol = protocol;
       if (capability.reasoningSupported && selectedReasoning !== "default") config.reasoning = selectedReasoning;
       const body = {
@@ -319,7 +327,8 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
         protocol,
         modelId: modelId.trim(),
         displayName: displayName.trim(),
-        baseUrl: baseUrl.trim() || undefined,
+        baseUrl: normalizedBaseUrl || undefined,
+        allowInsecureHttp,
         apiKey: apiKey || undefined,
         reasoning: capability.reasoningSupported ? selectedReasoning : undefined,
         configJson: JSON.stringify(config),

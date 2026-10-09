@@ -1,5 +1,13 @@
 # Git Notes
 
+## Android LAN AI2API provider URL fix (2026-10-09)
+
+- Implementation commit: `25ab6e2` (`fix: support Android LAN AI2API providers`).
+- The shared provider bridge now accepts Android LAN input such as `192.168.1.6:8787/v1`, normalizes it to `http://192.168.1.6:8787/v1`, and enables the existing explicit local-HTTP provider flag only for private, loopback, link-local, or Tailscale-range literals. Remote HTTP remains fail-closed.
+- Updated both the legacy Android workbench bridge and the React model form; added provider URL and bridge payload regression tests.
+- UI typecheck and unit tests pass (80/80); provider tests pass (11/11); server library tests pass (30/30).
+- Android arm64 Release APK rebuilt and signature-verified (SHA-256: `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`).
+
 ## Provider reasoning verification and final dual-platform rebuild (2026-10-09)
 
 - Added an optional `reasoning`/`reasoningEffort` field to the model connection probe so an explicit effort is sent on a real completion request; the existing OpenAI Responses default probe behavior is preserved.

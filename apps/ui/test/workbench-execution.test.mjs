@@ -541,3 +541,38 @@ test("project settings save waits for a stopped summary worker before retrying",
   assert.ok(calls.some((call) => call.url.endsWith("/summary-runs/run-neutral/stop")), "the stale summary run is stopped before retrying");
   assert.equal(lock, false);
 });
+
+test("legacy Android model discovery normalizes a LAN AI2API endpoint and opts into local HTTP", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const calls = [];
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/models/preview/info") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.baseUrl, "http://192.168.1.6:8787/v1");
+      assert.equal(body.allowInsecureHttp, true);
+      return { models: [{ id: "gpt-4o", owned_by: "ai2api" }] };
+    }
+    throw new Error(`unexpected provider request: ${init.method ?? "GET"} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+
+  const result = await bridge.invoke("get_ai_models", {
+    config: {
+      provider: "custom",
+      baseUrl: "192.168.1.6:8787/v1",
+      apiKey: "gateway-key",
+      model: "gpt-4o",
+    },
+  });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.data, [{ id: "gpt-4o", group: "ai2api" }]);
+  assert.equal(calls.filter((call) => call.url === "/api/models/preview/info").length, 1);
+});
