@@ -67,13 +67,23 @@ function chapterNeedsRewrite(chapter: Record<string, unknown>): boolean {
   return Array.isArray(scenes) && scenes.length > 0;
 }
 
-function chapterRewriteIsUsable(chapter: Record<string, unknown>): boolean {
-  if (!chapterNeedsRewrite(chapter)) return true;
+function chapterHasResumableRewrite(chapter: Record<string, unknown>): boolean {
   const original = stringValue(chapter.text);
   const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
   const rewritten = stringValue(rewrite.text);
   const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
-  return Boolean(rewritten && rewritten !== original && USABLE_REWRITE_QUALITY.has(qualityStatus));
+  const rewriteStatus = stringValue(rewrite.status).toLowerCase();
+  // A settings change can mark the quality assessment stale while retaining
+  // the atomically published chapter revision. That revision is still a
+  // completed checkpoint for a stopped batch and must not be generated again
+  // when the user changes the model/template and resumes.
+  const retainedPublishedRewrite = qualityStatus === "stale" && rewriteStatus === "current";
+  return Boolean(rewritten && rewritten !== original && (USABLE_REWRITE_QUALITY.has(qualityStatus) || retainedPublishedRewrite));
+}
+
+function chapterRewriteIsUsable(chapter: Record<string, unknown>): boolean {
+  if (!chapterNeedsRewrite(chapter)) return true;
+  return chapterHasResumableRewrite(chapter);
 }
 
 function chapterRewriteIsTerminalFallback(chapter: Record<string, unknown>): boolean {
@@ -908,17 +918,58 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     "failed",
     "cancelled",
   ]);
-  const waitForSummaryRunToSettle = async (runId: string, timeoutMs = 10_000): Promise<string> => {
+  const waitForProjectSettingsUnlock = async (projectId: string, timeoutMs = 30_000): Promise<boolean> => {
+    let settings: ProjectSettingsResponse["settings"];
+    try {
+      settings = await readProjectSettings(options.requestJson, projectId);
+    } catch {
+      return false;
+    }
+    const body = JSON.stringify({
+      expectedRevision: settings.revision,
+      baseJson: settings.baseJson,
+      aiJson: settings.aiJson,
+      strategyJson: settings.strategyJson,
+      configJson: settings.configJson,
+    });
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() <= deadline) {
+      try {
+        const payload = await options.requestJson<{ preview?: { lock?: unknown } }>(
+          `/api/projects/${encodeURIComponent(projectId)}/settings/impact`,
+          { method: "POST", body },
+        );
+        if (!payload.preview?.lock) return true;
+      } catch {
+        // The stop request and the worker drain are separate requests. Keep
+        // polling through transient reads; the final write re-reads the
+        // settings revision before committing.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return false;
+  };
+  const waitForSummaryRunToSettle = async (
+    runId: string,
+    projectId: string,
+    timeoutMs = 30_000,
+  ): Promise<string> => {
     const deadline = Date.now() + timeoutMs;
     let status = "";
     while (Date.now() <= deadline) {
       const payload = await options.requestJson<Record<string, unknown>>(`/api/summary-runs/${encodeURIComponent(runId)}`);
       const run = record(payload.run ?? payload);
       status = stringValue(run.status).toLowerCase();
-      if (summaryTerminalStatuses.has(status) || status === "paused") return status;
+      if (summaryTerminalStatuses.has(status) || status === "paused") break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    return status;
+    if (!summaryTerminalStatuses.has(status) && status !== "paused") {
+      return (await waitForProjectSettingsUnlock(projectId)) ? "paused" : status;
+    }
+    // The durable run status can settle just before the worker guard drops.
+    // Wait for the authoritative settings lock as well before allowing a
+    // retry or configuration write to proceed.
+    return (await waitForProjectSettingsUnlock(projectId)) ? status : "stopping";
   };
   const stopActiveSummaryRun = async (projectId: string): Promise<string> => {
     const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
@@ -929,7 +980,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const execution = summaryExecutions.get(projectId);
     if (execution) execution.cancelRequested = true;
     await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
-    return waitForSummaryRunToSettle(runId);
+    return waitForSummaryRunToSettle(runId, projectId);
   };
   // A rewrite can be blocked before any provider call when the persisted scene
   // candidates still contain an unresolved source anchor.  Remember the stage
@@ -2071,7 +2122,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const hasExplicitRoleUpdate = Boolean(
             stringValue(data.summaryModelId).trim() || stringValue(data.rewriteModelId).trim(),
           );
-          await writeProjectSettings(options.requestJson, projectId, {
+          const settingsPatch: ProjectSettingsPatch = {
             modelId: stringValue(data.modelId).trim() || undefined,
             summaryModelId: stringValue(data.summaryModelId).trim() || undefined,
             rewriteModelId: stringValue(data.rewriteModelId).trim() || undefined,
@@ -2081,7 +2132,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             concurrency: numberValue(data.concurrency, NaN),
             targetCharacters: numberValue(data.expandWordCount, NaN),
             templateDocument: nextDocument,
-          });
+          };
+          try {
+            await writeProjectSettings(options.requestJson, projectId, settingsPatch);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            const summaryLock = /locked for summary|summary and scene identification are running/i.test(message);
+            if (!summaryLock) throw error;
+            // A stop click can race the final provider response. Reuse the
+            // same durable stop waiter as retry actions, then rebuild the
+            // settings payload from the latest revision before retrying once.
+            const settledStatus = await stopActiveSummaryRun(projectId);
+            if (settledStatus && !["paused", ...summaryTerminalStatuses].includes(settledStatus)) throw error;
+            await writeProjectSettings(options.requestJson, projectId, settingsPatch);
+          }
           // Read the workspace only after the settings transaction succeeds.
           // This keeps a failed CAS/validation response from replacing the
           // in-memory project with a partial DTO and makes the returned
@@ -2488,18 +2552,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectStageOverrides.set(projectId, stopStage);
           emit("pipeline-project-status", { projectId, status: "pending", currentStage: stopStage });
           emit("pipeline-cancelled", { projectId, stage: stopStage });
-          const stopRunId = summaryExecution?.runId;
-          const stopRequest = stopRunId
-            ? options.requestJson(`/api/summary-runs/${encodeURIComponent(stopRunId)}/stop`, { method: "POST" })
-            : options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`)
-            .then((workspace) => {
-              const run = record(workspace.summaryRun ?? workspace.summary_run);
-              const runId = stringValue(run.id);
-              const status = stringValue(run.status).toLowerCase();
-              if (!runId || ["completed", "completed_with_issues", "succeeded", "succeeded_with_review", "failed", "cancelled"].includes(status)) return;
-              return options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
-            });
-          void stopRequest.catch(() => undefined);
+          // Stop is a durable request, but the worker may still be inside a
+          // provider call. Wait for the run and its settings lock to settle so
+          // a following project-model save cannot race the old summary.
+          await stopActiveSummaryRun(projectId).catch(() => undefined);
           return result(true);
         }
         case "goto_stage": {
@@ -3090,12 +3146,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       for (const chapter of chapters) {
         ensureActive();
         const chapterId = stringValue(chapter.id);
-        const currentRewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
-        const original = stringValue(chapter.text);
-        const rewritten = stringValue(currentRewrite.text);
-        const qualityStatus = stringValue(currentRewrite.qualityStatus ?? currentRewrite.quality_status).toLowerCase();
-        const rewriteIsUsable = ["passed", "too_long", "no_scene_skipped"].includes(qualityStatus);
-        if (!chapterId || (rewritten && rewritten !== original && rewriteIsUsable && !execution.chapterIds?.has(chapterId))) continue;
+        const rewriteIsResumable = chapterHasResumableRewrite(chapter);
+        if (!chapterId || (rewriteIsResumable && !execution.chapterIds?.has(chapterId))) continue;
         if (execution.chapterIds && !execution.chapterIds.has(chapterId)) continue;
         const chapterScenes = approvedScenes.filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId);
         if (!chapterScenes.length) continue;

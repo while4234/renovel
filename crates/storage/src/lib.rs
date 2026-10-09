@@ -3548,18 +3548,35 @@ impl Storage {
 
     pub fn reconcile_summary_run(&self, run_id: EntityId) -> Result<SummaryRun, StorageError> {
         let connection = self.lock()?;
-        let (stop_requested, total, terminal, failures): (i64, i64, i64, i64) = connection
+        let (project_id, current_status, stop_requested, total, terminal, failures):
+            (EntityId, String, i64, i64, i64, i64) = connection
             .query_row(
-                "SELECT r.stop_requested, COUNT(c.id), COALESCE(SUM(CASE WHEN c.status IN ('succeeded', 'succeeded_with_review', 'failed', 'skipped') THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN c.status IN ('failed', 'succeeded_with_review') OR c.summary_status IN ('failed', 'refused', 'truncated', 'empty', 'json_error', 'schema_error', 'context_budget_exceeded', 'provider_error') OR c.identification_status IN ('failed', 'refused', 'truncated', 'empty', 'json_error', 'schema_error', 'context_budget_exceeded', 'provider_error') THEN 1 ELSE 0 END), 0) FROM summary_runs r LEFT JOIN summary_chapters c ON c.run_id = r.id WHERE r.id = ?1 GROUP BY r.id, r.stop_requested",
+                "SELECT r.project_id, r.status, r.stop_requested, COUNT(c.id), COALESCE(SUM(CASE WHEN c.status IN ('succeeded', 'succeeded_with_review', 'failed', 'skipped') THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN c.status IN ('failed', 'succeeded_with_review') OR c.summary_status IN ('failed', 'refused', 'truncated', 'empty', 'json_error', 'schema_error', 'context_budget_exceeded', 'provider_error') OR c.identification_status IN ('failed', 'refused', 'truncated', 'empty', 'json_error', 'schema_error', 'context_budget_exceeded', 'provider_error') THEN 1 ELSE 0 END), 0) FROM summary_runs r LEFT JOIN summary_chapters c ON c.run_id = r.id WHERE r.id = ?1 GROUP BY r.id, r.project_id, r.status, r.stop_requested",
                 [run_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((parse_id_value(row.get::<_, String>(0)?)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
             )
             .optional()?
             .ok_or_else(|| StorageError::NotFound {
                 entity: "summary run",
                 id: run_id.to_string(),
             })?;
-        let status = if stop_requested != 0 {
+        let active_operation_lock = connection
+            .query_row(
+                "SELECT 1 FROM project_operation_locks WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some();
+        // A stop request is durable immediately, but an in-flight summary
+        // worker still owns the project operation lock until its current model
+        // call returns. Keep the read model in `stopping` during that window;
+        // otherwise the UI can enable settings while the worker may still
+        // publish a late revision. `SummaryService::run` calls
+        // `settle_summary_stop` after the worker pool drains.
+        let status = if stop_requested != 0 && active_operation_lock && current_status != "paused" {
+            "stopping"
+        } else if stop_requested != 0 {
             "paused"
         } else if total > 0 && terminal == total {
             if failures > 0 {
@@ -7953,6 +7970,102 @@ mod tests {
         storage
             .save_project_settings(project.id, settings.revision, "{}", "{}", "{}", "{}", &[])
             .expect("save after stop");
+    }
+
+    #[test]
+    fn stopping_summary_run_keeps_settings_locked_until_worker_lock_releases() {
+        let (_directory, storage) = storage();
+        let project = storage
+            .create_project("summary-stop-lock")
+            .expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("source revision");
+        storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "input",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let run = storage
+            .start_summary_run(
+                project.id,
+                source.id,
+                source_revision.revision,
+                1,
+                "source-hash",
+                "snapshot-hash",
+                "{}",
+                "summary-stop-lock-run",
+                &[SummaryChapterSpec {
+                    chapter_id: "chapter-0".to_owned(),
+                    chapter_order: 0,
+                    source_hash: "chapter-hash".to_owned(),
+                }],
+            )
+            .expect("summary run");
+        let worker_lock = storage
+            .acquire_project_operation_lock(
+                project.id,
+                "summary",
+                "summary and scene identification are running",
+                1,
+            )
+            .expect("worker lock");
+        let settings = storage
+            .get_or_create_project_settings(project.id)
+            .expect("settings");
+
+        storage.request_summary_stop(run.id).expect("request stop");
+        let stopping = storage
+            .reconcile_summary_run(run.id)
+            .expect("reconcile while worker drains");
+        assert_eq!(stopping.status, "stopping");
+        assert!(matches!(
+            storage.save_project_settings(
+                project.id,
+                settings.revision,
+                "{}",
+                "{}",
+                "{}",
+                "{}",
+                &[],
+            ),
+            Err(StorageError::ProjectOperationLocked { kind, .. }) if kind == "summary"
+        ));
+
+        let paused = storage
+            .settle_summary_stop(run.id)
+            .expect("settle after worker drains");
+        assert_eq!(paused.status, "paused");
+        assert!(matches!(
+            storage.reconcile_summary_run(run.id),
+            Ok(run) if run.status == "paused"
+        ));
+        assert!(matches!(
+            storage.save_project_settings(
+                project.id,
+                settings.revision,
+                "{}",
+                "{}",
+                "{}",
+                "{}",
+                &[],
+            ),
+            Err(StorageError::ProjectOperationLocked { kind, .. }) if kind == "summary"
+        ));
+        storage
+            .release_project_operation_lock(project.id, worker_lock.lock_id)
+            .expect("release worker lock");
+        storage
+            .save_project_settings(project.id, settings.revision, "{}", "{}", "{}", "{}", &[])
+            .expect("save after worker lock release");
     }
 
     #[test]

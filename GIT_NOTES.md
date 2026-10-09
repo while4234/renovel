@@ -584,3 +584,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Provider HTTP 400 is not covered by the provider retry loop; summary manual retries lack a shared three-attempt cap and do not expose attempt metadata.
 - Legacy UI progress, stop-state, skip-state, and dual-model confirmation have separate read models; detailed evidence is in `.codex/novel-batch-operation-report-20261009.md`.
 - No source code was changed.
+
+## 2026-10-09 — Stop-safe settings and rewrite resume
+
+- Summary stop now remains `stopping` while the durable worker still owns the project operation lock. The workbench waits for the run and authoritative settings lock before allowing a configuration retry.
+- Configuration writes that race a summary stop rebuild the latest settings payload and retry after the lock is released.
+- Rewrite resume treats a `current` published chapter with a `stale` quality marker as an existing checkpoint after model/template changes, so it skips that chapter and continues with the next unfinished chapter.
+- Regression coverage: UI unit tests 76 passed; Cargo workspace tests passed; targeted storage stop-lock tests passed; TypeScript and targeted Rust formatting checks passed. Full workspace formatting still reports the pre-existing `crates/text/examples/inspect_split.rs` diff.
+- Implementation commit: `1852161` (`fix: make stopped pipelines resumable`).

@@ -387,3 +387,157 @@ test("completed rewrite batches can continue to merge with original fallback cha
   assert.equal(result.data?.success ?? true, true);
   assert.ok(events.some((event) => event.event === "pipeline-project-status" && event.payload.currentStage === 5));
 });
+
+test("resuming rewrite skips published chapters whose quality was invalidated by a settings change", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const calls = [];
+  const plannedChapterIds = [];
+  const generatedChapterIds = [];
+  const publishedChapterIds = [];
+  const chapters = [
+    {
+      ...neutralChapter("chapter-0", "succeeded", "已完成章节"),
+      needsRewrite: true,
+      rewriteReason: { scenes: [{ id: "scene-0" }] },
+      currentRewrite: { status: "current", text: "已完成章节的旧模型结果", qualityStatus: "stale" },
+    },
+    {
+      ...neutralChapter("chapter-1", "succeeded", "待处理章节"),
+      needsRewrite: true,
+      rewriteReason: { scenes: [{ id: "scene-1" }] },
+    },
+  ];
+  const workspace = {
+    project: { id: "project-neutral", name: "中性验收工程", status: "pending", currentStage: 4 },
+    snapshot: { id: "snapshot-neutral", templateId: "", targetCharacters: 500 },
+    source: { id: "source-neutral", revision: 1, hash: "source-hash" },
+    split: { id: "split-neutral", revision: 1 },
+    summaryRun: { id: "run-neutral", status: "completed", sourceId: "source-neutral", sourceRevision: 1, splitRevision: 1 },
+    chapters,
+  };
+  const approvedScenes = chapters.map((chapter) => ({
+    id: `scene-${chapter.id.slice(-1)}`,
+    chapterId: chapter.id,
+    source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" },
+  }));
+  const approvedSet = { scenes: approvedScenes, categoryRules: [{ id: "literary_scene", name: "叙事场景", rule: "按原文证据范围进行安全改写", enabled: true }] };
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
+    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
+    if (url === "/api/summary-runs/run-neutral/scene-candidates") {
+      return { candidates: approvedScenes.map((scene) => ({ ...scene, reviewRequired: false })) };
+    }
+    if (url === "/api/summary-runs/run-neutral/approved-scenes" && method === "POST") return { set: approvedSet };
+    if (url === "/api/summary-runs/run-neutral/approved-scenes" && method === "GET") return { set: approvedSet };
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      const body = JSON.parse(init.body);
+      const chapterId = body.chapters[0].chapterId;
+      plannedChapterIds.push(chapterId);
+      return {
+        plan: {
+          planId: `plan-${chapterId}`,
+          targetDelta: 500,
+          totalTargetDelta: 500,
+          skipped: false,
+          windows: [{
+            windowId: `window-${chapterId}`,
+            targetDelta: 500,
+            startByte: 0,
+            endByte: 10,
+            expectedOriginalHash: "original-hash",
+            originalText: `原文 ${chapterId}`,
+          }],
+        },
+      };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body);
+      const chapterId = body.chapters[0].chapterId;
+      generatedChapterIds.push(chapterId);
+      return { replacements: [{ windowId: `window-${chapterId}`, replacement: `原文 ${chapterId} 扩写` }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      const body = JSON.parse(init.body);
+      const chapterId = body.chapters[0].chapterId;
+      publishedChapterIds.push(chapterId);
+      return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    throw new Error(`unexpected rewrite resume request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+
+  const result = await bridge.invoke("start_rewrite_stage", { projectId: "project-neutral" });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(plannedChapterIds, ["chapter-1"], "the stale quality marker must not erase the published checkpoint");
+  assert.deepEqual(generatedChapterIds, ["chapter-1"]);
+  assert.deepEqual(publishedChapterIds, ["chapter-1"]);
+});
+
+test("project settings save waits for a stopped summary worker before retrying", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const calls = [];
+  let runStatus = "running";
+  let lock = true;
+  let putAttempts = 0;
+  const run = () => ({
+    id: "run-neutral",
+    status: runStatus,
+    sourceId: "source-neutral",
+    sourceRevision: 1,
+    splitRevision: 1,
+  });
+  const workspace = () => ({
+    project: { id: "project-neutral", name: "中性验收工程" },
+    snapshot: { id: "snapshot-neutral", templateId: "" },
+    source: { id: "source-neutral", revision: 1 },
+    split: { id: "split-neutral", revision: 1 },
+    summaryRun: run(),
+    chapters: [neutralChapter("chapter-0", "running", "第一章")],
+  });
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/projects/project-neutral/workspace") return workspace();
+    if (url === "/api/projects/project-neutral/settings" && method === "GET") return { settings: settings() };
+    if (url === "/api/projects/project-neutral/settings" && method === "PUT") {
+      putAttempts += 1;
+      if (lock) throw new Error("project project-neutral is locked for summary: summary and scene identification are running");
+      return { settings: settings() };
+    }
+    if (url === "/api/projects/project-neutral/summary-runs" && method === "GET") return { runs: [run()] };
+    if (url === "/api/summary-runs/run-neutral/stop" && method === "POST") {
+      runStatus = "paused";
+      lock = false;
+      return { run: run() };
+    }
+    if (url === "/api/summary-runs/run-neutral" && method === "GET") return { run: run() };
+    if (url === "/api/projects/project-neutral/settings/impact" && method === "POST") {
+      return { preview: { lock: lock ? { kind: "summary", reason: "summary and scene identification are running", affectedChapters: 1 } : null } };
+    }
+    throw new Error(`unexpected fake settings request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+
+  const result = await bridge.invoke("update_project", {
+    id: "project-neutral",
+    data: { summaryModelId: "new-summary-model" },
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(putAttempts, 2, "the write retries after the stop releases the lock");
+  assert.ok(calls.some((call) => call.url.endsWith("/summary-runs/run-neutral/stop")), "the stale summary run is stopped before retrying");
+  assert.equal(lock, false);
+});
