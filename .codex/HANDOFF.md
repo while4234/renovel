@@ -3,7 +3,7 @@
 Last updated: 2026-10-09 23:34 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: packaged; local commits ready to push
+Status: pushed to origin/main
 
 ## Current Goal
 完成 AI2API 局域网模型配置修复，并重新打包电脑端与移动端后提交、推送代码。
@@ -31,6 +31,7 @@ reNovel 已支持 Android 端输入 `192.168.1.6:8787/v1` 或完整的 `http://1
 - UI unit tests: 80 passed.
 - `node scripts/run-cargo.mjs test -p renovel-providers`: 11 passed.
 - `node scripts/run-cargo.mjs test -p renovel-server --lib`: 30 passed.
+- `origin/main` 已推送到提交 `76650e6`。
 - Desktop MSI SHA-256: `1FAE3B92F3D6B952FE4E63FDEAAE89733A9E508666CFF468A95F0984B5B7F9A4`.
 - Desktop NSIS SHA-256: `62B6637D419D1D95397E2E27E3B1130B8493C9A42623A6D63607548E4AFAC5F8`.
 - Android APK SHA-256: `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`.
@@ -40,9 +41,9 @@ reNovel 已支持 Android 端输入 `192.168.1.6:8787/v1` 或完整的 `http://1
 - 最终 APK 尚未安装到用户实体手机；需要安装后用 `http://192.168.1.6:8787/health` 和应用内模型列表做现场验证。
 
 ## Next Steps
-1. 提交本次 Git Notes/Handoff 更新。
-2. 推送 `main` 到 `origin`。
-3. 推送完成后记录远程同步状态。
+1. 将 Android arm64 APK 安装到实体手机。
+2. 用 `http://192.168.1.6:8787/health` 和应用内模型列表做现场验证。
+3. 若手机无法访问健康检查，再检查 Windows 防火墙和路由器 AP 隔离。
 
 ## Notes For Next Session
 - 不要把 API Key、OAuth 凭据或 `.codex/` 运行产物加入提交。
