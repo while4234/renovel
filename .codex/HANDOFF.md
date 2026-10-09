@@ -50,4 +50,4 @@ Status: done
 ## Next Steps
 
 1. Keep unrelated workspace changes unstaged.
-2. Continue from commit `1852161` if follow-up validation or release work is needed.
+2. Continue from commit `129b457` if follow-up validation or release work is needed.

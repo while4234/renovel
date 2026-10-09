@@ -591,4 +591,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Configuration writes that race a summary stop rebuild the latest settings payload and retry after the lock is released.
 - Rewrite resume treats a `current` published chapter with a `stale` quality marker as an existing checkpoint after model/template changes, so it skips that chapter and continues with the next unfinished chapter.
 - Regression coverage: UI unit tests 76 passed; Cargo workspace tests passed; targeted storage stop-lock tests passed; TypeScript and targeted Rust formatting checks passed. Full workspace formatting still reports the pre-existing `crates/text/examples/inspect_split.rs` diff.
-- Implementation commit: `1852161` (`fix: make stopped pipelines resumable`).
+- Implementation commit: `129b457` (`fix: make stopped pipelines resumable`).
