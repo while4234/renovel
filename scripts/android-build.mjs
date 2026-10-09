@@ -202,7 +202,7 @@ await ensureSigner(env);
 await ensureAndroidProject(env);
 await patchAndroidGradle(env);
 const command = process.platform === "win32" ? "npx.cmd" : "npx";
-const buildArgs = ["tauri", "android", "build", "--apk", "--split-per-abi", "--target", target, "--ci"];
+const buildArgs = ["tauri", "android", "build", "--features", "custom-protocol", "--apk", "--split-per-abi", "--target", target, "--ci"];
 if (debug) buildArgs.push("--debug");
 run(command, buildArgs, env);
 await verifyArtifact(env);

@@ -41,15 +41,33 @@
 
   const modelInput = (dialog) => dialog.querySelector(".model-select input, input[placeholder*='模型']");
 
+  const modelIdFromDialog = (dialog) => {
+    const inputValue = String(modelInput(dialog)?.value || "").trim();
+    if (inputValue) return inputValue;
+    const dialogText = String(dialog.textContent || "");
+    const catalog = Array.isArray(window.__RENOVEL_MODEL_REASONING_CATALOG__)
+      ? window.__RENOVEL_MODEL_REASONING_CATALOG__
+      : [];
+    // a-select keeps the selected model in its rendered label while its
+    // search input can be empty. Recover the exact saved model from that
+    // label so prefixed IDs such as openai-codex-oauth:gpt-5.6-sol still
+    // reach the same capability resolver as typed model IDs.
+    const renderedModel = catalog
+      .map((item) => String(item?.model || "").trim())
+      .find((model) => model && dialogText.includes(model));
+    return renderedModel || "";
+  };
+
   const render = () => {
     const dialog = document.querySelector(".model-dialog");
     if (!dialog) return;
-    const input = modelInput(dialog);
-    const modelId = String(input?.value || "").trim();
+    const modelId = modelIdFromDialog(dialog);
     const entry = catalogEntry(modelId);
-    const options = Array.isArray(entry?.reasoningOptions) && entry.reasoningOptions.length
-      ? entry.reasoningOptions.map((value) => String(value))
-      : inferredOptions(modelId);
+    const options = entry && entry.reasoningSupported === false
+      ? ["default"]
+      : Array.isArray(entry?.reasoningOptions) && entry.reasoningOptions.length
+        ? entry.reasoningOptions.map((value) => String(value))
+        : inferredOptions(modelId);
     if (state.modelId !== modelId) {
       state.modelId = modelId;
       state.value = options.includes(String(entry?.reasoning || "default")) ? String(entry?.reasoning) : "default";

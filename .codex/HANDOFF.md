@@ -1,40 +1,45 @@
-# Git Handoff
+# Project Handoff
 
-Last updated: 2026-10-09 10:05 +08:00
+Last updated: 2026-10-09 12:45 +08:00
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: ready for review
+Status: done
 
 ## Current Goal
-分析并优化 gaz 第五章的改写提示词：先只删除与“场景已明确暴露时仍限制下半身描写”冲突的规则，真实测试有效后再同步模板；衣物确实遮挡的场景继续保留原有边界，不新增额外色情化规则。
+让模型思考深度按模型 ID 关键词自适应，并完成桌面端与 Android release 构建；根据用户要求，只对已配置的 GCLI Gemini 模型做一次真实思考深度请求。
 
 ## Current Position
-已重建 gaz 第五章实际发送给 AI2API 的改写提示词，并用同一窗口做基线与“仅删除冲突措辞”的真实调用对比。删除后下半身具体解剖描写增加，限制性“没有完全……”表述消失；因此没有继续添加补充规则。
+已完成前缀模型 ID 解析、服务端能力目录驱动的思考选项、发布版内嵌前端修复，以及连接测试对指定 reasoning 的透传。真实调用 `抗截断-gemini-3.8-flash` 一次并传入 `medium`，GCLI 返回 `provider connection succeeded`；最终模型目录显示 `reasoningSupported: true` 和 `default/none/low/medium/high/max`。GPT/Claude 供应商未做额外请求，按既定官方能力处理。
 
-已将同一冲突措辞从在线 `通用NSFW-GPT` 和 `通用NSFW-GEMINI` 模板中删除并导出回模板目录。全局检查发现旧服务端清理函数还会改写分类提示词，现已删除；服务端现在把分类规则原样传入提示词。用户将重新选择并保存新模板，使项目快照显式使用新版本。
+## Recent Actions
+- 桌面 release 使用 `custom-protocol`，启动后加载 `http://tauri.localhost/`，不再回退到开发服务器。
+- Android release 重新构建并通过 V2 签名校验，APK 内含 `assets/index.html`、Workbench 页面和思考配置脚本。
+- 桌面真实启动后仍显示 6 个项目；模型管理真实界面显示 GCLI Gemini 的思考深度下拉项。
+- GCLI 测试接口新增可选 `reasoning`/`reasoningEffort`，用于真实 completion 探测指定深度。
 
 ## Changed / Relevant Files
-- `apps/server/src/lib.rs`: 删除所有分类提示词语义替换逻辑；保留基本的应用输出协议和模型 ID 格式归一化。
-- `模板/通用NSFW-GPT.json`: 在线模板导出，revision 106；冲突措辞计数为 0。
-- `模板/通用NSFW-GEMINI.json`: 在线模板导出，revision 58；冲突措辞计数为 0。
-
-模板目录由仓库 `.gitignore` 忽略，文件已在本机按用户要求替换，但不纳入 Git 提交。
+- `apps/server/src/lib.rs`: 连接测试透传显式 reasoning，并复用统一映射。
+- `apps/ui/public/workbench/reasoning-config.js`: 从已渲染的模型标签恢复完整模型 ID，尊重服务端 `reasoningSupported`。
+- `apps/native/src-tauri/Cargo.toml`, `package.json`, `scripts/android-build.mjs`: 发布版启用 `custom-protocol` 并让双端构建带上该 feature。
+- `apps/ui/src/model-capabilities.ts`, `crates/capabilities/src/lib.rs`: 关键词模型能力目录；GCLI Gemini 最终沿用 Gemini 思考能力。
 
 ## Validation
-- `cargo check -p renovel-server` passed；仅有既有 `SyncCoordinator::new` dead-code warning。
-- `cargo build -p renovel-native --release` passed；桌面进程已重启，当前本地 API 正常返回模板列表。
-- `cargo test -p renovel-server rewrite_system_prompt_uses_fleshout_order_and_only_generic_core --lib` passed: 1 test。
-- `git diff --check` passed。
-- 两个导出模板均可解析，revision 与在线 API 一致，冲突措辞 `只写原文支持的程度，` 均为 0。
-- gaz 第五章真实基线/删除变体测试已保存为本地诊断文件；未把原文、提示词或模型输出写入本交接记录。
+- `cargo test -p renovel-capabilities` -> 8 passed。
+- `cargo test -p renovel-server --lib model_reasoning_uses_saved_depth_and_avoids_deepseek_sampling_conflicts` -> passed。
+- `npm.cmd --prefix apps/ui run typecheck` -> passed。
+- `npm.cmd --prefix apps/ui run test:unit` -> 74 passed。
+- `npm.cmd run build:desktop` -> passed；SHA-256 `3C46D9C637C195D19F2898E628AA54E13860F776C8EF46A3C70EA58BBF04F55C`。
+- `npm.cmd run build:android:release` -> passed；APK SHA-256 `2B763F847A5CD1661BC20F3100C054230512F6E844CE6D38D027669E5BD13675`，V2 signer verified。
+- 桌面 API `/api/models` -> GCLI `reasoningSupported=true`，6 个项目。
 
 ## Blockers / Risks
-- gaz 当前已有项目快照仍保留创建时的旧模板快照；用户将重新选择并保存新模板后再测试，不通过代码修改旧快照内容。
-- 全局扫描确认改写服务端仅剩一处 `.replace`，用于模型 ID 格式归一化，不触碰模板提示词。
-- 桌面端重启故障根因已确认：Tauri 原生端把 API 绑定在随机 loopback 端口；进程被强制停止、重建期间旧 WebView 窗口仍会保留旧地址。若新进程因旧实例锁竞争而立即退出，窗口就显示 `127.0.0.1 拒绝连接`。这不是模板或数据库损坏。
-- 以后重建/重启必须：先优雅关闭并确认旧 PID 消失，再构建；用 `sky.launch_app` 或显式工作目录启动；等待新 PID、窗口和 loopback API 同时就绪，并请求 `/api/templates` 验证成功后才能交付。启动失败时先保留并读取 stdout/stderr，不得把残留错误页当作已启动。
-- `.codex/` 下存在大量既有验收诊断文件，均不应提交。
-- `apps/ui/public/workbench/reasoning-config.js` 是既有用户修改，与本次提示词任务无关，保持不动。
+- 本机 Android 模拟器因 ADB 长时间保持 `offline`，未完成安装后的 Android UI 操作；APK 构建、签名和资源检查已完成。
+- 构建仍有既有 `SyncCoordinator::new` dead-code warning，不影响产物。
 
 ## Next Steps
-当前桌面端已按上述流程重新启动并验证：PID 21476、窗口标题 `Renovel`、API `127.0.0.1:2084` 返回 `/api/templates` 200。用户可在当前 gaz 项目重新执行第五章改写验证；如需让项目快照本身更新到模板 revision 106/58，再单独执行模板快照刷新流程。
+1. 如需 Android UI 级验收，连接真实设备或修复本机 AVD 的 ADB offline 状态后安装当前 APK。
+2. 后续新增供应商时沿用能力目录关键词和服务端 catalog，不要按显示名称硬编码单个网关。
+
+## Notes For Next Session
+- 当前用户数据位于本机用户数据目录，重启验证过项目与模型仍存在；不要清理运行时数据库或 `.codex` 诊断目录。
+- GCLI 实测只做了唯一 Gemini 模型的一次 `medium` 请求；不要重复调用供应商造成额外消耗。

@@ -3512,6 +3512,12 @@ struct ModelTestRequest {
     api_key: Option<String>,
     #[serde(default)]
     mode: Option<String>,
+    /// Optional explicit reasoning depth for a real completion probe.  This
+    /// is intentionally independent from the catalog capability resolver so
+    /// a provider can be tested before we decide whether to expose a control
+    /// for it.
+    #[serde(default, alias = "reasoningEffort", alias = "reasoning_effort")]
+    reasoning: Option<ReasoningSelection>,
 }
 
 async fn model_info(
@@ -3585,6 +3591,7 @@ async fn test_model_connection(
         Err(error) => return provider_test_response(error),
     };
     let requested_mode = request.mode.as_deref().unwrap_or("models");
+    let requested_reasoning = request.reasoning.and_then(reasoning_effort_from_selection);
     if requested_mode.eq_ignore_ascii_case("hydrate") {
         return (
             StatusCode::OK,
@@ -3597,11 +3604,11 @@ async fn test_model_connection(
         );
     }
     let result = if requested_mode.eq_ignore_ascii_case("completion") {
-        probe_completion(&client, &record.model.model_id).await
+        probe_completion(&client, &record.model.model_id, requested_reasoning).await
     } else {
         match client.list_models().await {
             Ok(models) if models.is_empty() => {
-                probe_completion(&client, &record.model.model_id).await
+                probe_completion(&client, &record.model.model_id, requested_reasoning).await
             }
             Ok(models) if !models.iter().any(|model| model.id == record.model.model_id) => {
                 Err(ProviderError::ModelNotFound)
@@ -3619,7 +3626,7 @@ async fn test_model_connection(
                 );
             }
             Err(ProviderError::ModelNotFound | ProviderError::Decode) => {
-                probe_completion(&client, &record.model.model_id).await
+                probe_completion(&client, &record.model.model_id, requested_reasoning).await
             }
             Err(error) => Err(error),
         }
@@ -3677,7 +3684,7 @@ async fn preview_model_test(
         Ok(preview) => preview,
         Err(response) => return response,
     };
-    let result = probe_completion(&preview.client, &preview.model_id).await;
+    let result = probe_completion(&preview.client, &preview.model_id, None).await;
     preview.cleanup().await;
     match result {
         Ok(()) => (
@@ -3976,7 +3983,14 @@ fn configured_reasoning_value(
 fn reasoning_effort_from_config(config_json: &str) -> Option<ReasoningEffort> {
     let config = serde_json::from_str::<serde_json::Value>(config_json).ok()?;
     let object = config.as_object()?;
-    match configured_reasoning_value(object).ok().flatten()? {
+    configured_reasoning_value(object)
+        .ok()
+        .flatten()
+        .and_then(reasoning_effort_from_selection)
+}
+
+fn reasoning_effort_from_selection(selection: ReasoningSelection) -> Option<ReasoningEffort> {
+    match selection {
         ReasoningSelection::Default => None,
         ReasoningSelection::None => Some(ReasoningEffort::None),
         ReasoningSelection::Low => Some(ReasoningEffort::Low),
@@ -4514,6 +4528,7 @@ fn provider_client_for_record_with_config(
 async fn probe_completion(
     client: &ProviderClient<PlatformSecretStore>,
     model_id: &str,
+    requested_reasoning: Option<ReasoningEffort>,
 ) -> Result<(), ProviderError> {
     client
         .complete(
@@ -4529,8 +4544,10 @@ async fn probe_completion(
                 max_tokens: Some(4096),
                 // AI2API rejects an explicit temperature for reasoning models.
                 temperature: None,
-                reasoning_effort: (client.config().protocol == Protocol::OpenAiResponses)
-                    .then_some(ReasoningEffort::High),
+                reasoning_effort: requested_reasoning.or_else(|| {
+                    (client.config().protocol == Protocol::OpenAiResponses)
+                        .then_some(ReasoningEffort::High)
+                }),
                 response_format: None,
             },
             &CancellationToken::new(),

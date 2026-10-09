@@ -1,5 +1,14 @@
 # Git Notes
 
+## Provider reasoning verification and final dual-platform rebuild (2026-10-09)
+
+- Added an optional `reasoning`/`reasoningEffort` field to the model connection probe so an explicit effort is sent on a real completion request; the existing OpenAI Responses default probe behavior is preserved.
+- The unique configured GCLI model `抗截断-gemini-3.8-flash` was tested once with `medium`; the gateway returned `provider connection succeeded`. The final catalog therefore keeps Gemini thinking options `default, none, low, medium, high, max`.
+- Prefixed IDs such as `openai-codex-oauth:gpt-5.6-sol` are recovered from the rendered selector label before capability matching. The legacy selector also honors a server catalog that explicitly reports no reasoning support.
+- Desktop release passed with embedded `tauri.localhost` assets. SHA-256: `3C46D9C637C195D19F2898E628AA54E13860F776C8EF46A3C70EA58BBF04F55C`.
+- Android arm64 release passed with embedded web assets and APK Signature Scheme v2. SHA-256: `2B763F847A5CD1661BC20F3100C054230512F6E844CE6D38D027669E5BD13675`; signer certificate SHA-256 remains `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
+- Validation: capabilities 8/8, focused server reasoning test, UI typecheck, UI unit tests 74/74, `git diff --check`, desktop real launch with six projects, and model-management selector inspection. The local API 37 AVD stayed ADB `offline`, so no Android UI install smoke test was possible.
+
 ## Latest reasoning-depth matching (2026-10-09)
 
 - Implementation commit: `d097869` (`feat: configure reasoning depth by model capability`).
