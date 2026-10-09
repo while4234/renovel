@@ -3537,6 +3537,34 @@ impl Storage {
         }
         ensure_project_unlocked_tx(&transaction, project_id)?;
         let timestamp = now();
+        // Older clients could persist `paused` after Stop without draining
+        // the chapter rows that were in flight. Normalize those rows here as
+        // well as in the worker's normal stop path so Continue always starts
+        // from durable checkpoints and never treats an abandoned provider
+        // call as still running.
+        transaction.execute(
+            "UPDATE summary_chapters SET
+                summary_status = CASE WHEN summary_status IN ('processing', 'running') THEN 'queued' ELSE summary_status END,
+                identification_status = CASE WHEN identification_status IN ('processing', 'running') THEN 'queued' ELSE identification_status END,
+                status = CASE
+                    WHEN status IN ('processing', 'running')
+                      OR summary_status IN ('processing', 'running')
+                      OR identification_status IN ('processing', 'running')
+                    THEN 'queued' ELSE status END,
+                error_kind = CASE
+                    WHEN status IN ('processing', 'running')
+                      OR summary_status IN ('processing', 'running')
+                      OR identification_status IN ('processing', 'running')
+                    THEN NULL ELSE error_kind END,
+                error_message = CASE
+                    WHEN status IN ('processing', 'running')
+                      OR summary_status IN ('processing', 'running')
+                      OR identification_status IN ('processing', 'running')
+                    THEN NULL ELSE error_message END,
+                updated_at = ?1
+             WHERE run_id = ?2",
+            params![timestamp, run_id.to_string()],
+        )?;
         transaction.execute(
             "UPDATE summary_runs SET status = 'running', stop_requested = 0, revision = revision + 1, updated_at = ?1 WHERE id = ?2",
             params![timestamp, run_id.to_string()],
@@ -5762,7 +5790,17 @@ impl Storage {
         let transaction =
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
         let mut statement = transaction.prepare(
-            "SELECT id, project_id FROM summary_runs WHERE status IN ('running', 'stopping')",
+            "SELECT id, project_id FROM summary_runs
+             WHERE status IN ('running', 'stopping')
+                OR (status = 'paused' AND (
+                    stop_requested = 1
+                    OR EXISTS (
+                        SELECT 1 FROM summary_chapters c
+                        WHERE c.run_id = summary_runs.id
+                          AND (c.status IN ('processing', 'running')
+                               OR c.summary_status IN ('processing', 'running')
+                               OR c.identification_status IN ('processing', 'running'))
+                )))",
         )?;
         let run_ids = statement
             .query_map([], |row| {
@@ -8138,6 +8176,66 @@ mod tests {
                 .status,
             "running"
         );
+    }
+
+    #[test]
+    fn continuing_a_paused_summary_normalizes_legacy_inflight_chapters() {
+        let (_directory, storage) = storage();
+        let project = storage
+            .create_project("summary-paused-retry")
+            .expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let revision = storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("revision");
+        storage
+            .append_split_revision(
+                source.id,
+                revision.revision,
+                "input",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"}]}"#,
+                1,
+                1,
+            )
+            .expect("split");
+        let run = storage
+            .start_summary_run(
+                project.id,
+                source.id,
+                revision.revision,
+                1,
+                "source-hash",
+                "snapshot-hash",
+                "{}",
+                "summary-paused-retry-run",
+                &[SummaryChapterSpec {
+                    chapter_id: "chapter-0".to_owned(),
+                    chapter_order: 0,
+                    source_hash: "chapter-hash".to_owned(),
+                }],
+            )
+            .expect("run");
+        storage.request_summary_stop(run.id).expect("stop");
+        storage.settle_summary_stop(run.id).expect("pause");
+        let task = storage
+            .get_summary_chapter_by_id(run.id, "chapter-0")
+            .expect("task");
+        // Reproduce the stale row shape written by the old desktop package:
+        // the run is paused, but the last provider call still looks active.
+        storage
+            .mark_summary_chapter_processing(task.id, "summary")
+            .expect("legacy processing row");
+
+        storage.continue_summary_run(run.id).expect("continue");
+
+        let resumed = storage
+            .get_summary_chapter_by_id(run.id, "chapter-0")
+            .expect("resumed task");
+        assert_eq!(resumed.status, "queued");
+        assert_eq!(resumed.summary_status, "queued");
+        assert_eq!(resumed.error_kind, None);
+        assert_eq!(resumed.error_message, None);
     }
 
     #[test]

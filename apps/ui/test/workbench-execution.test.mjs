@@ -219,6 +219,7 @@ test("summary chapter retries expose the active chapter and clear it when settle
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
+    if (url === "/api/projects/project-neutral/settings/impact" && method === "POST") return { preview: { lock: null } };
     if (url === "/api/projects/project-neutral/workspace") return workspace;
     if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
     if (url === "/api/summary-runs/run-neutral/chapters/chapter-0/regenerate" && method === "POST") {
@@ -539,6 +540,60 @@ test("project settings save waits for a stopped summary worker before retrying",
   assert.equal(result.success, true);
   assert.equal(putAttempts, 2, "the write retries after the stop releases the lock");
   assert.ok(calls.some((call) => call.url.endsWith("/summary-runs/run-neutral/stop")), "the stale summary run is stopped before retrying");
+  assert.equal(lock, false);
+});
+
+test("project settings save waits for a terminal summary worker lock to drain", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  let lock = true;
+  let impactChecks = 0;
+  let putAttempts = 0;
+  const run = {
+    id: "run-neutral",
+    status: "completed_with_issues",
+    sourceId: "source-neutral",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const workspace = {
+    project: { id: "project-neutral", name: "中性验收工程" },
+    snapshot: { id: "snapshot-neutral", templateId: "" },
+    source: { id: "source-neutral", revision: 1 },
+    split: { id: "split-neutral", revision: 1 },
+    summaryRun: run,
+    chapters: [neutralChapter("chapter-0", "succeeded", "第一章")],
+  };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url === "/api/projects/project-neutral/settings" && method === "GET") return { settings: settings() };
+    if (url === "/api/projects/project-neutral/settings" && method === "PUT") {
+      putAttempts += 1;
+      if (lock) throw new Error("project project-neutral is locked for summary: summary and scene identification are running");
+      return { settings: settings() };
+    }
+    if (url === "/api/projects/project-neutral/summary-runs" && method === "GET") return { runs: [run] };
+    if (url === "/api/projects/project-neutral/settings/impact" && method === "POST") {
+      impactChecks += 1;
+      if (impactChecks > 1) lock = false;
+      return { preview: { lock: lock ? { kind: "summary" } : null } };
+    }
+    throw new Error(`unexpected terminal-lock request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+
+  const result = await bridge.invoke("update_project", {
+    id: "project-neutral",
+    data: { summaryModelId: "new-summary-model" },
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(putAttempts, 2);
+  assert.ok(impactChecks >= 2, "a terminal run still needs to wait for its operation guard");
   assert.equal(lock, false);
 });
 

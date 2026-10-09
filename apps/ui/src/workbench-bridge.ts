@@ -977,7 +977,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const run = record((runs.runs ?? []).at(-1));
     const runId = stringValue(run.id);
     const status = stringValue(run.status).toLowerCase();
-    if (!runId || summaryTerminalStatuses.has(status)) return status;
+    if (!runId) return status;
+    if (summaryTerminalStatuses.has(status)) {
+      // A worker can publish its terminal run row just before the operation
+      // guard is dropped.  Treat that row as settled only after the settings
+      // lock disappears; otherwise the first configuration write after Stop
+      // races the guard and reports a misleading "summary is running" error.
+      return (await waitForProjectSettingsUnlock(projectId)) ? status : "stopping";
+    }
     const execution = summaryExecutions.get(projectId);
     if (execution) execution.cancelRequested = true;
     await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
