@@ -49,3 +49,11 @@ reNovel 已支持 Android 端输入 `192.168.1.6:8787/v1` 或完整的 `http://1
 - 不要把 API Key、OAuth 凭据或 `.codex/` 运行产物加入提交。
 - 电脑端安装包位于 `target/release/bundle/msi/` 和 `target/release/bundle/nsis/`。
 - Android arm64 APK 位于 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/`。
+
+## 2026-10-10 — 女生宿舍章节标准化交付
+
+- 本次章节修复提交 `a2870c1` 已包含在 `origin/main`；`git push origin main` 返回 `Everything up-to-date`。
+- `C:\Users\RondleLiu\Downloads\女生宿舍_标准章节标题.zip` 已完成 16 个 TXT 的标题标准化，真实解析得到 154 个章节、无切分警告、无残留规则式标题；SHA-256 `3E6915D6801441EE2DC0F64085409285A99E76E8F8D08B2C8387608C4EDCAFDB`。
+- 桌面端 `target/release/renovel-native.exe` 已重新构建，SHA-256 `AA66476A2A801BE46677C2E0204B4B98C9483A65596B644AC2DB418AA1355228`。
+- Android arm64 release APK 已重新构建并通过 `apksigner` v2 校验，SHA-256 `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`。
+- 《夜行歌》按用户确认保留现状，未修改代码。

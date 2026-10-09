@@ -608,3 +608,10 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Rewrite resume treats a `current` published chapter with a `stale` quality marker as an existing checkpoint after model/template changes, so it skips that chapter and continues with the next unfinished chapter.
 - Regression coverage: UI unit tests 76 passed; Cargo workspace tests passed; targeted storage stop-lock tests passed; TypeScript and targeted Rust formatting checks passed. Full workspace formatting still reports the pre-existing `crates/text/examples/inspect_split.rs` diff.
 - Implementation commit: `129b457` (`fix: make stopped pipelines resumable`).
+
+## 2026-10-10 — 女生宿舍章节标准化交付
+
+- `crates/text/src/split.rs` 的修复提交 `a2870c1` 已在 `origin/main`；推送复核返回 `Everything up-to-date`。
+- `C:\Users\RondleLiu\Downloads\女生宿舍_标准章节标题.zip` 的 16 个 TXT 已把独立 `规则/规定` 行转换为标准 `第N章` 标题，真实解析得到 154 个章节、无警告、无残留规则式标题；SHA-256 `3E6915D6801441EE2DC0F64085409285A99E76E8F8D08B2C8387608C4EDCAFDB`。
+- 桌面端 `target/release/renovel-native.exe` SHA-256 `AA66476A2A801BE46677C2E0204B4B98C9483A65596B644AC2DB418AA1355228`；Android arm64 release APK SHA-256 `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`，APK v2 签名校验通过。
+- 《夜行歌》按用户手动验证结果未修改代码。
