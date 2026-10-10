@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 14;
 mod sync_package;
 
 const MIGRATION_1: &str = r#"
@@ -664,25 +664,6 @@ CREATE TABLE IF NOT EXISTS project_templates (
 CREATE INDEX IF NOT EXISTS idx_project_templates_updated ON project_templates(updated_at, id);
 "#;
 
-const MIGRATION_15: &str = r#"
--- A model row is selected by its user-facing name and UUID.  Provider/model
--- identifiers describe the remote connection and may therefore repeat across
--- independent rows (for example, two gateways exposing the same model ID).
--- Rebuild the table because SQLite cannot remove the inline provider/model
--- unique constraint in place. Legacy names are disambiguated before copying.
-CREATE TABLE models_v15 (
-    id TEXT PRIMARY KEY,
-    provider TEXT NOT NULL CHECK (length(trim(provider)) > 0),
-    model_id TEXT NOT NULL CHECK (length(trim(model_id)) > 0),
-    display_name TEXT NOT NULL UNIQUE CHECK (length(trim(display_name)) > 0),
-    config_json TEXT NOT NULL,
-    revision INTEGER NOT NULL CHECK (revision >= 1),
-    credential_ref TEXT NOT NULL DEFAULT '',
-    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
-    config_hash TEXT NOT NULL DEFAULT ''
-);
-"#;
-
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -693,8 +674,6 @@ pub enum StorageError {
     InvalidId(String),
     #[error("entity not found: {entity} {id}")]
     NotFound { entity: &'static str, id: String },
-    #[error("自定义名称“{0}”已存在，请使用不同名称")]
-    ModelNameConflict(String),
     #[error(
         "compare-and-swap conflict for {entity}: expected revision {expected}, current revision {current}"
     )]
@@ -5123,17 +5102,6 @@ impl Storage {
             .model)
     }
 
-    /// Check name availability before a host writes a replacement credential.
-    /// The unique database constraint remains authoritative for concurrent writes.
-    pub fn check_model_name_available(
-        &self,
-        display_name: &str,
-        model_id: Option<EntityId>,
-    ) -> Result<(), StorageError> {
-        let connection = self.lock()?;
-        ensure_model_name_available(&connection, display_name, model_id)
-    }
-
     /// Create a model while keeping its credential reference outside the
     /// model configuration JSON.  `config_json` must be a JSON object without
     /// secret-looking fields; callers store the actual credential in their
@@ -5152,11 +5120,10 @@ impl Storage {
         let config_hash = digest(config_json.as_bytes());
         let credential_ref = credential_ref.unwrap_or_default();
         let connection = self.lock()?;
-        ensure_model_name_available(&connection, display_name, None)?;
         connection.execute(
             "INSERT INTO models(id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, 0, ?7)",
             params![id.to_string(), provider.trim(), model_id.trim(), display_name.trim(), config_json, credential_ref, config_hash],
-        ).map_err(|error| model_write_error(error, display_name))?;
+        )?;
         Ok(ModelRecord {
             model: Model {
                 id,
@@ -5213,14 +5180,13 @@ impl Storage {
                 current: current.0,
             });
         }
-        ensure_model_name_available(&*transaction, display_name, Some(model_id))?;
         let next_revision = expected_revision + 1;
         let credential_ref = credential_ref.unwrap_or(current.1.as_str());
         let config_hash = digest(config_json.as_bytes());
         transaction.execute(
             "UPDATE models SET provider = ?1, model_id = ?2, display_name = ?3, config_json = ?4, revision = ?5, credential_ref = ?6, config_hash = ?7 WHERE id = ?8 AND revision = ?9",
             params![provider.trim(), model_name.trim(), display_name.trim(), config_json, next_revision, credential_ref, config_hash, model_id.to_string(), expected_revision],
-        ).map_err(|error| model_write_error(error, display_name))?;
+        )?;
         transaction.commit()?;
         Ok(ModelRecord {
             model: Model {
@@ -6825,18 +6791,6 @@ fn configure_connection(connection: &Connection) -> Result<(), StorageError> {
 }
 
 fn migrate(connection: &Connection) -> Result<(), StorageError> {
-    // Model-table replacement must happen with foreign-key checks paused,
-    // outside the transaction. The migration verifies every reference before
-    // committing and restores enforcement even after a failed upgrade.
-    connection.execute_batch("PRAGMA foreign_keys = OFF;")?;
-    let result = migrate_schema(connection);
-    let restore = connection.execute_batch("PRAGMA foreign_keys = ON;");
-    result?;
-    restore?;
-    Ok(())
-}
-
-fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
     let mut last_error = None;
     for _ in 0..50 {
         let result = (|| -> Result<(), StorageError> {
@@ -7015,18 +6969,6 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     params![14_i64, now()],
                 )?;
             }
-            let latest: i64 = transaction.query_row(
-                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-                [],
-                |row| row.get(0),
-            )?;
-            if latest < 15 {
-                migrate_model_identity(&transaction)?;
-                transaction.execute(
-                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
-                    params![15_i64, now()],
-                )?;
-            }
             transaction.commit()?;
             Ok(())
         })();
@@ -7040,57 +6982,6 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
         }
     }
     Err(last_error.expect("migration retry records an error"))
-}
-
-fn migrate_model_identity(transaction: &rusqlite::Transaction<'_>) -> Result<(), StorageError> {
-    use std::collections::BTreeSet;
-
-    transaction.execute_batch(MIGRATION_15)?;
-    let models = transaction
-        .prepare("SELECT id, display_name FROM models ORDER BY is_default DESC, id")?
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let reserved_names = models
-        .iter()
-        .map(|(_, name)| name.trim().to_owned())
-        .collect::<BTreeSet<_>>();
-    let mut used_names = BTreeSet::new();
-    for (id, original_name) in models {
-        let name = original_name.trim();
-        let unique_name = if used_names.contains(name) {
-            let mut suffix = 2;
-            loop {
-                let candidate = format!("{name} ({suffix})");
-                if !used_names.contains(&candidate) && !reserved_names.contains(&candidate) {
-                    break candidate;
-                }
-                suffix += 1;
-            }
-        } else {
-            name.to_owned()
-        };
-        used_names.insert(unique_name.clone());
-        transaction.execute(
-            "INSERT INTO models_v15(id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash) SELECT id, provider, model_id, ?1, config_json, revision, credential_ref, is_default, config_hash FROM models WHERE id = ?2",
-            params![unique_name, id],
-        )?;
-    }
-    transaction.execute_batch(
-        "DROP TABLE models; ALTER TABLE models_v15 RENAME TO models;
-         CREATE UNIQUE INDEX idx_models_single_default ON models(is_default) WHERE is_default = 1;",
-    )?;
-    if transaction
-        .prepare("PRAGMA foreign_key_check")?
-        .exists([])?
-    {
-        return Err(StorageError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "model migration would invalidate a database reference",
-        )));
-    }
-    Ok(())
 }
 
 fn is_busy(error: &rusqlite::Error) -> bool {
@@ -7585,38 +7476,6 @@ fn model_record_from_row(row: &Row<'_>) -> rusqlite::Result<ModelRecord> {
     })
 }
 
-fn ensure_model_name_available(
-    connection: &Connection,
-    display_name: &str,
-    model_id: Option<EntityId>,
-) -> Result<(), StorageError> {
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM models WHERE display_name = ?1 AND id <> ?2)",
-        params![
-            display_name.trim(),
-            model_id.map(|id| id.to_string()).unwrap_or_default()
-        ],
-        |row| row.get(0),
-    )?;
-    if exists {
-        return Err(StorageError::ModelNameConflict(
-            display_name.trim().to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn model_write_error(error: rusqlite::Error, display_name: &str) -> StorageError {
-    if matches!(&error, rusqlite::Error::SqliteFailure(failure, Some(message))
-        if failure.code == rusqlite::ErrorCode::ConstraintViolation
-            && message == "UNIQUE constraint failed: models.display_name")
-    {
-        StorageError::ModelNameConflict(display_name.trim().to_owned())
-    } else {
-        StorageError::Sqlite(error)
-    }
-}
-
 fn validate_model_fields(
     provider: &str,
     model_id: &str,
@@ -7867,94 +7726,10 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 15);
+            assert_eq!(storage.schema_version().expect("schema version"), 14);
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 15);
-    }
-
-    #[test]
-    fn models_allow_repeated_provider_model_pairs_when_custom_names_differ() {
-        let (_directory, storage) = storage();
-        let first = storage
-            .create_model("provider-a", "shared-model", "供应商 A", "{}")
-            .expect("first model");
-        let second = storage
-            .create_model("provider-b", "shared-model", "供应商 B", "{}")
-            .expect("same model ID from another provider");
-        let third = storage
-            .create_model("provider-a", "shared-model", "供应商 A 第二配置", "{}")
-            .expect("same provider and model ID with another custom name");
-        assert!(matches!(
-            storage.create_model("provider-c", "another-model", "供应商 A", "{}"),
-            Err(StorageError::ModelNameConflict(name)) if name == "供应商 A"
-        ));
-
-        assert_ne!(first.id, second.id);
-        assert_ne!(second.id, third.id);
-        assert_eq!(storage.list_models().expect("models").len(), 3);
-    }
-
-    #[test]
-    fn model_identity_migration_removes_provider_model_unique_constraint() {
-        let directory = TempDir::new().expect("temporary directory");
-        let db = directory.path().join("renovel.db");
-        let blobs = directory.path().join("blobs");
-        {
-            let connection = Connection::open(&db).expect("legacy database");
-            connection
-                .execute_batch(
-                    r#"
-                    CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
-                    INSERT INTO schema_migrations(version, applied_at) VALUES (14, 0);
-                    CREATE TABLE models(
-                        id TEXT PRIMARY KEY,
-                        provider TEXT NOT NULL,
-                        model_id TEXT NOT NULL,
-                        display_name TEXT NOT NULL,
-                        config_json TEXT NOT NULL,
-                        revision INTEGER NOT NULL,
-                        credential_ref TEXT NOT NULL DEFAULT '',
-                        is_default INTEGER NOT NULL DEFAULT 0,
-                        config_hash TEXT NOT NULL DEFAULT '',
-                        UNIQUE(provider, model_id)
-                    );
-                    CREATE TABLE model_refs(model_id TEXT REFERENCES models(id));
-                    INSERT INTO models(id, provider, model_id, display_name, config_json, revision)
-                    VALUES ('00000000-0000-0000-0000-000000000001', 'legacy-provider', 'shared-model', 'Legacy model', '{}', 1);
-                    INSERT INTO models(id, provider, model_id, display_name, config_json, revision)
-                    VALUES ('00000000-0000-0000-0000-000000000002', 'legacy-provider-2', 'other-model', 'Legacy model', '{}', 1);
-                    INSERT INTO model_refs(model_id) VALUES ('00000000-0000-0000-0000-000000000001');
-                    "#,
-                )
-                .expect("legacy schema");
-        }
-
-        let storage = Storage::open(&db, &blobs).expect("migrated storage");
-        assert_eq!(storage.schema_version().expect("schema version"), 15);
-        storage
-            .create_model("new-provider", "shared-model", "New provider", "{}")
-            .expect("same model ID after migration");
-        let models = storage.list_models().expect("models");
-        assert_eq!(models.len(), 3);
-        assert!(
-            models
-                .iter()
-                .any(|model| model.display_name == "Legacy model (2)")
-        );
-
-        let connection = Connection::open(&db).expect("inspect migrated database");
-        connection
-            .execute_batch("PRAGMA foreign_keys = ON;")
-            .expect("foreign keys");
-        let foreign_key_errors: Vec<String> = connection
-            .prepare("PRAGMA foreign_key_check")
-            .expect("foreign key check")
-            .query_map([], |row| row.get(0))
-            .expect("foreign key rows")
-            .collect::<Result<_, _>>()
-            .expect("foreign key check rows");
-        assert!(foreign_key_errors.is_empty());
+        assert_eq!(storage.schema_version().expect("schema version"), 14);
     }
 
     #[test]
@@ -8897,7 +8672,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 15);
+        assert_eq!(restored.schema_version().expect("schema"), 14);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

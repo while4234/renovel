@@ -169,14 +169,12 @@ test("Android bridge capability uses the plugin default permission set", async (
   assert.doesNotMatch(permissions, /commands\.allow/);
 });
 
-test("legacy model add creates independent rows and edits only the selected UUID", async () => {
+test("legacy model add reuses an existing provider/model row", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /const requestedModelId = stringValue\(data\.model, ""\)\.trim\(\)/);
-  assert.match(bridge, /const requestedDisplayName = stringValue\(data\.name, requestedModelId \|\| "模型"\)\.trim\(\)/);
-  assert.match(bridge, /modelId \? `\/api\/models\/\$\{encodeURIComponent\(modelId\)\}` : "\/api\/models"/);
-  assert.match(bridge, /method: modelId \? "PUT" : "POST"/);
-  assert.doesNotMatch(bridge, /stringValue\(model\.provider\)\.trim\(\)\.toLowerCase\(\) === provider\.toLowerCase\(\)/);
-  assert.doesNotMatch(bridge, /stringValue\(model\.modelId \?\? model\.model_id\)\.trim\(\) === requestedModelId/);
+  assert.match(bridge, /const catalog = await loadModelCatalog\(\)/);
+  assert.match(bridge, /resolvedModelId = stringValue\(duplicate\?\.id\)\.trim\(\) \|\| undefined/);
+  assert.match(bridge, /resolvedModelId \? `\/api\/models\/\$\{encodeURIComponent\(resolvedModelId\)\}` : "\/api\/models"/);
 });
 
 test("legacy template import validates the virtual file and refreshes a returned template", async () => {
