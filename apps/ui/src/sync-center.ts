@@ -9,4 +9,5 @@
 export const SYNC_CENTER_ROUTE = "#/projects?view=sync";
 export const SYNC_CENTER_LABEL = "同步中心";
 export const SYNC_SCOPES = ["project_templates", "models", "projects"] as const;
+export const SYNC_DEFAULT_SCOPES = ["projects"] as const;
 export type SyncScope = typeof SYNC_SCOPES[number];

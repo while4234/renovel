@@ -38,10 +38,25 @@ let apiBasePromise: Promise<string> | null = null;
 async function nativeApiBase(): Promise<string> {
   if (!isNativeRuntime()) return "";
   if (!apiBasePromise) {
-    const request = invoke<string>("native_api_base").then((base) => {
-      if (!base) throw new Error("本地运行时地址不可用");
-      return base;
-    });
+    const request = (async () => {
+      let lastError: unknown;
+      // Android can deliver the first WebView effect while Tauri is still
+      // registering NativeAppState in setup. Retry only that transient state
+      // error so the first sync-page load does not poison the session.
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        try {
+          const base = await invoke<string>("native_api_base");
+          if (!base) throw new Error("本地运行时地址不可用");
+          return base;
+        } catch (error) {
+          lastError = error;
+          const message = error instanceof Error ? error.message : String(error);
+          if (!/state not managed|must call .*manage\(\)/iu.test(message) || attempt === 39) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      throw lastError instanceof Error ? lastError : new Error(String(lastError));
+    })();
     // NativeAppState is registered during Tauri setup.  A request made by
     // the first React effect can race that registration; do not cache the
     // transient failure and poison every later API request in this session.

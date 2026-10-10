@@ -1,47 +1,45 @@
 # Project Handoff
 
-Last updated: 2026-10-10 +0800
+Last updated: 2026-10-10 11:15 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: project rename fix and release acceptance complete; implementation and documentation commits pushed to origin/main
+Status: LAN sync fix complete; final desktop and Android release artifacts rebuilt; committed and pushed to origin/main
 
 ## Current Goal
 
-修复项目编辑后名称未保存的问题，使用真实 Windows 桌面项目验收，重新生成 Windows 安装包与 Android ARM64 release APK，并提交推送代码。
+修复电脑端与 Android 端的局域网项目同步，并让同步范围默认只包含完整项目；工程模板和模型配置只有显式勾选后才传输。完成桌面端和移动端重新打包、验证、提交和推送。
 
 ## Current Position
 
-Legacy 编辑对话框已发送 name，但 workbench bridge 只写 project settings，未更新 project row。现在新增带 expectedRevision 的 PUT /api/projects/{id}，使用现有 storage CAS 更新名称；bridge 保存设置后保存名称，再读取新的 workspace DTO。
-
-Android 发布脚本补上固定 NDK AArch64 C/C++ 编译器、归档器和 linker 环境变量。标准 Tauri Android release 流程已完整成功，未依赖 APK 手工重封装。
+同步监听绑定所有局域网接口并公布可连接地址；配对后的可信设备可在不重复输入一次性配对码的情况下预览和执行。项目数据使用有界 Noise 分块传输，支持大项目和空墓碑；项目缺少本地记录时重复应用删除墓碑是幂等的。项目范围包只携带项目快照、源文、拆分、运行和结果，未勾选的全局模型/模板只创建无内容占位绑定，用户可在同步后重新配置。
 
 ## Changed / Relevant Files
 
-- `apps/server/src/lib.rs`: rename route, name validation, persistence/CAS regression test.
-- `apps/ui/src/workbench-bridge.ts`: persist edited project name before returning refreshed DTO.
-- `apps/ui/test/workbench-execution.test.mjs`: functional rename regression.
-- `apps/ui/test/ui-baseline.test.mjs`: existing template assertion aligned with the committed role template fields.
-- `scripts/android-build.mjs`: project NDK compiler/linker configuration.
-- `GIT_NOTES.md`: validation and release artifact hashes.
+- `apps/server/src/sync.rs`: LAN address advertisement, trusted-session handling, scoped plan validation, chunked fetch/apply, zero-byte entities, bidirectional integration coverage.
+- `crates/storage/src/sync_package.rs`: scope-aware project package export and dependency placeholders.
+- `crates/storage/src/lib.rs`: project tombstone idempotence and scope-aware catalog payloads.
+- `apps/ui/public/workbench/sync-center.js`, `apps/ui/public/workbench/index.html`, `apps/ui/src/native.ts`, `apps/ui/src/sync-center.ts`: default scope/direction, pairing/session UX, Android cold-start retry, cache version.
+- `apps/ui/test/ui-baseline.test.mjs`, `docs/adr/0008-lan-sync.md`, `docs/platform/android-lan-sync.md`: regression coverage and operator documentation.
+- `GIT_NOTES.md`: final validation and artifact record.
 
 ## Validation
 
-- UI unit tests: 82/82 passed; UI production build passed.
-- Server rename HTTP/CAS test passed; stale revision returns 409.
-- Cargo check for server/runtime-core, targeted storage lock test, workspace Rust format check, and diff check passed.
-- Real Windows release executable: selected existing test project real_acceptance_22e47b3498, edited to desktop_rename_acceptance_20261010, saved via the dialog, confirmed list/detail update, reloaded project page, confirmed new name remains. Bridge DTO revision is 2. Screenshot: `.codex/desktop-name-acceptance.png`.
-- Windows MSI and NSIS release builds passed; artifacts and SHA-256 are recorded in GIT_NOTES.md.
-- Standard Android release build passed after NDK environment repair; APK signature v2 verification passed. APK SHA-256: A256D7CAD81F3B5A587E792F3003C13BFC459ED8DD88C15DCAE29BAE78EA8A75.
+- `cargo test -p renovel-server --offline`: 33 library + 3 binary tests passed, including native two-host bidirectional sync.
+- `cargo test -p renovel-storage --offline`: 43 tests passed, including scoped package and missing tombstone cases.
+- `cargo test -p renovel-sync --offline`: 6 tests passed.
+- UI typecheck passed; UI unit suite passed 83/83; legacy baseline passed 27/27.
+- `node scripts/sync-simulation.mjs` passed real TCP + pairing + Noise + manifest apply.
+- Targeted rustfmt checks and `git diff --check` passed. Full workspace rustfmt reports an unrelated pre-existing import-order change in `crates/application/src/wizard.rs` and that file remains unstaged.
+- Clean API 37 emulator acceptance with the final arm64 APK: new Android device paired to the desktop, project-only preview listed 8 receives and 43 deletes, combined execution received all 8 projects, applied 43 tombstones, and returned 0 errors. Android `/api/projects` returned 8 rows. Models/templates remained local placeholder rows with no imported document or credential content.
+- Final Windows desktop build: `target/release/renovel-native.exe`, SHA-256 `0D8EA586760BA6F1B61ED5FAC3D7D7C68B99E9C32BC0881DC19F7F49BAB08678`, 24,161,280 bytes.
+- Final Android arm64 release build: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `6FFC68696B1E25DFB78BBEF56CFFD151F0F3E8EBE1149D42BF6341E60E826BE`, 30,459,822 bytes; APK Signature Scheme v2 verified.
 
 ## Blockers / Risks
 
-- No blocker for this request.
-- Existing LAN sync changes and untracked local diagnostics remain in the shared worktree; do not stage them for this fix.
-- Prior independent summary/rewrite template implementation 9a5b3ce is already on origin/main.
+- No blocker for this task. Unrelated dirty files in the shared worktree (`apps/ui/public/workbench/bridge.js`, `apps/ui/src/workbench-bridge.ts`, `apps/ui/test/workbench*.test.mjs`, `crates/application/src/wizard.rs`, and local ignored diagnostics) must remain unstaged.
+- No credentials, API keys, cookies, or raw novel/template source are recorded here.
 
 ## Next Steps
 
-1. Keep the known unrelated worktree changes unstaged.
-2. Resume from the pushed commits if further release work is requested.
-
-
+1. The implementation commit is pushed to origin/main.
+2. Leave unrelated shared-worktree changes unstaged.

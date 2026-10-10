@@ -81,6 +81,10 @@ test("sync center is exposed as a rebuildable sibling navigation extension", asy
   assert.match(extension, /project_templates/);
   assert.match(extension, /models/);
   assert.match(extension, /projects/);
+  assert.match(extension, /value="projects" checked/);
+  assert.match(extension, /value="project_templates">/);
+  assert.match(extension, /value="models">/);
+  assert.match(extension, /defaultDirection/);
   assert.match(typedSource, /SYNC_CENTER_ROUTE/);
   for (const command of ["sync_state", "sync_pair", "sync_preview", "sync_execute", "sync_revoke_device"]) {
     assert.match(rustBridge, new RegExp(command));
@@ -323,7 +327,8 @@ test("project prompt edits stay in the project settings copy", async () => {
   assert.ok(createStart >= 0 && createEnd > createStart);
   const createBlock = bridge.slice(createStart, createEnd);
   assert.match(bridge, /writeProjectTemplateDocument/);
-  assert.match(createBlock, /projectTemplateDocument/);
+  assert.match(createBlock, /rewriteTemplateDocument/);
+  assert.match(createBlock, /summaryTemplateDocument/);
   assert.doesNotMatch(createBlock, /createTemplateFromData/);
   assert.match(bridge, /strategy\.templateDocument/);
   assert.match(bridge, /case "update_project"/);

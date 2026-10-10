@@ -6,7 +6,8 @@
 
 use std::{
     collections::HashSet,
-    net::SocketAddr,
+    env,
+    net::{IpAddr, SocketAddr, UdpSocket as StdUdpSocket},
     sync::{Arc, Mutex},
 };
 
@@ -224,7 +225,8 @@ impl SyncCoordinator {
         let listener = TcpListener::bind(("0.0.0.0", 0))
             .await
             .map_err(|error| error.to_string())?;
-        let address = listener.local_addr().map_err(|error| error.to_string())?;
+        let bound_address = listener.local_addr().map_err(|error| error.to_string())?;
+        let address = SocketAddr::new(sync_advertised_host(), bound_address.port());
         let session_id = Uuid::new_v4().to_string();
         let expires = now_seconds() + renovel_sync::PAIRING_CODE_TTL_SECONDS;
         let code = pairing_code(&session_id, &self.device_id, now_seconds());
@@ -364,6 +366,7 @@ impl SyncCoordinator {
             )
             .await?;
         let scopes = normalized_scopes(&request.scopes);
+        validate_sync_plan(&request.plan, request.direction, &scopes)?;
         let local_manifest = self.manifest(&scopes).map_err(|error| error.to_string())?;
         self.ensure_projects_stopped(&local_manifest)?;
         let actions = request
@@ -525,7 +528,9 @@ impl SyncCoordinator {
             let Ok((stream, _)) = accepted else { break };
             let coordinator = Arc::clone(&self);
             tokio::spawn(async move {
-                let _ = coordinator.handle_connection(stream).await;
+                if let Err(error) = coordinator.handle_connection(stream).await {
+                    eprintln!("sync connection failed: {error}");
+                }
             });
         }
     }
@@ -642,8 +647,9 @@ impl SyncCoordinator {
                         ))
                     })
                     .collect::<Vec<_>>();
-                let secrets = self.collect_sync_secrets(&entities).await;
-                WireMessage::FetchResponse { entities, secrets }
+                self.send_entity_chunks(&mut stream, &mut transport, &code, entities)
+                    .await?;
+                return Ok(());
             }
             WireMessage::ApplyChunk {
                 code, transfer_id, ..
@@ -794,11 +800,34 @@ impl SyncCoordinator {
         entities: Vec<SyncEntityRecord>,
     ) -> Result<SyncReport, String> {
         let sent = entities.len();
-        let secrets = self.collect_sync_secrets(&entities).await;
         let mut stream = TcpStream::connect((address, port))
             .await
             .map_err(|error| error.to_string())?;
         let mut transport = self.open_initiator(&mut stream, code).await?;
+        self.send_entity_chunks(&mut stream, &mut transport, code, entities)
+            .await?;
+        let encrypted = read_frame(&mut stream).await?;
+        let mut payload = vec![0_u8; 65_535];
+        let length = transport
+            .read_message(&encrypted, &mut payload)
+            .map_err(|error| format!("noise frame: {error}"))?;
+        match serde_json::from_slice(&payload[..length]).map_err(|error| error.to_string())? {
+            WireMessage::ApplyResponse { mut report } => {
+                report.sent = sent;
+                Ok(report)
+            }
+            _ => Err("peer returned an invalid apply response".to_owned()),
+        }
+    }
+
+    async fn send_entity_chunks(
+        &self,
+        stream: &mut TcpStream,
+        transport: &mut snow::TransportState,
+        code: &str,
+        entities: Vec<SyncEntityRecord>,
+    ) -> Result<(), String> {
+        let secrets = self.collect_sync_secrets(&entities).await;
         let transfer_id = Uuid::new_v4().to_string();
         for entity in entities {
             let payload = entity
@@ -811,8 +840,8 @@ impl SyncCoordinator {
                 .unwrap_or(0);
             if chunk_count == 0 {
                 self.send_encrypted(
-                    &mut stream,
-                    &mut transport,
+                    stream,
+                    transport,
                     &WireMessage::ApplyChunk {
                         device_id: self.device_id.clone(),
                         code: code.to_owned(),
@@ -839,8 +868,8 @@ impl SyncCoordinator {
                 .enumerate()
             {
                 self.send_encrypted(
-                    &mut stream,
-                    &mut transport,
+                    stream,
+                    transport,
                     &WireMessage::ApplyChunk {
                         device_id: self.device_id.clone(),
                         code: code.to_owned(),
@@ -861,25 +890,17 @@ impl SyncCoordinator {
                 .await?;
             }
         }
-        match self
-            .send_encrypted_request(
-                &mut stream,
-                &mut transport,
-                WireMessage::ApplyEnd {
-                    device_id: self.device_id.clone(),
-                    code: code.to_owned(),
-                    transfer_id,
-                    secrets,
-                },
-            )
-            .await?
-        {
-            WireMessage::ApplyResponse { mut report } => {
-                report.sent = sent;
-                Ok(report)
-            }
-            _ => Err("peer returned an invalid apply response".to_owned()),
-        }
+        self.send_encrypted(
+            stream,
+            transport,
+            &WireMessage::ApplyEnd {
+                device_id: self.device_id.clone(),
+                code: code.to_owned(),
+                transfer_id,
+                secrets,
+            },
+        )
+        .await
     }
 
     async fn open_initiator(
@@ -945,21 +966,6 @@ impl SyncCoordinator {
         write_frame(stream, &encrypted[..length]).await
     }
 
-    async fn send_encrypted_request(
-        &self,
-        stream: &mut TcpStream,
-        transport: &mut snow::TransportState,
-        message: WireMessage,
-    ) -> Result<WireMessage, String> {
-        self.send_encrypted(stream, transport, &message).await?;
-        let encrypted = read_frame(stream).await?;
-        let mut payload = vec![0_u8; MAX_FRAME_BYTES.min(65_535)];
-        let length = transport
-            .read_message(&encrypted, &mut payload)
-            .map_err(|error| format!("noise frame: {error}"))?;
-        serde_json::from_slice(&payload[..length]).map_err(|error| error.to_string())
-    }
-
     async fn request_entities(
         &self,
         address: &str,
@@ -967,21 +973,85 @@ impl SyncCoordinator {
         code: &str,
         keys: Vec<RemoteEntityKey>,
     ) -> Result<(Vec<SyncEntityRecord>, Vec<SyncSecretEnvelope>), String> {
-        match self
-            .send_request(
-                address,
-                port,
-                code,
-                WireMessage::Fetch {
-                    device_id: self.device_id.clone(),
-                    code: code.to_owned(),
-                    keys,
-                },
-            )
-            .await?
-        {
-            WireMessage::FetchResponse { entities, secrets } => Ok((entities, secrets)),
-            _ => Err("peer returned an invalid entity response".to_owned()),
+        let mut stream = TcpStream::connect((address, port))
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut transport = self.open_initiator(&mut stream, code).await?;
+        self.send_encrypted(
+            &mut stream,
+            &mut transport,
+            &WireMessage::Fetch {
+                device_id: self.device_id.clone(),
+                code: code.to_owned(),
+                keys,
+            },
+        )
+        .await?;
+        let mut chunks = std::collections::BTreeMap::<String, ChunkedEntity>::new();
+        let mut transfer = None;
+        loop {
+            let encrypted = read_frame(&mut stream).await?;
+            let mut payload = vec![0_u8; 65_535];
+            let length = transport
+                .read_message(&encrypted, &mut payload)
+                .map_err(|error| format!("noise frame: {error}"))?;
+            let message = serde_json::from_slice::<WireMessage>(&payload[..length])
+                .map_err(|error| error.to_string())?;
+            match message {
+                // Accept small responses from the original protocol while
+                // current peers stream projects in bounded Noise frames.
+                WireMessage::FetchResponse { entities, secrets } => return Ok((entities, secrets)),
+                WireMessage::ApplyChunk {
+                    transfer_id,
+                    scope,
+                    entity_kind,
+                    entity_id,
+                    name,
+                    version,
+                    content_hash,
+                    byte_len,
+                    deleted,
+                    chunk_index,
+                    chunk_count,
+                    payload_base64,
+                    ..
+                } => {
+                    if transfer.as_ref().is_some_and(|id| id != &transfer_id) {
+                        return Err("sync chunk transfer id mismatch".to_owned());
+                    }
+                    transfer = Some(transfer_id);
+                    let key = format!("{scope}/{entity_kind}/{entity_id}");
+                    let entry = chunks.entry(key).or_insert_with(|| {
+                        ChunkedEntity::new(
+                            scope,
+                            entity_kind,
+                            entity_id,
+                            name,
+                            version,
+                            content_hash,
+                            byte_len,
+                            deleted,
+                            chunk_count,
+                        )
+                    });
+                    entry.push(chunk_index, chunk_count, payload_base64)?;
+                }
+                WireMessage::ApplyEnd {
+                    transfer_id,
+                    secrets,
+                    ..
+                } => {
+                    if transfer.as_ref().is_some_and(|id| id != &transfer_id) {
+                        return Err("sync chunk transfer id mismatch".to_owned());
+                    }
+                    let entities = chunks
+                        .into_values()
+                        .map(ChunkedEntity::finish)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    return Ok((entities, secrets));
+                }
+                _ => return Err("peer returned an invalid entity response".to_owned()),
+            }
         }
     }
 
@@ -1319,6 +1389,12 @@ impl ChunkedEntity {
         chunk_count: u32,
         payload_base64: Option<String>,
     ) -> Result<(), String> {
+        if chunk_count == 0 {
+            if chunk_index == 0 && payload_base64.is_none() && self.chunks.is_empty() {
+                return Ok(());
+            }
+            return Err("invalid empty sync chunk".to_owned());
+        }
         if chunk_count as usize != self.chunks.len() || chunk_index as usize >= self.chunks.len() {
             return Err("invalid sync chunk index".to_owned());
         }
@@ -1535,18 +1611,57 @@ fn decode_identity(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((bytes[..32].to_vec(), bytes[32..].to_vec()))
 }
 
+fn sync_advertised_host() -> IpAddr {
+    if let Some(host) = env::var_os("RENOVEL_SYNC_HOST")
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| value.trim().parse::<IpAddr>().ok())
+        .filter(|host| !host.is_unspecified())
+    {
+        return host;
+    }
+
+    // A UDP connect selects the interface used for the default route without
+    // sending application data. This keeps the address shown to Android
+    // usable while the TCP listener itself remains bound to all interfaces.
+    if let Ok(socket) = StdUdpSocket::bind(("0.0.0.0", 0))
+        && socket.connect(("8.8.8.8", 80)).is_ok()
+        && let Ok(address) = socket.local_addr()
+        && !address.ip().is_unspecified()
+    {
+        return address.ip();
+    }
+
+    IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+}
+
 fn normalized_scopes(scopes: &[SyncScope]) -> Vec<SyncScope> {
     if scopes.is_empty() {
-        return vec![
-            SyncScope::ProjectTemplates,
-            SyncScope::Models,
-            SyncScope::Projects,
-        ];
+        // Older clients omitted the scope list. Keep that request safe and
+        // useful by defaulting to project data; global templates and model
+        // configuration require an explicit checkbox in the current UI.
+        return vec![SyncScope::Projects];
     }
     let mut values = scopes.to_vec();
     values.sort();
     values.dedup();
     values
+}
+
+fn validate_sync_plan(
+    plan: &SyncPlan,
+    direction: SyncDirection,
+    scopes: &[SyncScope],
+) -> Result<(), String> {
+    if plan.protocol_version != PROTOCOL_VERSION {
+        return Err("sync plan uses an unsupported protocol".to_owned());
+    }
+    if plan.direction != direction {
+        return Err("sync plan direction does not match the request".to_owned());
+    }
+    if plan.items.iter().any(|item| !scopes.contains(&item.scope)) {
+        return Err("sync plan contains an item outside the selected scope".to_owned());
+    }
+    Ok(())
 }
 
 fn manifest_from_records(
@@ -1765,6 +1880,35 @@ mod tests {
         (directory, Arc::new(storage))
     }
 
+    #[test]
+    fn empty_sync_entities_use_a_valid_zero_chunk() {
+        let mut entity = ChunkedEntity::new(
+            SyncScope::Projects,
+            "project".to_owned(),
+            Uuid::new_v4().to_string(),
+            "deleted project".to_owned(),
+            renovel_sync::SyncVersion {
+                updated_at_ms: 0,
+                logical_counter: 0,
+                device_id: "test".to_owned(),
+            },
+            sha256_hex(b""),
+            0,
+            true,
+            0,
+        );
+        entity
+            .push(0, 0, None)
+            .expect("zero chunk is valid for an empty entity");
+        assert!(
+            entity
+                .finish()
+                .expect("finish empty entity")
+                .payload_json
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn two_native_hosts_pair_and_sync_both_directions() {
         let (_left_dir, left_storage) = storage();
@@ -1891,9 +2035,68 @@ mod tests {
                 .name,
             "完整项目"
         );
-
         let left_state = left.state().expect("left state");
         let left_port = left_state.port.expect("left port");
+
+        let receive_project = left_storage
+            .create_project("从电脑接收项目")
+            .expect("receive project");
+        let receive_source = left_storage
+            .create_source(receive_project.id)
+            .expect("receive source");
+        left_storage
+            .append_source_revision(
+                receive_source.id,
+                0,
+                "桌面端完整项目数据".as_bytes(),
+                "UTF-8",
+            )
+            .expect("receive source revision");
+        let receive_preview = right
+            .preview(&SyncPreviewRequest {
+                address: "127.0.0.1".to_owned(),
+                port: left_port,
+                code: None,
+                direction: SyncDirection::ReceiveFromPeer,
+                scopes: vec![SyncScope::Projects],
+            })
+            .await
+            .expect("receive preview");
+        assert!(
+            receive_preview
+                .plan
+                .items
+                .iter()
+                .any(|item| item.name == "从电脑接收项目" && item.action == SyncAction::Receive)
+        );
+        right
+            .execute(&SyncExecuteRequest {
+                address: "127.0.0.1".to_owned(),
+                port: left_port,
+                code: None,
+                direction: SyncDirection::ReceiveFromPeer,
+                scopes: vec![SyncScope::Projects],
+                plan: receive_preview.plan,
+            })
+            .await
+            .expect("receive project transfer");
+        assert_eq!(
+            right_storage
+                .get_project(receive_project.id)
+                .expect("received project")
+                .name,
+            "从电脑接收项目"
+        );
+        let received_source = right_storage
+            .get_source_for_project(receive_project.id)
+            .expect("received source");
+        assert_eq!(
+            right_storage
+                .read_source_revision_text(received_source.id, 1)
+                .expect("received source text"),
+            "桌面端完整项目数据"
+        );
+
         let left_code = left_state.pairing_code.expect("left code");
         let reverse_model = right_storage
             .create_model("mock", "reverse-model", "Reverse", "{}")

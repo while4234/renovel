@@ -101,12 +101,19 @@
     return Array.prototype.slice.call(document.querySelectorAll(".renovel-sync-scope:checked")).map(function (input) { return input.value; });
   }
 
+  function defaultDirection() {
+    // Android is normally the receiver in the desktop → phone workflow. Keep
+    // desktop as the sender while making the common Android action one click
+    // away after pairing.
+    return /Android/i.test(String(navigator.userAgent || "")) ? "receive_from_peer" : "send_to_peer";
+  }
+
   function values() {
     return {
       address: String(document.querySelector("#renovel-sync-address") && document.querySelector("#renovel-sync-address").value || "").trim(),
       port: Number(document.querySelector("#renovel-sync-port") && document.querySelector("#renovel-sync-port").value || 0),
       code: String(document.querySelector("#renovel-sync-code") && document.querySelector("#renovel-sync-code").value || "").trim(),
-      direction: String(document.querySelector("#renovel-sync-direction") && document.querySelector("#renovel-sync-direction").value || "send_to_peer"),
+      direction: String(document.querySelector("#renovel-sync-direction") && document.querySelector("#renovel-sync-direction").value || defaultDirection()),
       scopes: selectedScopes(),
     };
   }
@@ -125,10 +132,12 @@
       + '<div id="renovel-sync-notice" class="renovel-sync-notice" role="status"></div>'
       + '<section class="renovel-sync-card renovel-sync-connection"><div class="renovel-sync-card-heading"><div><h2>局域网连接</h2><p>打开等待连接后，设备会在本地网络公布临时端口和配对码。</p></div><div class="renovel-sync-actions"><button class="renovel-sync-button primary" id="renovel-sync-start">等待连接</button><button class="renovel-sync-button ghost" id="renovel-sync-stop">停止监听</button></div></div><dl class="renovel-sync-details"><div><dt>设备 ID</dt><dd id="renovel-sync-device">—</dd></div><div><dt>监听地址</dt><dd id="renovel-sync-listener">—</dd></div><div><dt>配对码</dt><dd class="renovel-sync-code" id="renovel-sync-pairing-code">—</dd></div><div><dt>有效期</dt><dd id="renovel-sync-expires">—</dd></div></dl></section>'
       + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>连接设备</h2><p>自动发现不可用时，可以填写同步中心显示的地址和端口。</p></div><button class="renovel-sync-button ghost" id="renovel-sync-refresh">刷新</button></div><div class="renovel-sync-form"><label>地址<input id="renovel-sync-address" placeholder="例如 192.168.1.20"></label><label>端口<input id="renovel-sync-port" type="number" min="1" max="65535" placeholder="随机端口"></label><label>6 位配对码<input id="renovel-sync-code" inputmode="numeric" maxlength="6" placeholder="等待对端显示"></label><button class="renovel-sync-button secondary" id="renovel-sync-pair">配对并信任</button></div><div id="renovel-sync-devices" class="renovel-sync-devices"></div></section>'
-      + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>同步范围</h2><p>先预览变更，再确认覆盖。完整项目必须处于停止状态。</p></div></div><div class="renovel-sync-form"><label>方向<select id="renovel-sync-direction"><option value="send_to_peer">发送到对端</option><option value="receive_from_peer">从对端接收</option></select></label></div><div class="renovel-sync-scopes"><label><input class="renovel-sync-scope" type="checkbox" value="project_templates" checked>工程模板</label><label><input class="renovel-sync-scope" type="checkbox" value="models" checked>模型配置</label><label><input class="renovel-sync-scope" type="checkbox" value="projects">完整项目</label></div><div class="renovel-sync-actions"><button class="renovel-sync-button secondary" id="renovel-sync-preview">预览同步</button><button class="renovel-sync-button primary" id="renovel-sync-execute" disabled>确认同步</button><button class="renovel-sync-button ghost" id="renovel-sync-cancel" disabled>取消</button></div><div id="renovel-sync-plan" class="renovel-sync-plan"></div></section>'
+      + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>同步范围</h2><p>项目默认同步；工程模板和模型配置只有勾选后才会传输。先预览变更，再确认覆盖。完整项目必须处于停止状态。</p></div></div><div class="renovel-sync-form"><label>方向<select id="renovel-sync-direction"><option value="send_to_peer">发送到对端</option><option value="receive_from_peer">从对端接收</option></select></label></div><div class="renovel-sync-scopes"><label><input class="renovel-sync-scope" type="checkbox" value="projects" checked>完整项目</label><label><input class="renovel-sync-scope" type="checkbox" value="project_templates">工程模板</label><label><input class="renovel-sync-scope" type="checkbox" value="models">模型配置</label></div><div class="renovel-sync-actions"><button class="renovel-sync-button secondary" id="renovel-sync-preview">预览同步</button><button class="renovel-sync-button primary" id="renovel-sync-execute" disabled>确认同步</button><button class="renovel-sync-button ghost" id="renovel-sync-cancel" disabled>取消</button></div><div id="renovel-sync-plan" class="renovel-sync-plan"></div></section>'
       + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>已信任设备</h2><p>撤销后再次连接需要重新配对。</p></div></div><div id="renovel-sync-trusted" class="renovel-sync-devices"></div></section>'
       + '</div>';
     bind();
+    var direction = document.querySelector("#renovel-sync-direction");
+    if (direction) direction.value = defaultDirection();
     void refresh();
   }
 
@@ -211,7 +220,15 @@
     var value = values();
     if (!value.address || !value.port || !value.code) { setNotice("请填写对端地址、端口和 6 位配对码", true); return Promise.resolve(); }
     setBusy(true);
-    return call("sync_pair", value).then(function (payload) { setNotice("已配对：" + ((payload.peer || {}).displayName || "对端设备")); return refresh(); }).catch(function (error) { setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
+    return call("sync_pair", value).then(function (payload) {
+      // Pairing establishes trust. Clear the one-time code so later preview
+      // and execute calls use the trusted-device session even after the code
+      // expires.
+      var code = document.querySelector("#renovel-sync-code");
+      if (code) code.value = "";
+      setNotice("已配对：" + ((payload.peer || {}).displayName || "对端设备"));
+      return refresh();
+    }).catch(function (error) { setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
   }
 
   function preview() {
@@ -233,7 +250,14 @@
     if (!plan || busy) return Promise.resolve();
     var value = values();
     setBusy(true);
-    return call("sync_execute", Object.assign({}, value, { plan: plan })).then(function (payload) { var report = payload.report || {}; setNotice("同步完成：发送 " + (report.sent || 0) + "，接收 " + (report.received || 0) + "，错误 " + ((report.errors || []).length)); return refresh(); }).catch(function (error) { setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
+    return call("sync_execute", Object.assign({}, value, { plan: plan })).then(function (payload) {
+      var report = payload.report || {};
+      plan = null;
+      var planNode = document.querySelector("#renovel-sync-plan");
+      if (planNode) planNode.innerHTML = "";
+      setNotice("同步完成：发送 " + (report.sent || 0) + "，接收 " + (report.received || 0) + "，错误 " + ((report.errors || []).length));
+      return refresh();
+    }).catch(function (error) { setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
   }
 
   function cancel() {

@@ -82,6 +82,8 @@ impl Storage {
     pub(super) fn export_sync_project_package(
         &self,
         project_id: EntityId,
+        include_models: bool,
+        include_templates: bool,
     ) -> Result<Value, StorageError> {
         let connection = self.lock()?;
         let transaction = connection.unchecked_transaction()?;
@@ -93,35 +95,39 @@ impl Storage {
                 dump_rows(&transaction, table, &condition, &project_id.to_string())?,
             );
         }
-        let mut model_ids = referenced_ids(&tables, &["modelId", "model_id"]);
-        let mut template_ids = referenced_ids(&tables, &["templateId", "template_id"]);
-        model_ids.extend(query_ids(
-            &transaction,
-            SNAPSHOT_MODEL,
-            &project_id.to_string(),
-        )?);
-        template_ids.extend(query_ids(
-            &transaction,
-            SNAPSHOT_TEMPLATE,
-            &project_id.to_string(),
-        )?);
-        tables.insert(
-            "models".into(),
-            dump_rows_by_ids(&transaction, "models", "id", &model_ids)?,
-        );
-        tables.insert(
-            "templates".into(),
-            dump_rows_by_ids(&transaction, "templates", "id", &template_ids)?,
-        );
-        tables.insert(
-            "template_revisions".into(),
-            dump_rows_by_ids(
+        if include_models {
+            let mut model_ids = referenced_ids(&tables, &["modelId", "model_id"]);
+            model_ids.extend(query_ids(
                 &transaction,
-                "template_revisions",
-                "template_id",
-                &template_ids,
-            )?,
-        );
+                SNAPSHOT_MODEL,
+                &project_id.to_string(),
+            )?);
+            tables.insert(
+                "models".into(),
+                dump_rows_by_ids(&transaction, "models", "id", &model_ids)?,
+            );
+        }
+        if include_templates {
+            let mut template_ids = referenced_ids(&tables, &["templateId", "template_id"]);
+            template_ids.extend(query_ids(
+                &transaction,
+                SNAPSHOT_TEMPLATE,
+                &project_id.to_string(),
+            )?);
+            tables.insert(
+                "templates".into(),
+                dump_rows_by_ids(&transaction, "templates", "id", &template_ids)?,
+            );
+            tables.insert(
+                "template_revisions".into(),
+                dump_rows_by_ids(
+                    &transaction,
+                    "template_revisions",
+                    "template_id",
+                    &template_ids,
+                )?,
+            );
+        }
         let mut hashes = BTreeSet::new();
         for rows in tables.values() {
             for row in rows {
@@ -206,6 +212,7 @@ impl Storage {
         let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
         ensure_project_settings_unlocked_tx(&transaction, project_id)?;
+        ensure_dependency_placeholders(&transaction, &mut package.tables)?;
         // Import dependencies without overwriting independently newer model
         // or prompt catalogs. A unique name association supplies a local ID.
         let mut mapping = BTreeMap::new();
@@ -378,6 +385,87 @@ fn referenced_ids(
         }
     }
     ids
+}
+
+/// A project package may intentionally omit global model/template catalogs.
+/// Keep the project snapshot's foreign keys valid with empty local bindings;
+/// users can replace them from project settings after the import. These rows
+/// carry no provider configuration, template content, or credential reference.
+fn ensure_dependency_placeholders(
+    transaction: &rusqlite::Transaction<'_>,
+    tables: &mut BTreeMap<String, Vec<Map<String, Value>>>,
+) -> Result<(), StorageError> {
+    let model_ids = referenced_ids(tables, &["modelId", "model_id"]);
+    let model_rows = tables.entry("models".to_owned()).or_default();
+    for id in model_ids {
+        if model_rows
+            .iter()
+            .any(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            continue;
+        }
+        let exists = transaction
+            .query_row("SELECT 1 FROM models WHERE id = ?1", [&id], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?;
+        if exists.is_some() {
+            continue;
+        }
+        let short_id = id.chars().take(8).collect::<String>();
+        model_rows.push(Map::from_iter([
+            ("id".to_owned(), Value::String(id.clone())),
+            ("provider".to_owned(), Value::String("custom".to_owned())),
+            (
+                "model_id".to_owned(),
+                Value::String(format!("imported-{short_id}")),
+            ),
+            (
+                "display_name".to_owned(),
+                Value::String(format!("待配置模型 {short_id}")),
+            ),
+            ("config_json".to_owned(), Value::String("{}".to_owned())),
+            ("revision".to_owned(), Value::from(1)),
+            ("credential_ref".to_owned(), Value::String(String::new())),
+            ("is_default".to_owned(), Value::from(0)),
+            (
+                "config_hash".to_owned(),
+                Value::String(sync_sha256_hex(b"{}")),
+            ),
+        ]));
+    }
+
+    let template_ids = referenced_ids(tables, &["templateId", "template_id"]);
+    let template_rows = tables.entry("templates".to_owned()).or_default();
+    for id in template_ids {
+        if template_rows
+            .iter()
+            .any(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            continue;
+        }
+        let exists = transaction
+            .query_row("SELECT 1 FROM templates WHERE id = ?1", [&id], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?;
+        if exists.is_some() {
+            continue;
+        }
+        let short_id = id.chars().take(8).collect::<String>();
+        template_rows.push(Map::from_iter([
+            ("id".to_owned(), Value::String(id)),
+            (
+                "name".to_owned(),
+                Value::String(format!("待配置模板 {short_id}")),
+            ),
+            ("current_revision".to_owned(), Value::from(0)),
+            ("current_revision_id".to_owned(), Value::Null),
+            ("external_id".to_owned(), Value::Null),
+            ("deleted_at".to_owned(), Value::Null),
+        ]));
+    }
+    Ok(())
 }
 
 fn insert_rows(

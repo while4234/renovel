@@ -1381,7 +1381,20 @@ impl Storage {
             (SyncScope::Projects, "project", true) => {
                 let project_id = Uuid::parse_str(&entity.entity_id)
                     .map_err(|_| StorageError::InvalidId(entity.entity_id.clone()))?;
-                self.delete_project(project_id)?;
+                // Tombstones can arrive before the peer has ever imported the
+                // project. Treat that already-absent state as a successful
+                // delete so replaying a full catalog remains idempotent.
+                if let Err(error) = self.delete_project(project_id) {
+                    if !matches!(
+                        error,
+                        StorageError::NotFound {
+                            entity: "project" | "projects",
+                            ..
+                        }
+                    ) {
+                        return Err(error);
+                    }
+                }
             }
             (SyncScope::Projects, "project", false) => self.apply_sync_project(entity)?,
             _ => {
@@ -6648,7 +6661,11 @@ impl Storage {
         }
         if requested.contains(&SyncScope::Projects) {
             for project in self.list_projects()? {
-                let payload = self.project_sync_payload(project.id)?;
+                let payload = self.project_sync_payload(
+                    project.id,
+                    requested.contains(&SyncScope::Models),
+                    requested.contains(&SyncScope::ProjectTemplates),
+                )?;
                 let payload = serde_json::to_string(&payload)
                     .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
                 self.upsert_sync_entity(
@@ -6736,8 +6753,10 @@ impl Storage {
     fn project_sync_payload(
         &self,
         project_id: EntityId,
+        include_models: bool,
+        include_templates: bool,
     ) -> Result<serde_json::Value, StorageError> {
-        self.export_sync_project_package(project_id)
+        self.export_sync_project_package(project_id, include_models, include_templates)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, StorageError> {
@@ -7804,6 +7823,119 @@ mod tests {
             "原文内容"
         );
         target.verify_blob_integrity().expect("blob integrity");
+    }
+
+    #[test]
+    fn missing_project_tombstone_is_idempotent() {
+        let (_directory, storage) = storage();
+        let entity = SyncEntityRecord {
+            scope: SyncScope::Projects,
+            entity_kind: "project".to_owned(),
+            entity_id: Uuid::new_v4().to_string(),
+            name: "已删除项目".to_owned(),
+            version: renovel_sync::SyncVersion {
+                updated_at_ms: 1,
+                logical_counter: 1,
+                device_id: "peer".to_owned(),
+            },
+            content_hash: sync_sha256_hex(b""),
+            byte_len: 0,
+            deleted: true,
+            payload_json: None,
+        };
+        storage
+            .apply_sync_entity(&entity)
+            .expect("missing tombstone is a no-op");
+    }
+
+    #[test]
+    fn project_scope_keeps_global_models_and_templates_out_of_the_package() {
+        let (_source_dir, source) = storage();
+        let (_target_dir, target) = storage();
+        let source_record = source
+            .ensure_wizard_source(Uuid::new_v4())
+            .expect("wizard source");
+        source
+            .append_source_revision(source_record.id, 0, "项目原文".as_bytes(), "UTF-8")
+            .expect("source revision");
+        source
+            .append_split_revision(
+                source_record.id,
+                1,
+                "project-scope-split",
+                "{}",
+                br#"{"nodes":[1]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = source
+            .create_model("mock", "project-scope-model", "项目范围模型", "{}")
+            .expect("model");
+        let (template, revision) = source
+            .create_template_with_revision(
+                "项目范围模板",
+                None,
+                br#"{"schemaVersion":2,"systemPrompt":"project"}"#,
+            )
+            .expect("template");
+        let snapshot = source
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "项目范围不携带全局配置".to_owned(),
+                source_id: source_record.id,
+                source_revision: 1,
+                split_revision: 1,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "project-scope-package".to_owned(),
+            })
+            .expect("snapshot");
+        let project_id = snapshot.project_id;
+
+        let entity = source
+            .list_sync_entities(&[SyncScope::Projects])
+            .expect("project catalog")
+            .into_iter()
+            .find(|entity| entity.entity_id == project_id.to_string())
+            .expect("project entity");
+        let payload: serde_json::Value =
+            serde_json::from_str(entity.payload_json.as_deref().expect("payload"))
+                .expect("package JSON");
+        let tables = payload
+            .get("tables")
+            .and_then(serde_json::Value::as_object)
+            .expect("package tables");
+        assert!(!tables.contains_key("models"));
+        assert!(!tables.contains_key("templates"));
+        assert!(!tables.contains_key("template_revisions"));
+
+        target.apply_sync_entity(&entity).expect("import project");
+        assert_eq!(
+            target
+                .get_project_snapshot(project_id)
+                .expect("snapshot")
+                .model_id,
+            model.id
+        );
+        assert_eq!(
+            target
+                .get_model(model.id)
+                .expect("placeholder model")
+                .config_json,
+            "{}"
+        );
+        assert_eq!(
+            target
+                .get_template(template.id)
+                .expect("placeholder template")
+                .current_revision,
+            0
+        );
     }
 
     #[test]
