@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-11 08:00 +0800
+Last updated: 2026-10-11 08:20 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
 
@@ -31,8 +31,8 @@ Branch: `main`
 
 ## Release Artifacts
 
-- Windows: `target/release/renovel-native.exe`, SHA-256 `BD313D5630F7EE1C2A32B0E62A83AAC69C68656C737D77D42EEC1CAA8CF90BE9`。
-- Android arm64: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `A9BF0C2E177BA748289EC660E00AB6243319D326A8951EFC872F70AD311F4421`。
+- Windows: `target/release/renovel-native.exe`, SHA-256 `9D6A550C136629602F0F34AE77EEE8CEC642127465E1E982AA81EAED457738FF`。
+- Android arm64: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `5EBCD641B7E7EF9EA6866C142E58C25441910E9B53061C6C0458AC6A3B89A6A2`。
 
 ## Real Acceptance Evidence
 
@@ -49,5 +49,6 @@ Branch: `main`
 
 - `.codex/`、构建目录、上传源文件和诊断截图均不纳入提交。
 - 当前 provider 日志中的中文在部分 PowerShell 输出中可能显示为乱码；验收 JSON、数据库字段和 UTF-8 文件内容均已按程序结果校验。
+
 
 
