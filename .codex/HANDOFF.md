@@ -10,7 +10,7 @@ Deliver the semi-automatic and streaming automatic processing modes, correct ret
 
 ## Current Position
 
-The implementation is complete and committed locally as `0733fab` (`feat: add streaming automatic processing mode`). The final desktop executable and Android arm64 APK were built from that commit. The desktop processes used for real acceptance have been stopped; no runtime process remains.
+The implementation is complete and pushed to `origin/main` as `d005aa5`; feature code is in `3240b16` (`feat: add streaming automatic processing mode`) and the final handoff is in `d005aa5`. The final desktop executable and Android arm64 APK were built from that commit. The desktop processes used for real acceptance have been stopped; no runtime process remains.
 
 ## Implemented Behavior
 
@@ -49,3 +49,4 @@ The implementation is complete and committed locally as `0733fab` (`feat: add st
 
 - `.codex/` contains ignored acceptance diagnostics, screenshots, database snapshots, uploaded source material, and credentials; none are staged.
 - The default provider returned empty or invalid rewrite responses for several chapters and held later requests for its configured timeout. This does not change summary/identification completion or the scheduler's independent retry behavior.
+
