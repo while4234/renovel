@@ -41,7 +41,7 @@ Android 发布脚本补上固定 NDK AArch64 C/C++ 编译器、归档器和 link
 
 ## Next Steps
 
-1. Commit only rename/build changes and required notes.
-2. Record the implementation commit, push origin/main, and verify remote head.
+1. Keep the known unrelated worktree changes unstaged.
+2. Resume from the pushed commits if further release work is requested.
 
 
