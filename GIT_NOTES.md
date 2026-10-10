@@ -6,7 +6,7 @@
 - Validation: `cargo fmt --all -- --check`; `cargo test --workspace --offline`; UI typecheck and unit tests 84/84; `git diff --check`; desktop release build and smoke launch; Android arm64 release build, APK v2 verification, install, and emulator launch.
 - Desktop artifact: `target/release/renovel-native.exe`, 24,188,928 bytes, SHA-256 `22F53C1691D79A4578E819DF27442E5EC9544D30FBFB00B9381FBEDE496C10BF`.
 - Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,482,426 bytes, SHA-256 `FEF94419F67F4F1E83834F20C8882A3BF8C4BFFE7D171120DCEF268E0DD539CB`; signer certificate SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
-- Implementation commit: `decde3c` (`fix: allow duplicate model ids across providers`); push pending.
+- Implementation commit: `decde3c` (`fix: allow duplicate model ids across providers`); pushed to `origin/main` with validation notes.
 ## 2026-10-10 — Independent project roles and global defaults
 
 - Added separate summary/rewrite bindings for models and prompt templates in the legacy workbench, project settings, and wizard creation flow. Existing projects keep their own role bindings; new projects inherit the independent global defaults only when a role is omitted.

@@ -3,7 +3,7 @@
 Last updated: 2026-10-10 20:30 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: model identity fix committed as `decde3c`; push pending
+Status: model identity fix `decde3c` and validation notes pushed to `origin/main`
 
 ## Current Goal
 
@@ -48,6 +48,5 @@ Allow different providers to register the same model ID when their custom displa
 
 ## Next Steps
 
-1. Stage only the current model identity fix and stewardship notes.
-2. Commit and push `main` to `origin`.
-3. Record the final commit hash in this handoff and `GIT_NOTES.md`.
+1. No implementation work remains for this goal.
+2. Use the rebuilt desktop executable and signed Android APK for the updated release.
