@@ -1,53 +1,53 @@
 # Project Handoff
 
-Last updated: 2026-10-10 07:39 +0800
+Last updated: 2026-10-10 08:20 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: fix and release handoff pushed to `origin/main`
+Status: implementation commits created; push pending
 
 ## Current Goal
 
-修复总结流水线被手动停止后无法修改配置、继续时重复处理已完成章节的问题；修复改写流水线停止后切换模型或模板会从第一章重跑的问题；重新打包 Windows 桌面端和 Android 端，并验证真实项目可以从断点继续完成。
+让总结和改写分别选择、保存并冻结不同的模板；重新生成 Windows 桌面安装包和 Android arm64 release 包；完成真实启动验收后提交并推送。
 
 ## Current Position
 
-修复提交 `494f806` 和交接提交 `ae14613` 已推送到 `origin/main`。暂停的总结运行在继续前会把遗留的 `processing/running` 记录恢复为 `queued`，因此只会从已持久化完成章节的下一章节继续；启动恢复也会清理带有停止请求的遗留运行。停止总结后，桥接层会等待项目设置锁释放，再允许模型或模板配置保存。
+功能已实现：向导、项目设置、现代 UI、legacy bridge、storage snapshot、execution snapshot 和 server prompt loader 都支持 `summaryTemplate*` 与 `rewriteTemplate*`，旧的单模板字段继续作为兼容回退。总结/识别使用 summary 角色，改写使用 rewrite 角色。
 
-改写阶段使用已发布的章节修订作为持久化检查点。即使配置变更把质量标记设为 `stale`，仍保留 `current` 修订并跳过该章节；继续时只为未完成章节重新规划、生成和发布。
-
-真实项目 `05_第081-100个章节` 已在新桌面包中点击“开始”，经历暂停/恢复后最终达到 24/24、100%、0 失败；API 查询确认运行状态为 `completed`，没有活动章节。
+本次功能相关文件已选择性暂存，未把既有 LAN sync / 项目改名等工作区改动放入提交。`GIT_NOTES.md` 已记录本次验证和产物信息。提交后需把实际 commit hash 回填到 `GIT_NOTES.md` 并 amend，再 push `origin/main`。
 
 ## Changed / Relevant Files
 
+- `crates/domain/src/lib.rs`
+- `crates/application/src/wizard.rs`
+- `crates/application/src/settings.rs`
 - `crates/storage/src/lib.rs`
+- `apps/server/src/lib.rs`
+- `apps/ui/src/App.tsx`
 - `apps/ui/src/workbench-bridge.ts`
-- `apps/ui/test/workbench-execution.test.mjs`
+- `apps/ui/public/workbench/bridge.js`
+- `apps/ui/src/styles.css`
+- `apps/ui/test/workbench.test.mjs`
 
 ## Validation
 
-- `node --test apps/ui/test/workbench-execution.test.mjs`：12 passed；包含改写断点只处理下一章节、停止后配置保存等待锁释放的回归覆盖。
-- `npm.cmd --prefix apps/ui run test:unit`：81 passed。
-- `npm.cmd --prefix apps/ui run typecheck`：passed。
-- `node scripts/run-cargo.mjs test --workspace`：workspace tests passed。
-- `node scripts/run-cargo.mjs fmt --manifest-path crates/storage/Cargo.toml -- --check`：passed。
-- Windows desktop installer `npm.cmd run build:desktop:installer`：passed，MSI 和 NSIS 均生成。
-- Android release build `npm.cmd run build:android:release`：passed；使用项目本地 `.codex/toolchains/android-sdk/build-tools/37.0.0/apksigner.bat` 验证 v2 签名通过。
-- Desktop executable: `target/release/renovel-native.exe`, SHA-256 `693B444C9AC3AB07C775E4C57E030A6C01ED809FD90388508BB8581922B53078`。
-- Windows MSI: `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi`, SHA-256 `08E5667B610D9647C71366483B13D03005293276A1740BF24896351416759458`。
-- Windows NSIS: `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe`, SHA-256 `8EA508C01E91016C2D2B5B1C7814ACD687B8A14169AEAAF8B4A2D6F032B4AADF`。
-- Android arm64 APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `08FE6604197FA4D77EEF939EF118D3E1A7784618CEE95477C22289FB7A9C2B49`。
+- UI typecheck passed.
+- UI unit tests: 82/82 passed.
+- `renovel-storage` library tests: 42 passed.
+- `runtime-core` library tests: 79 passed.
+- `renovel-server` library tests: 33 passed, including distinct role template loader coverage.
+- `git diff --cached --check` and working-tree diff check passed.
+- Desktop executable contains the role template keys, starts responsively with window title `Renovel`, listens on a local port, and `/api/health` plus `/api/runtime` return HTTP 200.
+- Desktop artifacts: `target/release/renovel-native.exe`, NSIS and MSI are present; hashes are recorded in `GIT_NOTES.md`.
+- Android APK is signed/zipaligned, package `com.while4234.renovel`, installed successfully on API 37 emulator, and launched as `.MainActivity`; acceptance screenshot is `.codex/android-feature-acceptance.png`.
 
 ## Blockers / Risks
 
-- 工作区仍有与本次修复无关的既有源文件和 `.codex/` 诊断产物修改；它们未暂存、未提交、未回滚。
-- 真实运行期间原生进程曾自动重启一次；持久化的章节结果和暂停状态被恢复逻辑保留，随后继续运行成功完成全部 24 章。
+- The standard Android Gradle release task currently fails in this environment with JDK `Unable to establish loopback connection`. The delivered APK was rebuilt from the generated APK while preserving stored Android resources, then zipaligned and signed with the fixed project keystore; `apksigner` v2/v3 verification and emulator installation passed.
+- Existing unrelated dirty files and ignored `.codex/` artifacts remain in the working tree and must stay uncommitted.
 
 ## Next Steps
 
-后续若继续开发，应先检查 `git status`，保留未提交的既有修改；若重新验证断点续跑，可复用项目 `2df4ecc7-496c-417a-8add-1ce309496e4b`，但不要把运行产物或凭据加入提交。
-
-## Notes For Next Session
-
-- 不要把 API Key、OAuth 凭据或 `.codex/` 运行产物加入提交。
-- 当前修复提交为 `494f806 fix: recover paused summary work safely`；交接记录提交为 `ae14613`。
-- Windows 安装包位于 `target/release/bundle/msi/` 和 `target/release/bundle/nsis/`；Android APK 位于 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/`。
+1. Review staged diff and run the final staged-file checks if needed.
+2. Commit as `feat: support independent summary and rewrite templates`.
+3. Replace `Implementation commit: pending.` in `GIT_NOTES.md` with the commit hash, amend, and push `origin/main`.
+4. Recheck `git status`; report the intentionally preserved unrelated dirty files.
