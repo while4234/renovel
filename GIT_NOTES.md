@@ -669,3 +669,19 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 
 
+
+## 2026-10-11 — Two processing modes, streaming automatic rewrite, and dual-platform release
+
+- Replaced the three-card processing-mode presentation with the implemented semi-automatic review flow and a new automatic streaming flow. Semi-automatic stops at review gates; automatic starts summary/identification from a bounded pool and immediately schedules ready chapter rewrites with rewrite priority.
+- Added persisted mode and independent retry-count configuration, automatic retry lanes for summary, identification, scene allocation, scene body generation, and publication, live stage artifacts, resumable published bodies, and running/pause UI state through automatic slices.
+- A published rewrite body remains complete when its quality is `too_short`; it is exportable and repairable, and the shortfall is presented as a warning. Provider refusal/content-filter results are terminal for that chapter. Published chapters are removed from automatic queues and skipped on resume after model/template changes.
+- Validation passed: UI typecheck; UI unit tests 85/85; `cargo fmt --all -- --check`; `cargo test --workspace --offline`; `git diff --check`; desktop release build; Android arm64 release build with apksigner v2 verification.
+- Final artifacts: `target/release/renovel-native.exe`, SHA-256 `C130B67CA0BBD4F3DC553603309003DBD277241F4AD5E5464C09076A777C7A2E`; signed APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `6C69E54F69EF1CD8C027248B316280926C99CC1B975043FBC9D9A890331EC978`.
+- Fresh PC acceptance project `dd392a0a-c1f3-4536-bba9-944358828644` used the supplied `诡案组_003.txt`, default model/template bindings, automatic mode, concurrency 3, target 1800, and retry count 3. The final binary emitted stage-4 rewrite progress while summary was only 3/7 and identification 1/7, proving streaming scheduling. The default rewrite provider returned empty responses, so chapter-level retries were exercised while summary/identification completed 7/7; final terminal details are appended after the run.
+- Source and acceptance diagnostics remain outside the commit under ignored `.codex/` paths; no uploaded source text or credentials are staged.
+
+### Acceptance closure
+
+- The default-retry run reached 7/7 summary and 7/7 identification and published one real rewrite body (chapter 5, 2787 characters, `passed`) while later chapters exercised independent rewrite and allocation retries. It was stopped after the configured upstream provider continued returning empty responses and holding requests at its timeout; no stage-5 event was claimed.
+- A second fresh project `2fc60f46-bab2-4279-a2d4-a0bf36885b70` with the final executable and retry count 0 reached 7/7 summary and identification and emitted early stage-4 progress, then was stopped when the same provider left the first rewrite request pending. Both projects and all diagnostics remain ignored under `.codex/`.
+- Local implementation commit is `0733fab` (`feat: add streaming automatic processing mode`); final release hashes are recorded above and in `.codex/HANDOFF.md`.

@@ -373,23 +373,42 @@ impl SummaryService {
     pub fn run(&self, run_id: EntityId) -> Result<SummaryRunResult, SummaryError> {
         let tasks = self.storage.list_summary_chapters(run_id)?;
         let run = self.storage.get_summary_run(run_id)?;
-        let _operation_lock = SummaryOperationGuard::acquire(
-            Arc::clone(&self.storage),
-            run.project_id,
-            "summary",
-            "summary and scene identification are running",
-            tasks.len() as i64,
-        )?;
-        let configured_concurrency = serde_json::from_str::<Value>(&run.snapshot_json)
-            .ok()
-            .and_then(|snapshot| {
-                snapshot
-                    .get("concurrency")
-                    .or_else(|| snapshot.get("maxConcurrency"))
-                    .and_then(Value::as_u64)
-            })
+        let snapshot = serde_json::from_str::<Value>(&run.snapshot_json).unwrap_or(Value::Null);
+        let automatic_mode = snapshot
+            .get("mode")
+            .or_else(|| snapshot.get("processingMode"))
+            .and_then(Value::as_str)
+            .is_some_and(|value| matches!(value, "automatic" | "auto"));
+        // Automatic mode reserves one slot for the rewrite lane. The bridge
+        // dispatches one rewrite worker, so summary and rewrite calls share
+        // the configured project pool while a ready rewrite can start before
+        // the next summary batch is filled.
+        let configured_concurrency = snapshot
+            .get("concurrency")
+            .or_else(|| snapshot.get("maxConcurrency"))
+            .and_then(Value::as_u64)
             .unwrap_or(1)
             .clamp(1, 64) as usize;
+        let summary_concurrency = if automatic_mode && configured_concurrency > 1 {
+            configured_concurrency - 1
+        } else {
+            configured_concurrency
+        };
+        // Semi-automatic runs retain the existing project-wide operation lock.
+        // Automatic runs are fenced by the durable summary run and settings
+        // lock, while rewrite publication takes short-lived chapter locks so
+        // both lanes can progress concurrently.
+        let _operation_lock = if automatic_mode {
+            None
+        } else {
+            Some(SummaryOperationGuard::acquire(
+                Arc::clone(&self.storage),
+                run.project_id,
+                "summary",
+                "summary and scene identification are running",
+                tasks.len() as i64,
+            )?)
+        };
         let chapter_ids = tasks
             .into_iter()
             .map(|task| task.chapter_id)
@@ -397,7 +416,7 @@ impl SummaryService {
         let queue = Arc::new(Mutex::new(chapter_ids));
         let first_error = Arc::new(Mutex::new(None));
         let worker_count = queue.lock().map(|items| items.len()).unwrap_or(0);
-        let worker_count = configured_concurrency.min(worker_count.max(1));
+        let worker_count = summary_concurrency.min(worker_count.max(1));
 
         // Each worker takes the next chapter as soon as it finishes its
         // current one.  This keeps the configured parallel pool full instead
@@ -424,7 +443,7 @@ impl SummaryService {
                             break;
                         }
                         if let Err(error) =
-                            self.process_chapter_with_mode(run_id, &chapter_id, false)
+                            self.process_chapter_with_mode(run_id, &chapter_id, false, false)
                             && let Ok(mut first) = first_error.lock()
                             && first.is_none()
                         {
@@ -464,7 +483,7 @@ impl SummaryService {
             &format!("single chapter summary is running: {chapter_id}"),
             1,
         )?;
-        let result = self.process_chapter_with_mode(run_id, chapter_id, false);
+        let result = self.process_chapter_with_mode(run_id, chapter_id, false, false);
         if self.storage.get_summary_run(run_id)?.stop_requested {
             self.storage.settle_summary_stop(run_id)?;
         }
@@ -476,6 +495,7 @@ impl SummaryService {
         run_id: EntityId,
         chapter_id: &str,
         force_regenerate: bool,
+        force_identification: bool,
     ) -> Result<SummaryChapterTask, SummaryError> {
         let run = self.storage.get_summary_run(run_id)?;
         if run.stop_requested || matches!(run.status.as_str(), "stopping" | "paused" | "cancelled")
@@ -508,6 +528,9 @@ impl SummaryService {
         if force_regenerate {
             summary_json = None;
             summary_status = "queued".to_owned();
+            identification_json = None;
+            identification_status = "queued".to_owned();
+        } else if force_identification {
             identification_json = None;
             identification_status = "queued".to_owned();
         } else if summary_json.is_some()
@@ -680,10 +703,44 @@ impl SummaryService {
             task.summary_status.as_str(),
             "succeeded" | "succeeded_with_review"
         ) || matches!(task.identification_status.as_str(), "succeeded");
-        let result = self.process_chapter_with_mode(run_id, chapter_id, regenerate_summary);
+        let result = self.process_chapter_with_mode(run_id, chapter_id, regenerate_summary, false);
         if self.storage.get_summary_run(run_id)?.stop_requested {
             self.storage.settle_summary_stop(run_id)?;
         }
+        if result.is_ok() {
+            self.storage
+                .invalidate_approved_scene_sets_for_chapter(run_id, chapter_id)?;
+        }
+        result
+    }
+
+    /// Retry only scene identification while retaining a valid chapter
+    /// summary. Automatic mode uses this path when a model returned an
+    /// unlocatable or otherwise invalid scene anchor.
+    pub fn retry_identification(
+        &self,
+        run_id: EntityId,
+        chapter_id: &str,
+    ) -> Result<SummaryChapterTask, SummaryError> {
+        let task = self.storage.get_summary_chapter_by_id(run_id, chapter_id)?;
+        let run = self.storage.get_summary_run(run_id)?;
+        let _operation_lock = SummaryOperationGuard::acquire(
+            Arc::clone(&self.storage),
+            run.project_id,
+            "summary-identification-retry",
+            &format!("single chapter scene identification retry is running: {chapter_id}"),
+            1,
+        )?;
+        if !matches!(
+            task.summary_status.as_str(),
+            "succeeded" | "succeeded_with_review"
+        ) {
+            return Err(SummaryError::Output {
+                kind: SummaryFailureKind::SchemaError,
+                message: "scene identification retry requires a completed summary".to_owned(),
+            });
+        }
+        let result = self.process_chapter_with_mode(run_id, chapter_id, false, true);
         if result.is_ok() {
             self.storage
                 .invalidate_approved_scene_sets_for_chapter(run_id, chapter_id)?;

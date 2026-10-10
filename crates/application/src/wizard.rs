@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use renovel_domain::{
-    EntityId, Project, ProjectCreationRequest, ProjectSnapshot, ProjectWizardDraft,
+    DEFAULT_AUTO_RETRY_COUNT, EntityId, Project, ProjectCreationRequest, ProjectSnapshot,
+    ProjectWizardDraft,
 };
 use renovel_storage::{Storage, StorageError};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,20 @@ pub const MIN_TARGET_CHARACTERS: i64 = 500;
 pub const MAX_TARGET_CHARACTERS: i64 = 20_000;
 pub const MIN_CONCURRENCY: i64 = 1;
 pub const MAX_CONCURRENCY: i64 = 64;
+pub const MIN_AUTO_RETRY_COUNT: i64 = 0;
+pub const MAX_AUTO_RETRY_COUNT: i64 = 10;
+pub const SEMI_AUTOMATIC_MODE: &str = "semi_automatic";
+pub const AUTOMATIC_MODE: &str = "automatic";
+
+pub fn normalize_processing_mode(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "automatic" | "auto" => Some(AUTOMATIC_MODE),
+        "semi_automatic" | "semi-automatic" | "semi-auto" | "semiautomatic" => {
+            Some(SEMI_AUTOMATIC_MODE)
+        }
+        _ => None,
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ProjectWizardError {
@@ -81,7 +96,8 @@ impl ProjectWizardService {
             rewrite_template_revision: None,
             template_id: None,
             template_revision: None,
-            mode: "automatic".to_owned(),
+            mode: SEMI_AUTOMATIC_MODE.to_owned(),
+            auto_retry_count: DEFAULT_AUTO_RETRY_COUNT,
             concurrency: 4,
             target_characters: 5_000,
             idempotency_key: String::new(),
@@ -133,8 +149,13 @@ impl ProjectWizardService {
         } else if draft.project_name.trim().len() > 120 {
             errors.push("project name must be at most 120 characters".to_owned());
         }
-        if draft.mode != "automatic" {
-            errors.push("only automatic mode is available in this release".to_owned());
+        if normalize_processing_mode(&draft.mode).is_none() {
+            errors.push("processing mode must be semi_automatic or automatic".to_owned());
+        }
+        if !(MIN_AUTO_RETRY_COUNT..=MAX_AUTO_RETRY_COUNT).contains(&draft.auto_retry_count) {
+            errors.push(format!(
+                "automatic retry count must be between {MIN_AUTO_RETRY_COUNT} and {MAX_AUTO_RETRY_COUNT}"
+            ));
         }
         if !(MIN_CONCURRENCY..=MAX_CONCURRENCY).contains(&draft.concurrency) {
             errors.push(format!(
@@ -319,6 +340,8 @@ impl ProjectWizardService {
             "parsedAuthor": effective.parsed_author,
             "detectedEncoding": effective.detected_encoding,
             "mode": effective.mode,
+            "processingMode": normalize_processing_mode(&effective.mode).unwrap_or(SEMI_AUTOMATIC_MODE),
+            "autoRetryCount": effective.auto_retry_count,
             "concurrency": effective.concurrency,
             "targetCharacters": effective.target_characters,
             "sourceRevision": source_revision,
@@ -348,7 +371,9 @@ impl ProjectWizardService {
                 model_id: rewrite_model_id,
                 template_id: rewrite_template_id,
                 template_revision: rewrite_template_revision,
-                mode: "automatic".to_owned(),
+                mode: normalize_processing_mode(&effective.mode)
+                    .unwrap_or(SEMI_AUTOMATIC_MODE)
+                    .to_owned(),
                 concurrency: effective.concurrency,
                 target_characters: effective.target_characters,
                 config_json,
@@ -523,7 +548,12 @@ impl ProjectWizardService {
             )));
         }
         draft.project_name = draft.project_name.trim().to_owned();
-        draft.mode = "automatic".to_owned();
+        draft.mode = normalize_processing_mode(&draft.mode)
+            .unwrap_or(SEMI_AUTOMATIC_MODE)
+            .to_owned();
+        draft.auto_retry_count = draft
+            .auto_retry_count
+            .clamp(MIN_AUTO_RETRY_COUNT, MAX_AUTO_RETRY_COUNT);
         if draft.id == EntityId::nil() {
             draft.id = Uuid::new_v4();
         }

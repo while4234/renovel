@@ -5,6 +5,12 @@ use std::collections::BTreeMap;
 
 pub type EntityId = uuid::Uuid;
 
+pub const DEFAULT_AUTO_RETRY_COUNT: i64 = 3;
+
+fn default_auto_retry_count() -> i64 {
+    DEFAULT_AUTO_RETRY_COUNT
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: EntityId,
@@ -240,6 +246,8 @@ pub struct ProjectWizardDraft {
     pub template_id: Option<EntityId>,
     pub template_revision: Option<i64>,
     pub mode: String,
+    #[serde(default = "default_auto_retry_count")]
+    pub auto_retry_count: i64,
     pub concurrency: i64,
     pub target_characters: i64,
     pub idempotency_key: String,

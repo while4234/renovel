@@ -20,7 +20,7 @@ pub const DEFAULT_TOLERANCE_PERCENT: u8 = 10;
 pub const MAX_QUALITY_REPAIR_ROUNDS: u8 = 2;
 
 /// The quality status is deliberately separate from request/transport state.
-/// A candidate can be structurally valid and still require a user decision
+/// A candidate can be structurally valid while carrying a quality warning
 /// because its measured net delta is outside the configured range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,9 +68,14 @@ impl QualityStatus {
     }
 
     pub const fn is_exportable_by_default(self) -> bool {
-        // `TooLong` is retained for old database rows, but is no longer
-        // produced by the evaluator and remains exportable if encountered.
-        matches!(self, Self::Passed | Self::TooLong | Self::NoSceneSkipped)
+        // A structurally valid body is a usable rewrite checkpoint even when
+        // it misses the requested growth target. `TooShort` remains visible
+        // as a quality warning and can be repaired explicitly, but it must
+        // not fall back to the original text or block automatic completion.
+        matches!(
+            self,
+            Self::Passed | Self::TooShort | Self::TooLong | Self::NoSceneSkipped
+        )
     }
 }
 
@@ -574,7 +579,10 @@ mod tests {
             assert_eq!(evaluation.status, expected_status, "added={added}");
             assert_eq!(
                 evaluation.export_allowed,
-                expected_status == QualityStatus::Passed
+                matches!(
+                    expected_status,
+                    QualityStatus::Passed | QualityStatus::TooShort
+                )
             );
         }
     }

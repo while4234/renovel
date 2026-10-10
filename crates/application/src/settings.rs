@@ -112,6 +112,19 @@ impl SettingsService {
         }
         let strategy = parse_group("strategy", &settings.strategy_json)?;
         let base = parse_group("base", &settings.base_json)?;
+        if let Some(retry_count) = strategy
+            .get("autoRetryCount")
+            .or_else(|| strategy.get("auto_retry_count"))
+            .and_then(Value::as_i64)
+        {
+            if !(0..=10).contains(&retry_count) {
+                return Err(SettingsError::InvalidJson {
+                    group: "strategy".to_owned(),
+                    message: "autoRetryCount must be between 0 and 10".to_owned(),
+                });
+            }
+            config_object.insert("autoRetryCount".to_owned(), Value::from(retry_count));
+        }
         // Project-level prompt edits live in role-specific strategy fields.
         // The legacy templateDocument remains a fallback for older projects.
         for key in ["summaryTemplateDocument", "rewriteTemplateDocument"] {
@@ -409,6 +422,18 @@ impl SettingsService {
         // persisted.  The immutable creation snapshot remains untouched.
         let base = parse_group("base", &payload.base_json)?;
         let base_json = canonical_template_json(&self.storage, base)?;
+        let strategy = parse_group("strategy", &payload.strategy_json)?;
+        if let Some(retry_count) = strategy
+            .get("autoRetryCount")
+            .or_else(|| strategy.get("auto_retry_count"))
+            .and_then(Value::as_i64)
+            && !(0..=10).contains(&retry_count)
+        {
+            return Err(SettingsError::InvalidJson {
+                group: "strategy".to_owned(),
+                message: "autoRetryCount must be between 0 and 10".to_owned(),
+            });
+        }
         let _ = project_id; // retained in the signature for future project-scoped validation
         Ok(ProjectSettingsPayload {
             expected_revision: payload.expected_revision,
@@ -907,6 +932,7 @@ fn dependencies_for_field(field: &str) -> &'static [&'static str] {
         | "base.projectName"
         | "base.concurrency"
         | "strategy.concurrency"
+        | "strategy.autoRetryCount"
         | "ai.timeout"
         | "ai.timeoutSeconds"
         | "base.timeout"

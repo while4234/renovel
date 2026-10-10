@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "Progress-DLX7DR-T.js");
 const cssAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "Progress-BU3DqSiX.css");
+const pipelineAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "pipeline-CB9O-Iho.js");
 const source = await readFile(assetPath, "utf8");
 
 const patches = [
@@ -55,6 +56,12 @@ const patches = [
     alreadyPatched: 'class:"action-btn-main warning"',
     original: 'c.showRestartButton?(p(),ee(T,{key:0,content:"回到当前阶段",position:"top","popup-delay":500},{default:X(()=>[e("button",{class:"action-btn warning",onClick:I[2]||(I[2]=R=>N.$emit("restart"))},[D(A(ct),{size:16})])]),_:1})):U("",!0)',
     replacement: 'c.showRestartButton?(p(),ee(T,{key:0,content:c.selectedStage===k.MERGE_BOOK?"回退到AI改写":"回退到此阶段",position:"top","popup-delay":500},{default:X(()=>[e("button",{class:"action-btn-main warning","aria-label":c.selectedStage===k.MERGE_BOOK?"回退到AI改写":"回退到此阶段",onClick:I[2]||(I[2]=R=>N.$emit("restart"))},[D(A(ct),{size:14}),e("span",null,c.selectedStage===k.MERGE_BOOK?"回退到AI改写":"回退到此阶段",1)],8,["aria-label"])]),_:1},8,["content"])):U("",!0)',
+  },
+  {
+    name: "running action is pause",
+    alreadyPatched: 'I[11]||(I[11]=e("span",null,"暂停"',
+    original: 'I[11]||(I[11]=e("span",null,"停止"',
+    replacement: 'I[11]||(I[11]=e("span",null,"暂停"',
   },
 ];
 
@@ -166,4 +173,22 @@ ${mobileTimelineMarker}
 }
 `;
   await writeFile(cssAssetPath, css, "utf8");
+}
+
+// The generated pipeline store used to clear its running flag whenever any
+// stage emitted a completion event. Automatic mode emits one completion event
+// for each rewrite slice while the scheduler still has queued chapters, so
+// that behavior exposed a misleading “开始” button during active generation.
+// Keep the store running until the bridge emits the terminal project-status
+// event; semi-automatic stage completion keeps its existing behavior.
+let pipeline = await readFile(pipelineAssetPath, "utf8");
+const automaticStageCompletionMarker = 'e.payload.processingMode==="automatic"||this.setProjectRunning(e.payload.projectId,!1)';
+if (!pipeline.includes(automaticStageCompletionMarker)) {
+  const original = 'this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectRunning(e.payload.projectId,!1),this.updateStageComplete({projectId:e.payload.projectId,stage:e.payload.stage,stageName:e.payload.stageName,operation:e.payload.operation,timestamp:new Date().toISOString()})';
+  const replacement = 'this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode==="automatic"||this.setProjectRunning(e.payload.projectId,!1),this.updateStageComplete({projectId:e.payload.projectId,stage:e.payload.stage,stageName:e.payload.stageName,operation:e.payload.operation,timestamp:new Date().toISOString()})';
+  if (!pipeline.includes(original)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (automatic running state)");
+  }
+  pipeline = pipeline.replace(original, replacement);
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
 }

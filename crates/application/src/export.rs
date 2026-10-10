@@ -657,12 +657,12 @@ fn render_selected_scope(
 }
 
 fn is_exportable_quality(status: &str) -> bool {
-    // `too_long` is a legacy status retained for old revisions. New quality
-    // evaluation only rejects a material shortfall, so an over-generated
-    // candidate remains exportable.
+    // `too_short` and `too_long` are quality warnings on a structurally valid
+    // published body. They remain exportable; technical or policy outcomes
+    // are the cases that fall back to the original text.
     matches!(
         status,
-        "passed" | "too_long" | "skipped_no_scene" | "no_scene_skipped"
+        "passed" | "too_short" | "too_long" | "skipped_no_scene" | "no_scene_skipped"
     )
 }
 

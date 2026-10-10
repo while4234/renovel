@@ -266,6 +266,7 @@ test("legacy pipeline events keep running state and active chapter titles per pr
   assert.match(pipeline, /this\.isRunning=Boolean\(this\.currentProjectId&&this\.runningProjectIds\.includes\(this\.currentProjectId\)\)/);
   assert.match(pipeline, /this\.currentProjectId===t&&\(this\.activeChapterTitles=e\)/);
   assert.match(pipeline, /setProjectRunning\(a\.projectId,a\.status===i\.RUNNING\)/);
+  assert.match(pipeline, /processingMode==="automatic"\|\|this\.setProjectRunning\(e\.payload\.projectId,!1\)/);
   assert.match(pipeline, /clearProjectError\?\.\(t\)/);
   assert.match(pipeline, /a\.status===i\.RUNNING&&o\(\)\.clearProjectError\?\.\(a\.projectId\)/);
   assert.match(pipeline, /updateProjectError\?\.\(a\.projectId,a\.message,a\.code,a\.stage\)/);
@@ -280,6 +281,7 @@ test("legacy pipeline events keep running state and active chapter titles per pr
   assert.match(progress, /projectId:projectId\|\|void 0/);
   assert.match(progress, /get_chapter_stage_status",\{id:I\.id,projectId:r\.projectId,stage:k\.MERGE_BOOK\}/);
   assert.match(progress, /E\.clearProjectError\?\.\(h\.projectId\)/);
+  assert.match(progress, /I\[11\].*暂停/);
 });
 
 test("legacy chapter lookups prefer the open project when chapter ids repeat", async () => {

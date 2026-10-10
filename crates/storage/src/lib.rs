@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 mod sync_package;
 
 const MIGRATION_1: &str = r#"
@@ -681,6 +681,46 @@ CREATE TABLE models_v15 (
     is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
     config_hash TEXT NOT NULL DEFAULT ''
 );
+"#;
+
+const MIGRATION_16: &str = r#"
+-- Processing modes are now a two-value contract. Existing snapshots are
+-- reclassified by the Rust migration below because the old automatic label
+-- represented the user-gated flow in released clients.
+CREATE TABLE project_snapshots_v16 (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    split_revision INTEGER NOT NULL CHECK (split_revision >= 1),
+    model_id TEXT NOT NULL REFERENCES models(id) ON DELETE RESTRICT,
+    model_revision INTEGER NOT NULL CHECK (model_revision >= 1),
+    model_config_json TEXT NOT NULL,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+    template_revision INTEGER NOT NULL CHECK (template_revision >= 1),
+    template_snapshot_id TEXT NOT NULL REFERENCES template_snapshots(id) ON DELETE RESTRICT,
+    mode TEXT NOT NULL CHECK (mode IN ('semi_automatic', 'automatic')),
+    concurrency INTEGER NOT NULL CHECK (concurrency BETWEEN 1 AND 64),
+    target_characters INTEGER NOT NULL CHECK (target_characters BETWEEN 500 AND 20000),
+    config_json TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL
+);
+INSERT INTO project_snapshots_v16(
+    id, project_id, source_id, source_revision, split_revision, model_id,
+    model_revision, model_config_json, template_id, template_revision,
+    template_snapshot_id, mode, concurrency, target_characters, config_json,
+    idempotency_key, created_at
+)
+SELECT id, project_id, source_id, source_revision, split_revision, model_id,
+       model_revision, model_config_json, template_id, template_revision,
+       template_snapshot_id, 'semi_automatic', concurrency, target_characters,
+       config_json, idempotency_key, created_at
+FROM project_snapshots;
+DROP TABLE project_snapshots;
+ALTER TABLE project_snapshots_v16 RENAME TO project_snapshots;
+CREATE INDEX IF NOT EXISTS idx_project_snapshots_source
+    ON project_snapshots(source_id, source_revision, split_revision);
 "#;
 
 #[derive(Debug, Error)]
@@ -1805,6 +1845,7 @@ impl Storage {
                         "mode": snapshot.mode,
                         "concurrency": snapshot.concurrency,
                         "targetCharacters": snapshot.target_characters,
+                        "autoRetryCount": config_string("autoRetryCount", serde_json::json!(3)),
                     })
                     .to_string(),
                     snapshot.config_json,
@@ -4645,7 +4686,9 @@ impl Storage {
                     "rewriteTemplateRevision": null,
                     "templateId": null,
                     "templateRevision": null,
-                    "mode": "automatic",
+                    "mode": "semi_automatic",
+                    "processingMode": "semi_automatic",
+                    "autoRetryCount": 3,
                     "concurrency": 4,
                     "targetCharacters": 5000,
                     "idempotencyKey": "",
@@ -4748,13 +4791,18 @@ impl Storage {
             transaction.commit()?;
             return Ok(existing);
         }
-        if request.mode != "automatic"
+        let mode = match request.mode.trim().to_ascii_lowercase().as_str() {
+            "automatic" | "auto" => "automatic",
+            "semi_automatic" | "semi-automatic" | "semi-auto" | "semiautomatic" => "semi_automatic",
+            _ => "",
+        };
+        if mode.is_empty()
             || !(1..=64).contains(&request.concurrency)
             || !(500..=20_000).contains(&request.target_characters)
         {
             return Err(StorageError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "automatic mode requires concurrency 1..64 and target characters 500..20000",
+                "processing mode must be semi_automatic or automatic; concurrency must be 1..64 and target characters 500..20000",
             )));
         }
         let source_state = transaction
@@ -4822,6 +4870,29 @@ impl Storage {
                 "project config snapshot must be a JSON object".to_owned(),
             ));
         };
+        let auto_retry_count = snapshot_object
+            .get("autoRetryCount")
+            .or_else(|| snapshot_object.get("auto_retry_count"))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(renovel_domain::DEFAULT_AUTO_RETRY_COUNT);
+        if !(0..=10).contains(&auto_retry_count) {
+            return Err(StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "automatic retry count must be between 0 and 10",
+            )));
+        }
+        snapshot_object.insert(
+            "mode".to_owned(),
+            serde_json::Value::String(mode.to_owned()),
+        );
+        snapshot_object.insert(
+            "processingMode".to_owned(),
+            serde_json::Value::String(mode.to_owned()),
+        );
+        snapshot_object.insert(
+            "autoRetryCount".to_owned(),
+            serde_json::Value::from(auto_retry_count),
+        );
         let rewrite_model_id_value = snapshot_object
             .get("rewriteModelId")
             .or_else(|| snapshot_object.get("rewrite_model_id"))
@@ -5069,7 +5140,7 @@ impl Storage {
         }
         transaction.execute(
             "INSERT INTO project_snapshots(id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-            params![snapshot_id.to_string(), project_id.to_string(), request.source_id.to_string(), request.source_revision, request.split_revision, request.model_id.to_string(), model_revision, model_config_json, request.template_id.to_string(), request.template_revision, template_snapshot_id.to_string(), request.mode, request.concurrency, request.target_characters, snapshot_config_json, request.idempotency_key, timestamp],
+            params![snapshot_id.to_string(), project_id.to_string(), request.source_id.to_string(), request.source_revision, request.split_revision, request.model_id.to_string(), model_revision, model_config_json, request.template_id.to_string(), request.template_revision, template_snapshot_id.to_string(), mode, request.concurrency, request.target_characters, snapshot_config_json, request.idempotency_key, timestamp],
         )?;
         if let Some(draft_id) = promoted_draft_id {
             transaction.execute("DELETE FROM wizard_drafts WHERE id = ?1", [draft_id])?;
@@ -5087,7 +5158,7 @@ impl Storage {
             template_id: rewrite_template_id,
             template_revision: rewrite_template_revision,
             template_snapshot_id,
-            mode: request.mode.clone(),
+            mode: mode.to_owned(),
             concurrency: request.concurrency,
             target_characters: request.target_characters,
             config_json: snapshot_config_json,
@@ -7027,6 +7098,18 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     params![15_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 16 {
+                migrate_processing_modes(&transaction)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![16_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -7089,6 +7172,139 @@ fn migrate_model_identity(transaction: &rusqlite::Transaction<'_>) -> Result<(),
             io::ErrorKind::InvalidData,
             "model migration would invalidate a database reference",
         )));
+    }
+    Ok(())
+}
+
+fn migrate_processing_modes(transaction: &rusqlite::Transaction<'_>) -> Result<(), StorageError> {
+    let default_retry_count = renovel_domain::DEFAULT_AUTO_RETRY_COUNT;
+    let table_exists = |table: &str| -> Result<bool, StorageError> {
+        Ok(transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get::<_, i64>(0),
+        )? != 0)
+    };
+
+    if table_exists("project_snapshots")? {
+        transaction.execute_batch(MIGRATION_16)?;
+        let snapshots = transaction
+            .prepare("SELECT id, config_json FROM project_snapshots")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (id, config_json) in snapshots {
+            let mut config = serde_json::from_str::<serde_json::Value>(&config_json)
+                .unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(object) = config.as_object_mut() {
+                object.insert(
+                    "mode".to_owned(),
+                    serde_json::Value::String("semi_automatic".to_owned()),
+                );
+                object.insert(
+                    "processingMode".to_owned(),
+                    serde_json::Value::String("semi_automatic".to_owned()),
+                );
+                let retry_count = object
+                    .get("autoRetryCount")
+                    .and_then(serde_json::Value::as_i64)
+                    .filter(|value| (0..=10).contains(value))
+                    .unwrap_or(default_retry_count);
+                object.insert(
+                    "autoRetryCount".to_owned(),
+                    serde_json::Value::from(retry_count),
+                );
+            }
+            transaction.execute(
+                "UPDATE project_snapshots SET config_json = ?1 WHERE id = ?2",
+                rusqlite::params![config.to_string(), id],
+            )?;
+        }
+    }
+
+    if table_exists("wizard_drafts")? {
+        let draft_rows = transaction
+            .prepare("SELECT id, payload_json FROM wizard_drafts")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (id, payload_json) in draft_rows {
+            let mut payload = serde_json::from_str::<serde_json::Value>(&payload_json)
+                .unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(object) = payload.as_object_mut() {
+                object.insert(
+                    "mode".to_owned(),
+                    serde_json::Value::String("semi_automatic".to_owned()),
+                );
+                let retry_count = object
+                    .get("autoRetryCount")
+                    .and_then(serde_json::Value::as_i64)
+                    .filter(|value| (0..=10).contains(value))
+                    .unwrap_or(default_retry_count);
+                object.insert(
+                    "autoRetryCount".to_owned(),
+                    serde_json::Value::from(retry_count),
+                );
+            }
+            transaction.execute(
+                "UPDATE wizard_drafts SET payload_json = ?1 WHERE id = ?2",
+                rusqlite::params![payload.to_string(), id],
+            )?;
+        }
+    }
+
+    if table_exists("project_settings")? {
+        let settings_rows = transaction
+            .prepare("SELECT id, strategy_json, config_json FROM project_settings")?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (id, strategy_json, config_json) in settings_rows {
+            let mut strategy = serde_json::from_str::<serde_json::Value>(&strategy_json)
+                .unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(object) = strategy.as_object_mut() {
+                object.insert(
+                    "mode".to_owned(),
+                    serde_json::Value::String("semi_automatic".to_owned()),
+                );
+                let retry_count = object
+                    .get("autoRetryCount")
+                    .and_then(serde_json::Value::as_i64)
+                    .filter(|value| (0..=10).contains(value))
+                    .unwrap_or(default_retry_count);
+                object.insert(
+                    "autoRetryCount".to_owned(),
+                    serde_json::Value::from(retry_count),
+                );
+            }
+            let mut config = serde_json::from_str::<serde_json::Value>(&config_json)
+                .unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(object) = config.as_object_mut() {
+                object.insert(
+                    "mode".to_owned(),
+                    serde_json::Value::String("semi_automatic".to_owned()),
+                );
+                object.insert(
+                    "processingMode".to_owned(),
+                    serde_json::Value::String("semi_automatic".to_owned()),
+                );
+                object.insert(
+                    "autoRetryCount".to_owned(),
+                    serde_json::Value::from(default_retry_count),
+                );
+            }
+            transaction.execute(
+                "UPDATE project_settings SET strategy_json = ?1, config_json = ?2 WHERE id = ?3",
+                rusqlite::params![strategy.to_string(), config.to_string(), id],
+            )?;
+        }
     }
     Ok(())
 }
@@ -7867,10 +8083,16 @@ mod tests {
         let blobs = directory.path().join("blobs");
         {
             let storage = Storage::open(&db, &blobs).expect("first open");
-            assert_eq!(storage.schema_version().expect("schema version"), 15);
+            assert_eq!(
+                storage.schema_version().expect("schema version"),
+                SCHEMA_VERSION
+            );
         }
         let storage = Storage::open(&db, &blobs).expect("reopen");
-        assert_eq!(storage.schema_version().expect("schema version"), 15);
+        assert_eq!(
+            storage.schema_version().expect("schema version"),
+            SCHEMA_VERSION
+        );
     }
 
     #[test]
@@ -7931,7 +8153,10 @@ mod tests {
         }
 
         let storage = Storage::open(&db, &blobs).expect("migrated storage");
-        assert_eq!(storage.schema_version().expect("schema version"), 15);
+        assert_eq!(
+            storage.schema_version().expect("schema version"),
+            SCHEMA_VERSION
+        );
         storage
             .create_model("new-provider", "shared-model", "New provider", "{}")
             .expect("same model ID after migration");
@@ -8897,7 +9122,7 @@ mod tests {
             directory.path().join("restored-blobs"),
         )
         .expect("restore");
-        assert_eq!(restored.schema_version().expect("schema"), 15);
+        assert_eq!(restored.schema_version().expect("schema"), SCHEMA_VERSION);
         assert_eq!(
             restored
                 .read_blob(&revision.blob_hash)

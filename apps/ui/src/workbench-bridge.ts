@@ -64,7 +64,12 @@ function numberValue(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
-const USABLE_REWRITE_QUALITY = new Set(["passed", "too_long", "no_scene_skipped", "skipped_no_scene"]);
+// A published rewrite body is a usable checkpoint even when its measured
+// growth is below the requested target. `too_short` is a quality warning that
+// may be repaired explicitly; it is not a technical failure and must not
+// consume the automatic retry budget.
+const USABLE_REWRITE_QUALITY = new Set(["passed", "too_short", "too_long", "no_scene_skipped", "skipped_no_scene"]);
+const REJECTED_REWRITE_QUALITY = new Set(["structural_invalid", "policy_blocked", "review_required", "rejected"]);
 
 function chapterNeedsRewrite(chapter: Record<string, unknown>): boolean {
   if (typeof chapter.needsRewrite === "boolean") return chapter.needsRewrite;
@@ -84,8 +89,12 @@ function chapterHasResumableRewrite(chapter: Record<string, unknown>): boolean {
   // the atomically published chapter revision. That revision is still a
   // completed checkpoint for a stopped batch and must not be generated again
   // when the user changes the model/template and resumes.
-  const retainedPublishedRewrite = qualityStatus === "stale" && rewriteStatus === "current";
-  return Boolean(rewritten && rewritten !== original && (USABLE_REWRITE_QUALITY.has(qualityStatus) || retainedPublishedRewrite));
+  const retainedPublishedRewrite = rewriteStatus === "current"
+    && !REJECTED_REWRITE_QUALITY.has(qualityStatus);
+  return Boolean(rewritten && rewritten !== original && (
+    USABLE_REWRITE_QUALITY.has(qualityStatus)
+    || retainedPublishedRewrite
+  ));
 }
 
 function chapterRewriteIsUsable(chapter: Record<string, unknown>): boolean {
@@ -97,8 +106,9 @@ function chapterRewriteIsTerminalFallback(chapter: Record<string, unknown>): boo
   const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
   const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
   const status = stringValue(rewrite.status).toLowerCase();
-  return qualityStatus === "too_short"
-    || ["failed", "error", "cancelled", "stale"].includes(status);
+  const hasPublishedText = Boolean(stringValue(rewrite.text).trim());
+  return ["failed", "error", "cancelled", "stale"].includes(status)
+    && !(qualityStatus === "too_short" && hasPublishedText);
 }
 
 function workspaceRewriteIsReady(workspace: Record<string, unknown>, skippedChapterIds: ReadonlySet<string> = summarySkipChapterIdsFromWorkspace(workspace)): boolean {
@@ -346,6 +356,7 @@ type ProjectSettingsPatch = {
   preserveExplicitRolesOnLegacyModel?: boolean;
   concurrency?: number;
   targetCharacters?: number;
+  autoRetryCount?: number;
   templateDocument?: Record<string, unknown>;
   summaryTemplateDocument?: Record<string, unknown>;
   rewriteTemplateDocument?: Record<string, unknown>;
@@ -391,6 +402,7 @@ async function writeProjectSettings(
   }
   if (Number.isFinite(patch.concurrency)) strategy.concurrency = patch.concurrency;
   if (Number.isFinite(patch.targetCharacters)) strategy.targetCharacters = patch.targetCharacters;
+  if (Number.isFinite(patch.autoRetryCount)) strategy.autoRetryCount = Math.max(0, Math.min(10, Number(patch.autoRetryCount)));
   if (Array.isArray(patch.summarySkipChapterIds)) {
     strategy.summarySkipChapterIds = [...new Set(patch.summarySkipChapterIds.map((chapterId) => stringValue(chapterId).trim()).filter(Boolean))].sort();
   }
@@ -461,6 +473,15 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
   const effectiveSummaryTemplateRevision = numberValue(snapshotConfig.summaryTemplateRevision, effectiveRewriteTemplateRevision);
   const targetCharacters = numberValue(frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters, 1000);
   const concurrency = numberValue(frozenSnapshot.concurrency, 1);
+  const processingMode = stringValue(
+    frozenSnapshot.mode
+      ?? frozenSnapshot.processingMode
+      ?? frozenSnapshot.processing_mode
+      ?? snapshotConfig.processingMode
+      ?? snapshotConfig.mode,
+    "semi_automatic",
+  ).trim().toLowerCase();
+  const defaultMode = processingMode === "automatic" || processingMode === "auto" ? "auto" : "semi-auto";
   return {
     ...project,
     id: stringValue(project.id),
@@ -478,7 +499,9 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
     // The wizard already confirms the source split before creating a project.
     // RENovel therefore opens on the first actionable stage, content summary.
     currentStage: 2,
-    defaultMode: "auto",
+    defaultMode,
+    processingMode: defaultMode === "auto" ? "automatic" : "semi_automatic",
+    autoRetryCount: Math.max(0, Math.min(10, numberValue(snapshotConfig.autoRetryCount, 3))),
     // The workbench UI reads these legacy names directly. Keep the
     // frozen project values visible so its quality badge and progress panel
     // use the same target that the rewrite bridge sends to the server.
@@ -719,10 +742,10 @@ function legacyChapter(
   // the legacy queue. The bundle hides chapters without needsRewrite, so
   // deriving this only from scene identification made too-short candidates
   // disappear from the badge, statistics, and bulk retry action.
-  const qualityRequiresRewrite = qualityStatus === "too_short";
-  const needsRewrite = !summarySkipped && (qualityRequiresRewrite || (hasSummary
+  const qualityShortfall = qualityStatus === "too_short";
+  const needsRewrite = !summarySkipped && (hasSummary
     ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
-    : false));
+    : false);
   const categoryById = new Map(categories.map((category) => [stringValue(category.id), category]));
   const scenes = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes : [];
   const markers = scenes.map((scene) => {
@@ -766,7 +789,7 @@ function legacyChapter(
       ? { status: "completed", ignored: true, skipReason: "summary_failed_keep_original" }
       : { status: unresolvedMarkers.length ? "error" : stageCompleted(identificationStatus) && identificationStage === "completed" ? "completed" : identificationStage, ...(locationError || identificationStage === "error" && errorMessage ? { errorInfo: locationError || errorMessage, errorCode: locationError ? "SCENE_LOCATION_REPAIR_REQUIRED" : errorKind } : {}) },
     4: {
-      status: qualityRequiresRewrite ? "error" : text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
+      status: text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
       ...(qualityStatus ? { qualityStatus } : {}),
       qualityMetricVersion: qualityMetric,
       originalCount,
@@ -790,6 +813,7 @@ function legacyChapter(
     originalContent: original,
     rewrittenContent: text !== original ? text : null,
     qualityStatus: qualityStatus || null,
+    qualityWarning: qualityShortfall,
     qualityMetricVersion: qualityMetric,
     qualityEvaluation: {
       metricVersion: qualityMetric,
@@ -947,6 +971,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     cancelRequested: boolean;
     cancelledEventSent: boolean;
     planIds: Set<string>;
+    automatic?: boolean;
+    autoRetryCount?: number;
+    maxConcurrency?: number;
   };
   // The workbench bundle invokes commands concurrently (the stop
   // button is a second invoke while start_rewrite_stage is still awaiting the
@@ -1102,6 +1129,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       )));
     }
     rewriteChapterOutcomes.delete(projectId);
+    const automaticExecution = automaticExecutions.get(projectId);
+    if (automaticExecution) automaticExecution.cancelRequested = true;
 
     if (stage <= 3) {
       const summaryExecution = summaryExecutions.get(projectId);
@@ -1355,7 +1384,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         summaryTemplateRevision: draft.summaryTemplateRevision ?? draft.templateRevision ?? null,
         rewriteTemplateId: draft.rewriteTemplateId ?? draft.templateId ?? null,
         rewriteTemplateRevision: draft.rewriteTemplateRevision ?? draft.templateRevision ?? null,
-        mode: "automatic",
+        mode: stringValue(draft.mode, "semi_automatic"),
+        autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))),
         concurrency: Math.max(1, numberValue(draft.concurrency, 3)),
         targetCharacters: Math.max(500, numberValue(draft.expandWordCount, 1000)),
         idempotencyKey: stringValue(draft.idempotencyKey, `renovel-${state.draftId}`),
@@ -1373,7 +1403,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (!file) throw new Error("所选文件已失效，请重新选择原文文件");
     await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
       method: "PUT",
-      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, summaryModelId: null, rewriteModelId: null, templateId: null, templateRevision: null, mode: "automatic", concurrency: 3, targetCharacters: 1000, idempotencyKey: `renovel-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
+      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, summaryModelId: null, rewriteModelId: null, templateId: null, templateRevision: null, mode: "semi_automatic", autoRetryCount: 3, concurrency: 3, targetCharacters: 1000, idempotencyKey: `renovel-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
     });
     const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source`, {
       method: "POST",
@@ -2260,11 +2290,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // Legacy callers still refer to the rewrite copy as the project
           // template document; keep that alias while persisting both roles.
           const projectTemplateDocument = rewriteTemplateDocument;
-          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId: rewriteModelId, summaryModelId, rewriteModelId, templateId: rewriteTemplate.id, templateRevision: rewriteTemplate.currentRevision, summaryTemplateId: summaryTemplate.id, summaryTemplateRevision: summaryTemplate.currentRevision, rewriteTemplateId: rewriteTemplate.id, rewriteTemplateRevision: rewriteTemplate.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
+          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId: rewriteModelId, summaryModelId, rewriteModelId, templateId: rewriteTemplate.id, templateRevision: rewriteTemplate.currentRevision, summaryTemplateId: summaryTemplate.id, summaryTemplateRevision: summaryTemplate.currentRevision, rewriteTemplateId: rewriteTemplate.id, rewriteTemplateRevision: rewriteTemplate.currentRevision, mode: stringValue(data.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(data.autoRetryCount, 3))), concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
           await saveDraft(draft);
-          const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
+          const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: stringValue(draft.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))), concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           if (!validation.valid) throw new Error((validation.errors ?? []).join("; ") || "项目配置校验失败");
-          const created = await options.requestJson<{ project?: unknown; snapshot?: unknown }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
+          const created = await options.requestJson<{ project?: unknown; snapshot?: unknown }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: stringValue(draft.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))), concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           const project = legacyProject(record(created.project), record(created.snapshot), record(data.metadata));
           const projectId = stringValue(project.id);
           if (!projectId) throw new Error("项目创建响应缺少项目 ID");
@@ -2585,10 +2615,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "start_pipeline": {
           const projectId = stringValue(record(value.request).projectId ?? value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const startSnapshot = record(startWorkspace.snapshot);
+          const startConfig = parseJson(startSnapshot.configJson ?? startSnapshot.config_json);
+          const processingMode = stringValue(
+            startSnapshot.mode
+              ?? startSnapshot.processingMode
+              ?? startConfig.processingMode
+              ?? startConfig.mode,
+            "semi_automatic",
+          ).trim().toLowerCase();
           if (!projectStageOverrides.has(projectId)) {
-            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
             const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-            applyInferredProjectProgress(record(workspace.project), workspace, skippedChapterIds);
+            applyInferredProjectProgress(record(startWorkspace.project), startWorkspace, skippedChapterIds);
           }
           const currentStage = projectStageOverrides.get(projectId) ?? 2;
           projectStatusOverrides.set(projectId, "running");
@@ -2599,6 +2638,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             projectStatusOverrides.set(projectId, "completed");
             emit("pipeline-project-status", { projectId, status: "completed", currentStage: 0 });
             emit("pipeline-complete", { projectId });
+            return result(true);
+          }
+          if ((processingMode === "automatic" || processingMode === "auto") && currentStage < 5) {
+            if (!automaticExecutions.has(projectId)) await runAutomatic(projectId);
+            projectStageOverrides.set(projectId, 5);
+            projectStatusOverrides.set(projectId, (automaticFailureCounts.get(projectId) ?? 0) > 0 ? "completed_with_issues" : "pending");
+            emit("pipeline-project-status", { projectId, status: projectStatusOverrides.get(projectId), currentStage: 5, processingMode: "automatic" });
             return result(true);
           }
           if (currentStage >= 4) {
@@ -2757,6 +2803,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // Summary runs use a durable server-side worker.  Keep stop useful
           // even when the bridge has no local rewrite controller (for example
           // after a native restart or while the summary stage is active).
+          const automaticExecution = automaticExecutions.get(projectId);
+          if (automaticExecution) automaticExecution.cancelRequested = true;
           const summaryExecution = summaryExecutions.get(projectId);
           if (summaryExecution) summaryExecution.cancelRequested = true;
           projectStatusOverrides.set(projectId, "pending");
@@ -3167,6 +3215,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       summaryExecutions.delete(projectId);
       return latestProgress.nextStage;
     }
+    const summaryMode = stringValue(
+      snapshot.mode
+        ?? snapshot.processingMode
+        ?? parseJson(snapshot.configJson ?? snapshot.config_json).processingMode
+        ?? parseJson(snapshot.configJson ?? snapshot.config_json).mode,
+      "semi_automatic",
+    ).trim().toLowerCase();
+    if (summaryMode !== "automatic" && summaryMode !== "auto") {
+      // Semi-automatic mode intentionally stops at the scene review gate.
+      // The user can repair or approve candidates before the rewrite command
+      // creates the approved scene set.
+      emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
+      projectStageOverrides.set(projectId, 3);
+      projectStatusOverrides.set(projectId, "pending");
+      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+      summaryExecutions.delete(projectId);
+      return 3;
+    }
     try {
       // Persist the default review before the UI advances to the rewrite
       // stage. This makes an identified scene remain approved across stage
@@ -3197,12 +3263,324 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return 4;
   };
 
+  type AutomaticExecution = {
+    projectId: string;
+    runId: string;
+    cancelRequested: boolean;
+    retryCount: number;
+    summaryRetries: Map<string, number>;
+    identificationRetries: Map<string, number>;
+    rewriteRetries: Map<string, number>;
+    retrying: Set<string>;
+    queuedRewrite: Set<string>;
+    failed: Set<string>;
+    skipped: Set<string>;
+    rewritePromise?: Promise<void>;
+  };
+  const automaticExecutions = new Map<string, AutomaticExecution>();
+  const automaticFailureCounts = new Map<string, number>();
+
+  const runAutomatic = async (projectId: string): Promise<5> => {
+    const existing = automaticExecutions.get(projectId);
+    if (existing) return 5;
+    projectErrorOverrides.delete(projectId);
+    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    await loadModelCatalog();
+    const snapshot = record(workspace.snapshot);
+    const source = record(workspace.source);
+    const split = record(workspace.split);
+    const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+    const retryCount = Math.max(0, Math.min(10, numberValue(snapshotConfig.autoRetryCount, 3)));
+    const configuredConcurrency = Math.max(1, Math.min(64, numberValue(snapshot.concurrency, 3)));
+    // The summary worker reserves all but one slot for the rewrite lane. Keep
+    // one rewrite worker so a ready chapter starts as soon as a pool slot is
+    // available, without allowing summary and rewrite calls to exceed the
+    // configured project concurrency.
+    const rewriteConcurrency = 1;
+    const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+    let run = record((runs.runs ?? []).at(-1));
+    const sourceRevision = numberValue(source.revision);
+    const splitRevision = numberValue(split.revision);
+    const runMatchesSnapshot = stringValue(run.sourceId ?? run.source_id) === stringValue(source.id)
+      && numberValue(run.sourceRevision ?? run.source_revision) === sourceRevision
+      && numberValue(run.splitRevision ?? run.split_revision) === splitRevision;
+    if (!stringValue(run.id) || !runMatchesSnapshot) {
+      const snapshotKey = stringValue(snapshot.id, `${sourceRevision}-${splitRevision}`);
+      const started = await options.requestJson<{ run?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`, {
+        method: "POST",
+        body: JSON.stringify({
+          sourceId: source.id,
+          sourceRevision,
+          splitRevision,
+          snapshotJson: JSON.stringify({ ...snapshot, mode: "automatic", processingMode: "automatic" }),
+          idempotencyKey: `renovel-auto-summary-${projectId}-${sourceRevision}-${splitRevision}-${snapshotKey}`,
+          options: {},
+        }),
+      });
+      run = record(started.run);
+    }
+    const runId = stringValue(run.id);
+    if (!runId) throw new Error("自动模式无法创建内容总结运行");
+    if (["paused", "stopping"].includes(stringValue(run.status).toLowerCase())) {
+      const resumed = await options.requestJson<{ run?: unknown }>(`/api/summary-runs/${encodeURIComponent(runId)}/continue`, { method: "POST" });
+      run = record(resumed.run ?? run);
+    }
+    const execution: AutomaticExecution = {
+      projectId,
+      runId,
+      cancelRequested: false,
+      retryCount,
+      summaryRetries: new Map(),
+      identificationRetries: new Map(),
+      rewriteRetries: new Map(),
+      retrying: new Set(),
+      queuedRewrite: new Set(),
+      failed: new Set(),
+      skipped: new Set(),
+    };
+    automaticExecutions.set(projectId, execution);
+    summaryExecutions.set(projectId, { projectId, runId, cancelRequested: false });
+    projectStageOverrides.set(projectId, 2);
+    projectStatusOverrides.set(projectId, "running");
+    emit("pipeline-project-status", { projectId, status: "running", currentStage: 2, processingMode: "automatic" });
+    emit("pipeline-stage-start", { projectId, stage: 2, stageName: "内容总结", operation: "summary", processingMode: "automatic" });
+
+    let processError: unknown;
+    void options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/process`, { method: "POST" })
+      .catch((error) => { processError = error; });
+
+    const retrySummary = (chapterId: string, identificationOnly: boolean): void => {
+      const counter = identificationOnly ? execution.identificationRetries : execution.summaryRetries;
+      const current = counter.get(chapterId) ?? 0;
+      const key = `${identificationOnly ? "identification" : "summary"}:${chapterId}`;
+      // A retry request is asynchronous.  Polling sees the previous error
+      // until the request publishes its new revision; do not turn that
+      // transient window into a terminal chapter failure.
+      if (execution.retrying.has(key)) return;
+      if (current >= retryCount) {
+        execution.failed.add(chapterId);
+        emit("pipeline-chapter-status", {
+          projectId,
+          chapterId,
+          stage: identificationOnly ? 3 : 2,
+          status: "error",
+          retryExhausted: true,
+          retryCount: current,
+        });
+        return;
+      }
+      counter.set(chapterId, current + 1);
+      execution.retrying.add(key);
+      emit("pipeline-retry", { projectId, chapterId, stage: identificationOnly ? 3 : 2, retryStage: identificationOnly ? "identification" : "summary", attempt: current + 1, maxRetries: retryCount });
+      void options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
+        method: "POST",
+        body: JSON.stringify({ useCurrentModel: true, identificationOnly }),
+      }).catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        emit("pipeline-error", { projectId, chapterId, stage: identificationOnly ? 3 : 2, message, retryable: current + 1 < retryCount, code: identificationOnly ? "IDENTIFICATION_RETRY_FAILED" : "SUMMARY_RETRY_FAILED" });
+      }).finally(() => execution.retrying.delete(key));
+    };
+
+    const inspectCandidates = async (chapterId: string): Promise<Record<string, unknown>[]> => {
+      const payload = await options.requestJson<{ candidates?: unknown[] }>(`/api/summary-runs/${encodeURIComponent(runId)}/scene-candidates?chapterIds%5B%5D=${encodeURIComponent(chapterId)}`);
+      return (payload.candidates ?? [])
+        .map(record)
+        .filter((candidate) => stringValue(candidate.chapterId ?? candidate.chapter_id) === chapterId);
+    };
+
+    const markNoSceneSkipped = (chapter: Record<string, unknown>): void => {
+      const chapterId = stringValue(chapter.id);
+      if (!chapterId || execution.skipped.has(chapterId)) return;
+      execution.skipped.add(chapterId);
+      const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
+      rewriteChapterOutcomes.set(projectId, outcomes);
+      const title = stringValue(chapter.title, chapterId);
+      outcomes.set(chapterId, { status: "skipped", skipReason: "no_scene", chapterTitle: title, qualityStatus: "no_scene_skipped" });
+      emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "skipped", skipReason: "no_scene", chapterTitle: title });
+    };
+
+    const markPublishedRewriteCompleted = (chapter: Record<string, unknown>): void => {
+      const chapterId = stringValue(chapter.id);
+      if (!chapterId) return;
+      const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+      const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
+      rewriteChapterOutcomes.set(projectId, outcomes);
+      const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
+      const qualityEvaluation = record(rewrite.qualityEvaluation ?? rewrite.quality_evaluation ?? rewrite.evaluation ?? rewrite.quality);
+      outcomes.set(chapterId, {
+        status: "completed",
+        chapterTitle: stringValue(chapter.title, chapterId),
+        reused: true,
+        ...(qualityStatus ? { qualityStatus } : {}),
+        actualDelta: numberValue(qualityEvaluation.actualDelta ?? qualityEvaluation.actual_delta ?? rewrite.actualDelta ?? rewrite.actual_delta, 0),
+      });
+      emit("pipeline-chapter-status", {
+        projectId,
+        chapterId,
+        stage: 4,
+        status: "completed",
+        reused: true,
+        chapterTitle: stringValue(chapter.title, chapterId),
+        ...(qualityStatus ? { qualityStatus } : {}),
+      });
+    };
+
+    const startRewriteBatch = (): void => {
+      if (execution.rewritePromise || execution.queuedRewrite.size === 0 || execution.cancelRequested) return;
+      const chapterIds = new Set([...execution.queuedRewrite].slice(0, rewriteConcurrency));
+      chapterIds.forEach((chapterId) => execution.queuedRewrite.delete(chapterId));
+      projectStageOverrides.set(projectId, 4);
+      emit("pipeline-stage-start", { projectId, stage: 4, stageName: "AI改写", operation: "rewrite", processingMode: "automatic" });
+      execution.rewritePromise = executeRewrite(projectId, chapterIds, {
+        automatic: true,
+        autoRetryCount: retryCount,
+        maxConcurrency: rewriteConcurrency,
+      }).then(() => {
+        const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
+        for (const chapterId of chapterIds) {
+          const outcome = outcomes.get(chapterId);
+          if (stringValue(outcome?.status) === "completed" || stringValue(outcome?.status) === "skipped") continue;
+          const current = execution.rewriteRetries.get(chapterId) ?? 0;
+          if (current < retryCount) {
+            execution.rewriteRetries.set(chapterId, current + 1);
+            execution.queuedRewrite.add(chapterId);
+            emit("pipeline-retry", { projectId, chapterId, stage: 4, retryStage: "rewrite", attempt: current + 1, maxRetries: retryCount });
+          } else {
+            execution.failed.add(chapterId);
+            emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "error", retryExhausted: true, retryCount: current });
+          }
+        }
+      }).catch((error) => {
+        if (execution.cancelRequested) return;
+        const message = error instanceof Error ? error.message : String(error);
+        for (const chapterId of chapterIds) {
+          const current = execution.rewriteRetries.get(chapterId) ?? 0;
+          if (current < retryCount) {
+            execution.rewriteRetries.set(chapterId, current + 1);
+            execution.queuedRewrite.add(chapterId);
+          } else {
+            execution.failed.add(chapterId);
+          }
+        }
+        emit("pipeline-error", { projectId, stage: 4, message, retryable: false, code: "AUTO_REWRITE_FAILED" });
+      }).finally(() => { execution.rewritePromise = undefined; });
+    };
+
+    try {
+      for (let poll = 0; poll < 86_400; poll += 1) {
+        if (execution.cancelRequested || summaryExecutions.get(projectId)?.cancelRequested) return 5;
+        const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+        const chapters = (Array.isArray(refreshed.chapters) ? refreshed.chapters : []).map(record);
+        const latestRuns = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+        const latestRun = record((latestRuns.runs ?? []).at(-1));
+        const runStatus = stringValue(latestRun.status).toLowerCase();
+        for (const chapter of chapters) {
+          const chapterId = stringValue(chapter.id);
+          if (!chapterId || execution.failed.has(chapterId) || execution.skipped.has(chapterId)) continue;
+          const summary = record(chapter.summary);
+          const summaryStatus = summaryStageStatus(summary, "summary");
+          const identificationStatus = summaryStageStatus(summary, "identification");
+          emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStatus, chapterTitle: stringValue(chapter.title, chapterId) });
+          emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStatus, chapterTitle: stringValue(chapter.title, chapterId) });
+          if (summaryStatus === "error") {
+            retrySummary(chapterId, false);
+            continue;
+          }
+          if (summaryStatus !== "completed") continue;
+          if (identificationStatus === "error") {
+            retrySummary(chapterId, true);
+            continue;
+          }
+          if (identificationStatus !== "completed") continue;
+          // Resuming after a model/template change must keep an already
+          // published body. Only chapters without a usable body enter the
+          // automatic rewrite queue; the new settings apply to retries and
+          // chapters that have not produced a publishable result yet.
+          if (chapterHasResumableRewrite(chapter)) {
+            execution.queuedRewrite.delete(chapterId);
+            markPublishedRewriteCompleted(chapter);
+            continue;
+          }
+          const candidates = await inspectCandidates(chapterId);
+          if (candidates.some((candidate) => Boolean(candidate.reviewRequired ?? candidate.review_required))) {
+            retrySummary(chapterId, true);
+            continue;
+          }
+          if (candidates.length === 0) {
+            markNoSceneSkipped(chapter);
+            continue;
+          }
+          execution.queuedRewrite.add(chapterId);
+        }
+        startRewriteBatch();
+        const summaryTerminal = summaryTerminalStatuses.has(runStatus);
+        const terminalChapterCount = chapters.filter((chapter) => {
+          const chapterId = stringValue(chapter.id);
+          const summary = record(chapter.summary);
+          const summaryStatus = summaryStageStatus(summary, "summary");
+          const identificationStatus = summaryStageStatus(summary, "identification");
+          return execution.failed.has(chapterId) || execution.skipped.has(chapterId)
+            || (summaryStatus === "completed" && identificationStatus === "completed" && stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status) === "completed");
+        }).length;
+        if (summaryTerminal && terminalChapterCount >= chapters.length && execution.queuedRewrite.size === 0 && !execution.rewritePromise && execution.retrying.size === 0) {
+          emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary", processingMode: "automatic" });
+          emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "识别待处理", operation: "identification", processingMode: "automatic" });
+          emit("pipeline-stage-complete", { projectId, stage: 4, stageName: "AI改写", operation: "rewrite", processingMode: "automatic" });
+          projectStageOverrides.set(projectId, 5);
+          projectStatusOverrides.set(projectId, execution.failed.size ? "completed_with_issues" : "pending");
+          automaticFailureCounts.set(projectId, execution.failed.size);
+          emit("pipeline-project-status", { projectId, status: execution.failed.size ? "completed_with_issues" : "pending", currentStage: 5, processingMode: "automatic", failedChapterCount: execution.failed.size });
+          return 5;
+        }
+        if (processError && summaryTerminal) processError = undefined;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      throw new Error("自动模式任务等待超时");
+    } finally {
+      summaryExecutions.delete(projectId);
+      automaticExecutions.delete(projectId);
+    }
+  };
+
   const runRewrite = async (projectId: string, execution: RewriteExecution): Promise<boolean> => {
     const signal = execution.controller.signal;
     const request = <T>(url: string, init?: RequestInit): Promise<T> => options.requestJson<T>(url, { ...init, signal });
     const cancelled = (): boolean => execution.cancelRequested || signal.aborted;
     const isAbort = (error: unknown): boolean => cancelled() || (error instanceof DOMException && error.name === "AbortError") || record(error).name === "AbortError";
     const ensureActive = (): void => { if (cancelled()) throw new DOMException("改写已停止", "AbortError"); };
+    const retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount, 0)));
+    const isRetryableAutomaticError = (error: unknown): boolean => {
+      const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+      // Provider refusals and content filters are terminal for this chapter:
+      // repeating the same prompt cannot produce a valid body and would hold
+      // the automatic pool for the full provider timeout on every retry.
+      return !["unauthorized", "authentication", "api key", "model was not found", "model not found", "policy", "refus", "content_filter", "content filter", "source snapshot", "source revision", "split revision"].some((marker) => message.includes(marker));
+    };
+    const retryAutomatic = async <T>(
+      stage: "allocation" | "rewrite" | "publication",
+      operation: () => Promise<T>,
+    ): Promise<T> => {
+      let lastError: unknown;
+      for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
+        ensureActive();
+        try {
+          return await operation();
+        } catch (error) {
+          if (isAbort(error) || !execution.automatic || !isRetryableAutomaticError(error) || attempt >= retryLimit) throw error;
+          lastError = error;
+          emit("pipeline-retry", {
+            projectId,
+            stage: 4,
+            retryStage: stage,
+            attempt: attempt + 1,
+            maxRetries: retryLimit,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, 250 * 2 ** attempt)));
+        }
+      }
+      throw lastError ?? new Error(`${stage} failed`);
+    };
     const chapterPayload = (chapter: Record<string, unknown>, protectedRanges: unknown[] = []) => {
       // Generation needs the same chapter-level context that the original
       // RENovel pipeline sent to its one-call-per-chapter request. Keep these
@@ -3272,7 +3650,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const chapterTitles = new Map(chapters.map((chapter) => [stringValue(chapter.id), stringValue(chapter.title, stringValue(chapter.id))]));
       if (chapters.length === 0) {
         emit("pipeline-stage-start", { projectId, stage: 4, stageName: "AI改写", operation: "rewrite" });
-        emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: 0, totalChapterCount: 0, skippedChapterCount: skippedChapterIds.size });
+      emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: 0, totalChapterCount: 0, skippedChapterCount: skippedChapterIds.size, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
         rewriteBatchTerminal.set(projectId, true);
         return true;
       }
@@ -3359,7 +3737,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         ensureActive();
         const chapterId = stringValue(chapter.id);
         const rewriteIsResumable = chapterHasResumableRewrite(chapter);
-        if (!chapterId || (rewriteIsResumable && !execution.chapterIds?.has(chapterId))) continue;
+        if (!chapterId || (rewriteIsResumable && (execution.automatic || !execution.chapterIds?.has(chapterId)))) continue;
         if (execution.chapterIds && !execution.chapterIds.has(chapterId)) continue;
         const chapterScenes = approvedScenes.filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId);
         if (!chapterScenes.length) continue;
@@ -3388,15 +3766,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const total = jobs.length;
       if (total === 0) {
         rewriteBatchTerminal.set(projectId, true);
-        emit("pipeline-stage-complete", { projectId, stage: 4 });
+        emit("pipeline-stage-complete", { projectId, stage: 4, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
         return true;
       }
-      const concurrency = Math.max(1, Math.min(6, numberValue(snapshot.concurrency, 3)));
+      const concurrency = Math.max(1, Math.min(6, execution.maxConcurrency ?? numberValue(snapshot.concurrency, 3)));
       let cursor = 0;
       let completedCount = 0;
       const active = new Map<string, string>();
       const failures: Array<{ title: string; error: string }> = [];
-      let qualityFailures = 0;
+      let qualityWarnings = 0;
       // Model generations may run in parallel, but publication acquires a
       // project-wide storage lock.  Serialize only the short publication
       // section so the provider calls retain the configured concurrency while
@@ -3457,7 +3835,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               execution.planIds.add(allocationPlanId);
               try {
                 try {
-                  const allocation = await request<Record<string, unknown>>("/api/rewrite/allocate", {
+                  const allocation = await retryAutomatic("allocation", () => request<Record<string, unknown>>("/api/rewrite/allocate", {
                     method: "POST",
                     body: JSON.stringify({
                       projectId,
@@ -3467,9 +3845,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                       plan: childPlan,
                       chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
                     }),
-                  });
+                  }));
                   allocationGroups = parseRewriteAllocation(childPlan, job.windows, allocation);
                 } catch (error) {
+                  if (execution.automatic) throw error;
                   // Allocation is an advisory grouping step.  A malformed
                   // provider response (for example, a repeated windowId)
                   // must not discard the source-bound rewrite plan.  Fall
@@ -3505,7 +3884,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               };
               execution.planIds.add(groupPlanId);
               try {
-                generatedResponses.push(await request<Record<string, unknown>>("/api/rewrite/generate", {
+                generatedResponses.push(await retryAutomatic("rewrite", () => request<Record<string, unknown>>("/api/rewrite/generate", {
                   method: "POST",
                   body: JSON.stringify({
                     projectId,
@@ -3515,7 +3894,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     plan: groupPlan,
                     chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
                   }),
-                }));
+                })));
               } finally {
                 execution.planIds.delete(groupPlanId);
               }
@@ -3533,7 +3912,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               throw new Error(`模型响应校验失败：应返回${expectedWindowIds.size}个场景片段，实际${replacements.length}个，缺失${missingWindowCount}个，重复${duplicateWindowCount}个，空响应${emptyReplacementCount}个`);
             }
             const responseJson = JSON.stringify({ replacements });
-            const published = await publishSerial(() => request<{ result?: unknown }>("/api/rewrite/publish", {
+            const published = await retryAutomatic("publication", () => publishSerial(() => request<{ result?: unknown }>("/api/rewrite/publish", {
               method: "POST",
               body: JSON.stringify({
                 projectId,
@@ -3548,14 +3927,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 retryKind: "initial",
                 qualityRepairRound: 0,
               }),
-            }));
+            })));
             const publication = record(published.result);
             const quality = (Array.isArray(publication.quality) ? publication.quality : [])
               .map(record)
               .find((item) => stringValue(item.chapterId ?? item.chapter_id) === job.chapterId);
             const evaluation = record(quality?.evaluation);
             const qualityStatus = stringValue(evaluation.status ?? quality?.status).toLowerCase();
-            if (qualityStatus && !["passed", "too_long", "no_scene_skipped"].includes(qualityStatus)) qualityFailures += 1;
+            if (execution.automatic && qualityStatus && !["passed", "too_short", "too_long", "no_scene_skipped"].includes(qualityStatus)) {
+              throw new Error(`改写质量校验未通过：${qualityStatus}`);
+            }
+            if (qualityStatus === "too_short") qualityWarnings += 1;
             completedCount += 1;
             projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
             emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });
@@ -3568,7 +3950,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           } finally {
             active.delete(job.chapterId);
             execution.planIds.delete(childPlanId);
-            emitProgress(active.size > 0 ? "running" : "pending");
+            // An automatic rewrite batch is only one slice of the shared
+            // scheduler. Keep the project in the running state between
+            // slices so the UI continues to expose the stop/pause action
+            // while the next ready chapter is being dispatched.
+            emitProgress(active.size > 0 || execution.automatic ? "running" : "pending");
           }
         }
       };
@@ -3577,7 +3963,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       if (failures.length > 0) {
         emit("pipeline-error", { projectId, stage: 4, message: `改写完成 ${completedCount}/${total} 章：${failures.map((failure) => `${failure.title}（${failure.error}）`).join("；")}`, code: "REWRITE_INCOMPLETE" });
       }
-      emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: completedCount, totalChapterCount: total, qualityFailures });
+      emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: completedCount, totalChapterCount: total, qualityWarnings, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
       // Completion is about the batch settling, not every chapter passing its
       // quality gate. Failed/short chapters keep their separate retry actions.
       rewriteBatchTerminal.set(projectId, true);
@@ -3592,7 +3978,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
   };
 
-  const executeRewrite = async (projectId: string, chapterIds?: Set<string>): Promise<boolean> => {
+  const executeRewrite = async (
+    projectId: string,
+    chapterIds?: Set<string>,
+    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency"> = {},
+  ): Promise<boolean> => {
     const existing = rewriteExecutions.get(projectId);
     if (existing) return false;
     rewriteBatchTerminal.set(projectId, false);
@@ -3604,6 +3994,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       cancelRequested: false,
       cancelledEventSent: false,
       planIds: new Set(),
+      ...executionOptions,
     };
     rewriteExecutions.set(projectId, execution);
     try {

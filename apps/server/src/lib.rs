@@ -2460,6 +2460,8 @@ async fn process_summary_run(
 struct SummaryChapterRegenerateRequest {
     #[serde(default)]
     use_current_model: bool,
+    #[serde(default)]
+    identification_only: bool,
 }
 
 fn summary_model_for_run(
@@ -3098,8 +3100,15 @@ async fn regenerate_summary_chapter(
     // tests.  Keep that blocking call off Axum's runtime thread: provider
     // retries can take minutes, and a slow regeneration must not make health,
     // status, or cancellation requests look like a dead desktop app.
-    let result =
-        tokio::task::spawn_blocking(move || service.regenerate_chapter(run_id, &chapter_id)).await;
+    let identification_only = retry_request.identification_only;
+    let result = tokio::task::spawn_blocking(move || {
+        if identification_only {
+            service.retry_identification(run_id, &chapter_id)
+        } else {
+            service.regenerate_chapter(run_id, &chapter_id)
+        }
+    })
+    .await;
     match result {
         Ok(Ok(chapter)) => (StatusCode::OK, Json(json!({"chapter": chapter}))),
         Ok(Err(error)) => summary_error_response(error),

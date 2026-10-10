@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node ../../scripts/patch-legacy-progress.mjs",
+    "build": "tsc --noEmit && vite build && node ../../scripts/patch-legacy-progress.mjs && node ../../scripts/patch-legacy-modes.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test:unit": "node --test test/contracts.test.mjs test/ui-baseline.test.mjs test/workbench.test.mjs test/workbench-execution.test.mjs test/quality.test.mjs test/android-release-config.test.mjs test/merge-reader.test.mjs test/provider-url.test.mjs"

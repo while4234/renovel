@@ -55,10 +55,12 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(bridge, /rewriteBatchTerminal\.set\(projectId, true\)/);
   assert.match(bridge, /return true;/);
   assert.match(bridge, /const USABLE_REWRITE_QUALITY = new Set/);
-  assert.match(bridge, /status: qualityRequiresRewrite \? "error"/);
+  assert.match(bridge, /status: text !== original \? "completed"/);
+  assert.match(bridge, /qualityWarning: qualityShortfall/);
   // A rollback can leave the selected stage at 4 with a pending project even
   // though every chapter has a result. The legacy panel must expose Continue
-  // in that state; a too-short result must instead expose Start/Retry.
+  // in that state; a too-short result remains completed and keeps an optional
+  // quality-repair affordance.
   assert.match(progress, /Rt=S\(\(\)=>a\.value===k\.REWRITE/);
   assert.match(progress, /M\.percentage===100&&M\.total>0/);
   assert.match(progress, /isQualityTooShort\(g\.value,fe\)/);
@@ -283,11 +285,12 @@ test("legacy wizard keeps role selections after the model step is unmounted", as
   assert.match(legacyBridge, /patch\.rewriteModelId = rewriteValue/);
 });
 
-test("only quality-short candidates enter the legacy rewrite queue", async () => {
+test("quality-short published bodies stay completed and remain repairable", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
-  assert.match(bridge, /const qualityRequiresRewrite = qualityStatus === "too_short"/);
-  assert.match(bridge, /const needsRewrite = !summarySkipped && \(qualityRequiresRewrite \|\| \(hasSummary/);
-  assert.match(bridge, /\["passed", "too_long", "no_scene_skipped"\]\.includes\(qualityStatus\)/);
+  assert.match(bridge, /const qualityShortfall = qualityStatus === "too_short"/);
+  assert.match(bridge, /const needsRewrite = !summarySkipped && \(hasSummary/);
+  assert.match(bridge, /\["passed", "too_short", "too_long", "no_scene_skipped"\]\.includes\(qualityStatus\)/);
+  assert.match(bridge, /USABLE_REWRITE_QUALITY = new Set\(\["passed", "too_short"/);
   assert.match(bridge, /qualityStatus: qualityStatus \|\| null/);
 });
 
@@ -346,6 +349,7 @@ test("technical retry excludes too-short rewrite results", async () => {
   assert.match(bridge, /const TECHNICAL_REWRITE_FAILURE_STATUSES = new Set/);
   assert.match(bridge, /return TECHNICAL_REWRITE_FAILURE_STATUSES\.has\(status\) && qualityStatus !== "too_short"/);
   assert.match(bridge, /if \(isTechnicalRewriteFailure\(rewrite\)\) requestedIds\.add\(chapterId\)/);
+  assert.match(bridge, /content_filter/);
   assert.match(progress, /g\.needsRewrite&&!isQualityTooShort\(h\.currentProject,g\)&&g\.stageStatus\?\.\[4\]\?\.status===x\.ERROR/);
 });
 
