@@ -3,7 +3,7 @@
 Last updated: 2026-10-10 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: project rename fix and release acceptance complete; commit/push in progress
+Status: project rename fix and release acceptance complete; implementation and documentation commits pushed to origin/main
 
 ## Current Goal
 
@@ -43,3 +43,4 @@ Android 发布脚本补上固定 NDK AArch64 C/C++ 编译器、归档器和 link
 
 1. Commit only rename/build changes and required notes.
 2. Record the implementation commit, push origin/main, and verify remote head.
+
