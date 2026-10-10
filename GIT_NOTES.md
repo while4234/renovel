@@ -624,4 +624,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Android arm64 release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `3652D5FBEFD9672BC91AA0E74BDC889DC48D9FC4AA9834FB3332916A1F00831`; v2/v3 signature and zip alignment verified; installed and launched on API 37 emulator as `com.while4234.renovel/.MainActivity`.
 - Desktop runtime acceptance: packaged executable responsive with window title `Renovel`; local API health and runtime endpoints returned HTTP 200.
 - Android Gradle release was blocked by the local JDK loopback error, so the APK was rebuilt from the generated release APK while preserving stored Android resources, then zipaligned and signed with the fixed project keystore.
-- Implementation commit: c318ecb (feat: support independent summary and rewrite templates).
+- Implementation commit: 9a5b3ce (feat: support independent summary and rewrite templates).
