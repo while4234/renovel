@@ -3,7 +3,7 @@
 Last updated: 2026-10-10 20:30 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: model identity fix implemented, tested on desktop and Android, commit pending push
+Status: model identity fix committed as `decde3c`; push pending
 
 ## Current Goal
 
