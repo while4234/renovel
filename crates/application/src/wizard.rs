@@ -34,6 +34,10 @@ pub struct WizardValidation {
     pub split_current_revision: Option<i64>,
     pub model_name: Option<String>,
     pub template_name: Option<String>,
+    #[serde(default)]
+    pub summary_template_name: Option<String>,
+    #[serde(default)]
+    pub rewrite_template_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +75,10 @@ impl ProjectWizardService {
             summary_model_id: None,
             rewrite_model_id: None,
             model_id: None,
+            summary_template_id: None,
+            summary_template_revision: None,
+            rewrite_template_id: None,
+            rewrite_template_revision: None,
             template_id: None,
             template_revision: None,
             mode: "automatic".to_owned(),
@@ -181,26 +189,62 @@ impl ProjectWizardService {
         }
         let model_name = (!model_names.is_empty()).then(|| model_names.join(" / "));
 
-        let template_name = match (draft.template_id, draft.template_revision) {
-            (Some(template_id), Some(template_revision)) if template_revision >= 1 => {
-                match self.storage.get_template(template_id) {
-                    Ok(template) => {
-                        if template.current_revision < template_revision {
-                            errors.push("template revision is missing".to_owned());
+        let rewrite_template_id = draft.rewrite_template_id.or(draft.template_id);
+        let rewrite_template_revision = draft.rewrite_template_revision.or(draft.template_revision);
+        let summary_template_id = draft.summary_template_id.or(rewrite_template_id);
+        let summary_template_revision = draft
+            .summary_template_revision
+            .or(rewrite_template_revision);
+        let validate_template = |role: &str,
+                                 template_id: Option<EntityId>,
+                                 template_revision: Option<i64>,
+                                 errors: &mut Vec<String>,
+                                 storage: &Storage|
+         -> Result<Option<String>, ProjectWizardError> {
+            match (template_id, template_revision) {
+                (Some(template_id), Some(template_revision)) if template_revision >= 1 => {
+                    match storage.get_template(template_id) {
+                        Ok(template) => {
+                            if template.current_revision < template_revision {
+                                errors.push(format!("{role} template revision is missing"));
+                            }
+                            Ok(Some(template.name))
                         }
-                        Some(template.name)
+                        Err(StorageError::NotFound { .. }) => {
+                            errors.push(format!("{role} template is missing; select a template"));
+                            Ok(None)
+                        }
+                        Err(error) => Err(error.into()),
                     }
-                    Err(StorageError::NotFound { .. }) => {
-                        errors.push("template is missing; select a template".to_owned());
-                        None
-                    }
-                    Err(error) => return Err(error.into()),
+                }
+                _ => {
+                    errors.push(format!("{role} template is required"));
+                    Ok(None)
                 }
             }
-            _ => {
-                errors.push("template is required".to_owned());
-                None
+        };
+        let rewrite_template_name = validate_template(
+            "rewrite",
+            rewrite_template_id,
+            rewrite_template_revision,
+            &mut errors,
+            &self.storage,
+        )?;
+        let summary_template_name = validate_template(
+            "summary",
+            summary_template_id,
+            summary_template_revision,
+            &mut errors,
+            &self.storage,
+        )?;
+        let template_name = match (rewrite_template_name.clone(), summary_template_name.clone()) {
+            (Some(rewrite), Some(summary)) if rewrite == summary => Some(rewrite),
+            (Some(rewrite), Some(summary)) => {
+                Some(format!("rewrite: {rewrite} / summary: {summary}"))
             }
+            (Some(rewrite), None) => Some(format!("rewrite: {rewrite}")),
+            (None, Some(summary)) => Some(format!("summary: {summary}")),
+            (None, None) => None,
         };
 
         if draft.step < LAST_STEP && errors.is_empty() {
@@ -214,6 +258,8 @@ impl ProjectWizardService {
             split_current_revision,
             model_name,
             template_name,
+            summary_template_name,
+            rewrite_template_name,
         })
     }
 
@@ -233,10 +279,22 @@ impl ProjectWizardService {
             .summary_model_id
             .or(Some(rewrite_model_id))
             .expect("validated summary model id");
-        let template_id = draft.template_id.expect("validated template id");
-        let template_revision = draft
-            .template_revision
-            .expect("validated template revision");
+        let rewrite_template_id = draft
+            .rewrite_template_id
+            .or(draft.template_id)
+            .expect("validated rewrite template id");
+        let rewrite_template_revision = draft
+            .rewrite_template_revision
+            .or(draft.template_revision)
+            .expect("validated rewrite template revision");
+        let summary_template_id = draft
+            .summary_template_id
+            .or(Some(rewrite_template_id))
+            .expect("validated summary template id");
+        let summary_template_revision = draft
+            .summary_template_revision
+            .or(Some(rewrite_template_revision))
+            .expect("validated summary template revision");
         let idempotency_key = if draft.idempotency_key.trim().is_empty() {
             derive_idempotency_key(draft)
         } else {
@@ -258,8 +316,13 @@ impl ProjectWizardService {
             "modelId": rewrite_model_id,
             "rewriteModelId": rewrite_model_id,
             "summaryModelId": summary_model_id,
-            "templateId": template_id,
-            "templateRevision": template_revision,
+            // `templateId` remains the rewrite alias for older clients.
+            "templateId": rewrite_template_id,
+            "templateRevision": rewrite_template_revision,
+            "rewriteTemplateId": rewrite_template_id,
+            "rewriteTemplateRevision": rewrite_template_revision,
+            "summaryTemplateId": summary_template_id,
+            "summaryTemplateRevision": summary_template_revision,
         }))
         .map_err(|error| ProjectWizardError::Validation(error.to_string()))?;
         let snapshot = self
@@ -270,8 +333,8 @@ impl ProjectWizardService {
                 source_revision,
                 split_revision,
                 model_id: rewrite_model_id,
-                template_id,
-                template_revision,
+                template_id: rewrite_template_id,
+                template_revision: rewrite_template_revision,
                 mode: "automatic".to_owned(),
                 concurrency: draft.concurrency,
                 target_characters: draft.target_characters,
@@ -330,11 +393,34 @@ fn derive_idempotency_key(draft: &ProjectWizardDraft) -> String {
     );
     hasher.update(
         draft
-            .template_id
+            .rewrite_template_id
+            .or(draft.template_id)
             .map(|value| value.to_string())
             .unwrap_or_default(),
     );
-    hasher.update(draft.template_revision.unwrap_or_default().to_le_bytes());
+    hasher.update(
+        draft
+            .rewrite_template_revision
+            .or(draft.template_revision)
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
+    hasher.update(
+        draft
+            .summary_template_id
+            .or(draft.rewrite_template_id)
+            .or(draft.template_id)
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    );
+    hasher.update(
+        draft
+            .summary_template_revision
+            .or(draft.rewrite_template_revision)
+            .or(draft.template_revision)
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
     hasher.update(draft.concurrency.to_le_bytes());
     hasher.update(draft.target_characters.to_le_bytes());
     hasher
@@ -425,6 +511,14 @@ mod tests {
         assert_eq!(
             snapshot_config["summaryModelId"],
             summary_model.id.to_string()
+        );
+        assert_eq!(
+            snapshot_config["rewriteTemplateId"],
+            template_revision.template_id.to_string()
+        );
+        assert_eq!(
+            snapshot_config["summaryTemplateId"],
+            template_revision.template_id.to_string()
         );
         storage
             .append_template_revision(template_revision.template_id, 1, br#"{"prompt":"changed"}"#)

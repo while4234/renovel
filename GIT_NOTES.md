@@ -615,3 +615,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - `C:\Users\RondleLiu\Downloads\女生宿舍_标准章节标题.zip` 的 16 个 TXT 已把独立 `规则/规定` 行转换为标准 `第N章` 标题，真实解析得到 154 个章节、无警告、无残留规则式标题；SHA-256 `3E6915D6801441EE2DC0F64085409285A99E76E8F8D08B2C8387608C4EDCAFDB`。
 - 桌面端 `target/release/renovel-native.exe` SHA-256 `AA66476A2A801BE46677C2E0204B4B98C9483A65596B644AC2DB418AA1355228`；Android arm64 release APK SHA-256 `A7102DD39C87A5C1518051671F3BDFB1D0AD129A49B9770293B1898FC8A0A88`，APK v2 签名校验通过。
 - 《夜行歌》按用户手动验证结果未修改代码。
+
+## 2026-10-10 — Independent summary/rewrite template bindings
+
+- Added independent summary and rewrite template ids/revisions and frozen template documents across wizard drafts, project settings, snapshots, legacy bridge, modern UI, and server prompt loading. Legacy single-template fields remain compatible and default both roles.
+- Validation: UI typecheck; UI unit tests 82/82; renovel-storage 42 tests; runtime-core 79 tests; renovel-server 33 tests; format and diff checks.
+- Desktop artifacts: `target/release/renovel-native.exe` SHA-256 `693B444C9AC3AB07C775E4C57E030A6C01ED809FD90388508BB8581922B53078`; NSIS `8EA508C01E91016C2D2B5B1C7814ACD687B8A14169AEAAF8B4A2D6F032B4AADF`; MSI `08E5667B610D9647C71366483B13D03005293276A1740BF24896351416759458`.
+- Android arm64 release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `3652D5FBEFD9672BC91AA0E74BDC889DC48D9FC4AA9834FB3332916A1F00831`; v2/v3 signature and zip alignment verified; installed and launched on API 37 emulator as `com.while4234.renovel/.MainActivity`.
+- Desktop runtime acceptance: packaged executable responsive with window title `Renovel`; local API health and runtime endpoints returned HTTP 200.
+- Android Gradle release was blocked by the local JDK loopback error, so the APK was rebuilt from the generated release APK while preserving stored Android resources, then zipaligned and signed with the fixed project keystore.
+- Implementation commit: c318ecb (feat: support independent summary and rewrite templates).

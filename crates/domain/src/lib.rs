@@ -224,6 +224,19 @@ pub struct ProjectWizardDraft {
     #[serde(default)]
     pub rewrite_model_id: Option<EntityId>,
     pub model_id: Option<EntityId>,
+    /// Template used by the summary and scene-identification stages. `None`
+    /// keeps old drafts compatible; the wizard falls back to the rewrite
+    /// template (and then the legacy `template_id`).
+    #[serde(default)]
+    pub summary_template_id: Option<EntityId>,
+    #[serde(default)]
+    pub summary_template_revision: Option<i64>,
+    /// Template used by the final rewrite stage. `None` keeps old drafts
+    /// compatible and falls back to the legacy `template_id`.
+    #[serde(default)]
+    pub rewrite_template_id: Option<EntityId>,
+    #[serde(default)]
+    pub rewrite_template_revision: Option<i64>,
     pub template_id: Option<EntityId>,
     pub template_revision: Option<i64>,
     pub mode: String,

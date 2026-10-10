@@ -567,6 +567,7 @@ struct RemoteDestinationRequest {
     allow_private: bool,
 }
 
+
 async fn auth_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let status = state.auth.status(&headers);
     (
@@ -1025,7 +1026,7 @@ async fn allocate_rewrite(
                 .into_response();
         }
     };
-    let template = match load_snapshot_template(storage, &snapshot_value) {
+    let template = match load_snapshot_template_for_role(storage, &snapshot_value, "summary") {
         Ok(template) => template,
         Err(error) => {
             return (
@@ -1174,7 +1175,7 @@ async fn generate_rewrite(
                 .into_response();
         }
     };
-    let template = match load_snapshot_template(storage, &snapshot_value) {
+    let template = match load_snapshot_template_for_role(storage, &snapshot_value, "rewrite") {
         Ok(template) => template,
         Err(error) => {
             return (
@@ -2601,9 +2602,10 @@ struct ProviderSummaryModel {
 
 impl SummaryModel for ProviderSummaryModel {
     fn generate(&self, input: &SummaryModelInput) -> Result<SummaryModelOutput, SummaryModelError> {
-        let template = load_snapshot_template(&self.storage, &self.snapshot).map_err(|error| {
-            SummaryModelError::Transport(format!("summary template is unavailable: {error}"))
-        })?;
+        let template = load_snapshot_template_for_role(&self.storage, &self.snapshot, "summary")
+            .map_err(|error| {
+                SummaryModelError::Transport(format!("summary template is unavailable: {error}"))
+            })?;
         let (system, user) = summary_prompt(&template, input);
         let request = ProviderRequest {
             model: self.model_name.clone(),
@@ -2637,6 +2639,23 @@ fn load_snapshot_template(
     storage: &Storage,
     snapshot: &serde_json::Value,
 ) -> Result<TemplateDocument, String> {
+    load_snapshot_template_for_role(storage, snapshot, "rewrite")
+}
+
+fn load_snapshot_template_for_role(
+    storage: &Storage,
+    snapshot: &serde_json::Value,
+    role: &str,
+) -> Result<TemplateDocument, String> {
+    let role_prefix = if role == "summary" {
+        "summary"
+    } else {
+        "rewrite"
+    };
+    let role_document_key = format!("{role_prefix}TemplateDocument");
+    let role_snapshot_key = format!("{role_prefix}TemplateSnapshotId");
+    let role_template_key = format!("{role_prefix}TemplateId");
+    let role_revision_key = format!("{role_prefix}TemplateRevision");
     // Effective run snapshots may carry a project-local prompt copy in their
     // frozen config. Prefer it before consulting the template library so
     // custom project rules are replayed exactly as they were started.
@@ -2645,7 +2664,12 @@ fn load_snapshot_template(
         .or_else(|| snapshot.get("config_json"))
         .and_then(serde_json::Value::as_str)
         .and_then(|config| serde_json::from_str::<serde_json::Value>(config).ok())
-        .and_then(|config| config.get("templateDocument").cloned())
+        .and_then(|config| {
+            config
+                .get(&role_document_key)
+                .cloned()
+                .or_else(|| config.get("templateDocument").cloned())
+        })
     {
         let bytes = serde_json::to_vec(&document)
             .map_err(|error| format!("project template serialization failed: {error}"))?;
@@ -2658,9 +2682,25 @@ fn load_snapshot_template(
     // before consulting mutable project settings; otherwise changing a
     // template after a run started would silently alter that historical run.
     if let Some(snapshot_id) = snapshot
-        .get("templateSnapshotId")
-        .or_else(|| snapshot.get("template_snapshot_id"))
+        .get("configJson")
+        .or_else(|| snapshot.get("config_json"))
         .and_then(serde_json::Value::as_str)
+        .and_then(|config| serde_json::from_str::<serde_json::Value>(config).ok())
+        .and_then(|config| {
+            config
+                .get(&role_snapshot_key)
+                .or_else(|| {
+                    if role == "rewrite" || role == "summary" {
+                        snapshot
+                            .get("templateSnapshotId")
+                            .or_else(|| snapshot.get("template_snapshot_id"))
+                    } else {
+                        None
+                    }
+                })
+                .cloned()
+        })
+        .and_then(|value| value.as_str().map(str::to_owned))
         .and_then(|value| value.parse::<EntityId>().ok())
     {
         let bytes = storage
@@ -2681,7 +2721,9 @@ fn load_snapshot_template(
         .and_then(|value| value.parse::<EntityId>().ok())
         && let Ok(settings) = storage.get_project_settings(project_id)
         && let Ok(strategy) = serde_json::from_str::<serde_json::Value>(&settings.strategy_json)
-        && let Some(document) = strategy.get("templateDocument")
+        && let Some(document) = strategy
+            .get(&role_document_key)
+            .or_else(|| strategy.get("templateDocument"))
     {
         let bytes = serde_json::to_vec(document)
             .map_err(|error| format!("project template serialization failed: {error}"))?;
@@ -2690,16 +2732,39 @@ fn load_snapshot_template(
             .map_err(|error| error.to_string());
     }
 
-    let template_id = snapshot
-        .get("templateId")
-        .or_else(|| snapshot.get("template_id"))
+    let config = snapshot
+        .get("configJson")
+        .or_else(|| snapshot.get("config_json"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
+    let template_id = config
+        .as_ref()
+        .and_then(|value| value.get(&role_template_key))
+        .or_else(|| {
+            if role == "rewrite" || role == "summary" {
+                snapshot
+                    .get("templateId")
+                    .or_else(|| snapshot.get("template_id"))
+            } else {
+                None
+            }
+        })
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "templateId is missing from project snapshot".to_owned())?
         .parse::<EntityId>()
         .map_err(|_| "templateId is invalid".to_owned())?;
-    let revision = snapshot
-        .get("templateRevision")
-        .or_else(|| snapshot.get("template_revision"))
+    let revision = config
+        .as_ref()
+        .and_then(|value| value.get(&role_revision_key))
+        .or_else(|| {
+            if role == "rewrite" || role == "summary" {
+                snapshot
+                    .get("templateRevision")
+                    .or_else(|| snapshot.get("template_revision"))
+            } else {
+                None
+            }
+        })
         .and_then(serde_json::Value::as_i64)
         .ok_or("templateRevision is missing from project snapshot")?;
     let bytes = storage
@@ -6218,6 +6283,52 @@ mod tests {
         assert_eq!(loaded.name, "Global template");
         assert_eq!(loaded.system_prompt, "global system");
         assert_eq!(loaded.rewriting.common_prompt, "global rewrite");
+    }
+
+    #[test]
+    fn snapshot_template_roles_load_distinct_project_documents() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Storage::open(
+            directory.path().join("renovel.db"),
+            directory.path().join("blobs"),
+        )
+        .expect("storage");
+        let summary_document = serde_json::json!({
+            "schemaVersion": 2,
+            "id": "summary-role",
+            "name": "Summary role",
+            "revision": 1,
+            "systemPrompt": "summary system",
+            "summaryPrompt": "summary prompt",
+            "identification": {"categories": []},
+            "rewriting": {"commonPrompt": "summary rules", "categoryPrompts": {}}
+        });
+        let rewrite_document = serde_json::json!({
+            "schemaVersion": 2,
+            "id": "rewrite-role",
+            "name": "Rewrite role",
+            "revision": 1,
+            "systemPrompt": "rewrite system",
+            "summaryPrompt": "rewrite summary fallback",
+            "identification": {"categories": []},
+            "rewriting": {"commonPrompt": "rewrite rules", "categoryPrompts": {}}
+        });
+        let snapshot = serde_json::json!({
+            "templateId": uuid::Uuid::new_v4(),
+            "templateRevision": 1,
+            "configJson": serde_json::json!({
+                "summaryTemplateDocument": summary_document,
+                "rewriteTemplateDocument": rewrite_document,
+            }).to_string(),
+        });
+        let summary = load_snapshot_template_for_role(&storage, &snapshot, "summary")
+            .expect("summary role template");
+        let rewrite = load_snapshot_template_for_role(&storage, &snapshot, "rewrite")
+            .expect("rewrite role template");
+        assert_eq!(summary.name, "Summary role");
+        assert_eq!(summary.summary_prompt, "summary prompt");
+        assert_eq!(rewrite.name, "Rewrite role");
+        assert_eq!(rewrite.rewriting.common_prompt, "rewrite rules");
     }
 
     #[tokio::test]

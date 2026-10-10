@@ -110,87 +110,135 @@ impl SettingsService {
         if let Some(binding) = role_model_binding(&self.storage, &ai, "summary")? {
             insert_role_snapshot(config_object, "summary", &binding);
         }
+        let strategy = parse_group("strategy", &settings.strategy_json)?;
+        let base = parse_group("base", &settings.base_json)?;
+        // Project-level prompt edits live in role-specific strategy fields.
+        // The legacy templateDocument remains a fallback for older projects.
+        for key in ["summaryTemplateDocument", "rewriteTemplateDocument"] {
+            if let Some(document) = strategy.get(key) {
+                config_object.insert(key.to_owned(), document.clone());
+            }
+        }
+        if !config_object.contains_key("summaryTemplateDocument")
+            && !config_object.contains_key("rewriteTemplateDocument")
+            && let Some(document) = strategy.get("templateDocument")
+        {
+            config_object.insert("templateDocument".to_owned(), document.clone());
+        }
+
+        let read_template_binding = |role: &str,
+                                     fallback_id: EntityId,
+                                     fallback_revision: i64|
+         -> Result<(EntityId, i64), SettingsError> {
+            let (id_key, legacy_id_key, revision_key, legacy_revision_key) = if role == "summary" {
+                (
+                    "summaryTemplateId",
+                    "summary_template_id",
+                    "summaryTemplateRevision",
+                    "summary_template_revision",
+                )
+            } else {
+                (
+                    "rewriteTemplateId",
+                    "rewrite_template_id",
+                    "rewriteTemplateRevision",
+                    "rewrite_template_revision",
+                )
+            };
+            let id_value = if role == "rewrite" {
+                base.get("templateId")
+                    .or_else(|| base.get("template_id"))
+                    .or_else(|| base.get(id_key))
+                    .or_else(|| base.get(legacy_id_key))
+            } else {
+                base.get(id_key).or_else(|| base.get(legacy_id_key))
+            }
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+            let revision_value = if role == "rewrite" {
+                base.get("templateRevision")
+                    .or_else(|| base.get("template_revision"))
+                    .or_else(|| base.get(revision_key))
+                    .or_else(|| base.get(legacy_revision_key))
+            } else {
+                base.get(revision_key)
+                    .or_else(|| base.get(legacy_revision_key))
+            }
+            .and_then(Value::as_i64);
+            match (id_value, revision_value) {
+                (None, None) => Ok((fallback_id, fallback_revision)),
+                (Some(id), Some(revision)) if revision > 0 => {
+                    let template_id =
+                        id.parse::<EntityId>()
+                            .map_err(|_| SettingsError::InvalidJson {
+                                group: "base".to_owned(),
+                                message: format!("{role}TemplateId must be a valid template ID"),
+                            })?;
+                    Ok((template_id, revision))
+                }
+                _ => Err(SettingsError::InvalidJson {
+                    group: "base".to_owned(),
+                    message: format!(
+                        "{role}TemplateId and {role}TemplateRevision must be provided together"
+                    ),
+                }),
+            }
+        };
+        let (rewrite_template_id, rewrite_template_revision) =
+            read_template_binding("rewrite", snapshot.template_id, snapshot.template_revision)?;
+        let (summary_template_id, summary_template_revision) =
+            read_template_binding("summary", rewrite_template_id, rewrite_template_revision)?;
+        let rewrite_template_snapshot = self.storage.create_template_snapshot(
+            project_id,
+            rewrite_template_id,
+            rewrite_template_revision,
+        )?;
+        let summary_template_snapshot = self.storage.create_template_snapshot(
+            project_id,
+            summary_template_id,
+            summary_template_revision,
+        )?;
+        snapshot.template_id = rewrite_template_id;
+        snapshot.template_revision = rewrite_template_revision;
+        snapshot.template_snapshot_id = rewrite_template_snapshot.id;
+        config_object.insert(
+            "templateId".to_owned(),
+            Value::String(rewrite_template_id.to_string()),
+        );
+        config_object.insert(
+            "templateRevision".to_owned(),
+            Value::from(rewrite_template_revision),
+        );
+        config_object.insert(
+            "rewriteTemplateId".to_owned(),
+            Value::String(rewrite_template_id.to_string()),
+        );
+        config_object.insert(
+            "rewriteTemplateRevision".to_owned(),
+            Value::from(rewrite_template_revision),
+        );
+        config_object.insert(
+            "rewriteTemplateSnapshotId".to_owned(),
+            Value::String(rewrite_template_snapshot.id.to_string()),
+        );
+        config_object.insert(
+            "summaryTemplateId".to_owned(),
+            Value::String(summary_template_id.to_string()),
+        );
+        config_object.insert(
+            "summaryTemplateRevision".to_owned(),
+            Value::from(summary_template_revision),
+        );
+        config_object.insert(
+            "summaryTemplateSnapshotId".to_owned(),
+            Value::String(summary_template_snapshot.id.to_string()),
+        );
         snapshot.config_json =
             serde_json::to_string(&config).map_err(|error| SettingsError::InvalidJson {
                 group: "config".to_owned(),
                 message: error.to_string(),
             })?;
-
-        // Project-level prompt edits live in strategy.templateDocument. Carry
-        // that validated copy into the effective run snapshot so a later
-        // settings edit cannot change an already-started run. The immutable
-        // global template snapshot remains the fallback when no project copy
-        // is present.
-        let strategy = parse_group("strategy", &settings.strategy_json)?;
-        if let Some(document) = strategy.get("templateDocument") {
-            let config = serde_json::from_str::<Value>(&snapshot.config_json).map_err(|error| {
-                SettingsError::InvalidJson {
-                    group: "config".to_owned(),
-                    message: error.to_string(),
-                }
-            })?;
-            let mut config_object =
-                config
-                    .as_object()
-                    .cloned()
-                    .ok_or_else(|| SettingsError::InvalidJson {
-                        group: "config".to_owned(),
-                        message: "project snapshot config must be a JSON object".to_owned(),
-                    })?;
-            config_object.insert("templateDocument".to_owned(), document.clone());
-            snapshot.config_json =
-                serde_json::to_string(&Value::Object(config_object)).map_err(|error| {
-                    SettingsError::InvalidJson {
-                        group: "config".to_owned(),
-                        message: error.to_string(),
-                    }
-                })?;
-        }
-
-        // Template selection is mutable project settings just like the model
-        // selection.  Older code only overlaid model/config limits, leaving
-        // the immutable creation template in place after a user switched
-        // templates.  Resolve the selected template revision now and create
-        // (or reuse) a project-local snapshot so every newly started summary
-        // or rewrite run receives the selected document. Existing runs keep
-        // the template snapshot serialized when they started.
-        let base = parse_group("base", &settings.base_json)?;
-        let selected_template_id = base
-            .get("templateId")
-            .or_else(|| base.get("template_id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let selected_template_revision = base
-            .get("templateRevision")
-            .or_else(|| base.get("template_revision"))
-            .and_then(Value::as_i64);
-        match (selected_template_id, selected_template_revision) {
-            (Some(template_id), Some(template_revision)) if template_revision > 0 => {
-                let template_id =
-                    template_id
-                        .parse::<EntityId>()
-                        .map_err(|_| SettingsError::InvalidJson {
-                            group: "base".to_owned(),
-                            message: "templateId must be a valid template ID".to_owned(),
-                        })?;
-                let template_snapshot = self.storage.create_template_snapshot(
-                    project_id,
-                    template_id,
-                    template_revision,
-                )?;
-                snapshot.template_id = template_id;
-                snapshot.template_revision = template_revision;
-                snapshot.template_snapshot_id = template_snapshot.id;
-            }
-            (None, None) => {}
-            _ => {
-                return Err(SettingsError::InvalidJson {
-                    group: "base".to_owned(),
-                    message: "templateId and templateRevision must be provided together".to_owned(),
-                });
-            }
-        }
 
         // Strategy settings are also mutable, but invalid values must not
         // silently replace the valid creation limits used by the snapshot.
@@ -786,8 +834,14 @@ fn dependencies_for_field(field: &str) -> &'static [&'static str] {
         "strategy.summaryTemplate"
         | "strategy.systemPrompt"
         | "strategy.templateDocument"
+        | "strategy.summaryTemplateDocument"
+        | "strategy.rewriteTemplateDocument"
         | "base.templateId"
-        | "base.templateRevision" => &[
+        | "base.templateRevision"
+        | "base.summaryTemplateId"
+        | "base.summaryTemplateRevision"
+        | "base.rewriteTemplateId"
+        | "base.rewriteTemplateRevision" => &[
             "summary",
             "identification",
             "scenes",
@@ -1178,6 +1232,13 @@ mod tests {
         let (template, template_revision) = storage
             .create_template_with_revision("independent roles", None, br#"{"prompt":"fixture"}"#)
             .expect("template");
+        let (summary_template, summary_template_revision) = storage
+            .create_template_with_revision(
+                "independent summary template",
+                None,
+                br#"{"prompt":"summary"}"#,
+            )
+            .expect("summary template");
         let creation_snapshot = storage
             .create_project_snapshot(&ProjectCreationRequest {
                 project_name: "independent roles snapshot".to_owned(),
@@ -1194,6 +1255,10 @@ mod tests {
                     "modelId": rewrite_model.id,
                     "rewriteModelId": rewrite_model.id,
                     "summaryModelId": summary_model.id,
+                    "rewriteTemplateId": template.id,
+                    "rewriteTemplateRevision": template_revision.revision,
+                    "summaryTemplateId": summary_template.id,
+                    "summaryTemplateRevision": summary_template_revision.revision,
                 })
                 .to_string(),
                 idempotency_key: "independent-role-snapshot".to_owned(),
@@ -1247,6 +1312,18 @@ mod tests {
         assert_eq!(
             snapshot_config["summaryModelConfig"]["protocol"],
             "openai_responses"
+        );
+        assert_eq!(
+            snapshot_config["rewriteTemplateId"],
+            template.id.to_string()
+        );
+        assert_eq!(
+            snapshot_config["summaryTemplateId"],
+            summary_template.id.to_string()
+        );
+        assert_ne!(
+            snapshot_config["rewriteTemplateSnapshotId"],
+            snapshot_config["summaryTemplateSnapshotId"]
         );
     }
 }

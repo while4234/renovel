@@ -248,6 +248,16 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(legacyBridge, /location\.pathname/);
   assert.match(legacyBridge, /resolveRoleProjectId/);
   assert.match(legacyBridge, /list_projects/);
+  assert.match(app, /总结模板/);
+  assert.match(app, /改写模板/);
+  assert.match(app, /summaryTemplateId/);
+  assert.match(app, /rewriteTemplateId/);
+  assert.match(bridge, /summaryTemplateDocument/);
+  assert.match(bridge, /rewriteTemplateDocument/);
+  assert.match(bridge, /summaryTemplateRevision/);
+  assert.match(bridge, /rewriteTemplateRevision/);
+  assert.match(legacyBridge, /renovel-summary-template/);
+  assert.match(legacyBridge, /renovel-rewrite-template/);
 });
 
 test("legacy wizard keeps role selections after the model step is unmounted", async () => {

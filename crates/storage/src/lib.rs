@@ -1723,6 +1723,11 @@ impl Storage {
         let snapshot = self.get_project_snapshot(project_id).ok();
         let (base_json, ai_json, strategy_json, config_json) = snapshot
             .map(|snapshot| {
+                let config = serde_json::from_str::<serde_json::Value>(&snapshot.config_json)
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                let config_string = |key: &str, fallback: serde_json::Value| {
+                    config.get(key).cloned().unwrap_or(fallback)
+                };
                 (
                     serde_json::json!({
                         "sourceId": snapshot.source_id,
@@ -1730,6 +1735,10 @@ impl Storage {
                         "splitRevision": snapshot.split_revision,
                         "templateId": snapshot.template_id,
                         "templateRevision": snapshot.template_revision,
+                        "rewriteTemplateId": config_string("rewriteTemplateId", serde_json::json!(snapshot.template_id)),
+                        "rewriteTemplateRevision": config_string("rewriteTemplateRevision", serde_json::json!(snapshot.template_revision)),
+                        "summaryTemplateId": config_string("summaryTemplateId", serde_json::json!(snapshot.template_id)),
+                        "summaryTemplateRevision": config_string("summaryTemplateRevision", serde_json::json!(snapshot.template_revision)),
                     })
                     .to_string(),
                     {
@@ -1744,9 +1753,6 @@ impl Storage {
                             serde_json::from_str::<serde_json::Value>(&snapshot.model_config_json)
                                 .unwrap_or(serde_json::Value::Null),
                         );
-                        let config =
-                            serde_json::from_str::<serde_json::Value>(&snapshot.config_json)
-                                .unwrap_or_else(|_| serde_json::json!({}));
                         for key in [
                             "rewriteModelId",
                             "rewriteModelRevision",
@@ -4597,6 +4603,12 @@ impl Storage {
                     "sourceRevision": null,
                     "splitRevision": null,
                     "modelId": null,
+                    "summaryModelId": null,
+                    "rewriteModelId": null,
+                    "summaryTemplateId": null,
+                    "summaryTemplateRevision": null,
+                    "rewriteTemplateId": null,
+                    "rewriteTemplateRevision": null,
                     "templateId": null,
                     "templateRevision": null,
                     "mode": "automatic",
@@ -4846,25 +4858,140 @@ impl Storage {
             "summaryModelConfig".to_owned(),
             serde_json::from_str(&summary_model_config_json).unwrap_or(serde_json::Value::Null),
         );
-        let snapshot_config_json = serde_json::to_string(&snapshot_config).map_err(|error| {
-            StorageError::InvalidPipelineConfig(format!(
-                "project config snapshot is invalid: {error}"
-            ))
+        let template_snapshot_config = snapshot_config.clone();
+        let snapshot_object = template_snapshot_config.as_object().ok_or_else(|| {
+            StorageError::InvalidPipelineConfig(
+                "project config snapshot must be a JSON object".to_owned(),
+            )
         })?;
-        let template_blob_hash: String = transaction
+        let read_template_binding = |role: &str,
+                                     fallback_id: EntityId,
+                                     fallback_revision: i64|
+         -> Result<(EntityId, i64), StorageError> {
+            let (id_key, legacy_id_key, revision_key, legacy_revision_key) = if role == "summary" {
+                (
+                    "summaryTemplateId",
+                    "summary_template_id",
+                    "summaryTemplateRevision",
+                    "summary_template_revision",
+                )
+            } else {
+                (
+                    "rewriteTemplateId",
+                    "rewrite_template_id",
+                    "rewriteTemplateRevision",
+                    "rewrite_template_revision",
+                )
+            };
+            let id_value = snapshot_object
+                .get(id_key)
+                .or_else(|| snapshot_object.get(legacy_id_key))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let revision_value = snapshot_object
+                .get(revision_key)
+                .or_else(|| snapshot_object.get(legacy_revision_key))
+                .and_then(serde_json::Value::as_i64);
+            match (id_value, revision_value) {
+                (None, None) => Ok((fallback_id, fallback_revision)),
+                (Some(id), Some(revision)) if revision >= 1 => Uuid::parse_str(id)
+                    .map(|template_id| (template_id, revision))
+                    .map_err(|_| {
+                        StorageError::InvalidPipelineConfig(format!(
+                            "{role}TemplateId must be a valid template ID"
+                        ))
+                    }),
+                _ => Err(StorageError::InvalidPipelineConfig(format!(
+                    "{role}TemplateId and {role}TemplateRevision must be provided together"
+                ))),
+            }
+        };
+        let (rewrite_template_id, rewrite_template_revision) =
+            read_template_binding("rewrite", request.template_id, request.template_revision)?;
+        if rewrite_template_id != request.template_id
+            || rewrite_template_revision != request.template_revision
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "rewrite template must match templateId/templateRevision".to_owned(),
+            ));
+        }
+        let (summary_template_id, summary_template_revision) =
+            read_template_binding("summary", rewrite_template_id, rewrite_template_revision)?;
+        let rewrite_template_blob_hash: String = transaction
             .query_row(
                 "SELECT blob_hash FROM template_revisions WHERE template_id = ?1 AND revision = ?2",
-                params![request.template_id.to_string(), request.template_revision],
+                params![rewrite_template_id.to_string(), rewrite_template_revision],
                 |row| row.get(0),
             )
             .optional()?
             .ok_or_else(|| StorageError::NotFound {
                 entity: "template revision",
-                id: format!("{}:{}", request.template_id, request.template_revision),
+                id: format!("{}:{}", rewrite_template_id, rewrite_template_revision),
+            })?;
+        let summary_template_blob_hash: String = transaction
+            .query_row(
+                "SELECT blob_hash FROM template_revisions WHERE template_id = ?1 AND revision = ?2",
+                params![summary_template_id.to_string(), summary_template_revision],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "summary template revision",
+                id: format!("{}:{}", summary_template_id, summary_template_revision),
             })?;
         let project_id = Uuid::new_v4();
         let snapshot_id = Uuid::new_v4();
         let template_snapshot_id = Uuid::new_v4();
+        let summary_template_snapshot_id = if summary_template_id == rewrite_template_id
+            && summary_template_revision == rewrite_template_revision
+        {
+            template_snapshot_id
+        } else {
+            Uuid::new_v4()
+        };
+        let snapshot_object = snapshot_config.as_object_mut().ok_or_else(|| {
+            StorageError::InvalidPipelineConfig(
+                "project config snapshot must be a JSON object".to_owned(),
+            )
+        })?;
+        snapshot_object.insert(
+            "templateId".to_owned(),
+            serde_json::Value::String(rewrite_template_id.to_string()),
+        );
+        snapshot_object.insert(
+            "templateRevision".to_owned(),
+            serde_json::Value::from(rewrite_template_revision),
+        );
+        snapshot_object.insert(
+            "rewriteTemplateId".to_owned(),
+            serde_json::Value::String(rewrite_template_id.to_string()),
+        );
+        snapshot_object.insert(
+            "rewriteTemplateRevision".to_owned(),
+            serde_json::Value::from(rewrite_template_revision),
+        );
+        snapshot_object.insert(
+            "rewriteTemplateSnapshotId".to_owned(),
+            serde_json::Value::String(template_snapshot_id.to_string()),
+        );
+        snapshot_object.insert(
+            "summaryTemplateId".to_owned(),
+            serde_json::Value::String(summary_template_id.to_string()),
+        );
+        snapshot_object.insert(
+            "summaryTemplateRevision".to_owned(),
+            serde_json::Value::from(summary_template_revision),
+        );
+        snapshot_object.insert(
+            "summaryTemplateSnapshotId".to_owned(),
+            serde_json::Value::String(summary_template_snapshot_id.to_string()),
+        );
+        let snapshot_config_json = serde_json::to_string(&snapshot_config).map_err(|error| {
+            StorageError::InvalidPipelineConfig(format!(
+                "project config snapshot is invalid: {error}"
+            ))
+        })?;
         let timestamp = now();
         transaction.execute(
             "INSERT INTO projects(id, name, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?3, 1)",
@@ -4898,8 +5025,14 @@ impl Storage {
         }
         transaction.execute(
             "INSERT INTO template_snapshots(id, project_id, template_id, template_revision, blob_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![template_snapshot_id.to_string(), project_id.to_string(), request.template_id.to_string(), request.template_revision, template_blob_hash, timestamp],
+            params![template_snapshot_id.to_string(), project_id.to_string(), rewrite_template_id.to_string(), rewrite_template_revision, rewrite_template_blob_hash, timestamp],
         )?;
+        if summary_template_snapshot_id != template_snapshot_id {
+            transaction.execute(
+                "INSERT INTO template_snapshots(id, project_id, template_id, template_revision, blob_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![summary_template_snapshot_id.to_string(), project_id.to_string(), summary_template_id.to_string(), summary_template_revision, summary_template_blob_hash, timestamp],
+            )?;
+        }
         transaction.execute(
             "INSERT INTO project_snapshots(id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![snapshot_id.to_string(), project_id.to_string(), request.source_id.to_string(), request.source_revision, request.split_revision, request.model_id.to_string(), model_revision, model_config_json, request.template_id.to_string(), request.template_revision, template_snapshot_id.to_string(), request.mode, request.concurrency, request.target_characters, snapshot_config_json, request.idempotency_key, timestamp],
@@ -4917,8 +5050,8 @@ impl Storage {
             model_id: request.model_id,
             model_revision,
             model_config_json,
-            template_id: request.template_id,
-            template_revision: request.template_revision,
+            template_id: rewrite_template_id,
+            template_revision: rewrite_template_revision,
             template_snapshot_id,
             mode: request.mode.clone(),
             concurrency: request.concurrency,

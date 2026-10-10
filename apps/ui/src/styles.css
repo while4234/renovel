@@ -241,7 +241,7 @@ p { line-height: 1.55; }
   .project-list { max-height: 290px; }
   .project-detail-panel { min-height: 360px; }
   .project-detail-list div { grid-template-columns: 1fr; gap: 4px; }
-  .wizard-split-options, .wizard-split-summary { grid-template-columns: 1fr; }
+  .wizard-split-options, .wizard-split-summary, .wizard-template-roles { grid-template-columns: 1fr; }
   .wizard-split-header { flex-direction: column; }
   .wizard-split-node { align-items: flex-start; flex-direction: column; gap: 3px; }
   .wizard-split-boundary { white-space: normal; }
@@ -420,6 +420,8 @@ p { line-height: 1.55; }
 .template-category-fields { display: grid; gap: 14px; }
 .template-rule-textarea { min-height: 120px; padding: 11px; resize: vertical; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .template-rewrite-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+.wizard-template-roles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.wizard-template-roles h3 { margin: 0 0 4px; }
 .template-category-prompts .field { gap: 7px; }
 
 @media (min-width: 721px) and (max-width: 1000px) {

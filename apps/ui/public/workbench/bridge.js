@@ -21,10 +21,13 @@
   // are only used to enrich the existing create/update payloads.
   var roleModelCache = null;
   var roleModelLoad = null;
+  var roleTemplateCache = null;
+  var roleTemplateLoad = null;
   // The legacy wizard unmounts the model step when the user moves to the
   // confirmation step. Keep the two role bindings in the bridge so the
   // create command still carries the values selected before that unmount.
   var roleSelections = { summary: "", rewrite: "" };
+  var templateSelections = { summary: "", rewrite: "" };
   var roleSelectionRoute = "";
 
   function roleRouteKey() {
@@ -33,7 +36,10 @@
 
   function resetRoleSelectionsOnRouteChange() {
     var route = roleRouteKey();
-    if (roleSelectionRoute && route !== roleSelectionRoute) roleSelections = { summary: "", rewrite: "" };
+    if (roleSelectionRoute && route !== roleSelectionRoute) {
+      roleSelections = { summary: "", rewrite: "" };
+      templateSelections = { summary: "", rewrite: "" };
+    }
     roleSelectionRoute = route;
   }
 
@@ -80,6 +86,17 @@
     return roleModelLoad;
   }
 
+  function roleTemplateList() {
+    if (roleTemplateCache) return Promise.resolve(roleTemplateCache);
+    if (roleTemplateLoad) return roleTemplateLoad;
+    roleTemplateLoad = Promise.resolve(bridge().invoke("list_prompt_templates", {})).then(function (response) {
+      var templates = response && response.success && response.data && Array.isArray(response.data.templates) ? response.data.templates : [];
+      roleTemplateCache = templates;
+      return templates;
+    }).catch(function () { return []; }).finally(function () { roleTemplateLoad = null; });
+    return roleTemplateLoad;
+  }
+
   function roleSelect(label, className) {
     var wrapper = document.createElement("label");
     wrapper.className = "renovel-model-role-field";
@@ -100,6 +117,74 @@
     if (!candidate) return "";
     if (candidate.value) return candidate.value;
     return candidate.getAttribute("data-model-id") || "";
+  }
+
+  function roleCurrentLegacyTemplate() {
+    var candidate = document.querySelector("select.renovel-template-select, .prompt-management select, select[data-template-id]");
+    return candidate && candidate.value ? String(candidate.value) : "";
+  }
+
+  function templateInsertControls() {
+    resetRoleSelectionsOnRouteChange();
+    if (document.querySelector(".renovel-template-role-panel")) return;
+    var labels = Array.prototype.slice.call(document.querySelectorAll(".label,.select-label,label,h3"));
+    var templateLabel = labels.find(function (element) {
+      var text = roleText(element);
+      return text.indexOf("提示词模板") >= 0 || text.indexOf("选择模板") >= 0;
+    });
+    var anchor = templateLabel && templateLabel.parentNode;
+    if (!anchor) {
+      var management = document.querySelector(".prompt-management");
+      if (management) anchor = management;
+    }
+    if (!anchor) return;
+    var panel = document.createElement("div");
+    panel.className = "renovel-template-role-panel";
+    panel.style.cssText = "margin:0 0 12px;padding:12px;border:1px solid rgba(167,139,250,.38);border-radius:10px;background:rgba(49,46,129,.20);";
+    var heading = document.createElement("div");
+    heading.textContent = "阶段模板（独立配置）";
+    heading.style.cssText = "font-size:14px;font-weight:700;color:#ddd6fe;margin-bottom:4px;";
+    var hint = document.createElement("div");
+    hint.textContent = "总结和改写可以分别使用不同的模板；历史运行仍使用自己的快照。";
+    hint.style.cssText = "font-size:12px;line-height:1.5;color:#c4b5fd;margin-bottom:8px;";
+    panel.appendChild(heading);
+    panel.appendChild(hint);
+    var summary = roleSelect("总结模板", "renovel-summary-template");
+    var rewrite = roleSelect("改写模板", "renovel-rewrite-template");
+    summary.select.addEventListener("change", function () { templateSelections.summary = String(summary.select.value || ""); });
+    rewrite.select.addEventListener("change", function () { templateSelections.rewrite = String(rewrite.select.value || ""); });
+    panel.appendChild(summary.wrapper);
+    panel.appendChild(rewrite.wrapper);
+    anchor.insertBefore(panel, anchor.firstChild || null);
+    Promise.all([
+      roleTemplateList(),
+      resolveRoleProjectId().then(function (projectId) {
+        return projectId ? bridge().invoke("get_project_settings", { id: projectId }) : null;
+      }),
+    ]).then(function (values) {
+      var templates = values[0] || [];
+      var settings = values[1];
+      var summaryId = settings && settings.success && settings.data ? settings.data.summaryTemplateId : "";
+      var rewriteId = settings && settings.success && settings.data ? settings.data.rewriteTemplateId : "";
+      var legacy = roleCurrentLegacyTemplate();
+      if (!rewriteId) rewriteId = legacy;
+      if (!summaryId) summaryId = rewriteId;
+      if (templateSelections.summary) summaryId = templateSelections.summary;
+      if (templateSelections.rewrite) rewriteId = templateSelections.rewrite;
+      [summary.select, rewrite.select].forEach(function (select, index) {
+        templates.forEach(function (template) {
+          var option = document.createElement("option");
+          option.value = String(template.id || "");
+          option.textContent = String(template.name || template.id || "");
+          select.appendChild(option);
+        });
+        select.value = index === 0 ? summaryId : rewriteId;
+      });
+      if (!summary.select.value && templates[0]) summary.select.value = String(templates[0].id || "");
+      if (!rewrite.select.value && templates[0]) rewrite.select.value = String(templates[0].id || "");
+      templateSelections.summary = String(summary.select.value || "");
+      templateSelections.rewrite = String(rewrite.select.value || "");
+    });
   }
 
   function roleInsertControls() {
@@ -168,12 +253,16 @@
     var rewrite = document.querySelector(".renovel-rewrite-model");
     var summaryValue = summary && summary.value ? String(summary.value) : roleSelections.summary;
     var rewriteValue = rewrite && rewrite.value ? String(rewrite.value) : roleSelections.rewrite;
+    var summaryTemplate = document.querySelector(".renovel-summary-template");
+    var rewriteTemplate = document.querySelector(".renovel-rewrite-template");
+    var summaryTemplateValue = summaryTemplate && summaryTemplate.value ? String(summaryTemplate.value) : templateSelections.summary;
+    var rewriteTemplateValue = rewriteTemplate && rewriteTemplate.value ? String(rewriteTemplate.value) : templateSelections.rewrite;
     if (!summaryValue || !rewriteValue) return args;
     if (command === "update_project" && args.data && typeof args.data === "object") {
-      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewriteValue, summaryModelId: summaryValue, rewriteModelId: rewriteValue }) });
+      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewriteValue, summaryModelId: summaryValue, rewriteModelId: rewriteValue, summaryTemplateId: summaryTemplateValue, rewriteTemplateId: rewriteTemplateValue }) });
     }
     if (command === "create_project" && args.data && typeof args.data === "object") {
-      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewriteValue, summaryModelId: summaryValue, rewriteModelId: rewriteValue }) });
+      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewriteValue, summaryModelId: summaryValue, rewriteModelId: rewriteValue, summaryTemplateId: summaryTemplateValue, rewriteTemplateId: rewriteTemplateValue }) });
     }
     return args;
   }
@@ -182,11 +271,13 @@
     try {
       var observer = new MutationObserver(function () {
         roleInsertControls();
+        templateInsertControls();
         transferInsertControls();
         syncInsertNavigation();
       });
       observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
       roleInsertControls();
+      templateInsertControls();
       transferInsertControls();
       syncInsertNavigation();
     } catch (_) {}
