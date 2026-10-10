@@ -203,7 +203,7 @@ fn base_router() -> Router<AppState> {
         .route("/api/projects", get(list_projects))
         .route(
             "/api/projects/{project_id}",
-            get(get_project).delete(delete_project),
+            get(get_project).put(update_project).delete(delete_project),
         )
         .route(
             "/api/projects/{project_id}/settings",
@@ -567,6 +567,12 @@ struct RemoteDestinationRequest {
     allow_private: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectNameUpdateRequest {
+    name: String,
+    expected_revision: i64,
+}
 
 async fn auth_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let status = state.auth.status(&headers);
@@ -1802,6 +1808,39 @@ async fn get_project(
                 Json(json!(ProjectPayload { project, snapshot })),
             )
         }
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(request): Json<ProjectNameUpdateRequest>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        );
+    };
+    let name = request.name.trim();
+    if name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "project name is required"})),
+        );
+    }
+    if name.chars().count() > 120 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "project name must be at most 120 characters"})),
+        );
+    }
+    match wizard
+        .storage()
+        .update_project_name(project_id, request.expected_revision, name)
+    {
+        Ok(project) => (StatusCode::OK, Json(json!({"project": project}))),
         Err(error) => storage_error_response(error),
     }
 }
@@ -7345,6 +7384,71 @@ mod tests {
             )
             .await
             .expect("stale response");
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn project_name_update_persists_through_http_with_cas() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage.create_project("旧项目名称").expect("project");
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/projects/{}", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "name": "新项目名称",
+                            "expectedRevision": 1,
+                        }))
+                        .expect("rename JSON"),
+                    ))
+                    .expect("rename request"),
+            )
+            .await
+            .expect("rename response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("rename body");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("rename payload");
+        assert_eq!(payload["project"]["name"], "新项目名称");
+        assert_eq!(payload["project"]["revision"], 2);
+        assert_eq!(
+            storage
+                .get_project(project.id)
+                .expect("stored project")
+                .name,
+            "新项目名称"
+        );
+
+        let stale = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/projects/{}", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "name": "再次修改",
+                            "expectedRevision": 1,
+                        }))
+                        .expect("stale rename JSON"),
+                    ))
+                    .expect("stale rename request"),
+            )
+            .await
+            .expect("stale rename response");
         assert_eq!(stale.status(), StatusCode::CONFLICT);
     }
 

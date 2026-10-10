@@ -43,7 +43,16 @@ function localEnvironment() {
     env.ANDROID_NDK_HOME ??= env.NDK_HOME;
     env.ANDROID_NDK_ROOT ??= env.NDK_HOME;
   }
+  const ndkHostTag = process.platform === "win32"
+    ? "windows-x86_64"
+    : process.platform === "darwin"
+      ? "darwin-x86_64"
+      : "linux-x86_64";
+  const ndkBin = env.NDK_HOME
+    ? path.join(env.NDK_HOME, "toolchains", "llvm", "prebuilt", ndkHostTag, "bin")
+    : undefined;
   const bin = [
+    ...(ndkBin ? [ndkBin] : []),
     path.join(env.CARGO_HOME, "bin"),
     path.join(sdk, "cmdline-tools", "latest", "bin"),
     path.join(sdk, "platform-tools"),
@@ -51,6 +60,15 @@ function localEnvironment() {
   ];
   env.Path = `${bin.join(path.delimiter)}${path.delimiter}${env.Path ?? env.PATH ?? ""}`;
   env.PATH = env.Path;
+  if (ndkBin) {
+    const toolSuffix = process.platform === "win32" ? ".cmd" : "";
+    const clang = path.join(ndkBin, `aarch64-linux-android24-clang${toolSuffix}`);
+    const clangxx = path.join(ndkBin, `aarch64-linux-android24-clang++${toolSuffix}`);
+    env.CC_aarch64_linux_android ??= clang;
+    env.CXX_aarch64_linux_android ??= clangxx;
+    env.AR_aarch64_linux_android ??= path.join(ndkBin, `llvm-ar${process.platform === "win32" ? ".exe" : ""}`);
+    env.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER ??= clang;
+  }
   return env;
 }
 

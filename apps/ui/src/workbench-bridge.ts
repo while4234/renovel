@@ -2220,6 +2220,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             return invoke("get_project", { id: projectId });
           }
           const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const currentProject = record(workspace.project);
+          const nextProjectName = stringValue(data.name).trim();
+          const currentProjectName = stringValue(currentProject.name).trim();
           const selectedRewriteTemplateId = stringValue(data.rewriteTemplateId, stringValue(data.templateId)).trim();
           const selectedSummaryTemplateId = stringValue(data.summaryTemplateId, selectedRewriteTemplateId).trim();
           const currentRewriteDocument = selectedRewriteTemplateId
@@ -2271,6 +2274,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const settledStatus = await stopActiveSummaryRun(projectId);
             if (settledStatus && !["paused", ...summaryTerminalStatuses].includes(settledStatus)) throw error;
             await writeProjectSettings(options.requestJson, projectId, settingsPatch);
+          }
+          if (nextProjectName && nextProjectName !== currentProjectName) {
+            await options.requestJson(`/api/projects/${encodeURIComponent(projectId)}`, {
+              method: "PUT",
+              body: JSON.stringify({
+                name: nextProjectName,
+                expectedRevision: numberValue(currentProject.revision, 1),
+              }),
+            });
           }
           // Read the workspace only after the settings transaction succeeds.
           // This keeps a failed CAS/validation response from replacing the

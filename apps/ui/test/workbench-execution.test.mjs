@@ -597,6 +597,48 @@ test("project settings save waits for a terminal summary worker lock to drain", 
   assert.equal(lock, false);
 });
 
+test("project rename is persisted before the refreshed project is returned", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const calls = [];
+  let project = { id: "project-neutral", name: "旧项目名称", revision: 1 };
+  const workspace = () => ({
+    project,
+    snapshot: { id: "snapshot-neutral", templateId: "" },
+    source: { id: "source-neutral", revision: 1 },
+    split: { id: "split-neutral", revision: 1 },
+    chapters: [],
+  });
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/projects/project-neutral/workspace" && method === "GET") return workspace();
+    if (url === "/api/projects/project-neutral/settings" && method === "GET") return { settings: settings() };
+    if (url === "/api/projects/project-neutral/settings" && method === "PUT") return { settings: settings() };
+    if (url === "/api/projects/project-neutral" && method === "PUT") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.name, "新项目名称");
+      assert.equal(body.expectedRevision, 1);
+      project = { ...project, name: body.name, revision: 2 };
+      return { project };
+    }
+    throw new Error(`unexpected rename request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+
+  const result = await bridge.invoke("update_project", {
+    id: "project-neutral",
+    data: { name: "新项目名称" },
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(result.data.name, "新项目名称");
+  assert.equal(calls.filter((call) => call.url === "/api/projects/project-neutral" && call.init.method === "PUT").length, 1);
+});
+
 test("legacy Android model discovery normalizes a LAN AI2API endpoint and opts into local HTTP", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   globalThis.window ??= { location: { origin: "http://renovel.test" } };

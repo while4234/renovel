@@ -625,3 +625,15 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Desktop runtime acceptance: packaged executable responsive with window title `Renovel`; local API health and runtime endpoints returned HTTP 200.
 - Android Gradle release was blocked by the local JDK loopback error, so the APK was rebuilt from the generated release APK while preserving stored Android resources, then zipaligned and signed with the fixed project keystore.
 - Implementation commit: 9a5b3ce (feat: support independent summary and rewrite templates).
+
+## 2026-10-10 — Persist project name edits and rebuild both platforms
+
+- Fixed the legacy project edit flow, which previously saved settings while ignoring the edited name. The bridge now saves the name to the project row through PUT /api/projects/{id}, then refreshes the durable workspace. The endpoint trims/validates the name and uses the existing revision CAS and operation lock.
+- Real desktop acceptance used the existing test project real_acceptance_22e47b3498: edited and saved as desktop_rename_acceptance_20261010, verified in list/detail and after reloading the page; persisted project revision is 2. Screenshot remains local at .codex/desktop-name-acceptance.png.
+- Validation: UI unit tests 82/82; server rename persistence/CAS regression; server/runtime-core check; storage lock regression; UI production build; Rust format and diff checks passed.
+- Rebuilt Windows release executable SHA-256 693B444C9AC3AB07C775E4C57E030A6C01ED809FD90388508BB8581922B53078; NSIS SHA-256 8EA508C01E91016C2D2B5B1C7814ACD687B8A14169AEAAF8B4A2D6F032B4AADF; MSI SHA-256 08E5667B610D9647C71366483B13D03005293276A1740BF24896351416759458.
+- Fixed project-local Android NDK compiler/linker environment setup and completed the standard Tauri ARM64 release build. APK: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk, 30,442,190 bytes, SHA-256 A256D7CAD81F3B5A587E792F3003C13BFC459ED8DD88C15DCAE29BAE78EA8A75. APK v2 signature verification passed with the existing signer.
+- Existing LAN sync edits and local runtime/diagnostic files are intentionally left outside this commit.
+- Implementation commit: 1d5da08 (`fix: persist project name edits`).
+
+
