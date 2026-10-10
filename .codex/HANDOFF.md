@@ -1,52 +1,51 @@
 # Project Handoff
 
-Last updated: 2026-10-10 20:30 +0800
+Last updated: 2026-10-11 01:20 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: model identity fix `decde3c` and validation notes pushed to `origin/main`
 
 ## Current Goal
 
-Allow different providers to register the same model ID when their custom display names differ, then package and verify the desktop and Android releases and push the accepted change.
+Deliver the semi-automatic and streaming automatic processing modes, correct retry/quality/resume behavior, rebuild Windows and Android releases, run real PC automatic acceptance with the supplied TXT, then push the completed change.
 
 ## Current Position
 
-- Storage schema version 15 migrates the old `UNIQUE(provider, model_id)` rule to a unique custom display name. The migration preserves model UUID references and gives legacy duplicate names deterministic suffixes.
-- Server model creation and update return HTTP 409 with a clear conflict message when a custom display name is already used. The same model ID can now create independent rows for different providers or names.
-- The legacy desktop/Android bridge creates independent rows instead of reusing a provider/model-ID match, updates by UUID, and only reuses an imported config when its display name matches exactly.
+The implementation is complete and committed locally as `0733fab` (`feat: add streaming automatic processing mode`). The final desktop executable and Android arm64 APK were built from that commit. The desktop processes used for real acceptance have been stopped; no runtime process remains.
 
-## Recent Actions
+## Implemented Behavior
 
-- Added storage migration and regression coverage for repeated provider/model-ID pairs and legacy databases.
-- Added server API coverage for same model IDs across providers and duplicate custom-name rejection.
-- Updated legacy workbench behavior and unit coverage.
-- Rebuilt and smoke-tested the Windows executable and Android arm64 APK.
-
-## Changed / Relevant Files
-
-- `crates/storage/src/lib.rs`
-- `apps/server/src/lib.rs`
-- `apps/ui/src/workbench-bridge.ts`
-- `apps/ui/test/workbench.test.mjs`
-- `crates/application/tests/pr23_fault_matrix.rs`
-- `crates/application/tests/pr24_release_flow.rs`
+- Two modes are persisted and exposed: semi-automatic review gates and automatic chapter-level scheduling.
+- Automatic mode reserves a rewrite lane, starts rewrite as soon as a chapter has summary/identification output, prioritizes rewrite work, keeps live artifacts available, preserves running/pause state between slices, and supports independent retry counters for summary, identification, allocation, scene body generation, and publication.
+- `too_short` with a published body is a successful/exportable warning and remains repairable. Missing/invalid bodies and structural/policy failures use failure handling. Provider refusal/content-filter responses are terminal for that chapter.
+- Published chapters are removed from the automatic queue and reused after model/template changes; generated legacy assets are patched idempotently during UI builds.
 
 ## Validation
 
-- `cargo fmt --all -- --check` passed.
-- `cargo test --workspace --offline` passed across the workspace.
 - `npm.cmd --prefix apps/ui run typecheck` passed.
-- `npm.cmd --prefix apps/ui run test:unit` passed: 84/84.
-- `git diff --check` passed.
-- Desktop release build passed; `target/release/renovel-native.exe` launched for a 5-second smoke test. SHA-256: `22F53C1691D79A4578E819DF27442E5EC9544D30FBFB00B9381FBEDE496C10BF`.
-- Android arm64 release build passed; `apksigner verify --verbose --print-certs` passed with v2 enabled. APK SHA-256: `FEF94419F67F4F1E83834F20C8882A3BF8C4BFFE7D171120DCEF268E0DD539CB`. The APK installed and launched on emulator `emulator-5554` without fatal Android runtime errors.
+- UI unit suite passed 85/85.
+- `cargo fmt --all -- --check` passed.
+- `cargo test --workspace --offline` passed, including runtime-core 81, storage 45, server 33, PR23 3, and PR24 1.
+- `npm.cmd run build:desktop` passed.
+- `npm.cmd run build:android:release` passed; `apksigner` verified the APK with v2.
+- `git diff --check` passed (only normal CRLF conversion warnings).
 
-## Blockers / Risks
+## Release Artifacts
 
-- No blocker remains for the requested change.
-- The worktree contains unrelated ignored diagnostics, generated artifacts, and earlier committed project work. Only the six files above plus this handoff and `GIT_NOTES.md` belong to the current fix.
+- Windows: `target/release/renovel-native.exe`, SHA-256 `C130B67CA0BBD4F3DC553603309003DBD277241F4AD5E5464C09076A777C7A2E`.
+- Android arm64: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `6C69E54F69EF1CD8C027248B316280926C99CC1B975043FBC9D9A890331EC978`; v2 signature verified.
+
+## Real Acceptance Evidence
+
+- Default retry acceptance project `dd392a0a-c1f3-4536-bba9-944358828644` was created from `C:\Users\RondleLiu\Downloads\诡案组_30000切分_38份\诡案组_003.txt` with default model/template bindings, automatic mode, concurrency 3, target 1800, and retry count 3. Final binary events showed stage 4 rewrite starting when only 3/7 summaries and 1/7 identifications were complete. Summary and identification reached 7/7. Chapter 5 published a 2787-character body with quality `passed`; several other chapters exercised empty-response and allocation retries and yielded their worker to later chapters. The run was stopped after the upstream provider continued long empty-response retries, before a stage-5 terminal event.
+- A second fresh project `2fc60f46-bab2-4279-a2d4-a0bf36885b70` used the same final binary, TXT, default models/templates, and retry count 0 to exercise fast terminal handling. It reached 7/7 summary and identification and emitted stage-4 progress before all summary work finished, but the provider left the first rewrite request pending; it was stopped after the scheduler behavior had been recorded.
+- The provider limitation is external to the local scheduler; code-level terminal/retry paths are covered by the passing UI and Rust tests.
 
 ## Next Steps
 
-1. No implementation work remains for this goal.
-2. Use the rebuilt desktop executable and signed Android APK for the updated release.
+1. Amend the commit with the final handoff/acceptance note and push `main` to `origin`.
+2. Confirm the worktree has no unstaged tracked changes and report artifact paths/hashes and the acceptance limitation clearly.
+
+## Risks / Notes
+
+- `.codex/` contains ignored acceptance diagnostics, screenshots, database snapshots, uploaded source material, and credentials; none are staged.
+- The default provider returned empty or invalid rewrite responses for several chapters and held later requests for its configured timeout. This does not change summary/identification completion or the scheduler's independent retry behavior.
