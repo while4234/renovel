@@ -81,6 +81,15 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(bridge, /case "start_rewrite_stage": \{[\s\S]*?projectStageOverrides\.set\(projectId, 4\);[\s\S]*?projectStatusOverrides\.set\(projectId, "running"\)/);
 });
 
+test("legacy identification stage keeps the semi-automatic Continue gate", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  assert.match(bridge, /data\.mode \?\? data\.defaultMode/);
+  assert.match(bridge, /normalizeProcessingMode/);
+  assert.doesNotMatch(progress, /o\.value&&d\.value&&!c\.showStopButton\?/);
+  assert.match(progress, /Boolean\(0\)\?/);
+});
+
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {
   const source = await read("apps/ui/src/workbench.tsx");
   const css = await read("apps/ui/src/styles.css");
@@ -292,6 +301,15 @@ test("quality-short published bodies stay completed and remain repairable", asyn
   assert.match(bridge, /\["passed", "too_short", "too_long", "no_scene_skipped"\]\.includes\(qualityStatus\)/);
   assert.match(bridge, /USABLE_REWRITE_QUALITY = new Set\(\["passed", "too_short"/);
   assert.match(bridge, /qualityStatus: qualityStatus \|\| null/);
+  assert.match(bridge, /qualityConfigChanged/);
+  assert.match(bridge, /measuredStatus/);
+});
+
+test("modern workbench shows the measured status beside a changed configuration marker", async () => {
+  const source = await read("apps/ui/src/workbench.tsx");
+  assert.match(source, /qualityConfigChanged\?/);
+  assert.match(source, /配置已变化/);
+  assert.match(source, /qualityConfigChangeReason/);
 });
 
 test("skipped summary failures remain original and are excluded from rewrite", async () => {

@@ -389,7 +389,7 @@ test("completed rewrite batches can continue to merge with original fallback cha
   assert.ok(events.some((event) => event.event === "pipeline-project-status" && event.payload.currentStage === 5));
 });
 
-test("resuming rewrite skips published chapters whose quality was invalidated by a settings change", async () => {
+test("resuming rewrite keeps a too-short published result visible after a settings change", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   const calls = [];
   const plannedChapterIds = [];
@@ -400,7 +400,13 @@ test("resuming rewrite skips published chapters whose quality was invalidated by
       ...neutralChapter("chapter-0", "succeeded", "已完成章节"),
       needsRewrite: true,
       rewriteReason: { scenes: [{ id: "scene-0" }] },
-      currentRewrite: { status: "current", text: "已完成章节的旧模型结果", qualityStatus: "stale" },
+      currentRewrite: {
+        status: "current",
+        text: "已完成章节的旧模型结果",
+        qualityStatus: "too_short",
+        qualityConfigChanged: true,
+        qualityConfigChangeReason: "rewrite model changed",
+      },
     },
     {
       ...neutralChapter("chapter-1", "succeeded", "待处理章节"),
@@ -478,7 +484,7 @@ test("resuming rewrite skips published chapters whose quality was invalidated by
   const result = await bridge.invoke("start_rewrite_stage", { projectId: "project-neutral" });
 
   assert.equal(result.success, true);
-  assert.deepEqual(plannedChapterIds, ["chapter-1"], "the stale quality marker must not erase the published checkpoint");
+  assert.deepEqual(plannedChapterIds, ["chapter-1"], "the configuration marker must not erase the published checkpoint");
   assert.deepEqual(generatedChapterIds, ["chapter-1"]);
   assert.deepEqual(publishedChapterIds, ["chapter-1"]);
 });
@@ -765,6 +771,15 @@ test("legacy Android model discovery normalizes a LAN AI2API endpoint and opts i
   assert.equal(result.success, true);
   assert.deepEqual(result.data, [{ id: "gpt-4o", group: "ai2api" }]);
   assert.equal(calls.filter((call) => call.url === "/api/models/preview/info").length, 1);
+});
+
+test("legacy Android wizard mode values map to the persisted two-mode contract", async () => {
+  const { normalizeProcessingMode } = await loadBridgeModule();
+  assert.equal(normalizeProcessingMode("auto"), "automatic");
+  assert.equal(normalizeProcessingMode("automatic"), "automatic");
+  assert.equal(normalizeProcessingMode("semi-auto"), "semi_automatic");
+  assert.equal(normalizeProcessingMode("semi_automatic"), "semi_automatic");
+  assert.equal(normalizeProcessingMode("manual"), "semi_automatic");
 });
 
 test("global defaults persist independent summary and rewrite bindings", async () => {

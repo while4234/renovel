@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 mod sync_package;
 
 const MIGRATION_1: &str = r#"
@@ -721,6 +721,14 @@ DROP TABLE project_snapshots;
 ALTER TABLE project_snapshots_v16 RENAME TO project_snapshots;
 CREATE INDEX IF NOT EXISTS idx_project_snapshots_source
     ON project_snapshots(source_id, source_revision, split_revision);
+"#;
+
+const MIGRATION_17: &str = r#"
+ALTER TABLE rewrite_revisions
+    ADD COLUMN quality_config_changed INTEGER NOT NULL DEFAULT 0
+    CHECK (quality_config_changed IN (0, 1));
+ALTER TABLE rewrite_revisions
+    ADD COLUMN quality_config_change_reason TEXT;
 "#;
 
 #[derive(Debug, Error)]
@@ -1992,19 +2000,20 @@ impl Storage {
                 "INSERT INTO derived_invalidations(id, project_id, kind, chapter_id, reason, settings_revision, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![Uuid::new_v4().to_string(), project_id.to_string(), kind, chapter_id, reason, next_revision, timestamp],
             )?;
-            // Settings affect future work, not the ownership of an already
-            // published chapter revision. Keep its current pointer and text
-            // readable until a new complete revision replaces it atomically.
+            // Settings affect future work, not the ownership or measured
+            // quality of an already published chapter revision. Keep its
+            // current pointer, text and historical quality result readable;
+            // record configuration freshness separately.
             if kind == "quality" {
                 if let Some(chapter_id) = chapter_id {
                     transaction.execute(
-                        "UPDATE rewrite_revisions SET quality_status = 'stale' WHERE project_id = ?1 AND chapter_id = ?2 AND status = 'current'",
-                        params![project_id.to_string(), chapter_id],
+                        "UPDATE rewrite_revisions SET quality_config_changed = 1, quality_config_change_reason = ?3 WHERE project_id = ?1 AND chapter_id = ?2 AND status = 'current'",
+                        params![project_id.to_string(), chapter_id, reason],
                     )?;
                 } else {
                     transaction.execute(
-                        "UPDATE rewrite_revisions SET quality_status = 'stale' WHERE project_id = ?1 AND status = 'current'",
-                        [project_id.to_string()],
+                        "UPDATE rewrite_revisions SET quality_config_changed = 1, quality_config_change_reason = ?2 WHERE project_id = ?1 AND status = 'current'",
+                        params![project_id.to_string(), reason],
                     )?;
                 }
             }
@@ -2635,6 +2644,8 @@ impl Storage {
                 result_hash: result_hash.clone(),
                 status: "current".to_owned(),
                 quality_status: quality_status.to_owned(),
+                quality_config_changed: false,
+                quality_config_change_reason: None,
                 created_at,
             };
             transaction.execute(
@@ -2642,8 +2653,8 @@ impl Storage {
                 params![source_id.to_string(), source_revision, chapter_id],
             )?;
             transaction.execute(
-                "INSERT INTO rewrite_revisions(id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-                params![revision.id.to_string(), revision.project_id.to_string(), revision.source_id.to_string(), revision.source_revision, revision.split_revision, revision.chapter_id, revision.source_hash, revision.plan_id, revision.input_hash, revision.publication_key, revision.patch_set_json, revision.result_blob_hash, revision.result_hash, revision.status, revision.quality_status, revision.created_at],
+                "INSERT INTO rewrite_revisions(id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![revision.id.to_string(), revision.project_id.to_string(), revision.source_id.to_string(), revision.source_revision, revision.split_revision, revision.chapter_id, revision.source_hash, revision.plan_id, revision.input_hash, revision.publication_key, revision.patch_set_json, revision.result_blob_hash, revision.result_hash, revision.status, revision.quality_status, revision.quality_config_changed as i64, revision.quality_config_change_reason, revision.created_at],
             )?;
             transaction.execute(
                 "INSERT INTO rewrite_current(source_id, source_revision, chapter_id, revision_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source_id, source_revision, chapter_id) DO UPDATE SET revision_id = excluded.revision_id",
@@ -2666,7 +2677,7 @@ impl Storage {
     ) -> Result<Vec<RewriteRevision>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, created_at FROM rewrite_revisions WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3 ORDER BY created_at, id",
+            "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at FROM rewrite_revisions WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3 ORDER BY created_at, id",
         )?;
         let rows = statement.query_map(
             params![source_id.to_string(), source_revision, chapter_id],
@@ -2685,7 +2696,7 @@ impl Storage {
         let connection = self.lock()?;
         let current = connection
             .query_row(
-                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3 AND r.status = 'current'",
+                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3 AND r.status = 'current'",
                 params![source_id.to_string(), source_revision, chapter_id],
                 rewrite_revision_from_row,
             )
@@ -2705,7 +2716,7 @@ impl Storage {
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
         let candidate = transaction
             .query_row(
-                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.created_at FROM rewrite_revisions r JOIN sources s ON s.id = r.source_id AND s.project_id = r.project_id WHERE r.source_id = ?1 AND r.source_revision = ?2 AND r.split_revision = s.current_split_revision AND s.current_revision = r.source_revision AND r.chapter_id = ?3 AND r.status = 'historical' AND EXISTS (SELECT 1 FROM derived_invalidations i WHERE i.project_id = r.project_id AND i.kind = 'rewrite_output' AND (i.chapter_id IS NULL OR i.chapter_id = r.chapter_id) AND i.created_at >= r.created_at) ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1",
+                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at FROM rewrite_revisions r JOIN sources s ON s.id = r.source_id AND s.project_id = r.project_id WHERE r.source_id = ?1 AND r.source_revision = ?2 AND r.split_revision = s.current_split_revision AND s.current_revision = r.source_revision AND r.chapter_id = ?3 AND r.status = 'historical' AND EXISTS (SELECT 1 FROM derived_invalidations i WHERE i.project_id = r.project_id AND i.kind = 'rewrite_output' AND (i.chapter_id IS NULL OR i.chapter_id = r.chapter_id) AND i.created_at >= r.created_at) ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1",
                 params![source_id.to_string(), source_revision, chapter_id],
                 rewrite_revision_from_row,
             )
@@ -2773,7 +2784,7 @@ impl Storage {
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
         let revision = transaction
             .query_row(
-                "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, created_at FROM rewrite_revisions WHERE id = ?1 AND source_id = ?2 AND source_revision = ?3 AND chapter_id = ?4",
+                "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at FROM rewrite_revisions WHERE id = ?1 AND source_id = ?2 AND source_revision = ?3 AND chapter_id = ?4",
                 params![revision_id.to_string(), source_id.to_string(), source_revision, chapter_id],
                 rewrite_revision_from_row,
             )
@@ -7110,6 +7121,31 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     params![16_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 17 {
+                // Some minimal legacy fixtures (and a few early desktop
+                // snapshots) contain only the catalog tables. They still
+                // carry a schema marker, but have never created rewrite
+                // revisions; the additive migration is a no-op for those
+                // databases and must not make them unopenable.
+                let has_rewrite_revisions: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rewrite_revisions')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if has_rewrite_revisions {
+                    transaction.execute_batch(MIGRATION_17)?;
+                    migrate_quality_state(&transaction)?;
+                }
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![17_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -7639,6 +7675,42 @@ fn approved_scene_set_from_row(row: &Row<'_>) -> rusqlite::Result<ApprovedSceneS
     })
 }
 
+fn migrate_quality_state(transaction: &rusqlite::Transaction<'_>) -> Result<(), StorageError> {
+    // Releases before schema 17 overloaded quality_status="stale" when a
+    // configuration invalidation happened. The immutable patch set still
+    // contains the status measured at publication, so recover it when
+    // possible and keep the configuration change in its own field.
+    let rows = transaction
+        .prepare(
+            "SELECT id, quality_status, patch_set_json FROM rewrite_revisions WHERE quality_status = 'stale'",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, quality_status, patch_set_json) in rows {
+        let recovered = serde_json::from_str::<PatchSet>(&patch_set_json)
+            .ok()
+            .map(|patch_set| patch_set.quality_status)
+            .filter(|status| !status.trim().is_empty() && status != "stale");
+        let status = recovered.as_deref().unwrap_or(&quality_status);
+        let reason = if recovered.is_some() {
+            "legacy_quality_status_recovered"
+        } else {
+            "legacy_quality_status_unrecoverable"
+        };
+        transaction.execute(
+            "UPDATE rewrite_revisions SET quality_status = ?1, quality_config_changed = 1, quality_config_change_reason = ?2 WHERE id = ?3",
+            params![status, reason, id],
+        )?;
+    }
+    Ok(())
+}
+
 fn rewrite_revision_from_row(row: &Row<'_>) -> rusqlite::Result<RewriteRevision> {
     Ok(RewriteRevision {
         id: parse_id_value(row.get::<_, String>(0)?)?,
@@ -7656,7 +7728,9 @@ fn rewrite_revision_from_row(row: &Row<'_>) -> rusqlite::Result<RewriteRevision>
         result_hash: row.get(12)?,
         status: row.get(13)?,
         quality_status: row.get(14)?,
-        created_at: row.get(15)?,
+        quality_config_changed: row.get::<_, i64>(15)? != 0,
+        quality_config_change_reason: row.get(16)?,
+        created_at: row.get(17)?,
     })
 }
 
@@ -9917,7 +9991,12 @@ mod tests {
             .expect("quality invalidation keeps the selected candidate readable");
         assert_eq!(current.id, first.id);
         assert_eq!(current.status, "current");
-        assert_eq!(current.quality_status, "stale");
+        assert_eq!(current.quality_status, "passed");
+        assert!(current.quality_config_changed);
+        assert_eq!(
+            current.quality_config_change_reason.as_deref(),
+            Some("target changed")
+        );
         assert_eq!(
             storage
                 .list_rewrite_revisions(source.id, 1, "chapter-1")
@@ -9925,7 +10004,7 @@ mod tests {
                 .first()
                 .expect("historical candidate")
                 .quality_status,
-            "stale"
+            "passed"
         );
     }
 
@@ -10067,9 +10146,15 @@ mod tests {
             assert_eq!(current.id, revisions[index].id);
             assert_eq!(current.status, "current");
             assert_eq!(current.result_hash, result_hash);
+            assert_eq!(current.quality_status, "passed");
+            assert_eq!(current.quality_config_changed, index == 0);
             assert_eq!(
-                current.quality_status,
-                if index == 0 { "stale" } else { "passed" }
+                current.quality_config_change_reason.as_deref(),
+                if index == 0 {
+                    Some("target changed")
+                } else {
+                    None
+                }
             );
             let history = reopened
                 .list_rewrite_revisions(source.id, source_revision.revision, chapter_id)

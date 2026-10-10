@@ -26,6 +26,8 @@ type RewriteRevision = {
   resultHash: string;
   status: string;
   qualityStatus: string;
+  qualityConfigChanged?: boolean;
+  qualityConfigChangeReason?: string | null;
   createdAt: number;
   text: string;
 };
@@ -242,7 +244,7 @@ function VirtualChapterTree({ chapters, selectedId, filter, onFilterChange, onSe
             const status = chapter.currentRewrite?.qualityStatus ?? chapter.summary?.status ?? "queued";
             const position = firstVisible + index;
             return <button className={`chapter-tree-row ${selectedId === chapter.id ? "chapter-tree-row-selected" : ""}`} data-chapter-id={chapter.id} role="option" aria-selected={selectedId === chapter.id} type="button" key={chapter.id} onClick={() => onSelect(chapter.id)} style={{ top: position * rowHeight, height: rowHeight }}>
-              <span className="chapter-tree-order">{chapter.order + 1}</span><span className="chapter-tree-copy"><strong>{chapter.title || chapter.id}</strong><small>{chapter.currentRewrite ? "已生成当前候选" : chapter.summary?.summaryStatus ? `总结：${chapter.summary.summaryStatus}` : "尚未运行"}</small></span><StatusBadge tone={statusTone(status)}>{status}</StatusBadge>
+              <span className="chapter-tree-order">{chapter.order + 1}</span><span className="chapter-tree-copy"><strong>{chapter.title || chapter.id}</strong><small>{chapter.currentRewrite ? `已生成当前候选${chapter.currentRewrite.qualityConfigChanged ? " · 配置已变化" : ""}` : chapter.summary?.summaryStatus ? `总结：${chapter.summary.summaryStatus}` : "尚未运行"}</small></span><StatusBadge tone={statusTone(status)}>{status}</StatusBadge>
             </button>;
           })}
         </div>
@@ -256,7 +258,7 @@ function VersionStats({ chapter, target }: { chapter: WorkbenchChapter; target: 
   const rewrittenText = chapter.currentRewrite?.text ?? chapter.text;
   const resultCount = countGraphemesNonWhitespace(rewrittenText);
   const delta = resultCount - originalCount;
-  return <div className="version-stats" aria-label={`${chapter.id}版本统计`} data-quality-metric={qualityMetricVersion}><div><span>原文字符</span><strong>{originalCount.toLocaleString()}</strong></div><div><span>当前版本</span><strong>{resultCount.toLocaleString()}</strong></div><div><span>净增</span><strong className={delta < 0 ? "stat-negative" : ""}>{delta >= 0 ? "+" : ""}{delta.toLocaleString()}</strong></div><div><span>目标</span><strong>{target.toLocaleString()}</strong></div><div><span>来源</span><strong>源 {chapter.currentRewrite?.sourceRevision ?? "—"} · 拆分 {chapter.currentRewrite?.splitRevision ?? "—"}</strong></div></div>;
+  return <div className="version-stats" aria-label={`${chapter.id}版本统计`} data-quality-metric={qualityMetricVersion}><div><span>原文字符</span><strong>{originalCount.toLocaleString()}</strong></div><div><span>当前版本</span><strong>{resultCount.toLocaleString()}</strong></div><div><span>净增</span><strong className={delta < 0 ? "stat-negative" : ""}>{delta >= 0 ? "+" : ""}{delta.toLocaleString()}</strong></div><div><span>目标</span><strong>{target.toLocaleString()}</strong></div><div><span>来源</span><strong>源 {chapter.currentRewrite?.sourceRevision ?? "—"} · 拆分 {chapter.currentRewrite?.splitRevision ?? "—"}</strong></div>{chapter.currentRewrite?.qualityConfigChanged ? <div><span>质量依据</span><strong title={chapter.currentRewrite.qualityConfigChangeReason ?? undefined}>旧结果 · 配置已变化</strong></div> : null}</div>;
 }
 
 function SummaryStage({ payload, result, onStart, onControl, busy, error }: {
@@ -343,7 +345,7 @@ function CompareStage({ chapter, target, onRefresh }: { chapter: WorkbenchChapte
   const [historyId, setHistoryId] = useState<string | null>(null);
   const selected = historyId ? chapter.rewriteHistory.find((revision) => revision.id === historyId) : chapter.currentRewrite;
   const displayChapter = selected && selected !== chapter.currentRewrite ? { ...chapter, currentRewrite: selected } : chapter;
-  return <div className="workbench-stage-panel"><div className="stage-panel-header"><div><p className="eyebrow">第五阶段 / 对比</p><h2>{chapter.title || chapter.id} 的差异审阅</h2><p className="page-description">差异来自相同 sourceRevision 的原文和当前/历史 rewrite revision；查看不会授权或提交改写。</p></div><Button variant="quiet" onClick={onRefresh}>刷新当前版本</Button></div><VersionStats chapter={displayChapter} target={target} /><div className="version-picker"><label htmlFor="history-revision">对比版本</label><select id="history-revision" value={historyId ?? "current"} onChange={(event) => setHistoryId(event.target.value === "current" ? null : event.target.value)}><option value="current">当前版本</option>{chapter.rewriteHistory.map((revision, index) => <option key={revision.id} value={revision.id}>历史 {index + 1} · {revision.qualityStatus} · 源 {revision.sourceRevision}</option>)}</select><span className="field-hint">历史版本 {chapter.rewriteHistory.length} 个；当前指针独立保存。</span></div>{selected ? <DiffReview chapter={displayChapter} /> : <EmptyState icon="⇄" title="还没有改写版本" description="完成审核和改写后，这里会显示原文与当前候选。" />}</div>;
+  return <div className="workbench-stage-panel"><div className="stage-panel-header"><div><p className="eyebrow">第五阶段 / 对比</p><h2>{chapter.title || chapter.id} 的差异审阅</h2><p className="page-description">差异来自相同 sourceRevision 的原文和当前/历史 rewrite revision；查看不会授权或提交改写。</p></div><Button variant="quiet" onClick={onRefresh}>刷新当前版本</Button></div><VersionStats chapter={displayChapter} target={target} /><div className="version-picker"><label htmlFor="history-revision">对比版本</label><select id="history-revision" value={historyId ?? "current"} onChange={(event) => setHistoryId(event.target.value === "current" ? null : event.target.value)}><option value="current">当前版本</option>{chapter.rewriteHistory.map((revision, index) => <option key={revision.id} value={revision.id}>历史 {index + 1} · {revision.qualityStatus}{revision.qualityConfigChanged ? " · 配置已变化" : ""} · 源 {revision.sourceRevision}</option>)}</select><span className="field-hint">历史版本 {chapter.rewriteHistory.length} 个；当前指针独立保存。</span></div>{selected ? <DiffReview chapter={displayChapter} /> : <EmptyState icon="⇄" title="还没有改写版本" description="完成审核和改写后，这里会显示原文与当前候选。" />}</div>;
 }
 
 type ExportSnapshotView = {

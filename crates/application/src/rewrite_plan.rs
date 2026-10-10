@@ -512,7 +512,10 @@ fn make_window_draft(
         return Err(RewritePlanError::ProtectedRange(merged.chapter_id));
     }
     let original_text = chapter.text[merged.start..merged.end].to_owned();
-    let weight = count_non_whitespace(&original_text);
+    // Use the same grapheme metric as the chapter-level quality gate. This
+    // keeps planning proportions stable for Unicode text and avoids a byte/
+    // scalar-count mismatch between the budget and the final measurement.
+    let weight = crate::rewrite_quality::count_graphemes_non_whitespace(&original_text);
     if weight == 0 {
         return Err(RewritePlanError::RangeTooSmall(format!(
             "{} [{}, {})",
@@ -607,13 +610,23 @@ fn allocate_target(target: usize, weights: &[usize]) -> Result<Vec<usize>, Rewri
     if weights.is_empty() {
         return Ok(Vec::new());
     }
+    if target < weights.len() {
+        return Err(RewritePlanError::TargetUnachievable(format!(
+            "target {target} cannot give each of {} windows a positive budget",
+            weights.len()
+        )));
+    }
     let total_weight: u128 = weights.iter().map(|weight| *weight as u128).sum();
     if total_weight == 0 {
         return Err(RewritePlanError::TargetUnachievable(
             "approved ranges contain no non-whitespace text".to_owned(),
         ));
     }
-    let target_u128 = target as u128;
+    // Reserve one character for every executable window. The remaining
+    // budget is allocated proportionally and rounded by largest remainder,
+    // so every window is actionable and the chapter total stays exact.
+    let distributable = target - weights.len();
+    let target_u128 = distributable as u128;
     let mut result = Vec::with_capacity(weights.len());
     let mut remainders = Vec::with_capacity(weights.len());
     let mut allocated = 0usize;
@@ -621,10 +634,10 @@ fn allocate_target(target: usize, weights: &[usize]) -> Result<Vec<usize>, Rewri
         let numerator = target_u128.saturating_mul(*weight as u128);
         let base = (numerator / total_weight) as usize;
         allocated = allocated.saturating_add(base);
-        result.push(base);
+        result.push(base.saturating_add(1));
         remainders.push((numerator % total_weight, index));
     }
-    let remaining = target.saturating_sub(allocated);
+    let remaining = distributable.saturating_sub(allocated);
     remainders.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
     for (_, index) in remainders.into_iter().take(remaining) {
         result[index] = result[index].saturating_add(1);
@@ -734,13 +747,6 @@ fn clip_head(value: &str, limit: usize) -> String {
         .nth(limit)
         .map_or(value.len(), |(index, _)| index);
     value[..end].to_owned()
-}
-
-fn count_non_whitespace(value: &str) -> usize {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .count()
 }
 
 fn estimate_tokens(value: &str) -> usize {
@@ -875,11 +881,34 @@ mod tests {
                 .sum::<usize>(),
             7
         );
+        assert!(plan.windows.iter().all(|window| window.target_delta > 0));
         assert_eq!(plan.windows[0].category_ids, vec!["plot"]);
         assert_eq!(plan.windows[0].category_rules[0].rule, "keep facts");
         assert_eq!(plan.windows[0].approved_evidence, "fact");
         assert!(!plan.windows[0].expected_original_hash.is_empty());
         assert!(!plan.windows[0].input_hash.is_empty());
+    }
+
+    #[test]
+    fn window_weights_use_the_quality_grapheme_metric() {
+        let (request, _) = setup();
+        let plan = build_rewrite_plan(request).expect("plan");
+        for window in &plan.windows {
+            assert_eq!(
+                window.weight,
+                crate::rewrite_quality::count_graphemes_non_whitespace(&window.original_text)
+            );
+        }
+    }
+
+    #[test]
+    fn target_smaller_than_window_count_is_rejected() {
+        let (mut request, _) = setup();
+        request.target_delta = 1;
+        assert!(matches!(
+            build_rewrite_plan(request),
+            Err(RewritePlanError::TargetUnachievable(message)) if message.contains("positive budget")
+        ));
     }
 
     #[test]

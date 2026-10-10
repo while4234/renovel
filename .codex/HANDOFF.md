@@ -1,52 +1,51 @@
 # Project Handoff
 
-Last updated: 2026-10-11 01:20 +0800
+Last updated: 2026-10-11 08:00 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
 
 ## Current Goal
 
-Deliver the semi-automatic and streaming automatic processing modes, correct retry/quality/resume behavior, rebuild Windows and Android releases, run real PC automatic acceptance with the supplied TXT, then push the completed change.
+完成场景识别到改写的确定性字数分配，并让模型或质量配置切换保留旧质量结果、同时标记配置已变化；重建 Windows/Android 产物，用上传的章节做真实 PC 验收，再提交并推送。
 
 ## Current Position
 
-The implementation is complete and pushed to `origin/main` as `d005aa5`; feature code is in `3240b16` (`feat: add streaming automatic processing mode`) and the final handoff is in `d005aa5`. The final desktop executable and Android arm64 APK were built from that commit. The desktop processes used for real acceptance have been stopped; no runtime process remains.
+实现已完成，待创建最终提交并推送。数据库 schema 已升至 17。改写 revision 保留发布时的 `quality_status`，新增 `quality_config_changed` 和 `quality_config_change_reason`；旧版本把 `stale` 混作配置失效的迁移逻辑会从不可变 patch set 恢复真实质量状态。配置变更只标记新鲜度，不覆盖当前正文、指针或 `too_short`。
 
 ## Implemented Behavior
 
-- Two modes are persisted and exposed: semi-automatic review gates and automatic chapter-level scheduling.
-- Automatic mode reserves a rewrite lane, starts rewrite as soon as a chapter has summary/identification output, prioritizes rewrite work, keeps live artifacts available, preserves running/pause state between slices, and supports independent retry counters for summary, identification, allocation, scene body generation, and publication.
-- `too_short` with a published body is a successful/exportable warning and remains repairable. Missing/invalid bodies and structural/policy failures use failure handling. Provider refusal/content-filter responses are terminal for that chapter.
-- Published chapters are removed from the automatic queue and reused after model/template changes; generated legacy assets are patched idempotently during UI builds.
+- 场景识别继续保留原始场景证据和窗口边界；重叠窗口才合并，直接相邻窗口由分组阶段决定是否合并。
+- 字数预算由本地 source-bound planner 按与质量门一致的非空白 grapheme 数分配，使用最大余数法，保证每个可执行窗口为正且总和精确等于章节目标。模型只决定相邻/重叠窗口分组，返回的数字预算会被程序重新绑定到 planner 预算。
+- `too_short` 是已发布正文的质量警告，仍可见、可恢复、可重试；质量配置变化显示为独立标记，不再把旧结果变成隐藏的 `stale`。
+- 服务端 read model、legacy bridge、章节列表、统计和历史版本均展示旧质量状态及配置变化原因。
 
 ## Validation
 
-- `npm.cmd --prefix apps/ui run typecheck` passed.
-- UI unit suite passed 85/85.
-- `cargo fmt --all -- --check` passed.
-- `cargo test --workspace --offline` passed, including runtime-core 81, storage 45, server 33, PR23 3, and PR24 1.
-- `npm.cmd run build:desktop` passed.
-- `npm.cmd run build:android:release` passed; `apksigner` verified the APK with v2.
-- `git diff --check` passed (only normal CRLF conversion warnings).
+- `npm.cmd run test:contracts` passed。
+- `npm.cmd run lint` passed。
+- `npm.cmd run test:unit` passed：Rust workspace 全部通过，UI 86/86 通过。
+- `cargo fmt --all -- --check`、`git diff --check` passed。
+- `npm.cmd run build:ui`、`npm.cmd run build:desktop`、`npm.cmd run build:android:release` passed。
+- `npm.cmd run release:check -- --strict` passed。
+- Android APK 经 `apksigner` 验证 v2 签名有效。
 
 ## Release Artifacts
 
-- Windows: `target/release/renovel-native.exe`, SHA-256 `C130B67CA0BBD4F3DC553603309003DBD277241F4AD5E5464C09076A777C7A2E`.
-- Android arm64: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `6C69E54F69EF1CD8C027248B316280926C99CC1B975043FBC9D9A890331EC978`; v2 signature verified.
+- Windows: `target/release/renovel-native.exe`, SHA-256 `BD313D5630F7EE1C2A32B0E62A83AAC69C68656C737D77D42EEC1CAA8CF90BE9`。
+- Android arm64: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `A9BF0C2E177BA748289EC660E00AB6243319D326A8951EFC872F70AD311F4421`。
 
 ## Real Acceptance Evidence
 
-- Default retry acceptance project `dd392a0a-c1f3-4536-bba9-944358828644` was created from `C:\Users\RondleLiu\Downloads\诡案组_30000切分_38份\诡案组_003.txt` with default model/template bindings, automatic mode, concurrency 3, target 1800, and retry count 3. Final binary events showed stage 4 rewrite starting when only 3/7 summaries and 1/7 identifications were complete. Summary and identification reached 7/7. Chapter 5 published a 2787-character body with quality `passed`; several other chapters exercised empty-response and allocation retries and yielded their worker to later chapters. The run was stopped after the upstream provider continued long empty-response retries, before a stage-5 terminal event.
-- A second fresh project `2fc60f46-bab2-4279-a2d4-a0bf36885b70` used the same final binary, TXT, default models/templates, and retry count 0 to exercise fast terminal handling. It reached 7/7 summary and identification and emitted stage-4 progress before all summary work finished, but the provider left the first rewrite request pending; it was stopped after the scheduler behavior had been recorded.
-- The provider limitation is external to the local scheduler; code-level terminal/retry paths are covered by the passing UI and Rust tests.
+- 使用 `诡案组_004.txt` 在新构建 Windows 程序上完成拆分、总结、识别、字数规划和改写；项目 ID 为 `8207917d-1769-49ed-a021-a280fc1bedf8`，输入文件 SHA-256 为 `cea627a03d9bf296477227f382d49947429f0e48423b27ae5ba08054afb9f515`。
+- 5 个章节首次改写均发布为 `too_short`。切换改写模型后，5 个章节仍保留 `qualityStatus=too_short`，同时变为 `qualityConfigChanged=true`，正文长度和当前指针未被覆盖；阶段事件包含质量警告。
+- 完整 provider 提示词、模型响应和处理结果保存在本地 `.codex/pc-quality-acceptance-provider.log` 与 `.codex/pc-quality-acceptance-result.json`，仅作验收证据，不纳入 Git。
 
 ## Next Steps
 
-1. Amend the commit with the final handoff/acceptance note and push `main` to `origin`.
-2. Confirm the worktree has no unstaged tracked changes and report artifact paths/hashes and the acceptance limitation clearly.
+1. 仅暂存本次功能文件和本交接记录，创建提交。
+2. 推送 `main` 到 `origin`，确认远端与本地提交一致。
 
 ## Risks / Notes
 
-- `.codex/` contains ignored acceptance diagnostics, screenshots, database snapshots, uploaded source material, and credentials; none are staged.
-- The default provider returned empty or invalid rewrite responses for several chapters and held later requests for its configured timeout. This does not change summary/identification completion or the scheduler's independent retry behavior.
-
+- `.codex/`、构建目录、上传源文件和诊断截图均不纳入提交。
+- 当前 provider 日志中的中文在部分 PowerShell 输出中可能显示为乱码；验收 JSON、数据库字段和 UTF-8 文件内容均已按程序结果校验。

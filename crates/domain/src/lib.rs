@@ -819,6 +819,13 @@ pub struct RewriteRevision {
     pub result_hash: String,
     pub status: String,
     pub quality_status: String,
+    /// The measured quality result at publication time. Configuration edits
+    /// must never overwrite this value; they set the companion flag below.
+    #[serde(default)]
+    pub quality_config_changed: bool,
+    /// Machine-readable reason for the latest configuration invalidation.
+    #[serde(default)]
+    pub quality_config_change_reason: Option<String>,
     pub created_at: i64,
 }
 

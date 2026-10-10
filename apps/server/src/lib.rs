@@ -954,7 +954,10 @@ const RENOVEL_REWRITE_OUTPUT_OVERRIDE: &str = r#"【reNovel 输出协议覆盖�
 /// This protocol is intentionally short and adult-neutral.  It is injected by
 /// the application only for multi-window chapters; editable templates remain
 /// the source of style and content rules.
-const REWRITE_ALLOCATION_CORE: &str = r#"本次只做改写规划，不写正文。仅对已批准窗口分组和分配本章总净增：重叠、端点相接且属于同一连续事件的窗口才可合并，其余保持独立；按剧情重要性、信息密度和原文长度分配预算，避免单一分组无理由占用大部分。每个窗口都必须有一个正整数预算，预算总和必须等于本章目标。"#;
+const REWRITE_ALLOCATION_CORE: &str = r#"本次只做改写规划，不写正文。仅对已批准窗口分组：重叠、端点相接且属于同一连续事件的窗口才可合并，其余保持独立。窗口预算已经由本地 source-bound 规划器按原文非空字素权重确定，模型不得重新分配、修改或合并预算；只需原样返回每个窗口的预算。每个 windowId 必须恰好出现一次，每个预算必须为正整数。"#;
+
+const RENOVEL_ALLOCATION_OUTPUT_OVERRIDE: &str = r#"【reNovel 分组协议覆盖】
+targetDelta 是调用方已经冻结的预算。请逐字复制每个窗口给出的 targetDelta，只决定 groups/windowIds 的分组；不得为了分组而改变任何 targetDelta，不得省略窗口。"#;
 
 /// Plan multi-window chapters with one short provider call.  The response is
 /// validated against the immutable deterministic plan before the UI can use
@@ -1100,20 +1103,17 @@ async fn allocate_rewrite(
                 .into_response();
         }
     };
-    if let Err(error) = validate_rewrite_allocation(&request.plan, &request.chapters, &parsed) {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
-        )
-            .into_response();
-    }
-    (
-        StatusCode::OK,
-        Json(RewriteAllocationResponse {
-            groups: parsed.groups,
-        }),
-    )
-        .into_response()
+    let groups = match normalize_rewrite_allocation(&request.plan, &request.chapters, &parsed) {
+        Ok(groups) => groups,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
+            )
+                .into_response();
+        }
+    };
+    (StatusCode::OK, Json(RewriteAllocationResponse { groups })).into_response()
 }
 
 /// Generate strict replacement text for a source-bound plan with the model
@@ -1325,6 +1325,7 @@ fn rewrite_allocation_system_prompt(template: &TemplateDocument, plan: &RewriteP
             sections.push(format!("## 场景分类规则：{category_id}\n{}", prompt.trim()));
         }
     }
+    sections.push(RENOVEL_ALLOCATION_OUTPUT_OVERRIDE.to_owned());
     sections.join("\n\n")
 }
 
@@ -1441,11 +1442,11 @@ fn parse_rewrite_allocation_response(
     Err("response is not a valid allocation JSON object".to_owned())
 }
 
-fn validate_rewrite_allocation(
+fn normalize_rewrite_allocation(
     plan: &RewritePlan,
     chapters: &[RewriteGenerationChapter],
     response: &RewriteAllocationModelResponse,
-) -> Result<(), String> {
+) -> Result<Vec<RewriteAllocationGroup>, String> {
     if response.groups.is_empty() {
         return Err("groups is empty".to_owned());
     }
@@ -1459,7 +1460,7 @@ fn validate_rewrite_allocation(
         .map(|chapter| chapter.chapter.chapter_id.as_str())
         .collect::<HashSet<_>>();
     let mut seen_windows = HashSet::new();
-    let mut total_budget = 0usize;
+    let mut normalized_groups = Vec::with_capacity(response.groups.len());
     for group in &response.groups {
         if group.window_ids.is_empty() || group.budgets.len() != group.window_ids.len() {
             return Err("each group must contain matching windowIds and budgets".to_owned());
@@ -1489,7 +1490,6 @@ fn validate_rewrite_allocation(
             if budget.target_delta == 0 {
                 return Err(format!("window {0} has zero budget", budget.window_id));
             }
-            total_budget = total_budget.saturating_add(budget.target_delta);
         }
         if budget_ids.len() != group_ids.len() {
             return Err("group budgets do not cover every window".to_owned());
@@ -1518,17 +1518,36 @@ fn validate_rewrite_allocation(
                 }
             }
         }
+        normalized_groups.push(RewriteAllocationGroup {
+            window_ids: group.window_ids.clone(),
+            // The model may suggest a grouping, but it never owns the
+            // numeric budget. Rebind every budget to the immutable planner
+            // value so changing models cannot change the chapter allocation.
+            budgets: group
+                .window_ids
+                .iter()
+                .map(|window_id| RewriteAllocationBudget {
+                    window_id: window_id.clone(),
+                    target_delta: known[window_id.as_str()].target_delta,
+                })
+                .collect(),
+        });
     }
     if seen_windows.len() != known.len() {
         return Err("allocation must cover every planned window exactly once".to_owned());
     }
-    if total_budget != plan.total_target_delta {
+    let deterministic_total = plan
+        .windows
+        .iter()
+        .map(|window| window.target_delta)
+        .sum::<usize>();
+    if deterministic_total != plan.total_target_delta {
         return Err(format!(
-            "allocated {total_budget}, expected {}",
-            plan.total_target_delta
+            "deterministic window budget {deterministic_total} does not match chapter target {}",
+            plan.total_target_delta,
         ));
     }
-    Ok(())
+    Ok(normalized_groups)
 }
 
 fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> String {
@@ -3257,6 +3276,8 @@ async fn project_workspace(
                                     "resultHash": revision.result_hash,
                                     "status": revision.status,
                                     "qualityStatus": revision.quality_status,
+                                    "qualityConfigChanged": revision.quality_config_changed,
+                                    "qualityConfigChangeReason": revision.quality_config_change_reason,
                                     "createdAt": revision.created_at,
                                     "text": text,
                                 })
@@ -3275,6 +3296,8 @@ async fn project_workspace(
                                 "resultHash": revision.result_hash,
                                 "status": revision.status,
                                 "qualityStatus": revision.quality_status,
+                                "qualityConfigChanged": revision.quality_config_changed,
+                                "qualityConfigChangeReason": revision.quality_config_change_reason,
                                 "createdAt": revision.created_at,
                                 "qualityEvaluation": rewrite_quality_payload(&snapshot, &node.text, revision, &text),
                                 "text": text,
@@ -3422,6 +3445,8 @@ fn rewrite_quality_payload(
             .unwrap_or(target_delta),
         "status": status,
         "measuredStatus": measured_status,
+        "configChanged": revision.quality_config_changed,
+        "configChangeReason": revision.quality_config_change_reason,
         "exportAllowed": measured
             .as_ref()
             .map(|value| value.export_allowed)
@@ -5972,7 +5997,8 @@ mod tests {
         assert!(prompt.contains("window-0"));
         assert!(prompt.contains("window-1"));
         assert!(prompt.contains("targetDelta"));
-        assert!(prompt.contains("总和必须等于本章目标"));
+        assert!(system.contains("预算已经由本地 source-bound 规划器"));
+        assert!(system.contains("逐字复制每个窗口给出的 targetDelta"));
     }
 
     #[test]
@@ -6012,9 +6038,12 @@ mod tests {
                 ],
             }],
         };
-        assert!(validate_rewrite_allocation(&plan, &chapters, &adjacent).is_ok());
+        let normalized =
+            normalize_rewrite_allocation(&plan, &chapters, &adjacent).expect("adjacent allocation");
+        assert_eq!(normalized[0].budgets[0].target_delta, 10);
+        assert_eq!(normalized[0].budgets[1].target_delta, 10);
         plan.windows[1].start_byte = 8;
-        let gap = validate_rewrite_allocation(&plan, &chapters, &adjacent);
+        let gap = normalize_rewrite_allocation(&plan, &chapters, &adjacent);
         assert!(gap.is_err());
     }
 
@@ -6110,6 +6139,8 @@ mod tests {
             result_hash: "result".to_owned(),
             status: "current".to_owned(),
             quality_status: "passed".to_owned(),
+            quality_config_changed: true,
+            quality_config_change_reason: Some("rewrite model changed".to_owned()),
             created_at: 0,
         };
         let original = format!("{}\r\n", "原".repeat(1200));
@@ -6122,6 +6153,8 @@ mod tests {
         assert_eq!(payload["targetDelta"], 1000);
         assert_eq!(payload["status"], "passed");
         assert_eq!(payload["measuredStatus"], "passed");
+        assert_eq!(payload["configChanged"], true);
+        assert_eq!(payload["configChangeReason"], "rewrite model changed");
     }
 
     #[tokio::test]

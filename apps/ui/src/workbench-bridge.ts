@@ -60,6 +60,21 @@ function stringValue(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
 
+export type ProcessingMode = "semi_automatic" | "automatic";
+
+/**
+ * Normalize the two processing-mode vocabularies used by the modern wizard
+ * and the bundled legacy Android workbench. The legacy wizard submits
+ * `defaultMode` as `auto` or `semi-auto`, while the HTTP wizard persists
+ * `mode` as `automatic` or `semi_automatic`.
+ */
+export function normalizeProcessingMode(value: unknown, fallback: ProcessingMode = "semi_automatic"): ProcessingMode {
+  const mode = stringValue(value).trim().toLowerCase().replace(/-/g, "_");
+  if (mode === "automatic" || mode === "auto") return "automatic";
+  if (mode === "semi_automatic" || mode === "semi_auto" || mode === "semiautomatic") return "semi_automatic";
+  return fallback;
+}
+
 function numberValue(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -85,10 +100,10 @@ function chapterHasResumableRewrite(chapter: Record<string, unknown>): boolean {
   const rewritten = stringValue(rewrite.text);
   const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
   const rewriteStatus = stringValue(rewrite.status).toLowerCase();
-  // A settings change can mark the quality assessment stale while retaining
-  // the atomically published chapter revision. That revision is still a
-  // completed checkpoint for a stopped batch and must not be generated again
-  // when the user changes the model/template and resumes.
+  // A settings change can mark the quality assessment as based on an older
+  // configuration while retaining the atomically published chapter revision.
+  // That revision remains a completed checkpoint until the user explicitly
+  // retries the chapter with the new configuration.
   const retainedPublishedRewrite = rewriteStatus === "current"
     && !REJECTED_REWRITE_QUALITY.has(qualityStatus);
   return Boolean(rewritten && rewritten !== original && (
@@ -105,10 +120,13 @@ function chapterRewriteIsUsable(chapter: Record<string, unknown>): boolean {
 function chapterRewriteIsTerminalFallback(chapter: Record<string, unknown>): boolean {
   const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
   const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
+  const qualityConfigChanged = Boolean(rewrite.qualityConfigChanged ?? rewrite.quality_config_changed);
   const status = stringValue(rewrite.status).toLowerCase();
   const hasPublishedText = Boolean(stringValue(rewrite.text).trim());
+  const retainedPublishedRewrite = hasPublishedText
+    && (qualityConfigChanged || USABLE_REWRITE_QUALITY.has(qualityStatus));
   return ["failed", "error", "cancelled", "stale"].includes(status)
-    && !(qualityStatus === "too_short" && hasPublishedText);
+    && !retainedPublishedRewrite;
 }
 
 function workspaceRewriteIsReady(workspace: Record<string, unknown>, skippedChapterIds: ReadonlySet<string> = summarySkipChapterIdsFromWorkspace(workspace)): boolean {
@@ -134,27 +152,36 @@ function parseRewriteAllocation(plan: Record<string, unknown>, windows: Record<s
   if (!Array.isArray(rawGroups) || rawGroups.length === 0) throw new Error("场景字数规划响应为空");
   const known = new Map(windows.map((window) => [stringValue(window.windowId), window]));
   const seen = new Set<string>();
-  let total = 0;
   const groups = rawGroups.map((raw, index) => {
     const item = record(raw);
     const ids = Array.isArray(item.windowIds) ? item.windowIds.map((value) => stringValue(value)).filter(Boolean) : [];
     const rawBudgets = Array.isArray(item.budgets) ? item.budgets.map(record) : [];
     if (!ids.length || rawBudgets.length !== ids.length) throw new Error(`场景字数规划第 ${index + 1} 组窗口与预算数量不一致`);
     const local = new Set<string>();
-    const budgets = rawBudgets.map((budget) => {
+    rawBudgets.forEach((budget) => {
       const windowId = stringValue(budget.windowId);
       const targetDelta = numberValue(budget.targetDelta, -1);
       if (!known.has(windowId) || local.has(windowId) || seen.has(windowId)) throw new Error(`场景字数规划包含重复或未知窗口：${windowId}`);
       if (!Number.isInteger(targetDelta) || targetDelta <= 0) throw new Error(`场景字数规划窗口 ${windowId} 的预算无效`);
-      local.add(windowId); seen.add(windowId); total += targetDelta;
-      return { windowId, targetDelta };
+      local.add(windowId); seen.add(windowId);
     });
+    // The provider may choose a grouping, but the deterministic plan owns
+    // every numeric budget. Rebind the returned group to those source-bound
+    // values so a model switch cannot change the chapter allocation.
+    const budgets = ids.map((windowId) => ({
+      windowId,
+      targetDelta: numberValue(known.get(windowId)?.targetDelta, -1),
+    }));
+    if (budgets.some((budget) => !Number.isInteger(budget.targetDelta) || budget.targetDelta <= 0)) {
+      throw new Error("场景字数规划缺少确定性的窗口预算");
+    }
     if (local.size !== ids.length || ids.some((windowId) => !local.has(windowId))) throw new Error(`场景字数规划第 ${index + 1} 组未覆盖自身窗口`);
     return { windowIds: ids, budgets };
   });
   if (seen.size !== windows.length) throw new Error("场景字数规划没有覆盖全部已批准窗口");
   const target = numberValue(plan.totalTargetDelta ?? plan.targetDelta, 0);
-  if (total !== target) throw new Error(`场景字数规划总预算 ${total} 与章节目标 ${target} 不一致`);
+  const deterministicTotal = windows.reduce((sum, window) => sum + numberValue(window.targetDelta, 0), 0);
+  if (deterministicTotal !== target) throw new Error(`确定性窗口预算 ${deterministicTotal} 与章节目标 ${target} 不一致`);
   return groups;
 }
 
@@ -473,15 +500,14 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
   const effectiveSummaryTemplateRevision = numberValue(snapshotConfig.summaryTemplateRevision, effectiveRewriteTemplateRevision);
   const targetCharacters = numberValue(frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters, 1000);
   const concurrency = numberValue(frozenSnapshot.concurrency, 1);
-  const processingMode = stringValue(
+  const processingMode = normalizeProcessingMode(
     frozenSnapshot.mode
       ?? frozenSnapshot.processingMode
       ?? frozenSnapshot.processing_mode
       ?? snapshotConfig.processingMode
       ?? snapshotConfig.mode,
-    "semi_automatic",
-  ).trim().toLowerCase();
-  const defaultMode = processingMode === "automatic" || processingMode === "auto" ? "auto" : "semi-auto";
+  );
+  const defaultMode = processingMode === "automatic" ? "auto" : "semi-auto";
   return {
     ...project,
     id: stringValue(project.id),
@@ -500,7 +526,7 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
     // RENovel therefore opens on the first actionable stage, content summary.
     currentStage: 2,
     defaultMode,
-    processingMode: defaultMode === "auto" ? "automatic" : "semi_automatic",
+    processingMode,
     autoRetryCount: Math.max(0, Math.min(10, numberValue(snapshotConfig.autoRetryCount, 3))),
     // The workbench UI reads these legacy names directly. Keep the
     // frozen project values visible so its quality badge and progress panel
@@ -731,6 +757,23 @@ function legacyChapter(
   // summary and scene identification have supplied an explicit decision.
   const qualityEvaluation = record(rewrite.qualityEvaluation ?? rewrite.quality_evaluation ?? rewrite.evaluation ?? rewrite.quality);
   const qualityStatus = stringValue(qualityEvaluation.status ?? rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
+  const qualityConfigChanged = Boolean(
+    qualityEvaluation.configChanged
+      ?? qualityEvaluation.config_changed
+      ?? rewrite.qualityConfigChanged
+      ?? rewrite.quality_config_changed,
+  );
+  const qualityConfigChangeReason = stringValue(
+    qualityEvaluation.configChangeReason
+      ?? qualityEvaluation.config_change_reason
+      ?? rewrite.qualityConfigChangeReason
+      ?? rewrite.quality_config_change_reason,
+  );
+  const measuredStatus = stringValue(
+    qualityEvaluation.measuredStatus
+      ?? qualityEvaluation.measured_status,
+    qualityStatus,
+  ).toLowerCase();
   const originalCount = numberValue(qualityEvaluation.originalCount ?? qualityEvaluation.original_count, countGraphemesNonWhitespace(original));
   const resultCount = numberValue(qualityEvaluation.resultCount ?? qualityEvaluation.result_count, countGraphemesNonWhitespace(text));
   const actualDelta = numberValue(qualityEvaluation.actualDelta ?? qualityEvaluation.actual_delta ?? rewrite.actualDelta ?? rewrite.actual_delta, resultCount - originalCount);
@@ -814,6 +857,8 @@ function legacyChapter(
     rewrittenContent: text !== original ? text : null,
     qualityStatus: qualityStatus || null,
     qualityWarning: qualityShortfall,
+    qualityConfigChanged,
+    qualityConfigChangeReason: qualityConfigChangeReason || null,
     qualityMetricVersion: qualityMetric,
     qualityEvaluation: {
       metricVersion: qualityMetric,
@@ -822,6 +867,9 @@ function legacyChapter(
       actualDelta,
       targetDelta,
       status: qualityStatus || "unchecked",
+      measuredStatus,
+      configChanged: qualityConfigChanged,
+      configChangeReason: qualityConfigChangeReason || null,
     },
     rewriteStatus: rewriteStatus || null,
     ignored: summarySkipped || chapter.ignored === true,
@@ -1384,7 +1432,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         summaryTemplateRevision: draft.summaryTemplateRevision ?? draft.templateRevision ?? null,
         rewriteTemplateId: draft.rewriteTemplateId ?? draft.templateId ?? null,
         rewriteTemplateRevision: draft.rewriteTemplateRevision ?? draft.templateRevision ?? null,
-        mode: stringValue(draft.mode, "semi_automatic"),
+         mode: normalizeProcessingMode(draft.mode),
         autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))),
         concurrency: Math.max(1, numberValue(draft.concurrency, 3)),
         targetCharacters: Math.max(500, numberValue(draft.expandWordCount, 1000)),
@@ -2290,7 +2338,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // Legacy callers still refer to the rewrite copy as the project
           // template document; keep that alias while persisting both roles.
           const projectTemplateDocument = rewriteTemplateDocument;
-          const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId: rewriteModelId, summaryModelId, rewriteModelId, templateId: rewriteTemplate.id, templateRevision: rewriteTemplate.currentRevision, summaryTemplateId: summaryTemplate.id, summaryTemplateRevision: summaryTemplate.currentRevision, rewriteTemplateId: rewriteTemplate.id, rewriteTemplateRevision: rewriteTemplate.currentRevision, mode: stringValue(data.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(data.autoRetryCount, 3))), concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
+           const mode = normalizeProcessingMode(data.mode ?? data.defaultMode);
+           const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId: rewriteModelId, summaryModelId, rewriteModelId, templateId: rewriteTemplate.id, templateRevision: rewriteTemplate.currentRevision, summaryTemplateId: summaryTemplate.id, summaryTemplateRevision: summaryTemplate.currentRevision, rewriteTemplateId: rewriteTemplate.id, rewriteTemplateRevision: rewriteTemplate.currentRevision, mode, autoRetryCount: Math.max(0, Math.min(10, numberValue(data.autoRetryCount, 3))), concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
           await saveDraft(draft);
           const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: stringValue(draft.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))), concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           if (!validation.valid) throw new Error((validation.errors ?? []).join("; ") || "项目配置校验失败");
@@ -2618,13 +2667,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const startSnapshot = record(startWorkspace.snapshot);
           const startConfig = parseJson(startSnapshot.configJson ?? startSnapshot.config_json);
-          const processingMode = stringValue(
-            startSnapshot.mode
-              ?? startSnapshot.processingMode
-              ?? startConfig.processingMode
-              ?? startConfig.mode,
-            "semi_automatic",
-          ).trim().toLowerCase();
+           const processingMode = normalizeProcessingMode(
+             startSnapshot.mode
+               ?? startSnapshot.processingMode
+               ?? startConfig.processingMode
+               ?? startConfig.mode,
+           );
           if (!projectStageOverrides.has(projectId)) {
             const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
             applyInferredProjectProgress(record(startWorkspace.project), startWorkspace, skippedChapterIds);
@@ -2640,7 +2688,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             emit("pipeline-complete", { projectId });
             return result(true);
           }
-          if ((processingMode === "automatic" || processingMode === "auto") && currentStage < 5) {
+           if (processingMode === "automatic" && currentStage < 5) {
             if (!automaticExecutions.has(projectId)) await runAutomatic(projectId);
             projectStageOverrides.set(projectId, 5);
             projectStatusOverrides.set(projectId, (automaticFailureCounts.get(projectId) ?? 0) > 0 ? "completed_with_issues" : "pending");
@@ -3215,14 +3263,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       summaryExecutions.delete(projectId);
       return latestProgress.nextStage;
     }
-    const summaryMode = stringValue(
+    const summaryMode = normalizeProcessingMode(
       snapshot.mode
         ?? snapshot.processingMode
         ?? parseJson(snapshot.configJson ?? snapshot.config_json).processingMode
         ?? parseJson(snapshot.configJson ?? snapshot.config_json).mode,
-      "semi_automatic",
-    ).trim().toLowerCase();
-    if (summaryMode !== "automatic" && summaryMode !== "auto") {
+    );
+    if (summaryMode !== "automatic") {
       // Semi-automatic mode intentionally stops at the scene review gate.
       // The user can repair or approve candidates before the rewrite command
       // creates the approved scene set.
