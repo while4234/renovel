@@ -1,39 +1,53 @@
 # Project Handoff
 
-Last updated: 2026-10-10 14:35 +0800
+Last updated: 2026-10-10 20:30 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: independent project role bindings implemented; desktop and Android artifacts rebuilt and manually accepted; feature commit pushed
+Status: model identity fix implemented, tested on desktop and Android, commit pending push
 
 ## Current Goal
 
-让总结与改写在全局默认、工程创建向导和已有工程配置中都能分别选择模型与提示词模板，并在电脑端和 Android 端重新打包、真实验收后提交推送。
+Allow different providers to register the same model ID when their custom display names differ, then package and verify the desktop and Android releases and push the accepted change.
 
 ## Current Position
 
-- `apps/ui/src/workbench-bridge.ts` persists four global default IDs, applies omitted defaults during project creation, exposes independent project settings, and repairs stale template revisions before settings are stored.
-- `apps/ui/public/workbench/bridge.js` renders independent summary/rewrite controls in global prompt/model management, wizard steps, and project dialogs. Project template selectors submit their own current revision and selector-only saves preserve project prompt documents.
-- `crates/application/src/wizard.rs` applies global defaults to cloned drafts before validation/creation and keeps the legacy `modelId`/`templateId` aliases for compatibility.
-- `crates/application/src/settings.rs` canonicalizes stale project template revisions to the current readable revision when an old catalog or scoped sync left a missing revision reference.
+- Storage schema version 15 migrates the old `UNIQUE(provider, model_id)` rule to a unique custom display name. The migration preserves model UUID references and gives legacy duplicate names deterministic suffixes.
+- Server model creation and update return HTTP 409 with a clear conflict message when a custom display name is already used. The same model ID can now create independent rows for different providers or names.
+- The legacy desktop/Android bridge creates independent rows instead of reusing a provider/model-ID match, updates by UUID, and only reuses an imported config when its display name matches exactly.
+
+## Recent Actions
+
+- Added storage migration and regression coverage for repeated provider/model-ID pairs and legacy databases.
+- Added server API coverage for same model IDs across providers and duplicate custom-name rejection.
+- Updated legacy workbench behavior and unit coverage.
+- Rebuilt and smoke-tested the Windows executable and Android arm64 APK.
+
+## Changed / Relevant Files
+
+- `crates/storage/src/lib.rs`
+- `apps/server/src/lib.rs`
+- `apps/ui/src/workbench-bridge.ts`
+- `apps/ui/test/workbench.test.mjs`
+- `crates/application/tests/pr23_fault_matrix.rs`
+- `crates/application/tests/pr24_release_flow.rs`
 
 ## Validation
 
+- `cargo fmt --all -- --check` passed.
+- `cargo test --workspace --offline` passed across the workspace.
 - `npm.cmd --prefix apps/ui run typecheck` passed.
-- `npm.cmd --prefix apps/ui run test:unit` passed 84/84, including a project-role save/reload behavior test.
-- `node --check apps/ui/public/workbench/bridge.js` passed.
-- `cargo fmt --package runtime-core -- --check` passed.
-- `cargo test -p runtime-core` passed: 81 unit tests, 3 `pr23_fault_matrix`, and 1 `pr24_release_flow`.
-- Desktop release launched in the native Windows window; project configuration showed separate project model/template role controls. The user manually verified independent save/reload on desktop.
-- Current Android arm64 release installed and launched on emulator `emulator-5554`; prompt management showed `新工程默认模板`. The user manually verified independent default model/template save/reload and project-level configuration on Android.
-- Desktop artifact: `target/release/renovel-native.exe`, SHA-256 `F67D5F19D54A78B45F82247D77999C1B193949BF423F173E7527ECDF9AC5C4C5`, 24,188,928 bytes.
-- Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `A7AE5EC7CBDB4050721DA8039BE19A7261549CDAB855C233FC937648DFAAB5D0`, 30,482,674 bytes; APK Signature Scheme v2 verified.
+- `npm.cmd --prefix apps/ui run test:unit` passed: 84/84.
+- `git diff --check` passed.
+- Desktop release build passed; `target/release/renovel-native.exe` launched for a 5-second smoke test. SHA-256: `22F53C1691D79A4578E819DF27442E5EC9544D30FBFB00B9381FBEDE496C10BF`.
+- Android arm64 release build passed; `apksigner verify --verbose --print-certs` passed with v2 enabled. APK SHA-256: `FEF94419F67F4F1E83834F20C8882A3BF8C4BFFE7D171120DCEF268E0DD539CB`. The APK installed and launched on emulator `emulator-5554` without fatal Android runtime errors.
+
+## Blockers / Risks
+
+- No blocker remains for the requested change.
+- The worktree contains unrelated ignored diagnostics, generated artifacts, and earlier committed project work. Only the six files above plus this handoff and `GIT_NOTES.md` belong to the current fix.
 
 ## Next Steps
 
-1. Keep the unrelated pre-existing dirty and untracked files untouched.
-2. The feature commit `bc30e84` is ready to push with the handoff update.
-
-## Risks
-
-- The worktree contains unrelated pre-existing modifications in sync, storage, UI, and documentation files plus untracked `.codex` diagnostics and generated artifacts. Do not stage them.
-- No credentials, API keys, cookies, raw novel text, or raw prompt content are recorded here.
+1. Stage only the current model identity fix and stewardship notes.
+2. Commit and push `main` to `origin`.
+3. Record the final commit hash in this handoff and `GIT_NOTES.md`.

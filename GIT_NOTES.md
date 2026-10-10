@@ -1,3 +1,12 @@
+## 2026-10-10 — Allow repeated provider model IDs with distinct custom names
+
+- Storage schema version 15 replaces the old `UNIQUE(provider, model_id)` constraint with `UNIQUE(display_name)`, preserving model UUID references and suffixing legacy duplicate names during migration.
+- Server model create/update returns HTTP 409 for an existing custom display name. Separate providers can now create independent rows with the same model ID when their custom names differ.
+- The legacy desktop and Android bridge creates independent rows, updates by UUID, and only reuses an imported configuration when its display name matches exactly.
+- Validation: `cargo fmt --all -- --check`; `cargo test --workspace --offline`; UI typecheck and unit tests 84/84; `git diff --check`; desktop release build and smoke launch; Android arm64 release build, APK v2 verification, install, and emulator launch.
+- Desktop artifact: `target/release/renovel-native.exe`, 24,188,928 bytes, SHA-256 `22F53C1691D79A4578E819DF27442E5EC9544D30FBFB00B9381FBEDE496C10BF`.
+- Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,482,426 bytes, SHA-256 `FEF94419F67F4F1E83834F20C8882A3BF8C4BFFE7D171120DCEF268E0DD539CB`; signer certificate SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
+- Implementation commit: pending.
 ## 2026-10-10 — Independent project roles and global defaults
 
 - Added separate summary/rewrite bindings for models and prompt templates in the legacy workbench, project settings, and wizard creation flow. Existing projects keep their own role bindings; new projects inherit the independent global defaults only when a role is omitted.
@@ -8,7 +17,7 @@
 - Real acceptance: current desktop release launched through the native Windows window and showed separate project model/template role controls; current arm64 APK installed and launched on emulator `emulator-5554`, and the prompt-management screen showed the independent `新工程默认模板` controls. The user manually verified independent save/reload on both desktop and Android, including project-level configuration.
 - Desktop release: `target/release/renovel-native.exe`, 24,188,928 bytes, SHA-256 `F67D5F19D54A78B45F82247D77999C1B193949BF423F173E7527ECDF9AC5C4C5`.
 - Android arm64 release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,482,674 bytes, SHA-256 `A7AE5EC7CBDB4050721DA8039BE19A7261549CDAB855C233FC937648DFAAB5D0`; `apksigner` APK Signature Scheme v2 verification passed with certificate SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
-- Implementation commit: `bc30e84` (`fix: persist independent project role defaults`); handoff update is committed separately after the final push check.
+- Implementation commit: `bc30e84` (`fix: persist independent project role defaults`); handoff commit `42f650b` is also pushed to `origin/main`.
 
 ## 2026-10-10 — LAN sync repair and final dual-platform rebuild
 

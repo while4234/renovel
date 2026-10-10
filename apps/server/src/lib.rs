@@ -3921,6 +3921,9 @@ async fn create_or_update_model(
         )
             .into_response();
     }
+    if let Err(error) = storage.check_model_name_available(&input.display_name, model_id) {
+        return storage_error_response(error).into_response();
+    }
     let prepared = match prepare_model_config(&input, existing.as_ref()) {
         Ok(prepared) => prepared,
         Err(error) => return model_input_error(error),
@@ -5227,7 +5230,8 @@ fn template_error_response(error: TemplateError) -> (StatusCode, Json<serde_json
 fn storage_error_status(error: &renovel_storage::StorageError) -> StatusCode {
     match error {
         renovel_storage::StorageError::NotFound { .. } => StatusCode::NOT_FOUND,
-        renovel_storage::StorageError::CasConflict { .. } => StatusCode::CONFLICT,
+        renovel_storage::StorageError::CasConflict { .. }
+        | renovel_storage::StorageError::ModelNameConflict(_) => StatusCode::CONFLICT,
         _ => StatusCode::UNPROCESSABLE_ENTITY,
     }
 }
@@ -5409,7 +5413,8 @@ fn storage_error_response(
 ) -> (StatusCode, Json<serde_json::Value>) {
     let status = match error {
         renovel_storage::StorageError::NotFound { .. } => StatusCode::NOT_FOUND,
-        renovel_storage::StorageError::CasConflict { .. } => StatusCode::CONFLICT,
+        renovel_storage::StorageError::CasConflict { .. }
+        | renovel_storage::StorageError::ModelNameConflict(_) => StatusCode::CONFLICT,
         _ => StatusCode::UNPROCESSABLE_ENTITY,
     };
     (status, Json(json!({"error": error.to_string()})))
@@ -7740,6 +7745,69 @@ mod tests {
                 .is_some_and(|value| value.contains('•'))
         );
         assert_eq!(created_json["model"]["revision"], 1);
+
+        let alternate_provider = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/models")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "second-openai-compatible",
+                            "modelId": "demo-model",
+                            "displayName": "Demo through second provider",
+                            "baseUrl": format!("http://{address}"),
+                            "apiKey": "not-real",
+                            "allowInsecureHttp": true
+                        }))
+                        .expect("alternate provider body"),
+                    ))
+                    .expect("alternate provider request"),
+            )
+            .await
+            .expect("alternate provider response");
+        assert_eq!(alternate_provider.status(), StatusCode::CREATED);
+        let alternate_provider_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(alternate_provider.into_body(), usize::MAX)
+                .await
+                .expect("alternate provider body"),
+        )
+        .expect("alternate provider JSON");
+        assert_ne!(
+            alternate_provider_json["model"]["id"],
+            created_json["model"]["id"]
+        );
+        assert_eq!(alternate_provider_json["model"]["modelId"], "demo-model");
+        assert_eq!(
+            alternate_provider_json["model"]["provider"],
+            "second-openai-compatible"
+        );
+
+        let duplicate_name = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/models")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "provider": "third-openai-compatible",
+                            "modelId": "another-model",
+                            "displayName": "Demo",
+                            "baseUrl": format!("http://{address}"),
+                            "apiKey": "not-real",
+                            "allowInsecureHttp": true
+                        }))
+                        .expect("duplicate name body"),
+                    ))
+                    .expect("duplicate name request"),
+            )
+            .await
+            .expect("duplicate name response");
+        assert_eq!(duplicate_name.status(), StatusCode::CONFLICT);
 
         let prefixed_reasoning_model = app
             .clone()
