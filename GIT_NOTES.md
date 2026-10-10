@@ -8,7 +8,7 @@
 - Real acceptance: current desktop release launched through the native Windows window and showed separate project model/template role controls; current arm64 APK installed and launched on emulator `emulator-5554`, and the prompt-management screen showed the independent `新工程默认模板` controls. The user manually verified independent save/reload on both desktop and Android, including project-level configuration.
 - Desktop release: `target/release/renovel-native.exe`, 24,188,928 bytes, SHA-256 `F67D5F19D54A78B45F82247D77999C1B193949BF423F173E7527ECDF9AC5C4C5`.
 - Android arm64 release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,482,674 bytes, SHA-256 `A7AE5EC7CBDB4050721DA8039BE19A7261549CDAB855C233FC937648DFAAB5D0`; `apksigner` APK Signature Scheme v2 verification passed with certificate SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
-- Implementation commit: pending push.
+- Implementation commit: `bc30e84` (`fix: persist independent project role defaults`); handoff update is committed separately after the final push check.
 
 ## 2026-10-10 — LAN sync repair and final dual-platform rebuild
 

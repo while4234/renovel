@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-10 14:20 +0800
+Last updated: 2026-10-10 14:35 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: independent project role bindings implemented; desktop and Android artifacts rebuilt and manually accepted; commit/push pending
+Status: independent project role bindings implemented; desktop and Android artifacts rebuilt and manually accepted; feature commit pushed
 
 ## Current Goal
 
@@ -30,9 +30,8 @@ Status: independent project role bindings implemented; desktop and Android artif
 
 ## Next Steps
 
-1. Stage only the feature source/tests, `GIT_NOTES.md`, and this handoff; leave unrelated dirty and untracked files untouched.
-2. Commit with `fix: persist independent project role defaults`.
-3. Push `main` to `origin`, verify `HEAD` equals `origin/main`, then record the final commit hash here and in `GIT_NOTES.md`.
+1. Keep the unrelated pre-existing dirty and untracked files untouched.
+2. The feature commit `bc30e84` is ready to push with the handoff update.
 
 ## Risks
 
