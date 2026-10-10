@@ -1501,6 +1501,34 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return models;
   };
 
+  const loadGlobalDefaults = async (): Promise<GlobalDefaults> => {
+    const payload = await options.requestJson<{ config?: unknown }>("/api/global-config");
+    return globalDefaultsFromConfig(payload.config);
+  };
+
+  const saveGlobalDefaults = async (patch: GlobalDefaults): Promise<GlobalDefaults> => {
+    const currentPayload = await options.requestJson<{ config?: unknown }>("/api/global-config");
+    const current = record(currentPayload.config);
+    const provider = parseJson(current.providerJson ?? current.provider_json);
+    const previous = globalDefaultsFromConfig(current);
+    const defaults = {
+      summaryModelId: patch.summaryModelId?.trim() || previous.summaryModelId || null,
+      rewriteModelId: patch.rewriteModelId?.trim() || previous.rewriteModelId || null,
+      summaryTemplateId: patch.summaryTemplateId?.trim() || previous.summaryTemplateId || null,
+      rewriteTemplateId: patch.rewriteTemplateId?.trim() || previous.rewriteTemplateId || null,
+    };
+    provider.defaults = defaults;
+    const saved = await options.requestJson<{ config?: unknown }>("/api/global-config", {
+      method: "PUT",
+      body: JSON.stringify({
+        expectedRevision: numberValue(current.revision, 1),
+        providerJson: JSON.stringify(provider),
+        credentialRefsJson: stringValue(current.credentialRefsJson ?? current.credential_refs_json, "[]"),
+      }),
+    });
+    return globalDefaultsFromConfig(saved.config);
+  };
+
   const reasoningFromLegacyEditor = (): string | undefined => {
     const frameWindow = options.iframe?.()?.contentWindow;
     const value = frameWindow?.__RENOVEL_MODEL_REASONING__;
@@ -1510,22 +1538,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const modelCreate = async (data: Record<string, unknown>, modelId?: string): Promise<Record<string, unknown>> => {
     const provider = stringValue(data.provider, "custom").trim();
     const requestedModelId = stringValue(data.model, "").trim();
+    const requestedDisplayName = stringValue(data.name, requestedModelId || "模型").trim();
     const baseUrl = normalizeProviderBaseUrl(stringValue(data.baseUrl));
-    // The legacy Android dialog is also used to re-enter a model that was
-    // already migrated from the desktop database.  The storage schema
-    // intentionally has one row per provider/model pair, so turn that add
-    // into an update of the existing row instead of surfacing SQLite's raw
-    // UNIQUE constraint error to the user.
-    let resolvedModelId = modelId;
-    if (!resolvedModelId && requestedModelId) {
-      const catalog = await loadModelCatalog();
-      const duplicate = catalog
-        .map((raw) => record(raw))
-        .find((model) => stringValue(model.provider).trim().toLowerCase() === provider.toLowerCase()
-          && stringValue(model.modelId ?? model.model_id).trim() === requestedModelId);
-      resolvedModelId = stringValue(duplicate?.id).trim() || undefined;
-    }
-    const existing = resolvedModelId ? await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(resolvedModelId)}`) : null;
+    // Creation always creates an independent connection. Updates must target
+    // the selected row UUID, never infer it from a shared remote model ID.
+    const existing = modelId ? await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(modelId)}`) : null;
     const existingModel = record(existing?.model);
     const apiKey = stringValue(data.apiKey).trim();
     const existingConfig = parseJson(existingModel.configJson ?? existingModel.config_json);
@@ -1557,18 +1574,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const body: Record<string, unknown> = {
       provider,
       modelId: requestedModelId,
-      displayName: stringValue(data.name, requestedModelId || "模型"),
+      displayName: requestedDisplayName,
       protocol,
       baseUrl: baseUrl || undefined,
       allowInsecureHttp: baseUrl ? allowInsecureHttp : undefined,
       reasoning: capability.reasoningSupported ? reasoning : undefined,
       credentialRef: stringValue(existingModel.credentialRef ?? existingModel.credential_ref) || undefined,
-      expectedRevision: resolvedModelId ? numberValue(existingModel.revision, 1) : undefined,
+      expectedRevision: modelId ? numberValue(existingModel.revision, 1) : undefined,
       configJson: JSON.stringify(nextConfig),
     };
     const hasNewApiKey = hasInlineApiKey(data);
     if (hasNewApiKey) body.apiKey = apiKey;
-    const payload = await options.requestJson<{ model?: unknown }>(resolvedModelId ? `/api/models/${encodeURIComponent(resolvedModelId)}` : "/api/models", { method: resolvedModelId ? "PUT" : "POST", body: JSON.stringify(body) });
+    const payload = await options.requestJson<{ model?: unknown }>(modelId ? `/api/models/${encodeURIComponent(modelId)}` : "/api/models", { method: modelId ? "PUT" : "POST", body: JSON.stringify(body) });
     const savedModel = modelData(record(payload.model));
     const credentialRef = stringValue(savedModel.credentialRef);
     if (hasNewApiKey && credentialRef) await persistNativeCredential(credentialRef, apiKey);
@@ -1652,16 +1669,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (typeof selectedPath !== "string" || !selectedPath) throw new Error("已取消导入");
     const file = await fileForPath(selectedPath);
     const payload = await decryptDesktopBundle(file.bytes, transferPassphrase("import"));
+    const existingModels = (await loadModelCatalog()).map(record);
     const importedModels: Record<string, unknown>[] = [];
     for (const raw of payload.models) {
       const model = record(raw);
       const modelId = stringValue(model.modelId).trim();
       const provider = stringValue(model.provider, "custom").trim();
       if (!provider || !modelId) throw new Error("电脑配置包包含无效模型");
-      importedModels.push(await modelCreate({
+      const displayName = stringValue(model.displayName, modelId).trim();
+      const existingModelId = stringValue(existingModels.find((saved) =>
+        stringValue(saved.displayName ?? saved.display_name).trim() === displayName)?.id).trim() || undefined;
+      const imported = await modelCreate({
         provider,
         model: modelId,
-        name: stringValue(model.displayName, modelId),
+        name: displayName,
         protocol: normalizeModelProtocol(model.protocol, provider),
         baseUrl: stringValue(model.baseUrl),
         apiKey: stringValue(model.apiKey),
@@ -1669,7 +1690,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         maxTokens: numberValue(model.maxTokens, 128_000),
         timeout: numberValue(model.timeout, 300),
         reasoning: normalizeReasoningSelection(model.reasoning),
-      }));
+      }, existingModelId);
+      importedModels.push(imported);
+      if (!existingModelId) existingModels.push({ id: imported.id, displayName });
     }
     const importedTemplates: string[] = [];
     for (const raw of payload.templates) {
