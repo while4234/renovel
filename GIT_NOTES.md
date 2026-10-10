@@ -5,7 +5,7 @@
 - Project-only packages include project snapshots, source, split, run and result data. Unchecked global models/templates are omitted; referenced bindings are represented by empty local placeholders so the user can configure them after sync.
 - Validation: server 33+3 tests, storage 43 tests, sync 6 tests, UI typecheck, UI unit 83/83, baseline 27/27, targeted rustfmt, diff check, and real TCP pairing/Noise simulation passed.
 - Clean API 37 emulator acceptance with the final release APK paired to the desktop and synchronized all 8 desktop projects. Combined report: received 8, deleted 43, errors 0. Android project API returned 8 projects; model/template rows were placeholders without imported content or credentials.
-- Final desktop executable: `target/release/renovel-native.exe`, 24,161,280 bytes, SHA-256 `0D8EA586760BA6F1B61ED5FAC3D7D7C68B99E9C32BC0881DC19F7F49BAB08678`.
+- Final desktop executable: `target/release/renovel-native.exe`, 24,161,280 bytes, SHA-256 `D138694A2A71BBD477EC30EBF69EDB328DA8A094FD9F13D9A6A13AC026B69D86`.
 - Final Android arm64 release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,459,822 bytes, SHA-256 `6FFC68696B1E25DFB78BBEF56CFFD151F0F3E8EBE1149D42BF6341E60E826BE`; `apksigner` APK Signature Scheme v2 verification passed.
 - Implementation commit is pushed to `origin/main` (see the current `HEAD`); commit message: `fix: repair desktop android project sync`.
 # Git Notes

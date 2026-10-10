@@ -31,7 +31,7 @@ Status: LAN sync fix complete; final desktop and Android release artifacts rebui
 - `node scripts/sync-simulation.mjs` passed real TCP + pairing + Noise + manifest apply.
 - Targeted rustfmt checks and `git diff --check` passed. Full workspace rustfmt reports an unrelated pre-existing import-order change in `crates/application/src/wizard.rs` and that file remains unstaged.
 - Clean API 37 emulator acceptance with the final arm64 APK: new Android device paired to the desktop, project-only preview listed 8 receives and 43 deletes, combined execution received all 8 projects, applied 43 tombstones, and returned 0 errors. Android `/api/projects` returned 8 rows. Models/templates remained local placeholder rows with no imported document or credential content.
-- Final Windows desktop build: `target/release/renovel-native.exe`, SHA-256 `0D8EA586760BA6F1B61ED5FAC3D7D7C68B99E9C32BC0881DC19F7F49BAB08678`, 24,161,280 bytes.
+- Final Windows desktop build: `target/release/renovel-native.exe`, SHA-256 `D138694A2A71BBD477EC30EBF69EDB328DA8A094FD9F13D9A6A13AC026B69D86`, 24,161,280 bytes.
 - Final Android arm64 release build: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `6FFC68696B1E25DFB78BBEF56CFFD151F0F3E8EBE1149D42BF6341E60E826BE`, 30,459,822 bytes; APK Signature Scheme v2 verified.
 
 ## Blockers / Risks
