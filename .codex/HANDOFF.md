@@ -1,45 +1,40 @@
 # Project Handoff
 
-Last updated: 2026-10-10 11:15 +0800
+Last updated: 2026-10-10 14:20 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: LAN sync fix complete; final desktop and Android release artifacts rebuilt; committed and pushed to origin/main
+Status: independent project role bindings implemented; desktop and Android artifacts rebuilt and manually accepted; commit/push pending
 
 ## Current Goal
 
-修复电脑端与 Android 端的局域网项目同步，并让同步范围默认只包含完整项目；工程模板和模型配置只有显式勾选后才传输。完成桌面端和移动端重新打包、验证、提交和推送。
+让总结与改写在全局默认、工程创建向导和已有工程配置中都能分别选择模型与提示词模板，并在电脑端和 Android 端重新打包、真实验收后提交推送。
 
 ## Current Position
 
-同步监听绑定所有局域网接口并公布可连接地址；配对后的可信设备可在不重复输入一次性配对码的情况下预览和执行。项目数据使用有界 Noise 分块传输，支持大项目和空墓碑；项目缺少本地记录时重复应用删除墓碑是幂等的。项目范围包只携带项目快照、源文、拆分、运行和结果，未勾选的全局模型/模板只创建无内容占位绑定，用户可在同步后重新配置。
-
-## Changed / Relevant Files
-
-- `apps/server/src/sync.rs`: LAN address advertisement, trusted-session handling, scoped plan validation, chunked fetch/apply, zero-byte entities, bidirectional integration coverage.
-- `crates/storage/src/sync_package.rs`: scope-aware project package export and dependency placeholders.
-- `crates/storage/src/lib.rs`: project tombstone idempotence and scope-aware catalog payloads.
-- `apps/ui/public/workbench/sync-center.js`, `apps/ui/public/workbench/index.html`, `apps/ui/src/native.ts`, `apps/ui/src/sync-center.ts`: default scope/direction, pairing/session UX, Android cold-start retry, cache version.
-- `apps/ui/test/ui-baseline.test.mjs`, `docs/adr/0008-lan-sync.md`, `docs/platform/android-lan-sync.md`: regression coverage and operator documentation.
-- `GIT_NOTES.md`: final validation and artifact record.
+- `apps/ui/src/workbench-bridge.ts` persists four global default IDs, applies omitted defaults during project creation, exposes independent project settings, and repairs stale template revisions before settings are stored.
+- `apps/ui/public/workbench/bridge.js` renders independent summary/rewrite controls in global prompt/model management, wizard steps, and project dialogs. Project template selectors submit their own current revision and selector-only saves preserve project prompt documents.
+- `crates/application/src/wizard.rs` applies global defaults to cloned drafts before validation/creation and keeps the legacy `modelId`/`templateId` aliases for compatibility.
+- `crates/application/src/settings.rs` canonicalizes stale project template revisions to the current readable revision when an old catalog or scoped sync left a missing revision reference.
 
 ## Validation
 
-- `cargo test -p renovel-server --offline`: 33 library + 3 binary tests passed, including native two-host bidirectional sync.
-- `cargo test -p renovel-storage --offline`: 43 tests passed, including scoped package and missing tombstone cases.
-- `cargo test -p renovel-sync --offline`: 6 tests passed.
-- UI typecheck passed; UI unit suite passed 83/83; legacy baseline passed 27/27.
-- `node scripts/sync-simulation.mjs` passed real TCP + pairing + Noise + manifest apply.
-- Targeted rustfmt checks and `git diff --check` passed. Full workspace rustfmt reports an unrelated pre-existing import-order change in `crates/application/src/wizard.rs` and that file remains unstaged.
-- Clean API 37 emulator acceptance with the final arm64 APK: new Android device paired to the desktop, project-only preview listed 8 receives and 43 deletes, combined execution received all 8 projects, applied 43 tombstones, and returned 0 errors. Android `/api/projects` returned 8 rows. Models/templates remained local placeholder rows with no imported document or credential content.
-- Final Windows desktop build: `target/release/renovel-native.exe`, SHA-256 `D138694A2A71BBD477EC30EBF69EDB328DA8A094FD9F13D9A6A13AC026B69D86`, 24,161,280 bytes.
-- Final Android arm64 release build: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `6FFC68696B1E25DFB78BBEF56CFFD151F0F3E8EBE1149D42BF6341E60E826BE`, 30,459,822 bytes; APK Signature Scheme v2 verified.
-
-## Blockers / Risks
-
-- No blocker for this task. Unrelated dirty files in the shared worktree (`apps/ui/public/workbench/bridge.js`, `apps/ui/src/workbench-bridge.ts`, `apps/ui/test/workbench*.test.mjs`, `crates/application/src/wizard.rs`, and local ignored diagnostics) must remain unstaged.
-- No credentials, API keys, cookies, or raw novel/template source are recorded here.
+- `npm.cmd --prefix apps/ui run typecheck` passed.
+- `npm.cmd --prefix apps/ui run test:unit` passed 84/84, including a project-role save/reload behavior test.
+- `node --check apps/ui/public/workbench/bridge.js` passed.
+- `cargo fmt --package runtime-core -- --check` passed.
+- `cargo test -p runtime-core` passed: 81 unit tests, 3 `pr23_fault_matrix`, and 1 `pr24_release_flow`.
+- Desktop release launched in the native Windows window; project configuration showed separate project model/template role controls. The user manually verified independent save/reload on desktop.
+- Current Android arm64 release installed and launched on emulator `emulator-5554`; prompt management showed `新工程默认模板`. The user manually verified independent default model/template save/reload and project-level configuration on Android.
+- Desktop artifact: `target/release/renovel-native.exe`, SHA-256 `F67D5F19D54A78B45F82247D77999C1B193949BF423F173E7527ECDF9AC5C4C5`, 24,188,928 bytes.
+- Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `A7AE5EC7CBDB4050721DA8039BE19A7261549CDAB855C233FC937648DFAAB5D0`, 30,482,674 bytes; APK Signature Scheme v2 verified.
 
 ## Next Steps
 
-1. The implementation commit is pushed to origin/main.
-2. Leave unrelated shared-worktree changes unstaged.
+1. Stage only the feature source/tests, `GIT_NOTES.md`, and this handoff; leave unrelated dirty and untracked files untouched.
+2. Commit with `fix: persist independent project role defaults`.
+3. Push `main` to `origin`, verify `HEAD` equals `origin/main`, then record the final commit hash here and in `GIT_NOTES.md`.
+
+## Risks
+
+- The worktree contains unrelated pre-existing modifications in sync, storage, UI, and documentation files plus untracked `.codex` diagnostics and generated artifacts. Do not stage them.
+- No credentials, API keys, cookies, raw novel text, or raw prompt content are recorded here.

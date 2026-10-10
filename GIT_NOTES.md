@@ -1,3 +1,15 @@
+## 2026-10-10 — Independent project roles and global defaults
+
+- Added separate summary/rewrite bindings for models and prompt templates in the legacy workbench, project settings, and wizard creation flow. Existing projects keep their own role bindings; new projects inherit the independent global defaults only when a role is omitted.
+- Added persistent global defaults under the existing global configuration for summary/rewrite models and templates. The prompt and model management screens expose independent selectors and save/reload controls.
+- Project prompt selectors now carry their selected template revisions. Project-local prompt documents remain isolated from global template edits, and selector-only saves no longer overwrite project prompt documents.
+- Added stale-template-revision repair during settings canonicalization so projects migrated from older catalogs remain editable when a referenced historical revision is no longer present locally.
+- Validation: `npm.cmd --prefix apps/ui run typecheck`; UI unit suite 84/84; `node --check apps/ui/public/workbench/bridge.js`; `cargo fmt --package runtime-core -- --check`; `cargo test -p runtime-core` (81 unit + 3 pr23 + 1 pr24); `git diff --check`.
+- Real acceptance: current desktop release launched through the native Windows window and showed separate project model/template role controls; current arm64 APK installed and launched on emulator `emulator-5554`, and the prompt-management screen showed the independent `新工程默认模板` controls. The user manually verified independent save/reload on both desktop and Android, including project-level configuration.
+- Desktop release: `target/release/renovel-native.exe`, 24,188,928 bytes, SHA-256 `F67D5F19D54A78B45F82247D77999C1B193949BF423F173E7527ECDF9AC5C4C5`.
+- Android arm64 release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,482,674 bytes, SHA-256 `A7AE5EC7CBDB4050721DA8039BE19A7261549CDAB855C233FC937648DFAAB5D0`; `apksigner` APK Signature Scheme v2 verification passed with certificate SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
+- Implementation commit: pending push.
+
 ## 2026-10-10 — LAN sync repair and final dual-platform rebuild
 
 - Fixed desktop ↔ Android LAN synchronization: the listener advertises a usable LAN address, trusted devices can reuse the Noise session without re-entering the one-time code, and fetch/apply transfers use bounded encrypted chunks. Empty entities and missing project tombstones are handled idempotently.

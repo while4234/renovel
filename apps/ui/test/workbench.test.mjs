@@ -229,6 +229,7 @@ test("project creation and settings expose independent summary and rewrite model
   const app = await read("apps/ui/src/App.tsx");
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const legacyBridge = await read("apps/ui/public/workbench/bridge.js");
+  const settings = await read("crates/application/src/settings.rs");
   assert.match(app, /总结模型/);
   assert.match(app, /改写模型/);
   assert.match(app, /summaryModelId/);
@@ -242,8 +243,8 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(legacyBridge, /renovel-summary-model/);
   assert.match(legacyBridge, /renovel-rewrite-model/);
   assert.match(legacyBridge, /get_project_settings/);
-  assert.match(legacyBridge, /summaryModelId: summaryValue/);
-  assert.match(legacyBridge, /rewriteModelId: rewriteValue/);
+  assert.match(legacyBridge, /patch\.summaryModelId = summaryValue/);
+  assert.match(legacyBridge, /patch\.rewriteModelId = rewriteValue/);
   assert.match(legacyBridge, /\[0-9a-f\]\{8\}-\[0-9a-f\]\{4\}/i);
   assert.match(legacyBridge, /location\.pathname/);
   assert.match(legacyBridge, /resolveRoleProjectId/);
@@ -258,6 +259,15 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(bridge, /rewriteTemplateRevision/);
   assert.match(legacyBridge, /renovel-summary-template/);
   assert.match(legacyBridge, /renovel-rewrite-template/);
+  assert.match(legacyBridge, /新工程默认模板/);
+  assert.match(legacyBridge, /新工程默认模型（供应商独立配置）/);
+  assert.match(legacyBridge, /get_global_defaults/);
+  assert.match(legacyBridge, /save_global_defaults/);
+  assert.match(legacyBridge, /roleScope/);
+  assert.match(legacyBridge, /提示词策略/);
+  assert.match(legacyBridge, /selectedTemplateRevision/);
+  assert.match(legacyBridge, /data-revision/);
+  assert.match(settings, /canonical_template_json/);
 });
 
 test("legacy wizard keeps role selections after the model step is unmounted", async () => {
@@ -265,9 +275,10 @@ test("legacy wizard keeps role selections after the model step is unmounted", as
   assert.match(legacyBridge, /var roleSelections = \{ summary: "", rewrite: "" \}/);
   assert.match(legacyBridge, /summary\.select\.addEventListener\("change"/);
   assert.match(legacyBridge, /rewrite\.select\.addEventListener\("change"/);
-  assert.match(legacyBridge, /var summaryValue = summary && summary\.value \? String\(summary\.value\) : roleSelections\.summary/);
-  assert.match(legacyBridge, /var rewriteValue = rewrite && rewrite\.value \? String\(rewrite\.value\) : roleSelections\.rewrite/);
-  assert.match(legacyBridge, /summaryModelId: summaryValue, rewriteModelId: rewriteValue/);
+  assert.match(legacyBridge, /var summaryValue = summary && summary\.value \? String\(summary\.value\) : \(dialog \? "" : roleSelections\.summary\)/);
+  assert.match(legacyBridge, /var rewriteValue = rewrite && rewrite\.value \? String\(rewrite\.value\) : \(dialog \? "" : roleSelections\.rewrite\)/);
+  assert.match(legacyBridge, /patch\.summaryModelId = summaryValue/);
+  assert.match(legacyBridge, /patch\.rewriteModelId = rewriteValue/);
 });
 
 test("only quality-short candidates enter the legacy rewrite queue", async () => {

@@ -5,7 +5,7 @@ use renovel_domain::{
 };
 use renovel_storage::{Storage, StorageError};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
@@ -111,6 +111,15 @@ impl ProjectWizardService {
     }
 
     pub fn validate(
+        &self,
+        draft: &ProjectWizardDraft,
+    ) -> Result<WizardValidation, ProjectWizardError> {
+        let mut effective = draft.clone();
+        self.apply_global_defaults(&mut effective)?;
+        self.validate_explicit(&effective)
+    }
+
+    fn validate_explicit(
         &self,
         draft: &ProjectWizardDraft,
     ) -> Result<WizardValidation, ProjectWizardError> {
@@ -264,50 +273,54 @@ impl ProjectWizardService {
     }
 
     pub fn create(&self, draft: &ProjectWizardDraft) -> Result<CreatedProject, ProjectWizardError> {
-        let validation = self.validate(draft)?;
+        let mut effective = draft.clone();
+        self.apply_global_defaults(&mut effective)?;
+        let validation = self.validate_explicit(&effective)?;
         if !validation.valid {
             return Err(ProjectWizardError::Validation(validation.errors.join("; ")));
         }
-        let source_id = draft.source_id.expect("validated source id");
-        let source_revision = draft.source_revision.expect("validated source revision");
-        let split_revision = draft.split_revision.expect("validated split revision");
-        let rewrite_model_id = draft
+        let source_id = effective.source_id.expect("validated source id");
+        let source_revision = effective
+            .source_revision
+            .expect("validated source revision");
+        let split_revision = effective.split_revision.expect("validated split revision");
+        let rewrite_model_id = effective
             .rewrite_model_id
-            .or(draft.model_id)
+            .or(effective.model_id)
             .expect("validated rewrite model id");
-        let summary_model_id = draft
+        let summary_model_id = effective
             .summary_model_id
             .or(Some(rewrite_model_id))
             .expect("validated summary model id");
-        let rewrite_template_id = draft
+        let rewrite_template_id = effective
             .rewrite_template_id
-            .or(draft.template_id)
+            .or(effective.template_id)
             .expect("validated rewrite template id");
-        let rewrite_template_revision = draft
+        let rewrite_template_revision = effective
             .rewrite_template_revision
-            .or(draft.template_revision)
+            .or(effective.template_revision)
             .expect("validated rewrite template revision");
-        let summary_template_id = draft
+        let summary_template_id = effective
             .summary_template_id
             .or(Some(rewrite_template_id))
             .expect("validated summary template id");
-        let summary_template_revision = draft
+        let summary_template_revision = effective
             .summary_template_revision
             .or(Some(rewrite_template_revision))
             .expect("validated summary template revision");
-        let idempotency_key = if draft.idempotency_key.trim().is_empty() {
-            derive_idempotency_key(draft)
+        let idempotency_key = if effective.idempotency_key.trim().is_empty() {
+            derive_idempotency_key(&effective)
         } else {
-            draft.idempotency_key.clone()
+            effective.idempotency_key.clone()
         };
         let config_json = serde_json::to_string(&json!({
             "schemaVersion": 1,
-            "parsedTitle": draft.parsed_title,
-            "parsedAuthor": draft.parsed_author,
-            "detectedEncoding": draft.detected_encoding,
-            "mode": draft.mode,
-            "concurrency": draft.concurrency,
-            "targetCharacters": draft.target_characters,
+            "parsedTitle": effective.parsed_title,
+            "parsedAuthor": effective.parsed_author,
+            "detectedEncoding": effective.detected_encoding,
+            "mode": effective.mode,
+            "concurrency": effective.concurrency,
+            "targetCharacters": effective.target_characters,
             "sourceRevision": source_revision,
             "splitRevision": split_revision,
             // Keep modelId as the legacy alias for the rewrite role.  The
@@ -328,7 +341,7 @@ impl ProjectWizardService {
         let snapshot = self
             .storage
             .create_project_snapshot(&ProjectCreationRequest {
-                project_name: draft.project_name.trim().to_owned(),
+                project_name: effective.project_name.trim().to_owned(),
                 source_id,
                 source_revision,
                 split_revision,
@@ -336,17 +349,171 @@ impl ProjectWizardService {
                 template_id: rewrite_template_id,
                 template_revision: rewrite_template_revision,
                 mode: "automatic".to_owned(),
-                concurrency: draft.concurrency,
-                target_characters: draft.target_characters,
+                concurrency: effective.concurrency,
+                target_characters: effective.target_characters,
                 config_json,
                 idempotency_key,
             })?;
-        let _ = self.storage.delete_wizard_draft(draft.id);
+        let _ = self.storage.delete_wizard_draft(effective.id);
         Ok(CreatedProject {
             project: self.storage.get_project(snapshot.project_id)?,
             workspace_path: format!("/projects/{}/workspace", snapshot.project_id),
             snapshot,
         })
+    }
+
+    /// Fill only omitted wizard bindings from the user-wide defaults.  The
+    /// wizard still owns the final immutable snapshot, so a later defaults
+    /// change cannot affect an already-created project.
+    fn apply_global_defaults(
+        &self,
+        draft: &mut ProjectWizardDraft,
+    ) -> Result<(), ProjectWizardError> {
+        let global = self.storage.get_global_config()?;
+        let provider =
+            serde_json::from_str::<Value>(&global.provider_json).unwrap_or_else(|_| json!({}));
+        let defaults = provider
+            .get("defaults")
+            .or_else(|| provider.get("defaultConfig"))
+            .or_else(|| provider.get("default_config"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let model_defaults = defaults
+            .get("models")
+            .or_else(|| defaults.get("model"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let template_defaults = defaults
+            .get("templates")
+            .or_else(|| defaults.get("template"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let text = |object: &serde_json::Map<String, Value>, keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| object.get(*key).and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let parse_id = |value: Option<&str>| value.and_then(|value| value.parse::<EntityId>().ok());
+
+        let model_records = self.storage.list_model_records()?;
+        let fallback_model_id = model_records
+            .iter()
+            .find(|record| record.is_default)
+            .or_else(|| model_records.first())
+            .map(|record| record.model.id);
+        let configured_rewrite_model = text(
+            &defaults,
+            &[
+                "rewriteModelId",
+                "rewrite_model_id",
+                "rewriteProviderId",
+                "rewrite_provider_id",
+            ],
+        )
+        .or_else(|| {
+            text(
+                &model_defaults,
+                &[
+                    "rewriteModelId",
+                    "rewrite_model_id",
+                    "rewriteProviderId",
+                    "rewrite_provider_id",
+                ],
+            )
+        });
+        let configured_summary_model = text(
+            &defaults,
+            &[
+                "summaryModelId",
+                "summary_model_id",
+                "summaryProviderId",
+                "summary_provider_id",
+            ],
+        )
+        .or_else(|| {
+            text(
+                &model_defaults,
+                &[
+                    "summaryModelId",
+                    "summary_model_id",
+                    "summaryProviderId",
+                    "summary_provider_id",
+                ],
+            )
+        });
+        if draft.rewrite_model_id.is_none() {
+            draft.rewrite_model_id = draft
+                .model_id
+                .or_else(|| parse_id(configured_rewrite_model.as_deref()))
+                .or(fallback_model_id);
+        }
+        if draft.model_id.is_none() {
+            draft.model_id = draft.rewrite_model_id;
+        }
+        if draft.summary_model_id.is_none() {
+            draft.summary_model_id =
+                parse_id(configured_summary_model.as_deref()).or(draft.rewrite_model_id);
+        }
+
+        let templates = self.storage.list_templates(false)?;
+        let fallback_template = templates.first().cloned();
+        let configured_rewrite_template =
+            text(&defaults, &["rewriteTemplateId", "rewrite_template_id"]).or_else(|| {
+                text(
+                    &template_defaults,
+                    &["rewriteTemplateId", "rewrite_template_id"],
+                )
+            });
+        let configured_summary_template =
+            text(&defaults, &["summaryTemplateId", "summary_template_id"]).or_else(|| {
+                text(
+                    &template_defaults,
+                    &["summaryTemplateId", "summary_template_id"],
+                )
+            });
+        if draft.rewrite_template_id.is_none() {
+            draft.rewrite_template_id = draft
+                .template_id
+                .or_else(|| parse_id(configured_rewrite_template.as_deref()))
+                .or_else(|| fallback_template.as_ref().map(|template| template.id));
+        }
+        if draft.template_id.is_none() {
+            draft.template_id = draft.rewrite_template_id;
+        }
+        if draft.rewrite_template_revision.is_none() {
+            draft.rewrite_template_revision = draft.template_revision.or_else(|| {
+                draft.rewrite_template_id.and_then(|id| {
+                    self.storage
+                        .get_template(id)
+                        .ok()
+                        .map(|template| template.current_revision)
+                })
+            });
+        }
+        if draft.template_revision.is_none() {
+            draft.template_revision = draft.rewrite_template_revision;
+        }
+        if draft.summary_template_id.is_none() {
+            draft.summary_template_id =
+                parse_id(configured_summary_template.as_deref()).or(draft.rewrite_template_id);
+        }
+        if draft.summary_template_revision.is_none() {
+            draft.summary_template_revision = draft
+                .summary_template_id
+                .and_then(|id| {
+                    self.storage
+                        .get_template(id)
+                        .ok()
+                        .map(|template| template.current_revision)
+                })
+                .or(draft.rewrite_template_revision);
+        }
+        Ok(())
     }
 
     fn normalize_draft(draft: &mut ProjectWizardDraft) -> Result<(), ProjectWizardError> {
@@ -528,6 +695,98 @@ mod tests {
                 .read_template_snapshot(created.snapshot.template_snapshot_id)
                 .expect("snapshot content"),
             br#"{"prompt":"neutral"}"#
+        );
+    }
+
+    #[test]
+    fn omitted_bindings_inherit_independent_global_defaults() {
+        let (_directory, storage, wizard, mut draft) = fixture();
+        draft.project_name = "Inherited defaults".to_owned();
+        draft.step = LAST_STEP;
+        let source = storage
+            .ensure_wizard_source(draft.id)
+            .expect("staging source");
+        storage
+            .append_source_revision(source.id, 0, b"Chapter 1\ntext", "UTF-8")
+            .expect("source revision");
+        let split = storage
+            .append_split_revision(source.id, 1, "split-input", "{}", br#"{"nodes":[]}"#, 1, 1)
+            .expect("split revision");
+        let rewrite_model = storage
+            .create_model("mock", "writer", "Rewrite model", r#"{"temperature":0.2}"#)
+            .expect("rewrite model");
+        let summary_model = storage
+            .create_model(
+                "mock",
+                "summarizer",
+                "Summary model",
+                r#"{"temperature":0.1}"#,
+            )
+            .expect("summary model");
+        let (_rewrite_template, rewrite_revision) = storage
+            .create_template_with_revision("Rewrite template", None, br#"{"prompt":"rewrite"}"#)
+            .expect("rewrite template");
+        let (_summary_template, summary_revision) = storage
+            .create_template_with_revision("Summary template", None, br#"{"prompt":"summary"}"#)
+            .expect("summary template");
+
+        let global = storage.get_global_config().expect("global config");
+        storage
+            .save_global_config(
+                global.revision,
+                &serde_json::json!({
+                    "defaults": {
+                        "summaryModelId": summary_model.id,
+                        "rewriteModelId": rewrite_model.id,
+                        "summaryTemplateId": summary_revision.template_id,
+                        "rewriteTemplateId": rewrite_revision.template_id,
+                    }
+                })
+                .to_string(),
+                "[]",
+            )
+            .expect("save global defaults");
+
+        draft.source_id = Some(source.id);
+        draft.source_revision = Some(1);
+        draft.split_revision = Some(split.revision);
+        draft.idempotency_key = "inherited-defaults".to_owned();
+
+        let validation = wizard
+            .validate(&draft)
+            .expect("validate inherited defaults");
+        assert!(
+            validation.valid,
+            "validation errors: {:?}",
+            validation.errors
+        );
+        assert_eq!(
+            validation.summary_template_name.as_deref(),
+            Some("Summary template")
+        );
+        assert_eq!(
+            validation.rewrite_template_name.as_deref(),
+            Some("Rewrite template")
+        );
+
+        let created = wizard.create(&draft).expect("create inherited defaults");
+        let snapshot_config: serde_json::Value =
+            serde_json::from_str(&created.snapshot.config_json).expect("snapshot config");
+        assert_eq!(
+            snapshot_config["summaryModelId"],
+            summary_model.id.to_string()
+        );
+        assert_eq!(
+            snapshot_config["rewriteModelId"],
+            rewrite_model.id.to_string()
+        );
+        assert_eq!(
+            snapshot_config["summaryTemplateId"],
+            summary_revision.template_id.to_string()
+        );
+        assert_eq!(
+            snapshot_config["rewriteTemplateId"],
+            rewrite_revision.template_id.to_string()
         );
     }
 

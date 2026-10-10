@@ -673,3 +673,128 @@ test("legacy Android model discovery normalizes a LAN AI2API endpoint and opts i
   assert.deepEqual(result.data, [{ id: "gpt-4o", group: "ai2api" }]);
   assert.equal(calls.filter((call) => call.url === "/api/models/preview/info").length, 1);
 });
+
+test("global defaults persist independent summary and rewrite bindings", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const calls = [];
+  let config = {
+    revision: 7,
+    providerJson: JSON.stringify({ provider: "local", defaults: { rewriteModelId: "model-old" }, keep: true }),
+    credentialRefsJson: "[]",
+  };
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/global-config" && method === "GET") return { config };
+    if (url === "/api/global-config" && method === "PUT") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.expectedRevision, 7);
+      assert.equal(body.credentialRefsJson, "[]");
+      const provider = JSON.parse(body.providerJson);
+      assert.equal(provider.keep, true);
+      assert.deepEqual(provider.defaults, {
+        summaryModelId: "model-summary",
+        rewriteModelId: "model-rewrite",
+        summaryTemplateId: "template-summary",
+        rewriteTemplateId: "template-rewrite",
+      });
+      config = { revision: 8, ...body };
+      return { config };
+    }
+    throw new Error(`unexpected global defaults request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+
+  const before = await bridge.invoke("get_global_defaults", {});
+  assert.equal(before.success, true);
+  assert.equal(before.data.defaults.rewriteModelId, "model-old");
+  assert.equal(before.data.defaults.summaryModelId, undefined);
+
+  const saved = await bridge.invoke("save_global_defaults", {
+    defaults: {
+      summaryModelId: "model-summary",
+      rewriteModelId: "model-rewrite",
+      summaryTemplateId: "template-summary",
+      rewriteTemplateId: "template-rewrite",
+    },
+  });
+  assert.equal(saved.success, true);
+  assert.deepEqual(saved.data.defaults, {
+    summaryModelId: "model-summary",
+    rewriteModelId: "model-rewrite",
+    summaryTemplateId: "template-summary",
+    rewriteTemplateId: "template-rewrite",
+  });
+  assert.equal(calls.filter((call) => call.url === "/api/global-config" && call.init.method === "PUT").length, 1);
+});
+
+test("project role changes persist independently and preserve project prompt copies", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  let saved = {
+    ...settings(),
+    baseJson: JSON.stringify({ templateId: "old-template", templateRevision: 1, summaryTemplateId: "old-template", summaryTemplateRevision: 1 }),
+    aiJson: JSON.stringify({ modelId: "old-model", summaryModelId: "old-model" }),
+    strategyJson: JSON.stringify({ templateDocument: { name: "Project copy", systemPrompt: "Project edit", revision: 1 } }),
+  };
+  const documents = {
+    "summary-template": { name: "Summary template", systemPrompt: "Summary rule", revision: 2 },
+    "rewrite-template": { name: "Rewrite template", systemPrompt: "Rewrite rule", revision: 7 },
+    "next-rewrite-template": { name: "Next rewrite template", systemPrompt: "Next rewrite rule", revision: 3 },
+  };
+  const requestJson = async (url, init = {}) => {
+    if (url === "/api/projects/project-neutral/settings") {
+      if (init.method === "PUT") {
+        const body = JSON.parse(init.body);
+        assert.equal(body.expectedRevision, saved.revision);
+        saved = { ...saved, ...body, revision: saved.revision + 1 };
+      }
+      return { settings: saved };
+    }
+    if (url === "/api/projects/project-neutral/workspace") {
+      return { project: { id: "project-neutral", name: "Project" }, snapshot: { configJson: saved.baseJson }, chapters: [] };
+    }
+    const templateId = url.match(/^\/api\/templates\/(.+)\/document$/)?.[1];
+    if (templateId && documents[templateId]) return { document: documents[templateId] };
+    throw new Error(`unexpected project role request: ${init.method ?? "GET"} ${url}`);
+  };
+  const options = { requestJson, authFetch: async () => { throw new Error("unused"); }, iframe: () => null };
+  const bridge = createWorkbenchBridge(options);
+  const changed = await bridge.invoke("update_project", {
+    id: "project-neutral",
+    data: {
+      summaryModelId: "summary-model",
+      rewriteModelId: "rewrite-model",
+      summaryTemplateId: "summary-template",
+      rewriteTemplateId: "rewrite-template",
+      templateRevision: 109,
+      customPrompts: { breakthroughPrompt: "Stale global editor value" },
+      roleTemplatesOnly: true,
+    },
+  });
+  assert.equal(changed.success, true, changed.error?.message);
+  const reopened = await createWorkbenchBridge(options).invoke("get_project_settings", { id: "project-neutral" });
+  assert.equal(reopened.data.summaryModelId, "summary-model");
+  assert.equal(reopened.data.rewriteModelId, "rewrite-model");
+  assert.equal(reopened.data.summaryTemplateId, "summary-template");
+  assert.equal(reopened.data.rewriteTemplateId, "rewrite-template");
+  assert.equal(reopened.data.summaryTemplateRevision, 2);
+  assert.equal(reopened.data.rewriteTemplateRevision, 7);
+  const strategy = JSON.parse(saved.strategyJson);
+  assert.equal(strategy.summaryTemplateDocument.systemPrompt, "Summary rule");
+  assert.equal(strategy.rewriteTemplateDocument.systemPrompt, "Rewrite rule");
+
+  const rewriteOnly = await bridge.invoke("update_project", {
+    id: "project-neutral", data: { rewriteTemplateId: "next-rewrite-template", roleTemplatesOnly: true },
+  });
+  assert.equal(rewriteOnly.success, true, rewriteOnly.error?.message);
+  const final = await createWorkbenchBridge(options).invoke("get_project_settings", { id: "project-neutral" });
+  assert.equal(final.data.summaryTemplateId, "summary-template");
+  assert.equal(final.data.summaryTemplateRevision, 2);
+  assert.equal(final.data.rewriteTemplateId, "next-rewrite-template");
+  assert.equal(final.data.rewriteTemplateRevision, 3);
+  assert.equal(JSON.parse(saved.strategyJson).summaryTemplateDocument.systemPrompt, "Summary rule");
+});

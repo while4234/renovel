@@ -402,10 +402,17 @@ impl SettingsService {
         // is retained by the model record/configuration.
         let ai = parse_group("ai", &payload.ai_json)?;
         let ai_json = canonical_ai_json(&self.storage, ai)?;
+        // Older project settings can retain a template revision that was
+        // removed during a catalog migration or a scoped sync.  Keep the
+        // project editable by rebinding that stale revision to the template's
+        // current readable revision before the settings transaction is
+        // persisted.  The immutable creation snapshot remains untouched.
+        let base = parse_group("base", &payload.base_json)?;
+        let base_json = canonical_template_json(&self.storage, base)?;
         let _ = project_id; // retained in the signature for future project-scoped validation
         Ok(ProjectSettingsPayload {
             expected_revision: payload.expected_revision,
-            base_json: payload.base_json.clone(),
+            base_json,
             ai_json,
             strategy_json: payload.strategy_json.clone(),
             config_json: payload.config_json.clone(),
@@ -566,6 +573,98 @@ fn canonical_ai_json(storage: &Storage, ai: Value) -> Result<String, SettingsErr
     }
     serde_json::to_string(&Value::Object(object)).map_err(|error| SettingsError::InvalidJson {
         group: "ai".to_owned(),
+        message: error.to_string(),
+    })
+}
+
+fn canonical_template_json(storage: &Storage, base: Value) -> Result<String, SettingsError> {
+    let mut object = match base {
+        Value::Object(object) => object,
+        value => {
+            return serde_json::to_string(&value).map_err(|error| SettingsError::InvalidJson {
+                group: "base".to_owned(),
+                message: error.to_string(),
+            });
+        }
+    };
+
+    let repair_binding = |object: &mut serde_json::Map<String, Value>, role: &str| {
+        let (id_keys, revision_keys): (&[&str], &[&str]) = if role == "rewrite" {
+            (
+                &[
+                    "templateId",
+                    "template_id",
+                    "rewriteTemplateId",
+                    "rewrite_template_id",
+                ],
+                &[
+                    "templateRevision",
+                    "template_revision",
+                    "rewriteTemplateRevision",
+                    "rewrite_template_revision",
+                ],
+            )
+        } else {
+            (
+                &["summaryTemplateId", "summary_template_id"],
+                &["summaryTemplateRevision", "summary_template_revision"],
+            )
+        };
+        let template_id = id_keys
+            .iter()
+            .find_map(|key| object.get(*key).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(|value| value.parse::<EntityId>().ok());
+        let Some(template_id) = template_id else {
+            return;
+        };
+        let revision = revision_keys
+            .iter()
+            .find_map(|key| object.get(*key).and_then(Value::as_i64));
+        let Some(revision) = revision.filter(|revision| *revision > 0) else {
+            return;
+        };
+        if storage
+            .read_template_revision(template_id, revision)
+            .is_ok()
+        {
+            return;
+        }
+        let Ok(template) = storage.get_template(template_id) else {
+            return;
+        };
+        let current_revision = template.current_revision;
+        if current_revision < 1
+            || storage
+                .read_template_revision(template_id, current_revision)
+                .is_err()
+        {
+            return;
+        }
+        let primary_revision_key = revision_keys[0];
+        object.insert(
+            primary_revision_key.to_owned(),
+            Value::from(current_revision),
+        );
+        if role == "rewrite" {
+            object.insert("templateRevision".to_owned(), Value::from(current_revision));
+            object.insert(
+                "rewriteTemplateRevision".to_owned(),
+                Value::from(current_revision),
+            );
+        } else {
+            object.insert(
+                "summaryTemplateRevision".to_owned(),
+                Value::from(current_revision),
+            );
+        }
+    };
+
+    repair_binding(&mut object, "rewrite");
+    repair_binding(&mut object, "summary");
+    serde_json::to_string(&Value::Object(object)).map_err(|error| SettingsError::InvalidJson {
+        group: "base".to_owned(),
         message: error.to_string(),
     })
 }
@@ -1188,6 +1287,46 @@ mod tests {
         // Existing creation snapshots remain immutable for replay/audit.
         assert_eq!(creation_snapshot.template_id, old_template.id);
         assert_eq!(creation_snapshot.template_revision, old_revision.revision);
+    }
+
+    #[test]
+    fn stale_template_revision_is_rebound_when_settings_are_saved() {
+        let directory = TempDir::new().expect("directory");
+        let storage =
+            Arc::new(Storage::open_in_memory(directory.path().join("blobs")).expect("storage"));
+        let project = storage
+            .create_project("stale template binding")
+            .expect("project");
+        let (template, revision) = storage
+            .create_template_with_revision("current template", None, br#"{"prompt":"current"}"#)
+            .expect("template");
+        let service = SettingsService::new(storage);
+        let current = service.get(project.id).expect("settings");
+        let base = serde_json::json!({
+            "templateId": template.id,
+            "templateRevision": 109,
+            "rewriteTemplateId": template.id,
+            "rewriteTemplateRevision": 109,
+            "summaryTemplateId": template.id,
+            "summaryTemplateRevision": 109,
+        });
+
+        let saved = service
+            .save(
+                project.id,
+                &ProjectSettingsPayload {
+                    expected_revision: current.revision,
+                    base_json: base.to_string(),
+                    ai_json: current.ai_json,
+                    strategy_json: current.strategy_json,
+                    config_json: current.config_json,
+                },
+            )
+            .expect("save settings with stale revision");
+        let saved_base: Value = serde_json::from_str(&saved.base_json).expect("saved base");
+        assert_eq!(saved_base["templateRevision"], revision.revision);
+        assert_eq!(saved_base["rewriteTemplateRevision"], revision.revision);
+        assert_eq!(saved_base["summaryTemplateRevision"], revision.revision);
     }
 
     #[test]

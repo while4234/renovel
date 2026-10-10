@@ -28,6 +28,7 @@
   // create command still carries the values selected before that unmount.
   var roleSelections = { summary: "", rewrite: "" };
   var templateSelections = { summary: "", rewrite: "" };
+  var wizardPromptEdited = false;
   var roleSelectionRoute = "";
 
   function roleRouteKey() {
@@ -39,6 +40,7 @@
     if (roleSelectionRoute && route !== roleSelectionRoute) {
       roleSelections = { summary: "", rewrite: "" };
       templateSelections = { summary: "", rewrite: "" };
+      wizardPromptEdited = false;
     }
     roleSelectionRoute = route;
   }
@@ -73,6 +75,42 @@
 
   function roleText(element) {
     return String(element && (element.textContent || "")).replace(/\s+/g, " ").trim();
+  }
+
+  function projectDialog() {
+    return document.querySelector(".ped");
+  }
+
+  function roleScope() {
+    return projectDialog() || document;
+  }
+
+  function bridgeData(response) {
+    return response && response.success && response.data && typeof response.data === "object" ? response.data : {};
+  }
+
+  function loadGlobalDefaults() {
+    return Promise.resolve(bridge().invoke("get_global_defaults", {})).then(function (response) {
+      var defaults = bridgeData(response).defaults || {};
+      return {
+        summaryModelId: String(defaults.summaryModelId || ""),
+        rewriteModelId: String(defaults.rewriteModelId || ""),
+        summaryTemplateId: String(defaults.summaryTemplateId || ""),
+        rewriteTemplateId: String(defaults.rewriteTemplateId || ""),
+      };
+    }).catch(function () {
+      return { summaryModelId: "", rewriteModelId: "", summaryTemplateId: "", rewriteTemplateId: "" };
+    });
+  }
+
+  function saveGlobalDefaults(values) {
+    return Promise.resolve(bridge().invoke("save_global_defaults", { defaults: values })).then(function (response) {
+      if (!response || !response.success) {
+        var error = response && response.error && response.error.message ? response.error.message : "默认配置保存失败";
+        throw new Error(String(error));
+      }
+      return bridgeData(response).defaults || values;
+    });
   }
 
   function roleModelList() {
@@ -113,88 +151,227 @@
   }
 
   function roleCurrentLegacyModel() {
-    var candidate = document.querySelector(".ped select, select.ped-select, .select-trigger");
+    var candidate = roleScope().querySelector("select.ped-select, select:not(.renovel-summary-model):not(.renovel-rewrite-model), .select-trigger");
     if (!candidate) return "";
     if (candidate.value) return candidate.value;
     return candidate.getAttribute("data-model-id") || "";
   }
 
   function roleCurrentLegacyTemplate() {
-    var candidate = document.querySelector("select.renovel-template-select, .prompt-management select, select[data-template-id]");
+    var candidate = roleScope().querySelector("select.ped-select:not(.renovel-summary-template):not(.renovel-rewrite-template), select.renovel-template-select, select[data-template-id]");
     return candidate && candidate.value ? String(candidate.value) : "";
+  }
+
+  function rememberTemplateRevision(select) {
+    if (!select) return;
+    var option = select.options && select.options[select.selectedIndex];
+    var revision = Number(option && option.getAttribute("data-revision"));
+    select.setAttribute("data-revision", Number.isFinite(revision) && revision > 0 ? String(revision) : "");
+  }
+
+  function selectedTemplateRevision(select) {
+    if (!select) return 0;
+    var selectedRevision = Number(select.getAttribute("data-revision"));
+    if (Number.isFinite(selectedRevision) && selectedRevision > 0) return selectedRevision;
+    var option = select.options && select.options[select.selectedIndex];
+    var optionRevision = Number(option && option.getAttribute("data-revision"));
+    return Number.isFinite(optionRevision) && optionRevision > 0 ? optionRevision : 0;
   }
 
   function templateInsertControls() {
     resetRoleSelectionsOnRouteChange();
-    if (document.querySelector(".renovel-template-role-panel")) return;
-    var labels = Array.prototype.slice.call(document.querySelectorAll(".label,.select-label,label,h3"));
+    var dialog = projectDialog();
+    var management = document.querySelector(".prompt-management");
+    var wizard = document.querySelector(".wizard-page");
+    var root = dialog || management || wizard;
+    if (!root) return;
+    var existing = dialog
+      ? root.querySelector(".renovel-project-template-role-panel, .renovel-template-role-panel")
+      : root.querySelector(management ? ".renovel-template-default-panel" : ".renovel-template-role-panel");
+    if (existing) return;
+    var labels = Array.prototype.slice.call(root.querySelectorAll(".label,.select-label,label,h1,h3"));
     var templateLabel = labels.find(function (element) {
       var text = roleText(element);
-      return text.indexOf("提示词模板") >= 0 || text.indexOf("选择模板") >= 0;
+      return text.indexOf("提示词模板") >= 0 || text.indexOf("提示词策略") >= 0 || text.indexOf("选择模板") >= 0;
     });
-    var anchor = templateLabel && templateLabel.parentNode;
-    if (!anchor) {
-      var management = document.querySelector(".prompt-management");
-      if (management) anchor = management;
-    }
-    if (!anchor) return;
+    if (wizard && !management && !dialog && !templateLabel) return;
+    var anchor = templateLabel && (dialog ? templateLabel.parentNode : templateLabel.closest(".step-content"));
+    if (!anchor) anchor = root;
     var panel = document.createElement("div");
-    panel.className = "renovel-template-role-panel";
+    panel.className = dialog ? "renovel-project-template-role-panel" : management ? "renovel-template-default-panel" : "renovel-template-role-panel";
     panel.style.cssText = "margin:0 0 12px;padding:12px;border:1px solid rgba(167,139,250,.38);border-radius:10px;background:rgba(49,46,129,.20);";
     var heading = document.createElement("div");
-    heading.textContent = "阶段模板（独立配置）";
+    heading.textContent = management && !dialog ? "新工程默认模板" : "阶段模板（项目独立配置）";
     heading.style.cssText = "font-size:14px;font-weight:700;color:#ddd6fe;margin-bottom:4px;";
     var hint = document.createElement("div");
-    hint.textContent = "总结和改写可以分别使用不同的模板；历史运行仍使用自己的快照。";
+    hint.textContent = dialog || (wizard && !management)
+      ? "本项目的总结和改写分别使用不同模板；保存后只影响后续运行。"
+      : "创建新工程时默认使用这里的总结模板和改写模板；已有工程不受影响。";
     hint.style.cssText = "font-size:12px;line-height:1.5;color:#c4b5fd;margin-bottom:8px;";
     panel.appendChild(heading);
     panel.appendChild(hint);
     var summary = roleSelect("总结模板", "renovel-summary-template");
     var rewrite = roleSelect("改写模板", "renovel-rewrite-template");
-    summary.select.addEventListener("change", function () { templateSelections.summary = String(summary.select.value || ""); });
-    rewrite.select.addEventListener("change", function () { templateSelections.rewrite = String(rewrite.select.value || ""); });
+    summary.select.addEventListener("change", function () {
+      rememberTemplateRevision(summary.select);
+      if (!management && !dialog) templateSelections.summary = String(summary.select.value || "");
+    });
+    rewrite.select.addEventListener("change", function () {
+      rememberTemplateRevision(rewrite.select);
+      if (!management && !dialog) templateSelections.rewrite = String(rewrite.select.value || "");
+    });
     panel.appendChild(summary.wrapper);
     panel.appendChild(rewrite.wrapper);
+    var status;
+    var saveButton;
+    if (management && !dialog) {
+      var actions = document.createElement("div");
+      actions.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;";
+      saveButton = document.createElement("button");
+      saveButton.type = "button";
+      saveButton.className = "m-btn primary renovel-default-save";
+      saveButton.textContent = "保存默认模板";
+      status = document.createElement("span");
+      status.style.cssText = "font-size:12px;color:#c4b5fd;";
+      status.textContent = "";
+      saveButton.addEventListener("click", function () {
+        saveButton.disabled = true;
+        status.textContent = "保存中…";
+        saveGlobalDefaults({
+          summaryTemplateId: String(summary.select.value || ""),
+          rewriteTemplateId: String(rewrite.select.value || ""),
+        }).then(function (defaults) {
+          status.textContent = "默认模板已保存";
+        }).catch(function (error) {
+          status.textContent = error && error.message ? String(error.message) : "默认模板保存失败";
+        }).finally(function () { saveButton.disabled = false; });
+      });
+      actions.appendChild(saveButton);
+      actions.appendChild(status);
+      panel.appendChild(actions);
+    }
     anchor.insertBefore(panel, anchor.firstChild || null);
     Promise.all([
       roleTemplateList(),
-      resolveRoleProjectId().then(function (projectId) {
-        return projectId ? bridge().invoke("get_project_settings", { id: projectId }) : null;
-      }),
+      dialog
+        ? resolveRoleProjectId().then(function (projectId) {
+          return projectId ? bridge().invoke("get_project_settings", { id: projectId }) : null;
+        })
+        : loadGlobalDefaults(),
     ]).then(function (values) {
       var templates = values[0] || [];
-      var settings = values[1];
-      var summaryId = settings && settings.success && settings.data ? settings.data.summaryTemplateId : "";
-      var rewriteId = settings && settings.success && settings.data ? settings.data.rewriteTemplateId : "";
-      var legacy = roleCurrentLegacyTemplate();
+      var settings = dialog ? values[1] : null;
+      var defaults = dialog ? null : values[1] || {};
+      var summaryId = dialog && settings && settings.success && settings.data ? settings.data.summaryTemplateId : defaults && defaults.summaryTemplateId;
+      var rewriteId = dialog && settings && settings.success && settings.data ? settings.data.rewriteTemplateId : defaults && defaults.rewriteTemplateId;
+      var legacy = dialog ? roleCurrentLegacyTemplate() : "";
       if (!rewriteId) rewriteId = legacy;
       if (!summaryId) summaryId = rewriteId;
-      if (templateSelections.summary) summaryId = templateSelections.summary;
-      if (templateSelections.rewrite) rewriteId = templateSelections.rewrite;
+      if (!dialog && !management && templateSelections.summary) summaryId = templateSelections.summary;
+      if (!dialog && !management && templateSelections.rewrite) rewriteId = templateSelections.rewrite;
       [summary.select, rewrite.select].forEach(function (select, index) {
         templates.forEach(function (template) {
           var option = document.createElement("option");
           option.value = String(template.id || "");
           option.textContent = String(template.name || template.id || "");
+          var revision = Number(template.currentRevision || template.revision);
+          if (Number.isFinite(revision) && revision > 0) option.setAttribute("data-revision", String(revision));
+          select.appendChild(option);
+        });
+        select.value = index === 0 ? summaryId : rewriteId;
+        rememberTemplateRevision(select);
+      });
+      if (!summary.select.value && templates[0]) summary.select.value = String(templates[0].id || "");
+      if (!rewrite.select.value && templates[0]) rewrite.select.value = String(templates[0].id || "");
+      rememberTemplateRevision(summary.select);
+      rememberTemplateRevision(rewrite.select);
+      if (dialog && settings && settings.success && settings.data) {
+        var summaryRevision = Number(settings.data.summaryTemplateRevision || 0);
+        var rewriteRevision = Number(settings.data.rewriteTemplateRevision || 0);
+        if (summaryRevision > 0 && summary.select.value === summaryId) summary.select.setAttribute("data-revision", String(summaryRevision));
+        if (rewriteRevision > 0 && rewrite.select.value === rewriteId) rewrite.select.setAttribute("data-revision", String(rewriteRevision));
+      }
+      if (!dialog && !management) {
+        templateSelections.summary = String(summary.select.value || "");
+        templateSelections.rewrite = String(rewrite.select.value || "");
+      }
+    });
+  }
+
+  function modelDefaultInsertControls() {
+    if (projectDialog()) return;
+    var management = document.querySelector(".model-management");
+    if (!management || management.querySelector(".renovel-model-default-panel")) return;
+    var panel = document.createElement("div");
+    panel.className = "renovel-model-default-panel";
+    panel.style.cssText = "margin:0 0 16px;padding:12px;border:1px solid rgba(96,165,250,.35);border-radius:10px;background:rgba(30,41,59,.55);";
+    var heading = document.createElement("div");
+    heading.textContent = "新工程默认模型（供应商独立配置）";
+    heading.style.cssText = "font-size:14px;font-weight:700;color:#bfdbfe;margin-bottom:4px;";
+    var hint = document.createElement("div");
+    hint.textContent = "创建新工程时默认使用这里的总结模型和改写模型；已有工程保持自己的绑定。";
+    hint.style.cssText = "font-size:12px;line-height:1.5;color:#cbd5e1;margin-bottom:8px;";
+    panel.appendChild(heading);
+    panel.appendChild(hint);
+    var summary = roleSelect("总结默认模型 / 供应商", "renovel-summary-model");
+    var rewrite = roleSelect("改写默认模型 / 供应商", "renovel-rewrite-model");
+    panel.appendChild(summary.wrapper);
+    panel.appendChild(rewrite.wrapper);
+    var actions = document.createElement("div");
+    actions.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;";
+    var saveButton = document.createElement("button");
+    saveButton.type = "button";
+    saveButton.className = "m-btn primary renovel-default-save";
+    saveButton.textContent = "保存默认模型";
+    var status = document.createElement("span");
+    status.style.cssText = "font-size:12px;color:#cbd5e1;";
+    saveButton.addEventListener("click", function () {
+      saveButton.disabled = true;
+      status.textContent = "保存中…";
+      saveGlobalDefaults({
+        summaryModelId: String(summary.select.value || ""),
+        rewriteModelId: String(rewrite.select.value || ""),
+      }).then(function (defaults) {
+        status.textContent = "默认模型已保存";
+      }).catch(function (error) {
+        status.textContent = error && error.message ? String(error.message) : "默认模型保存失败";
+      }).finally(function () { saveButton.disabled = false; });
+    });
+    actions.appendChild(saveButton);
+    actions.appendChild(status);
+    panel.appendChild(actions);
+    management.insertBefore(panel, management.firstChild || null);
+    Promise.all([roleModelList(), loadGlobalDefaults()]).then(function (values) {
+      var models = values[0] || [];
+      var defaults = values[1] || {};
+      var summaryId = defaults.summaryModelId || "";
+      var rewriteId = defaults.rewriteModelId || "";
+      [summary.select, rewrite.select].forEach(function (select, index) {
+        models.forEach(function (model) {
+          var option = document.createElement("option");
+          option.value = String(model.id || "");
+          option.textContent = String(model.name || model.model || model.id || "");
           select.appendChild(option);
         });
         select.value = index === 0 ? summaryId : rewriteId;
       });
-      if (!summary.select.value && templates[0]) summary.select.value = String(templates[0].id || "");
-      if (!rewrite.select.value && templates[0]) rewrite.select.value = String(templates[0].id || "");
-      templateSelections.summary = String(summary.select.value || "");
-      templateSelections.rewrite = String(rewrite.select.value || "");
+      if (!summary.select.value && models[0]) summary.select.value = String(models[0].id || "");
+      if (!rewrite.select.value && models[0]) rewrite.select.value = String(models[0].id || "");
     });
   }
 
   function roleInsertControls() {
     resetRoleSelectionsOnRouteChange();
-    if (document.querySelector(".renovel-model-role-panel")) return;
-    var labels = Array.prototype.slice.call(document.querySelectorAll(".label,.select-label"));
+    var dialog = projectDialog();
+    var wizard = document.querySelector(".wizard-page");
+    var root = dialog || wizard;
+    if (!root) return;
+    if (root.querySelector(".renovel-project-model-role-panel, .renovel-model-role-panel")) return;
+    var labels = Array.prototype.slice.call(root.querySelectorAll(".label,.select-label"));
     var modelLabel = labels.find(function (element) { return roleText(element).indexOf("选择 AI 模型") >= 0; });
     if (!modelLabel || !modelLabel.parentNode) return;
     var panel = document.createElement("div");
-    panel.className = "renovel-model-role-panel";
+    panel.className = dialog ? "renovel-project-model-role-panel" : "renovel-model-role-panel";
     panel.style.cssText = "margin:0 0 12px;padding:12px;border:1px solid rgba(96,165,250,.35);border-radius:10px;background:rgba(30,41,59,.55);";
     var heading = document.createElement("div");
     heading.textContent = "阶段模型（独立配置）";
@@ -207,10 +384,10 @@
     var summary = roleSelect("总结模型", "renovel-summary-model");
     var rewrite = roleSelect("改写模型", "renovel-rewrite-model");
     summary.select.addEventListener("change", function () {
-      roleSelections.summary = String(summary.select.value || "");
+      if (!dialog) roleSelections.summary = String(summary.select.value || "");
     });
     rewrite.select.addEventListener("change", function () {
-      roleSelections.rewrite = String(rewrite.select.value || "");
+      if (!dialog) roleSelections.rewrite = String(rewrite.select.value || "");
     });
     panel.appendChild(summary.wrapper);
     panel.appendChild(rewrite.wrapper);
@@ -218,19 +395,19 @@
 
     Promise.all([
       roleModelList(),
-      resolveRoleProjectId().then(function (projectId) {
+      dialog ? resolveRoleProjectId().then(function (projectId) {
         return projectId ? bridge().invoke("get_project_settings", { id: projectId }) : null;
-      }),
+      }) : loadGlobalDefaults(),
     ]).then(function (values) {
       var models = values[0] || [];
-      var settings = values[1];
-      var summaryId = settings && settings.success && settings.data ? settings.data.summaryModelId : "";
-      var rewriteId = settings && settings.success && settings.data ? settings.data.rewriteModelId : "";
+      var settings = dialog ? bridgeData(values[1]) : values[1] || {};
+      var summaryId = settings.summaryModelId || "";
+      var rewriteId = settings.rewriteModelId || "";
       var legacy = roleCurrentLegacyModel();
       if (!rewriteId) rewriteId = legacy;
       if (!summaryId) summaryId = rewriteId;
-      if (roleSelections.summary) summaryId = roleSelections.summary;
-      if (roleSelections.rewrite) rewriteId = roleSelections.rewrite;
+      if (!dialog && roleSelections.summary) summaryId = roleSelections.summary;
+      if (!dialog && roleSelections.rewrite) rewriteId = roleSelections.rewrite;
       [summary.select, rewrite.select].forEach(function (select, index) {
         models.forEach(function (model) {
           var option = document.createElement("option");
@@ -242,42 +419,71 @@
       });
       if (!summary.select.value && models[0]) summary.select.value = String(models[0].id || "");
       if (!rewrite.select.value && models[0]) rewrite.select.value = String(models[0].id || "");
-      roleSelections.summary = String(summary.select.value || "");
-      roleSelections.rewrite = String(rewrite.select.value || "");
+      if (!dialog) {
+        roleSelections.summary = String(summary.select.value || "");
+        roleSelections.rewrite = String(rewrite.select.value || "");
+      }
     });
   }
 
   function rolePayload(command, args) {
+    if (command !== "update_project" && command !== "create_project") return args;
     if (!args || typeof args !== "object") return args;
-    var summary = document.querySelector(".renovel-summary-model");
-    var rewrite = document.querySelector(".renovel-rewrite-model");
-    var summaryValue = summary && summary.value ? String(summary.value) : roleSelections.summary;
-    var rewriteValue = rewrite && rewrite.value ? String(rewrite.value) : roleSelections.rewrite;
-    var summaryTemplate = document.querySelector(".renovel-summary-template");
-    var rewriteTemplate = document.querySelector(".renovel-rewrite-template");
-    var summaryTemplateValue = summaryTemplate && summaryTemplate.value ? String(summaryTemplate.value) : templateSelections.summary;
-    var rewriteTemplateValue = rewriteTemplate && rewriteTemplate.value ? String(rewriteTemplate.value) : templateSelections.rewrite;
-    if (!summaryValue || !rewriteValue) return args;
+    var scope = roleScope();
+    var summary = scope.querySelector(".renovel-summary-model");
+    var rewrite = scope.querySelector(".renovel-rewrite-model");
+    var dialog = projectDialog();
+    var summaryValue = summary && summary.value ? String(summary.value) : (dialog ? "" : roleSelections.summary);
+    var rewriteValue = rewrite && rewrite.value ? String(rewrite.value) : (dialog ? "" : roleSelections.rewrite);
+    var summaryTemplate = scope.querySelector(".renovel-summary-template");
+    var rewriteTemplate = scope.querySelector(".renovel-rewrite-template");
+    var summaryTemplateValue = summaryTemplate && summaryTemplate.value ? String(summaryTemplate.value) : (dialog ? "" : templateSelections.summary);
+    var rewriteTemplateValue = rewriteTemplate && rewriteTemplate.value ? String(rewriteTemplate.value) : (dialog ? "" : templateSelections.rewrite);
+    var patch = {};
+    if (summaryValue) patch.summaryModelId = summaryValue;
+    if (rewriteValue) {
+      patch.modelId = rewriteValue;
+      patch.rewriteModelId = rewriteValue;
+    }
+    if (summaryTemplateValue) patch.summaryTemplateId = summaryTemplateValue;
+    if (rewriteTemplateValue) patch.rewriteTemplateId = rewriteTemplateValue;
+    var summaryTemplateRevision = selectedTemplateRevision(summaryTemplate);
+    var rewriteTemplateRevision = selectedTemplateRevision(rewriteTemplate);
+    if (summaryTemplateValue && summaryTemplateRevision > 0) patch.summaryTemplateRevision = summaryTemplateRevision;
+    if (rewriteTemplateValue && rewriteTemplateRevision > 0) patch.rewriteTemplateRevision = rewriteTemplateRevision;
+    if (summaryTemplateValue || rewriteTemplateValue) {
+      patch.roleTemplatesOnly = !(dialog ? dialog.__renovelPromptEdited : wizardPromptEdited);
+    }
+    if (!Object.keys(patch).length) return args;
     if (command === "update_project" && args.data && typeof args.data === "object") {
-      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewriteValue, summaryModelId: summaryValue, rewriteModelId: rewriteValue, summaryTemplateId: summaryTemplateValue, rewriteTemplateId: rewriteTemplateValue }) });
+      return Object.assign({}, args, { data: Object.assign({}, args.data, patch) });
     }
     if (command === "create_project" && args.data && typeof args.data === "object") {
-      return Object.assign({}, args, { data: Object.assign({}, args.data, { modelId: rewriteValue, summaryModelId: summaryValue, rewriteModelId: rewriteValue, summaryTemplateId: summaryTemplateValue, rewriteTemplateId: rewriteTemplateValue }) });
+      return Object.assign({}, args, { data: Object.assign({}, args.data, patch) });
     }
     return args;
   }
 
   function startRoleControls() {
     try {
+      document.addEventListener("input", function (event) {
+        var target = event.target;
+        if (!target || !target.closest || !target.closest(".content-prompt,.prompt-tabs")) return;
+        var dialog = projectDialog();
+        if (dialog && dialog.contains(target)) dialog.__renovelPromptEdited = true;
+        else if (document.querySelector(".wizard-page")) wizardPromptEdited = true;
+      }, true);
       var observer = new MutationObserver(function () {
         roleInsertControls();
         templateInsertControls();
+        modelDefaultInsertControls();
         transferInsertControls();
         syncInsertNavigation();
       });
       observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
       roleInsertControls();
       templateInsertControls();
+      modelDefaultInsertControls();
       transferInsertControls();
       syncInsertNavigation();
     } catch (_) {}

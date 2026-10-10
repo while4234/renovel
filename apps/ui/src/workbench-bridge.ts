@@ -27,6 +27,12 @@ type AuthFetch = (url: string, init?: RequestInit) => Promise<Response>;
 type LegacyResult = { success: boolean; data?: unknown; error?: { message: string; code?: string } };
 type VirtualFile = { name: string; bytes: Uint8Array };
 type StoredSource = { draftId: string; sourceId: string; sourceRevision: number; displayName: string; splitRevision?: number; preview?: Record<string, unknown>; previewOptions?: Record<string, unknown> };
+type GlobalDefaults = {
+  summaryModelId?: string;
+  rewriteModelId?: string;
+  summaryTemplateId?: string;
+  rewriteTemplateId?: string;
+};
 type LegacyTemplate = {
   id: string;
   name: string;
@@ -162,6 +168,20 @@ function jsonString(value: unknown, fallback: unknown): string {
 function parseJson(value: unknown): Record<string, unknown> {
   if (typeof value !== "string") return record(value);
   try { return record(JSON.parse(value)); } catch { return {}; }
+}
+
+function globalDefaultsFromConfig(value: unknown): GlobalDefaults {
+  const config = record(value);
+  const provider = parseJson(config.providerJson ?? config.provider_json);
+  const defaults = record(provider.defaults ?? provider.defaultConfig ?? provider.default_config);
+  const models = record(defaults.models ?? defaults.model);
+  const templates = record(defaults.templates ?? defaults.template);
+  return {
+    summaryModelId: stringValue(defaults.summaryModelId ?? defaults.summary_model_id ?? models.summaryModelId ?? models.summary_model_id).trim() || undefined,
+    rewriteModelId: stringValue(defaults.rewriteModelId ?? defaults.rewrite_model_id ?? models.rewriteModelId ?? models.rewrite_model_id).trim() || undefined,
+    summaryTemplateId: stringValue(defaults.summaryTemplateId ?? defaults.summary_template_id ?? templates.summaryTemplateId ?? templates.summary_template_id).trim() || undefined,
+    rewriteTemplateId: stringValue(defaults.rewriteTemplateId ?? defaults.rewrite_template_id ?? templates.rewriteTemplateId ?? templates.rewrite_template_id).trim() || undefined,
+  };
 }
 
 type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages";
@@ -1778,9 +1798,22 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           state.defaultModelId = models.find((model) => Boolean(model.isDefault))?.id as string | undefined;
           return result({ models });
         }
+        case "get_global_defaults": {
+          return result({ defaults: await loadGlobalDefaults() });
+        }
+        case "save_global_defaults": {
+          const defaults = record(value.defaults);
+          return result({ defaults: await saveGlobalDefaults({
+            summaryModelId: stringValue(defaults.summaryModelId).trim() || undefined,
+            rewriteModelId: stringValue(defaults.rewriteModelId).trim() || undefined,
+            summaryTemplateId: stringValue(defaults.summaryTemplateId).trim() || undefined,
+            rewriteTemplateId: stringValue(defaults.rewriteTemplateId).trim() || undefined,
+          }) });
+        }
         case "get_config": {
           const models = (await loadModelCatalog()).map((model) => modelData(record(model)));
-          return result({ config: { ai: { defaultModelId: state.defaultModelId ?? models.find((model) => Boolean(model.isDefault))?.id ?? models[0]?.id ?? null } } });
+          const defaults = await loadGlobalDefaults();
+          return result({ config: { ai: { defaultModelId: defaults.rewriteModelId ?? state.defaultModelId ?? models.find((model) => Boolean(model.isDefault))?.id ?? models[0]?.id ?? null }, defaults } });
         }
         case "create_ai_model": {
           const data = { ...record(value.data) };
@@ -2178,13 +2211,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           const data = record(value.data);
           const source = await ensureSplit(stringValue(data.bookPath), data.txtSplitRules);
-          const modelId = stringValue(data.modelId) || state.defaultModelId;
+          const defaults = await loadGlobalDefaults();
+          const rewriteModelId = stringValue(data.rewriteModelId).trim()
+            || stringValue(data.modelId).trim()
+            || defaults.rewriteModelId
+            || state.defaultModelId;
+          const summaryModelId = stringValue(data.summaryModelId).trim()
+            || defaults.summaryModelId
+            || rewriteModelId;
+          const modelId = rewriteModelId;
           if (!modelId) throw new Error("请选择 AI 模型");
-          const requestedRewriteTemplateId = stringValue(data.rewriteTemplateId, stringValue(data.templateId));
-          const requestedSummaryTemplateId = stringValue(data.summaryTemplateId, requestedRewriteTemplateId);
+          const requestedRewriteTemplateId = stringValue(data.rewriteTemplateId, stringValue(data.templateId)).trim()
+            || defaults.rewriteTemplateId;
+          const requestedSummaryTemplateId = stringValue(data.summaryTemplateId).trim()
+            || defaults.summaryTemplateId
+            || requestedRewriteTemplateId;
           const rewriteTemplate = await ensureTemplateRole("rewrite", requestedRewriteTemplateId);
           const summaryTemplate = await ensureTemplateRole("summary", requestedSummaryTemplateId, rewriteTemplate);
-          const custom = record(data.customPrompts);
+          const custom = record(data.roleTemplatesOnly ? undefined : data.customPrompts);
           // Prompt edits belong to the project settings row. The selected
           // global template is only the immutable starting point; never create
           // a new global template as a side effect of project creation.
@@ -2193,8 +2237,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // Legacy callers still refer to the rewrite copy as the project
           // template document; keep that alias while persisting both roles.
           const projectTemplateDocument = rewriteTemplateDocument;
-          const summaryModelId = stringValue(data.summaryModelId, modelId);
-          const rewriteModelId = stringValue(data.rewriteModelId, modelId);
           const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId: rewriteModelId, summaryModelId, rewriteModelId, templateId: rewriteTemplate.id, templateRevision: rewriteTemplate.currentRevision, summaryTemplateId: summaryTemplate.id, summaryTemplateRevision: summaryTemplate.currentRevision, rewriteTemplateId: rewriteTemplate.id, rewriteTemplateRevision: rewriteTemplate.currentRevision, concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
           await saveDraft(draft);
           const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: "automatic", concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
@@ -2221,25 +2263,34 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const currentProject = record(workspace.project);
+          const currentSettings = await readProjectSettings(options.requestJson, projectId);
+          const currentBase = parseJson(currentSettings.baseJson);
           const nextProjectName = stringValue(data.name).trim();
           const currentProjectName = stringValue(currentProject.name).trim();
           const selectedRewriteTemplateId = stringValue(data.rewriteTemplateId, stringValue(data.templateId)).trim();
-          const selectedSummaryTemplateId = stringValue(data.summaryTemplateId, selectedRewriteTemplateId).trim();
-          const currentRewriteDocument = selectedRewriteTemplateId
+          const selectedSummaryTemplateId = stringValue(data.summaryTemplateId).trim()
+            || (!stringValue(data.rewriteTemplateId).trim() ? stringValue(data.templateId).trim() : "");
+          const currentRewriteTemplateId = stringValue(currentBase.rewriteTemplateId ?? currentBase.templateId).trim();
+          const currentSummaryTemplateId = stringValue(currentBase.summaryTemplateId ?? currentRewriteTemplateId).trim();
+          const currentRewriteDocument = selectedRewriteTemplateId && selectedRewriteTemplateId !== currentRewriteTemplateId
             ? await fetchDocument(selectedRewriteTemplateId)
             : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot), undefined, "rewrite");
-          const currentSummaryDocument = selectedSummaryTemplateId
+          const currentSummaryDocument = selectedSummaryTemplateId && selectedSummaryTemplateId !== currentSummaryTemplateId
             ? await fetchDocument(selectedSummaryTemplateId)
             : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot), undefined, "summary");
           const selectedRewriteTemplateRevision = numberValue(
-            data.rewriteTemplateRevision ?? data.templateRevision,
-            selectedRewriteTemplateId ? numberValue(templates.get(selectedRewriteTemplateId)?.currentRevision, NaN) : NaN,
+            data.rewriteTemplateRevision ?? (!stringValue(data.rewriteTemplateId).trim() ? data.templateRevision : undefined),
+            selectedRewriteTemplateId && selectedRewriteTemplateId !== currentRewriteTemplateId
+              ? numberValue(currentRewriteDocument.revision, NaN)
+              : numberValue(currentBase.rewriteTemplateRevision ?? currentBase.templateRevision, NaN),
           );
           const selectedSummaryTemplateRevision = numberValue(
             data.summaryTemplateRevision,
-            selectedSummaryTemplateId ? numberValue(templates.get(selectedSummaryTemplateId)?.currentRevision, NaN) : NaN,
+            selectedSummaryTemplateId && selectedSummaryTemplateId !== currentSummaryTemplateId
+              ? numberValue(currentSummaryDocument.revision, NaN)
+              : numberValue(currentBase.summaryTemplateRevision ?? currentBase.templateRevision, NaN),
           );
-          const custom = record(data.customPrompts);
+          const custom = record(data.roleTemplatesOnly ? undefined : data.customPrompts);
           const nextRewriteDocument = Object.keys(custom).length ? templateDocument(legacyTemplate(currentRewriteDocument), custom) : currentRewriteDocument;
           const nextSummaryDocument = Object.keys(custom).length ? templateDocument(legacyTemplate(currentSummaryDocument), custom) : currentSummaryDocument;
           const hasExplicitRoleUpdate = Boolean(
