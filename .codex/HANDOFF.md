@@ -10,7 +10,7 @@ Branch: `main`
 
 ## Current Position
 
-实现已完成，核心变更已提交为 `616421d`，legacy UI 资源配套修复已提交为 `dfeb2c7`，最终交接记录为 `e1861a0`，均已推送到 `origin/main`。数据库 schema 已升至 17。改写 revision 保留发布时的 `quality_status`，新增 `quality_config_changed` 和 `quality_config_change_reason`；旧版本把 `stale` 混作配置失效的迁移逻辑会从不可变 patch set 恢复真实质量状态。配置变更只标记新鲜度，不覆盖当前正文、指针或 `too_short`。
+实现已完成，核心变更已提交为 `616421d`，legacy UI 资源配套修复已提交为 `dfeb2c7`，最终交接记录也已推送到 `origin/main`。数据库 schema 已升至 17。改写 revision 保留发布时的 `quality_status`，新增 `quality_config_changed` 和 `quality_config_change_reason`；旧版本把 `stale` 混作配置失效的迁移逻辑会从不可变 patch set 恢复真实质量状态。配置变更只标记新鲜度，不覆盖当前正文、指针或 `too_short`。
 
 ## Implemented Behavior
 
@@ -49,6 +49,7 @@ Branch: `main`
 
 - `.codex/`、构建目录、上传源文件和诊断截图均不纳入提交。
 - 当前 provider 日志中的中文在部分 PowerShell 输出中可能显示为乱码；验收 JSON、数据库字段和 UTF-8 文件内容均已按程序结果校验。
+
 
 
 
