@@ -1,3 +1,12 @@
+## 2026-10-11 — Separate semi-automatic summary and identification phases
+
+- Added `SummaryProcessStage` (`all`, `summary`, `identification`) across the runtime and server API. Empty process bodies remain backward-compatible; identification requires a completed summary and can reopen a summary run whose summary phase is terminal while identification is queued.
+- Semi-automatic bridge execution now publishes stage 3 before dispatching identification, uses project/run execution fences, resumes idempotently after refresh/restart/navigation, keeps stage 3 after identification, and leaves default scene approval to the existing Continue gate. Automatic mode keeps the existing `runAutomatic`/`all` path.
+- Added phase-aware chapter retries, skip handling, legacy stage-entry hook, and UI/API/Rust regression coverage.
+- Validation: workspace Rust tests passed; UI typecheck and 91 unit tests passed; lint/contracts passed; desktop release build passed; Android arm64 release APK build and apksigner v2 verification passed.
+- Desktop SHA-256: `4BE851FAD723E1B50C26CD9411576EA28ADECCA44DF65B7ECC6C359B4557B1D1`.
+- Android arm64 APK SHA-256: `7683621E9CC25089685F4F3BEEB8A7554AC2FEBEE596BC4A342D3EC11DDA3AFC`.
+- Unrelated pre-existing retry-configuration changes remain outside the feature commit.
 ## 2026-10-10 — Allow repeated provider model IDs with distinct custom names
 
 - Storage schema version 15 replaces the old `UNIQUE(provider, model_id)` constraint with `UNIQUE(display_name)`, preserving model UUID references and suffixing legacy duplicate names during migration.
@@ -685,3 +694,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - The default-retry run reached 7/7 summary and 7/7 identification and published one real rewrite body (chapter 5, 2787 characters, `passed`) while later chapters exercised independent rewrite and allocation retries. It was stopped after the configured upstream provider continued returning empty responses and holding requests at its timeout; no stage-5 event was claimed.
 - A second fresh project `2fc60f46-bab2-4279-a2d4-a0bf36885b70` with the final executable and retry count 0 reached 7/7 summary and identification and emitted early stage-4 progress, then was stopped when the same provider left the first rewrite request pending. Both projects and all diagnostics remain ignored under `.codex/`.
 - Local implementation commit is `0733fab` (`feat: add streaming automatic processing mode`); final release hashes are recorded above and in `.codex/HANDOFF.md`.
+
+\n

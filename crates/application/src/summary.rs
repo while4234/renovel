@@ -95,6 +95,25 @@ pub struct SummaryRunRequest {
     pub options: SummaryOptions,
 }
 
+/// Selects the model work owned by the current workbench stage. Older hosts
+/// keep the combined path while semi-automatic hosts cross a durable boundary
+/// between summary and identification.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryProcessStage {
+    #[default]
+    All,
+    Summary,
+    Identification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChapterRefresh {
+    Reuse,
+    Summary,
+    Identification,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryWarning {
@@ -218,6 +237,8 @@ pub enum SummaryError {
     Stopped,
     #[error("summary source snapshot changed")]
     SourceChanged,
+    #[error("scene identification requires a completed summary: {0}")]
+    IdentificationPrerequisite(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,8 +392,25 @@ impl SummaryService {
     }
 
     pub fn run(&self, run_id: EntityId) -> Result<SummaryRunResult, SummaryError> {
+        self.run_stage(run_id, SummaryProcessStage::All)
+    }
+
+    pub fn run_stage(
+        &self,
+        run_id: EntityId,
+        stage: SummaryProcessStage,
+    ) -> Result<SummaryRunResult, SummaryError> {
         let tasks = self.storage.list_summary_chapters(run_id)?;
         let run = self.storage.get_summary_run(run_id)?;
+        if run.stop_requested || matches!(run.status.as_str(), "stopping" | "paused" | "cancelled")
+        {
+            return Err(SummaryError::Stopped);
+        }
+        if stage == SummaryProcessStage::Identification {
+            for task in &tasks {
+                self.require_completed_summary(task)?;
+            }
+        }
         let snapshot = serde_json::from_str::<Value>(&run.snapshot_json).unwrap_or(Value::Null);
         let automatic_mode = snapshot
             .get("mode")
@@ -409,7 +447,33 @@ impl SummaryService {
                 tasks.len() as i64,
             )?)
         };
-        let chapter_ids = tasks
+        let mut pending = Vec::new();
+        for task in tasks {
+            let revision = self.storage.current_summary_revision(task.id)?;
+            let summary_ready = matches!(
+                task.summary_status.as_str(),
+                "succeeded" | "succeeded_with_review"
+            ) && revision
+                .as_ref()
+                .is_some_and(|revision| revision.summary_json.is_some());
+            let identification_ready = task.identification_status == "succeeded"
+                && revision
+                    .as_ref()
+                    .is_some_and(|revision| revision.identification_json.is_some());
+            let ready = match stage {
+                SummaryProcessStage::Summary => summary_ready,
+                SummaryProcessStage::Identification => identification_ready,
+                SummaryProcessStage::All => summary_ready && identification_ready,
+            };
+            if !ready {
+                pending.push(task);
+            }
+        }
+        self.storage.begin_summary_processing(
+            run_id,
+            &pending.iter().map(|task| task.id).collect::<Vec<_>>(),
+        )?;
+        let chapter_ids = pending
             .into_iter()
             .map(|task| task.chapter_id)
             .collect::<VecDeque<_>>();
@@ -442,9 +506,12 @@ impl SummaryService {
                         if should_stop {
                             break;
                         }
-                        if let Err(error) =
-                            self.process_chapter_with_mode(run_id, &chapter_id, false, false)
-                            && let Ok(mut first) = first_error.lock()
+                        if let Err(error) = self.process_chapter_stage(
+                            run_id,
+                            &chapter_id,
+                            stage,
+                            ChapterRefresh::Reuse,
+                        ) && let Ok(mut first) = first_error.lock()
                             && first.is_none()
                         {
                             *first = Some(error);
@@ -483,19 +550,41 @@ impl SummaryService {
             &format!("single chapter summary is running: {chapter_id}"),
             1,
         )?;
-        let result = self.process_chapter_with_mode(run_id, chapter_id, false, false);
+        let result = self.process_chapter_stage(
+            run_id,
+            chapter_id,
+            SummaryProcessStage::All,
+            ChapterRefresh::Reuse,
+        );
         if self.storage.get_summary_run(run_id)?.stop_requested {
             self.storage.settle_summary_stop(run_id)?;
         }
         result
     }
 
-    fn process_chapter_with_mode(
+    fn require_completed_summary(&self, task: &SummaryChapterTask) -> Result<(), SummaryError> {
+        let revision = self.storage.current_summary_revision(task.id)?;
+        if !matches!(
+            task.summary_status.as_str(),
+            "succeeded" | "succeeded_with_review"
+        ) || revision
+            .as_ref()
+            .and_then(|revision| revision.summary_json.as_ref())
+            .is_none()
+        {
+            return Err(SummaryError::IdentificationPrerequisite(
+                task.chapter_id.clone(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn process_chapter_stage(
         &self,
         run_id: EntityId,
         chapter_id: &str,
-        force_regenerate: bool,
-        force_identification: bool,
+        stage: SummaryProcessStage,
+        refresh: ChapterRefresh,
     ) -> Result<SummaryChapterTask, SummaryError> {
         let run = self.storage.get_summary_run(run_id)?;
         if run.stop_requested || matches!(run.status.as_str(), "stopping" | "paused" | "cancelled")
@@ -525,32 +614,36 @@ impl SummaryService {
         let mut identification_status = latest
             .map(|revision| revision.identification_status.clone())
             .unwrap_or_else(|| task.identification_status.clone());
-        if force_regenerate {
+        if stage == SummaryProcessStage::Identification {
+            self.require_completed_summary(&task)?;
+        }
+        if refresh == ChapterRefresh::Summary {
             summary_json = None;
             summary_status = "queued".to_owned();
             identification_json = None;
             identification_status = "queued".to_owned();
-        } else if force_identification {
+        } else if refresh == ChapterRefresh::Identification {
             identification_json = None;
             identification_status = "queued".to_owned();
         } else if summary_json.is_some()
-            && identification_json.is_some()
             && matches!(
                 summary_status.as_str(),
                 "succeeded" | "succeeded_with_review"
             )
-            && matches!(identification_status.as_str(), "succeeded")
+            && (stage == SummaryProcessStage::Summary
+                || (identification_json.is_some() && identification_status == "succeeded"))
         {
             return Ok(task);
         }
         let mut failure: Option<(SummaryFailureKind, String)> = None;
         let mut summary_generated = false;
 
-        if summary_json.is_none()
-            || !matches!(
-                summary_status.as_str(),
-                "succeeded" | "succeeded_with_review"
-            )
+        if stage != SummaryProcessStage::Identification
+            && (summary_json.is_none()
+                || !matches!(
+                    summary_status.as_str(),
+                    "succeeded" | "succeeded_with_review"
+                ))
         {
             self.storage
                 .mark_summary_chapter_processing(task.id, "summary")?;
@@ -563,6 +656,11 @@ impl SummaryService {
             if let Some(summary) = summary {
                 summary_json = Some(summary);
                 summary_generated = true;
+                // A regenerated summary invalidates any identification that
+                // was bound to the previous summary revision. The next
+                // phase must rebuild it from the new summary payload.
+                identification_json = None;
+                identification_status = "queued".to_owned();
             }
             failure = error;
             let _ = self.storage.record_summary_attempt(
@@ -577,7 +675,8 @@ impl SummaryService {
             )?;
         }
 
-        if failure.is_none()
+        if stage != SummaryProcessStage::Summary
+            && failure.is_none()
             && (identification_json.is_none()
                 || !matches!(identification_status.as_str(), "succeeded"))
         {
@@ -680,6 +779,15 @@ impl SummaryService {
         run_id: EntityId,
         chapter_id: &str,
     ) -> Result<SummaryChapterTask, SummaryError> {
+        self.regenerate_chapter_stage(run_id, chapter_id, SummaryProcessStage::All)
+    }
+
+    pub fn regenerate_chapter_stage(
+        &self,
+        run_id: EntityId,
+        chapter_id: &str,
+        stage: SummaryProcessStage,
+    ) -> Result<SummaryChapterTask, SummaryError> {
         let task = self.storage.get_summary_chapter_by_id(run_id, chapter_id)?;
         let run = self.storage.get_summary_run(run_id)?;
         let _operation_lock = SummaryOperationGuard::acquire(
@@ -699,11 +807,23 @@ impl SummaryService {
         // the summary only makes a gateway timeout more likely.  Keep the
         // explicit full regeneration behavior for chapters whose summary is
         // missing/failed or whose two stages already succeeded.
-        let regenerate_summary = !matches!(
-            task.summary_status.as_str(),
-            "succeeded" | "succeeded_with_review"
-        ) || matches!(task.identification_status.as_str(), "succeeded");
-        let result = self.process_chapter_with_mode(run_id, chapter_id, regenerate_summary, false);
+        let refresh = match stage {
+            SummaryProcessStage::Summary => ChapterRefresh::Summary,
+            SummaryProcessStage::Identification => ChapterRefresh::Identification,
+            SummaryProcessStage::All => {
+                if !matches!(
+                    task.summary_status.as_str(),
+                    "succeeded" | "succeeded_with_review"
+                ) || task.identification_status == "succeeded"
+                {
+                    ChapterRefresh::Summary
+                } else {
+                    ChapterRefresh::Reuse
+                }
+            }
+        };
+        self.storage.begin_summary_processing(run_id, &[task.id])?;
+        let result = self.process_chapter_stage(run_id, chapter_id, stage, refresh);
         if self.storage.get_summary_run(run_id)?.stop_requested {
             self.storage.settle_summary_stop(run_id)?;
         }
@@ -722,30 +842,7 @@ impl SummaryService {
         run_id: EntityId,
         chapter_id: &str,
     ) -> Result<SummaryChapterTask, SummaryError> {
-        let task = self.storage.get_summary_chapter_by_id(run_id, chapter_id)?;
-        let run = self.storage.get_summary_run(run_id)?;
-        let _operation_lock = SummaryOperationGuard::acquire(
-            Arc::clone(&self.storage),
-            run.project_id,
-            "summary-identification-retry",
-            &format!("single chapter scene identification retry is running: {chapter_id}"),
-            1,
-        )?;
-        if !matches!(
-            task.summary_status.as_str(),
-            "succeeded" | "succeeded_with_review"
-        ) {
-            return Err(SummaryError::Output {
-                kind: SummaryFailureKind::SchemaError,
-                message: "scene identification retry requires a completed summary".to_owned(),
-            });
-        }
-        let result = self.process_chapter_with_mode(run_id, chapter_id, false, true);
-        if result.is_ok() {
-            self.storage
-                .invalidate_approved_scene_sets_for_chapter(run_id, chapter_id)?;
-        }
-        result
+        self.regenerate_chapter_stage(run_id, chapter_id, SummaryProcessStage::Identification)
     }
 
     pub fn stop(&self, run_id: EntityId) -> Result<SummaryRun, SummaryError> {
@@ -2080,6 +2177,76 @@ mod tests {
                 .all(|chapter| chapter.status == "succeeded")
         );
         assert!(model.max_active.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn summary_stage_publishes_without_identification_until_phase_two() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let model = Arc::new(RetryIdentificationModel {
+            summary_calls: AtomicUsize::new(0),
+            identification_calls: AtomicUsize::new(0),
+        });
+        let service = SummaryService::with_model(storage.clone(), model.clone());
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"mode":"semi_automatic"}"#.to_owned(),
+                    idempotency_key: "summary-phase-boundary".to_owned(),
+                    options: SummaryOptions::default(),
+                },
+            )
+            .expect("run");
+
+        let summary = service
+            .run_stage(run.id, SummaryProcessStage::Summary)
+            .expect("summary stage");
+        assert_eq!(model.summary_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(model.identification_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(summary.run.status, "completed");
+        assert!(summary.chapters.iter().all(|chapter| {
+            chapter.summary_status == "succeeded" && chapter.identification_status == "queued"
+        }));
+
+        let identification = service
+            .run_stage(run.id, SummaryProcessStage::Identification)
+            .expect("identification stage");
+        assert!(model.identification_calls.load(Ordering::SeqCst) > 0);
+        assert_eq!(model.summary_calls.load(Ordering::SeqCst), 2);
+        assert!(identification.chapters.iter().all(|chapter| {
+            chapter.summary_status == "succeeded"
+                && matches!(
+                    chapter.identification_status.as_str(),
+                    "refused" | "succeeded"
+                )
+        }));
+    }
+
+    #[test]
+    fn identification_stage_requires_a_completed_summary() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let service =
+            SummaryService::with_model(storage, Arc::new(ParallelSummaryModel::default()));
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: "{}".to_owned(),
+                    idempotency_key: "identification-prerequisite".to_owned(),
+                    options: SummaryOptions::default(),
+                },
+            )
+            .expect("run");
+        assert!(matches!(
+            service.run_stage(run.id, SummaryProcessStage::Identification),
+            Err(SummaryError::IdentificationPrerequisite(_))
+        ));
     }
 
     #[test]

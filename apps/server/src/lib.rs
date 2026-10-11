@@ -37,8 +37,9 @@ use runtime_core::{
     DestinationPolicy, DeterministicSummaryModel, InputFilePort, InputFileRequest, InputOrigin,
     OwnedBytesInputFilePort, QUALITY_METRIC_VERSION, QualityStatus, RewritePlanRequest,
     RuntimeService, SceneReviewQuery, SceneReviewRequest, SummaryError, SummaryModel,
-    SummaryModelError, SummaryModelInput, SummaryModelOutput, SummaryRunRequest, SummaryTaskKind,
-    count_graphemes_non_whitespace, evaluate_no_scene, evaluate_quality, parse_model_response,
+    SummaryModelError, SummaryModelInput, SummaryModelOutput, SummaryProcessStage,
+    SummaryRunRequest, SummaryTaskKind, count_graphemes_non_whitespace, evaluate_no_scene,
+    evaluate_quality, parse_model_response,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -2452,6 +2453,7 @@ async fn get_summary_run(
 async fn process_summary_run(
     State(state): State<AppState>,
     Path(run_id): Path<EntityId>,
+    body: Bytes,
 ) -> impl IntoResponse {
     let Some(summary) = state.service.summary() else {
         return (
@@ -2464,7 +2466,21 @@ async fn process_summary_run(
         Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
         Err(error) => return summary_error_response(error),
     };
-    let result = tokio::task::spawn_blocking(move || service.run(run_id)).await;
+    let request = if body.is_empty() {
+        SummaryProcessRequest::default()
+    } else {
+        match serde_json::from_slice::<SummaryProcessRequest>(&body) {
+            Ok(request) => request,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "summary process request is invalid JSON"})),
+                );
+            }
+        }
+    };
+    let result =
+        tokio::task::spawn_blocking(move || service.run_stage(run_id, request.stage)).await;
     match result {
         Ok(Ok(value)) => (StatusCode::OK, Json(json!(value))),
         Ok(Err(error)) => summary_error_response(error),
@@ -2476,11 +2492,20 @@ async fn process_summary_run(
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SummaryProcessRequest {
+    #[serde(default)]
+    stage: SummaryProcessStage,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SummaryChapterRegenerateRequest {
     #[serde(default)]
     use_current_model: bool,
     #[serde(default)]
     identification_only: bool,
+    #[serde(default)]
+    stage: Option<SummaryProcessStage>,
 }
 
 fn summary_model_for_run(
@@ -3119,10 +3144,14 @@ async fn regenerate_summary_chapter(
     // tests.  Keep that blocking call off Axum's runtime thread: provider
     // retries can take minutes, and a slow regeneration must not make health,
     // status, or cancellation requests look like a dead desktop app.
-    let identification_only = retry_request.identification_only;
+    let identification_only = retry_request.identification_only
+        || retry_request.stage == Some(SummaryProcessStage::Identification);
+    let summary_only = retry_request.stage == Some(SummaryProcessStage::Summary);
     let result = tokio::task::spawn_blocking(move || {
         if identification_only {
             service.retry_identification(run_id, &chapter_id)
+        } else if summary_only {
+            service.regenerate_chapter_stage(run_id, &chapter_id, SummaryProcessStage::Summary)
         } else {
             service.regenerate_chapter(run_id, &chapter_id)
         }
@@ -5563,6 +5592,7 @@ fn summary_error_response(
         ) => StatusCode::CONFLICT,
         runtime_core::SummaryError::InvalidOptions(_)
         | runtime_core::SummaryError::NoChapters(_)
+        | runtime_core::SummaryError::IdentificationPrerequisite(_)
         | runtime_core::SummaryError::Output { .. } => StatusCode::BAD_REQUEST,
         runtime_core::SummaryError::Model(_) => StatusCode::UNPROCESSABLE_ENTITY,
         runtime_core::SummaryError::Storage(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -7299,6 +7329,7 @@ mod tests {
         );
 
         let current = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri(format!("/api/summary-chapters/{task_id}"))
@@ -7315,6 +7346,91 @@ mod tests {
             serde_json::from_slice(&body).expect("current revision JSON");
         assert_eq!(current_json["revision"]["status"], "succeeded");
         assert!(current_json["revision"]["summaryJson"].is_string());
+
+        let phased_request = serde_json::json!({
+            "sourceId": source.id,
+            "sourceRevision": 1,
+            "splitRevision": 1,
+            "snapshotJson": "{\"mode\":\"semi_automatic\"}",
+            "idempotencyKey": "summary-http-phased-run",
+            "options": {"maxChunkChars": 10000, "overlapChars": 10, "maxContextChars": 12000, "maxOutputChars": 10000}
+        });
+        let phased_started = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/projects/{}/summary-runs", project.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&phased_request).expect("phased request"),
+                    ))
+                    .expect("phased start request"),
+            )
+            .await
+            .expect("phased start response");
+        assert_eq!(phased_started.status(), StatusCode::CREATED);
+        let body = to_bytes(phased_started.into_body(), usize::MAX)
+            .await
+            .expect("phased start body");
+        let phased_json: serde_json::Value =
+            serde_json::from_slice(&body).expect("phased start JSON");
+        let phased_run_id = phased_json["run"]["id"].as_str().expect("phased run id");
+        let summary_phase = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/summary-runs/{phased_run_id}/process"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"stage":"summary"}"#))
+                    .expect("summary phase request"),
+            )
+            .await
+            .expect("summary phase response");
+        assert_eq!(summary_phase.status(), StatusCode::OK);
+        let body = to_bytes(summary_phase.into_body(), usize::MAX)
+            .await
+            .expect("summary phase body");
+        let summary_phase_json: serde_json::Value =
+            serde_json::from_slice(&body).expect("summary phase JSON");
+        assert!(
+            summary_phase_json["chapters"]
+                .as_array()
+                .expect("summary chapters")
+                .iter()
+                .all(|chapter| {
+                    chapter["summaryStatus"] == "succeeded"
+                        && chapter["identificationStatus"] == "queued"
+                })
+        );
+        let identification_phase = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/summary-runs/{phased_run_id}/process"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"stage":"identification"}"#))
+                    .expect("identification phase request"),
+            )
+            .await
+            .expect("identification phase response");
+        assert_eq!(identification_phase.status(), StatusCode::OK);
+        let body = to_bytes(identification_phase.into_body(), usize::MAX)
+            .await
+            .expect("identification phase body");
+        let identification_phase_json: serde_json::Value =
+            serde_json::from_slice(&body).expect("identification phase JSON");
+        assert!(
+            identification_phase_json["chapters"]
+                .as_array()
+                .expect("identification chapters")
+                .iter()
+                .all(|chapter| {
+                    chapter["summaryStatus"] == "succeeded"
+                        && chapter["identificationStatus"] == "succeeded"
+                })
+        );
     }
 
     #[tokio::test]

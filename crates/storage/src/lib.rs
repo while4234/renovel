@@ -3180,6 +3180,43 @@ impl Storage {
         Ok(attempt)
     }
 
+    /// Reopen a completed summary batch for a new phase. Queue its selected
+    /// tasks atomically so polling cannot immediately reconcile the batch back
+    /// to completed before the workers have started, and Stop remains durable.
+    pub fn begin_summary_processing(
+        &self,
+        run_id: EntityId,
+        task_ids: &[EntityId],
+    ) -> Result<(), StorageError> {
+        if task_ids.is_empty() {
+            return Ok(());
+        }
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let (status, stop_requested): (String, bool) = transaction.query_row(
+            "SELECT status, stop_requested FROM summary_runs WHERE id = ?1",
+            [run_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if stop_requested || matches!(status.as_str(), "paused" | "stopping" | "cancelled") {
+            return Err(StorageError::InvalidRunState { run_id, status });
+        }
+        let timestamp = now();
+        for task_id in task_ids {
+            transaction.execute(
+                "UPDATE summary_chapters SET status = 'queued', updated_at = ?1 WHERE id = ?2 AND run_id = ?3",
+                params![timestamp, task_id.to_string(), run_id.to_string()],
+            )?;
+        }
+        transaction.execute(
+            "UPDATE summary_runs SET status = 'running', revision = revision + 1, updated_at = ?1 WHERE id = ?2",
+            params![timestamp, run_id.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Mark the currently executing summary stage before calling the model.
     /// The durable status is intentionally written ahead of the provider
     /// request so readers can show active chapters while the request is in

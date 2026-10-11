@@ -128,6 +128,32 @@ if (!patched.includes('skip_summary_failures')) {
   changed = true;
 }
 
+
+// Semi-automatic identification starts when the visible stage-3 panel is
+// entered. Keep this hook in the generated legacy bundle because both the
+// desktop and Android workbenches use the same asset. The bridge owns the
+// durable idempotency fence; the panel only supplies stage-entry intent.
+const semiAutomaticIdentificationMarker = "RENOVEL semi-automatic identification stage entry";
+if (!patched.includes(semiAutomaticIdentificationMarker)) {
+  const stageWatcher = 'q(()=>g.value?.currentStage';
+  const watcherStart = patched.indexOf(stageWatcher);
+  const watcherEndMarker = '},{immediate:!0}),q(l,async M=>';
+  const watcherEnd = watcherStart < 0 ? -1 : patched.indexOf(watcherEndMarker, watcherStart);
+  if (watcherStart < 0 || watcherEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (semi-automatic identification entry)");
+  }
+  const entryHook = `,q(()=>{if(l.value&&a.value===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"&&Re.value.some(M=>M.stageStatus?.[k.IDENTIFY]?.status!==x.COMPLETED)){/* ${semiAutomaticIdentificationMarker} */void N()}},{immediate:!0})`;
+  patched = `${patched.slice(0, watcherEnd)}},{immediate:!0})${entryHook},q(l,async M=>${patched.slice(watcherEnd + watcherEndMarker.length)}`;
+  changed = true;
+}
+
+const oldSkipSuccessMessage = "已跳过失败章节，已进入改写阶段";
+const newSkipSuccessMessage = "已跳过失败章节，正在继续后续阶段";
+if (patched.includes(oldSkipSuccessMessage)) {
+  patched = patched.replaceAll(oldSkipSuccessMessage, newSkipSuccessMessage);
+  changed = true;
+}
+
 if (changed) await writeFile(assetPath, patched, "utf8");
 
 // Vite lazy-loads the legacy progress CSS after mobile.css. The parity rules

@@ -168,6 +168,93 @@ test("a newly created running summary run dispatches its worker and reports the 
   assert.equal(backend.events.some((event) => event.event === "pipeline-error"), false);
 });
 
+test("semi-automatic processing crosses the visible stage boundary before identification", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const calls = [];
+  const events = [];
+  const timeline = [];
+  const processStages = [];
+  let activePhase = "";
+  let phasePolls = 0;
+  let summaryStatus = "queued";
+  let identificationStatus = "queued";
+  let runStatus = "running";
+  const run = () => ({
+    id: "run-phased",
+    status: runStatus,
+    sourceId: "source-phased",
+    sourceRevision: 1,
+    splitRevision: 1,
+  });
+  const workspace = () => {
+    if (activePhase) {
+      phasePolls += 1;
+      if (phasePolls >= 2) {
+        if (activePhase === "summary") summaryStatus = "succeeded";
+        if (activePhase === "identification") identificationStatus = "succeeded";
+        runStatus = "completed";
+        activePhase = "";
+      }
+    }
+    return {
+      project: { id: "project-phased", name: "阶段验收工程", status: "pending", currentStage: 2 },
+      snapshot: { id: "snapshot-phased", mode: "semi_automatic", processingMode: "semi_automatic" },
+      source: { id: "source-phased", revision: 1 },
+      split: { id: "split-phased", revision: 1 },
+      summaryRun: run(),
+      chapters: [{
+        id: "chapter-0",
+        title: "第一章",
+        text: "原文第一章",
+        summary: {
+          summaryStatus,
+          identificationStatus,
+          summaryJson: summaryStatus === "succeeded" ? JSON.stringify({ plot: "summary" }) : "",
+          identificationJson: identificationStatus === "succeeded" ? JSON.stringify({ scenes: [] }) : "",
+        },
+      }],
+    };
+  };
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-phased/settings") return { settings: settings() };
+    if (url === "/api/projects/project-phased/workspace") return workspace();
+    if (url === "/api/projects/project-phased/summary-runs" && method === "GET") return { runs: [run()] };
+    if (url === "/api/summary-runs/run-phased/process" && method === "POST") {
+      const body = init.body ? JSON.parse(init.body) : {};
+      processStages.push(body.stage ?? "all");
+      timeline.push(`request:${body.stage ?? "all"}`);
+      activePhase = body.stage ?? "all";
+      phasePolls = 0;
+      return { run: run() };
+    }
+    throw new Error(`unexpected phased request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => { events.push(message); timeline.push(message.event === "pipeline-project-status" && message.payload.currentStage === 3 ? "stage:3" : message.event); } } }),
+  });
+
+  const first = await bridge.invoke("start_pipeline", { request: { projectId: "project-phased" } });
+  assert.equal(first.success, true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary", "identification"]);
+  const stage3Index = timeline.indexOf("stage:3");
+  const identificationRequest = timeline.indexOf("request:identification");
+  assert.ok(stage3Index >= 0, "stage 3 is published before identification starts");
+  assert.ok(identificationRequest >= 0, "identification phase is dispatched automatically");
+  assert.ok(stage3Index < identificationRequest, "the visible stage boundary precedes the identification request");
+
+  await bridge.invoke("start_pipeline", { request: { projectId: "project-phased" } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(processStages, ["summary", "identification"], "re-entering stage 3 is idempotent");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status" && event.payload.currentStage === 3), "semi-automatic mode remains on the review gate");
+});
+
 test("a paused summary run is resumed before the worker is dispatched", async () => {
   const { result, backend } = await runSummaryPipeline({ initialRunStatus: "paused" });
   assert.equal(result.success, true);

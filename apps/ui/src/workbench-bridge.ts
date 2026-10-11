@@ -631,6 +631,8 @@ type SummaryProgress = {
   }>;
 };
 
+type SummaryPhase = "all" | "summary" | "identification";
+
 function summarySkipChapterIdsFromWorkspace(workspace: Record<string, unknown>): Set<string> {
   const raw = workspace.summarySkipChapterIds ?? workspace.summary_skip_chapter_ids;
   return new Set(Array.isArray(raw) ? raw.map((chapterId) => stringValue(chapterId).trim()).filter(Boolean) : []);
@@ -699,7 +701,7 @@ function inspectSummaryProgress(
   };
 }
 
-function summaryProgressError(progress: SummaryProgress): { stage: 2 | 3; message: string; chapterIds: string[]; failures: SummaryProgress["failureDetails"] } | null {
+function summaryProgressError(progress: SummaryProgress, phase: SummaryPhase = "all"): { stage: 2 | 3; message: string; chapterIds: string[]; failures: SummaryProgress["failureDetails"] } | null {
   const describeFailures = (stage: 2 | 3): string => {
     const details = progress.failureDetails.filter((failure) => failure.stage === stage);
     if (!details.length) return "";
@@ -716,6 +718,7 @@ function summaryProgressError(progress: SummaryProgress): { stage: 2 | 3; messag
       failures: progress.failureDetails,
     };
   }
+  if (phase === "summary") return null;
   if (!progress.identificationReady) {
     const suffix = progress.identificationErrors > 0
       ? `，其中 ${progress.identificationErrors} 章失败${describeFailures(3)}`
@@ -1032,6 +1035,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   type SummaryExecution = {
     projectId: string;
     runId?: string;
+    phase: SummaryPhase;
     cancelRequested: boolean;
   };
   // Summary processing is owned by a server-side worker, so an in-flight
@@ -1039,6 +1043,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // client-side cancellation fence so the stop command releases the UI
   // immediately while the durable stop request drains the worker safely.
   const summaryExecutions = new Map<string, SummaryExecution>();
+  const identificationExecutions = new Map<string, SummaryExecution>();
   // A manual chapter retry is a long-running request. Keep a small
   // project-level fence so a second click cannot submit the same chapter
   // while the first request still owns the server-side regeneration lock.
@@ -1119,6 +1124,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
     const execution = summaryExecutions.get(projectId);
     if (execution) execution.cancelRequested = true;
+    const identificationExecution = identificationExecutions.get(projectId);
+    if (identificationExecution) identificationExecution.cancelRequested = true;
     await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
     return waitForSummaryRunToSettle(runId, projectId);
   };
@@ -1183,6 +1190,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (stage <= 3) {
       const summaryExecution = summaryExecutions.get(projectId);
       if (summaryExecution) summaryExecution.cancelRequested = true;
+      const identificationExecution = identificationExecutions.get(projectId);
+      if (identificationExecution) identificationExecution.cancelRequested = true;
       let runId = summaryExecution?.runId;
       if (!runId) {
         try {
@@ -1210,7 +1219,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       return { stage: summaryProgress.nextStage, status: runStatus === "processing" ? "running" : runStatus };
     }
     if (["completed", "completed_with_issues", "succeeded", "succeeded_with_review"].includes(runStatus) && summaryProgress.identificationReady) {
-      return { stage: 4, status: "pending" };
+      const snapshot = record(workspace.snapshot);
+      const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+      const mode = normalizeProcessingMode(
+        snapshot.mode
+          ?? snapshot.processingMode
+          ?? snapshotConfig.processingMode
+          ?? snapshotConfig.mode,
+      );
+      return { stage: mode === "automatic" ? 4 : 3, status: "pending" };
     }
     return { stage: summaryProgress.nextStage, status: "pending" };
   };
@@ -2504,6 +2521,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 2 });
           summaryRegenerationExecutions.set(projectId, new Set(chapterIds));
           const retryChapterTitles = new Map<string, string>();
+          const retryPhases = new Map<string, SummaryPhase>();
+          const phasesRun = new Set<SummaryPhase>();
+          let retryMode: ProcessingMode = "semi_automatic";
           try {
             // Hydrate titles before the first request so the progress panel can
             // identify the chapter currently being retried instead of showing
@@ -2511,10 +2531,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // the retry itself; the chapter id remains a safe fallback label.
             try {
               const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+              const snapshot = record(workspace.snapshot);
+              const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+              retryMode = normalizeProcessingMode(
+                snapshot.mode
+                  ?? snapshot.processingMode
+                  ?? snapshotConfig.processingMode
+                  ?? snapshotConfig.mode,
+              );
               for (const rawChapter of Array.isArray(workspace.chapters) ? workspace.chapters : []) {
                 const chapter = record(rawChapter);
                 const chapterId = stringValue(chapter.id);
-                if (chapterId) retryChapterTitles.set(chapterId, stringValue(chapter.title, chapterId));
+                if (chapterId) {
+                  retryChapterTitles.set(chapterId, stringValue(chapter.title, chapterId));
+                  const summary = record(chapter.summary);
+                  const summaryStatus = summaryStageStatus(summary, "summary");
+                  const identificationStatus = summaryStageStatus(summary, "identification");
+                  retryPhases.set(chapterId, summaryStatus === "completed" && identificationStatus !== "completed" ? "identification" : "summary");
+                }
               }
             } catch {
               // The regeneration endpoint remains authoritative. If this
@@ -2522,24 +2556,32 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
             for (const chapterId of chapterIds) {
               const chapterTitle = retryChapterTitles.get(chapterId) ?? chapterId;
+              const phase = retryPhases.get(chapterId) ?? "summary";
+              phasesRun.add(phase);
+              const stage = phase === "identification" ? 3 : 2;
               emit("pipeline-progress", {
                 projectId,
-                stage: 2,
-                stageName: "内容总结",
-                operation: "summary",
+                stage,
+                stageName: phase === "identification" ? "场景识别" : "内容总结",
+                operation: phase === "identification" ? "identification" : "summary",
                 status: "running",
                 chapterId,
-                chapterTitle: `正在重试总结：${chapterTitle}`,
+                chapterTitle: `${phase === "identification" ? "正在重试识别" : "正在重试总结"}：${chapterTitle}`,
                 activeChapterTitles: [chapterTitle],
               });
-              emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: "running", chapterTitle });
+              emit("pipeline-chapter-status", { projectId, chapterId, stage, stageName: phase === "identification" ? "场景识别" : "内容总结", operation: phase === "identification" ? "identification" : "summary", status: "running", chapterTitle });
               const response = await options.requestJson<{ chapter?: unknown }>(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
                 method: "POST",
                 headers: { "content-type": "application/json" },
                 // Manual retry is an explicit recovery action. Resolve the
                 // provider from current project settings while the server
                 // keeps this run's source/split/template snapshot immutable.
-                body: JSON.stringify({ useCurrentModel: true }),
+                body: JSON.stringify({
+                  useCurrentModel: true,
+                  ...(retryMode === "automatic"
+                    ? { identificationOnly: phase === "identification" }
+                    : { stage: phase }),
+                }),
               });
               const chapter = record(response.chapter);
               const responseTitle = stringValue(chapter.title ?? chapter.chapterTitle ?? chapter.chapter_title, chapterTitle);
@@ -2548,8 +2590,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const identificationStatus = stringValue(chapter.identificationStatus ?? chapter.identification_status) === "succeeded_with_review" ? "error" : toStageStatus(chapter.identificationStatus ?? chapter.identification_status);
               emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStatus, chapterTitle: responseTitle });
               emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStatus, chapterTitle: responseTitle });
-              if (summaryStatus !== "completed" || identificationStatus !== "completed") {
-                const failedStage = summaryStatus !== "completed" ? 2 : 3;
+              const phaseStatus = phase === "summary" ? summaryStatus : identificationStatus;
+              if (phaseStatus !== "completed") {
+                const failedStage = phase === "summary" ? 2 : 3;
                 const message = `第${responseTitle}章${failedStage === 2 ? "内容总结" : "场景定位"}未完成：${stringValue(chapter.errorMessage ?? chapter.error_message, "场景引用无法唯一绑定到原文，请重新生成总结")}`;
                 const detail = {
                   projectId,
@@ -2568,7 +2611,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 throw new Error(message);
               }
             }
-            await persistDefaultSceneReview(projectId, runId, new Set(chapterIds));
+            if (phasesRun.has("summary") && retryMode !== "automatic") {
+              await ensureSemiAutomaticIdentification(projectId, runId);
+            }
+            if (retryMode === "automatic") {
+              await persistDefaultSceneReview(projectId, runId, new Set(chapterIds));
+            }
             return result(true);
           } finally {
             if (summaryRegenerationExecutions.get(projectId)?.size === chapterIds.length) {
@@ -2585,7 +2633,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
             projectStageOverrides.set(projectId, nextStage);
             projectStatusOverrides.set(projectId, "pending");
-            const terminalProgressStage: 2 | 3 = nextStage === 3 || nextStage === 4 ? 3 : 2;
+            if (retryMode !== "automatic" && nextStage === 4) nextStage = 3;
+            const terminalProgressStage: 2 | 3 = phasesRun.has("identification") ? 3 : 2;
             emit("pipeline-progress", {
               projectId,
               stage: terminalProgressStage,
@@ -2597,7 +2646,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               activeChapterTitles: [],
             });
             emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
-            emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
+            if (phasesRun.has("summary")) emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
+            if (phasesRun.has("identification")) emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
           }
         }
         case "skip_summary_failures": {
@@ -2618,21 +2668,34 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const nextSkipped = new Set(existingSkipped);
           chapterIds.forEach((chapterId) => nextSkipped.add(chapterId));
           const nextProgress = inspectSummaryProgress(workspace, nextSkipped);
-          if (!nextProgress.identificationReady) {
-            return failure("仍有未完成的总结/识别章节，请等待当前批次结束后再跳过", "SUMMARY_INCOMPLETE");
+          if (!nextProgress.summaryReady) {
+            return failure("仍有未完成的内容总结章节，请等待当前批次结束后再跳过", "SUMMARY_INCOMPLETE");
           }
+          const snapshot = record(workspace.snapshot);
+          const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+          const mode = normalizeProcessingMode(
+            snapshot.mode
+              ?? snapshot.processingMode
+              ?? snapshotConfig.processingMode
+              ?? snapshotConfig.mode,
+          );
           await writeProjectSettings(options.requestJson, projectId, { summarySkipChapterIds: [...nextSkipped] });
           projectErrorOverrides.delete(projectId);
-          projectStageOverrides.set(projectId, 4);
+          const nextStage = mode === "automatic" ? 4 : 3;
+          projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
           for (const chapterId of chapterIds) {
             emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: "completed", ignored: true, skipReason: "summary_failed_keep_original" });
             emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: "completed", ignored: true, skipReason: "summary_failed_keep_original" });
           }
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
           emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary", skippedChapterCount: chapterIds.length });
-          emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification", skippedChapterCount: chapterIds.length });
-          return result({ success: true, chapterIds, nextStage: 4 });
+          if (mode === "automatic") {
+            emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification", skippedChapterCount: chapterIds.length });
+          } else {
+            scheduleSemiAutomaticIdentification(projectId);
+          }
+          return result({ success: true, chapterIds, nextStage });
         }
         case "repair_scene_locations": {
           const projectId = stringValue(value.projectId);
@@ -2664,6 +2727,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "start_pipeline": {
           const projectId = stringValue(record(value.request).projectId ?? value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          if (automaticExecutions.has(projectId) || rewriteExecutions.has(projectId) || summaryExecutions.has(projectId) || identificationExecutions.has(projectId)) {
+            return result({ alreadyRunning: true });
+          }
           const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const startSnapshot = record(startWorkspace.snapshot);
           const startConfig = parseJson(startSnapshot.configJson ?? startSnapshot.config_json);
@@ -2720,7 +2786,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
             return result(true);
           }
-          const nextStage = await runSummary(projectId);
+          if (currentStage === 3) {
+            const nextStage = await ensureSemiAutomaticIdentification(projectId);
+            projectStageOverrides.set(projectId, nextStage === 2 ? 2 : 3);
+            projectStatusOverrides.set(projectId, "pending");
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage === 2 ? 2 : 3 });
+            return result(true);
+          }
+          const nextStage = await runSummary(projectId, "summary");
           projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
           emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
@@ -2772,7 +2845,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               }
               projectStatusOverrides.set(projectId, "running");
               emit("pipeline-project-status", { projectId, status: "running", currentStage: progress.nextStage });
-              const nextStage = await runSummary(projectId);
+              const retrySnapshot = record(workspace.snapshot);
+              const retryConfig = parseJson(retrySnapshot.configJson ?? retrySnapshot.config_json);
+              const retryMode = normalizeProcessingMode(
+                retrySnapshot.mode
+                  ?? retrySnapshot.processingMode
+                  ?? retryConfig.processingMode
+                  ?? retryConfig.mode,
+              );
+              const retryPhase: SummaryPhase = retryMode === "automatic"
+                ? "all"
+                : progress.summaryReady ? "identification" : "summary";
+              const nextStage = await runSummary(projectId, retryPhase);
               projectStageOverrides.set(projectId, nextStage);
               projectStatusOverrides.set(projectId, "pending");
               emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
@@ -2855,6 +2939,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (automaticExecution) automaticExecution.cancelRequested = true;
           const summaryExecution = summaryExecutions.get(projectId);
           if (summaryExecution) summaryExecution.cancelRequested = true;
+          const identificationExecution = identificationExecutions.get(projectId);
+          if (identificationExecution) identificationExecution.cancelRequested = true;
           projectStatusOverrides.set(projectId, "pending");
           const stopStage = projectStageOverrides.get(projectId) === 3 ? 3 : 2;
           projectStageOverrides.set(projectId, stopStage);
@@ -2892,8 +2978,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
                 const run = record((runs.runs ?? []).at(-1));
                 const runStatus = stringValue(run.status).toLowerCase();
+                const snapshot = record(workspace.snapshot);
+                const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+                const mode = normalizeProcessingMode(
+                  snapshot.mode
+                    ?? snapshot.processingMode
+                    ?? snapshotConfig.processingMode
+                    ?? snapshotConfig.mode,
+                );
                 const terminal = ["completed", "completed_with_issues", "succeeded", "succeeded_with_review"].includes(runStatus);
-                if (terminal && progress.identificationReady && stringValue(run.id)) {
+                if (mode === "automatic" && terminal && progress.identificationReady && stringValue(run.id)) {
                   await persistDefaultSceneReview(projectId, stringValue(run.id));
                 }
               } catch (error) {
@@ -2915,6 +3009,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             projectStageOverrides.set(projectId, stage);
             projectStatusOverrides.set(projectId, "pending");
             emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
+            if (stage === 3) {
+              scheduleSemiAutomaticIdentification(projectId);
+            }
           }
           return result({ success: true });
         }
@@ -2991,6 +3088,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const projectId = stringValue(errorValue.projectId ?? record(errorValue.request).projectId);
         if (projectId) {
           summaryExecutions.delete(projectId);
+          identificationExecutions.delete(projectId);
           projectStatusOverrides.set(projectId, "pending");
           projectStageOverrides.set(projectId, command === "start_rewrite_stage" ? 4 : (projectStageOverrides.get(projectId) ?? 2));
           emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
@@ -3052,17 +3150,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     await fsWrite(bytes, { headers: { path: encodeURIComponent(selectedPath) } });
     return selectedPath;
   };
-  const runSummary = async (projectId: string): Promise<2 | 3 | 4> => {
+  const runSummary = async (
+    projectId: string,
+    phase: SummaryPhase = "all",
+    retryAttempts = new Map<string, number>(),
+  ): Promise<2 | 3 | 4> => {
     projectErrorOverrides.delete(projectId);
     const summaryExecution: SummaryExecution = {
       projectId,
+      phase,
       cancelRequested: false,
     };
-    summaryExecutions.set(projectId, summaryExecution);
+    const executionMap = phase === "identification" ? identificationExecutions : summaryExecutions;
+    executionMap.set(projectId, summaryExecution);
     const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
     await loadModelCatalog();
     if (summaryExecution.cancelRequested) {
-      summaryExecutions.delete(projectId);
+      executionMap.delete(projectId);
       return 2;
     }
     const snapshot = record(payload.snapshot);
@@ -3071,7 +3175,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
     const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
     if (summaryExecution.cancelRequested) {
-      summaryExecutions.delete(projectId);
+      executionMap.delete(projectId);
       return 2;
     }
     let run = record((runs.runs ?? []).at(-1));
@@ -3086,10 +3190,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       run = record(started.run);
     }
     if (summaryExecution.cancelRequested) {
-      summaryExecutions.delete(projectId);
+      executionMap.delete(projectId);
       return 2;
     }
-    emit("pipeline-stage-start", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
+    const phaseStage: 2 | 3 = phase === "identification" ? 3 : 2;
+    const phaseName = phaseStage === 2 ? "内容总结" : "场景识别";
+    const phaseOperation = phaseStage === 2 ? "summary" : "identification";
+    emit("pipeline-stage-start", { projectId, stage: phaseStage, stageName: phaseName, operation: phaseOperation });
     let runStatus = stringValue(run.status).toLowerCase();
     // A native restart deliberately recovers an interrupted run as paused.
     // Starting from the workbench must resume that run before invoking the
@@ -3097,7 +3204,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // every queued chapter untouched while the UI claims it is processing.
     if (["paused", "stopping"].includes(runStatus)) {
       if (summaryExecution.cancelRequested) {
-        summaryExecutions.delete(projectId);
+        executionMap.delete(projectId);
         return 2;
       }
       const resumed = await options.requestJson<{ run?: unknown }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/continue`, { method: "POST" });
@@ -3110,7 +3217,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // A terminal run may still contain queued/failed chapter tasks after a
     // crash or an older bridge incorrectly marked the stage complete.  Only
     // skip the worker when every chapter has both durable stage payloads.
-    let processSettled = terminalStatuses.has(runStatus) && initialProgress.identificationReady;
+    const phaseReady = phase === "summary"
+      ? initialProgress.summaryReady
+      : phase === "identification"
+        ? initialProgress.identificationReady
+        : initialProgress.identificationReady;
+    let processSettled = terminalStatuses.has(runStatus) && phaseReady;
     let processError: unknown;
     if (!processSettled) {
       // `start_summary_run` persists a newly created run as `running` before
@@ -3119,7 +3231,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // 0/N forever. Always dispatch /process for an unfinished run; the
       // server-side project lock makes a concurrent invocation harmless and
       // the lock response is handled below as an observer-only path.
-      void options.requestJson(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/process`, { method: "POST" })
+      const processRequest: RequestInit = { method: "POST" };
+      if (phase !== "all") {
+        processRequest.headers = { "content-type": "application/json" };
+        processRequest.body = JSON.stringify({ stage: phase });
+      }
+      void options.requestJson(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/process`, processRequest)
         .then(() => { processSettled = true; })
         .catch((error) => {
           const message = error instanceof Error ? error.message : String(error);
@@ -3147,17 +3264,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const chapterTitle = stringValue(chapter.title, chapterId);
         const summaryStage = summaryStageStatus(summary, "summary");
         const identificationStage = summaryStageStatus(summary, "identification");
-        if (summaryStage === "running" || identificationStage === "running") activeTitles.push(chapterTitle);
+        const isActive = phase === "summary"
+          ? summaryStage === "running"
+          : phase === "identification"
+            ? identificationStage === "running"
+            : summaryStage === "running" || identificationStage === "running";
+        if (isActive) activeTitles.push(chapterTitle);
         emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStage, chapterTitle });
         emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStage, chapterTitle });
       }
       if (activeTitles.length) {
         const firstActive = refreshedChapters.map(record).find((chapter) => stringValue(chapter.title) === activeTitles[0]);
-        const activeStage = activeTitles.some((title) => {
-          const chapter = refreshedChapters.map(record).find((item) => stringValue(item.title) === title);
-          const summary = record(chapter?.summary);
-          return summaryStageStatus(summary, "summary") === "running";
-        }) ? 2 : 3;
+        const activeStage = phase === "all"
+          ? (activeTitles.some((title) => {
+              const chapter = refreshedChapters.map(record).find((item) => stringValue(item.title) === title);
+              const summary = record(chapter?.summary);
+              return summaryStageStatus(summary, "summary") === "running";
+            }) ? 2 : 3)
+          : phaseStage;
         if (lastActiveStage !== activeStage) {
           lastActiveStage = activeStage;
           emit("pipeline-stage-start", {
@@ -3174,7 +3298,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           operation: activeStage === 2 ? "summary" : "identification",
           status: "running",
           chapterId: stringValue(firstActive?.id),
-          chapterTitle: `正在总结：${activeTitles.join("、")}`,
+          chapterTitle: `${phaseStage === 2 ? "正在总结" : "正在识别"}：${activeTitles.join("、")}`,
           activeChapterTitles: activeTitles,
         });
       }
@@ -3191,14 +3315,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     let lastActiveStage: 2 | 3 = 2;
     for (let attempt = 0; attempt < 3600; attempt += 1) {
       if (summaryExecution.cancelRequested) {
-        summaryExecutions.delete(projectId);
-        return latestProgress.nextStage;
+        executionMap.delete(projectId);
+        return phaseStage;
       }
       const refreshed = await refreshProgress();
       latestStatus = refreshed.status;
       latestProgress = refreshed.progress;
       if (summaryExecution.cancelRequested) {
-        summaryExecutions.delete(projectId);
+        executionMap.delete(projectId);
         return latestProgress.nextStage;
       }
       if (terminalStatuses.has(latestStatus) && processSettled) {
@@ -3218,7 +3342,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const finalRefresh = await refreshProgress();
     latestStatus = finalRefresh.status;
     latestProgress = finalRefresh.progress;
-    const progressError = summaryProgressError(latestProgress);
+    const progressError = summaryProgressError(latestProgress, phase);
     const failedRun = ["failed", "cancelled"].includes(latestStatus);
     if (progressError || failedRun) {
       const stage = progressError?.stage ?? latestProgress.nextStage;
@@ -3233,6 +3357,41 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         failures: progressError?.failures ?? latestProgress.failureDetails,
         timestamp: new Date().toISOString(),
       };
+      const retryChapterIds = (progressError?.chapterIds ?? [])
+        .filter((chapterId) => (retryAttempts.get(`${stage}:${chapterId}`) ?? 0) < projectRetryCount);
+      if (latestStatus !== "cancelled" && retryChapterIds.length > 0) {
+        projectStatusOverrides.set(projectId, "running");
+        emit("pipeline-project-status", { projectId, status: "running", currentStage: stage });
+        for (const chapterId of retryChapterIds) {
+          const key = `${stage}:${chapterId}`;
+          const attempt = (retryAttempts.get(key) ?? 0) + 1;
+          retryAttempts.set(key, attempt);
+          emit("pipeline-retry", {
+            projectId,
+            chapterId,
+            stage,
+            retryStage: stage === 2 ? "summary" : "identification",
+            attempt,
+            maxRetries: projectRetryCount,
+            delayMs: 0,
+          });
+          if (summaryExecution.cancelRequested) {
+            executionMap.delete(projectId);
+            return stage;
+          }
+          const retryBody: Record<string, unknown> = {
+            useCurrentModel: true,
+            identificationOnly: stage === 3,
+          };
+          if (phase !== "all") retryBody.stage = stage === 2 ? "summary" : "identification";
+          await options.requestJson(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
+            method: "POST",
+            body: JSON.stringify(retryBody),
+          });
+        }
+        executionMap.delete(projectId);
+        return runSummary(projectId, phase, retryAttempts);
+      }
       // The legacy progress store only clears its running flag when it sees a
       // terminal progress/stage event.  A run with failed chapters is still a
       // settled batch, so emit an empty pending frame before the error.  The
@@ -3256,12 +3415,31 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       projectStatusOverrides.set(projectId, "pending");
       emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
       emit("pipeline-error", detail);
-      summaryExecutions.delete(projectId);
+      executionMap.delete(projectId);
       return stage;
     }
     if (summaryExecution.cancelRequested) {
-      summaryExecutions.delete(projectId);
-      return latestProgress.nextStage;
+      executionMap.delete(projectId);
+      return phaseStage;
+    }
+    if (phase === "summary") {
+      emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
+      projectStageOverrides.set(projectId, 3);
+      projectStatusOverrides.set(projectId, "pending");
+      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+      executionMap.delete(projectId);
+      // Let the stage-3 status reach the legacy panel before the next phase
+      // claims the summary operation lock and starts provider work.
+      scheduleSemiAutomaticIdentification(projectId, stringValue(run.id));
+      return 3;
+    }
+    if (phase === "identification") {
+      emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
+      projectStageOverrides.set(projectId, 3);
+      projectStatusOverrides.set(projectId, "pending");
+      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+      executionMap.delete(projectId);
+      return 3;
     }
     const summaryMode = normalizeProcessingMode(
       snapshot.mode
@@ -3277,7 +3455,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       projectStageOverrides.set(projectId, 3);
       projectStatusOverrides.set(projectId, "pending");
       emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
-      summaryExecutions.delete(projectId);
+      executionMap.delete(projectId);
       return 3;
     }
     try {
@@ -3301,14 +3479,70 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       projectStatusOverrides.set(projectId, "pending");
       emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
       emit("pipeline-error", detail);
-      summaryExecutions.delete(projectId);
+      executionMap.delete(projectId);
       return 3;
     }
     emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
     emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
-    summaryExecutions.delete(projectId);
+    executionMap.delete(projectId);
     return 4;
   };
+
+  async function ensureSemiAutomaticIdentification(projectId: string, expectedRunId?: string): Promise<2 | 3 | 4> {
+    if (identificationExecutions.has(projectId) || summaryExecutions.has(projectId)) return 3;
+    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    const snapshot = record(workspace.snapshot);
+    const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+    const mode = normalizeProcessingMode(
+      snapshot.mode
+        ?? snapshot.processingMode
+        ?? snapshotConfig.processingMode
+        ?? snapshotConfig.mode,
+    );
+    if (mode === "automatic") return 4;
+    const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
+    const progress = inspectSummaryProgress(workspace, skippedChapterIds);
+    if (!progress.summaryReady) {
+      projectStageOverrides.set(projectId, 2);
+      projectStatusOverrides.set(projectId, "pending");
+      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 2 });
+      return 2;
+    }
+    // A failed identification remains visible at the review gate until the
+    // user chooses a retry action. Stage-entry hydration must not turn that
+    // error into an unbounded background retry loop.
+    if (projectErrorOverrides.has(projectId)) return 3;
+    if (progress.identificationReady) return 3;
+    projectStageOverrides.set(projectId, 3);
+    projectStatusOverrides.set(projectId, "pending");
+    emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+    if (expectedRunId) {
+      const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+      const currentRunId = stringValue(record((runs.runs ?? []).at(-1)).id);
+      if (currentRunId && currentRunId !== expectedRunId) return 3;
+    }
+    return runSummary(projectId, "identification");
+  }
+
+  function scheduleSemiAutomaticIdentification(projectId: string, expectedRunId?: string): void {
+    void Promise.resolve()
+      .then(() => ensureSemiAutomaticIdentification(projectId, expectedRunId))
+      .catch((error) => {
+        const detail = {
+          projectId,
+          stage: 3,
+          code: "IDENTIFICATION_INCOMPLETE",
+          message: error instanceof Error ? error.message : String(error),
+          retryable: true,
+          timestamp: new Date().toISOString(),
+        };
+        projectErrorOverrides.set(projectId, detail);
+        projectStageOverrides.set(projectId, 3);
+        projectStatusOverrides.set(projectId, "pending");
+        emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+        emit("pipeline-error", detail);
+      });
+  }
 
   type AutomaticExecution = {
     projectId: string;
@@ -3386,7 +3620,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       skipped: new Set(),
     };
     automaticExecutions.set(projectId, execution);
-    summaryExecutions.set(projectId, { projectId, runId, cancelRequested: false });
+    summaryExecutions.set(projectId, { projectId, runId, phase: "all", cancelRequested: false });
     projectStageOverrides.set(projectId, 2);
     projectStatusOverrides.set(projectId, "running");
     emit("pipeline-project-status", { projectId, status: "running", currentStage: 2, processingMode: "automatic" });
@@ -3585,6 +3819,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       throw new Error("自动模式任务等待超时");
     } finally {
       summaryExecutions.delete(projectId);
+      identificationExecutions.delete(projectId);
       automaticExecutions.delete(projectId);
     }
   };

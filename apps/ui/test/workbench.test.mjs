@@ -81,11 +81,13 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(bridge, /case "start_rewrite_stage": \{[\s\S]*?projectStageOverrides\.set\(projectId, 4\);[\s\S]*?projectStatusOverrides\.set\(projectId, "running"\)/);
 });
 
-test("legacy identification stage keeps the semi-automatic Continue gate", async () => {
+test("legacy identification stage auto-starts semiautomatic identification and keeps the Continue gate", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
   assert.match(bridge, /data\.mode \?\? data\.defaultMode/);
   assert.match(bridge, /normalizeProcessingMode/);
+  assert.match(bridge, /ensureSemiAutomaticIdentification/);
+  assert.match(progress, /RENOVEL semi-automatic identification stage entry/);
   assert.doesNotMatch(progress, /o\.value&&d\.value&&!c\.showStopButton\?/);
   assert.match(progress, /Boolean\(0\)\?/);
 });
@@ -125,8 +127,8 @@ test("summary failures cannot advance the legacy pipeline", async () => {
   // The workbench bundle uses `error`, not the server's `failed` label.
   assert.match(bridge, /SUMMARY_FAILURE_STATUSES/);
   assert.match(bridge, /return "error";/);
-  assert.match(bridge, /const nextStage = await runSummary\(projectId\)/);
-  assert.match(bridge, /summaryProgressError\(latestProgress\)/);
+  assert.match(bridge, /const nextStage = await runSummary\(projectId, "summary"\)/);
+  assert.match(bridge, /summaryProgressError\(latestProgress, phase\)/);
   assert.match(bridge, /code: stage === 2 \? "SUMMARY_INCOMPLETE" : "IDENTIFICATION_INCOMPLETE"/);
 });
 
@@ -355,7 +357,7 @@ test("terminal summary failures publish a pending progress frame", async () => {
 test("summary retries publish the active chapter and clear it in finally", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /const retryChapterTitles = new Map<string, string>\(\)/);
-  assert.match(bridge, /chapterTitle: `正在重试总结：\$\{chapterTitle\}`/);
+  assert.match(bridge, /chapterTitle: `\$\{phase === "identification" \? "正在重试识别" : "正在重试总结"\}：\$\{chapterTitle\}`/);
   assert.match(bridge, /activeChapterTitles: \[chapterTitle\]/);
   assert.match(bridge, /activeChapterTitles: \[\]/);
   assert.match(bridge, /projectStageOverrides\.set\(projectId, nextStage\)/);
@@ -388,7 +390,7 @@ test("completed identification persists default scene approvals before rewrite",
   assert.match(bridge, /filter\(\(candidate\) => !skippedChapterIds\.has\(stringValue\(candidate\.chapterId \?\? candidate\.chapter_id\)\)\)/);
   assert.match(bridge, /approved-scenes/);
   assert.match(bridge, /await persistDefaultSceneReview\(projectId, stringValue\(run\.id\)\)/);
-  assert.match(bridge, /await persistDefaultSceneReview\(projectId, runId, new Set\(chapterIds\)\)/);
+  assert.match(bridge, /ensureSemiAutomaticIdentification\(projectId, runId\)/);
   assert.match(bridge, /SCENE_APPROVAL_FAILED/);
 });
 

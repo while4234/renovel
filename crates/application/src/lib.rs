@@ -65,8 +65,8 @@ pub use source::{
 pub use split::{SavedSplit, SplitService, SplitServiceError};
 pub use summary::{
     DeterministicSummaryModel, SummaryError, SummaryModel, SummaryModelError, SummaryModelInput,
-    SummaryModelOutput, SummaryOptions, SummaryPlan, SummaryRunRequest, SummaryRunResult,
-    SummaryService, SummaryTaskKind, SummaryWarning,
+    SummaryModelOutput, SummaryOptions, SummaryPlan, SummaryProcessStage, SummaryRunRequest,
+    SummaryRunResult, SummaryService, SummaryTaskKind, SummaryWarning,
 };
 pub use wizard::{
     CreatedProject, FIRST_STEP, LAST_STEP, MAX_CONCURRENCY, MAX_TARGET_CHARACTERS, MIN_CONCURRENCY,
