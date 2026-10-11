@@ -696,3 +696,14 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Local implementation commit is `0733fab` (`feat: add streaming automatic processing mode`); final release hashes are recorded above and in `.codex/HANDOFF.md`.
 
 \n
+
+## 2026-10-11 — Automatic retry controls, single project retry field, and final dual-platform acceptance
+
+- Completed the two-mode pipeline: automatic mode streams summary/identification into a rewrite-priority pool; semi-automatic mode retains stage review gates. Retry budgets are independent per chapter and operation, with provider-specific retry spacing (default 5 seconds) and project retry count (default 3, editable in project settings).
+- Rewrites with generated text remain completed when quality is `too_short`; completed chapters are skipped after model/template changes. Allocation and body-generation validation errors retry automatically, while running automatic UI shows pause only.
+- Made legacy patches idempotent and removed duplicate injected fields. The creation wizard has one project-level retry-count input; model management has one provider-level retry-delay input.
+- Validation: UI typecheck, UI unit tests 92/92, full offline Cargo workspace tests, rustfmt, diff check, Windows release build, Android arm64 release build, and APK Signature Scheme v2 verification.
+- Final desktop executable: `target/release/renovel-native.exe`, 24,262,144 bytes, SHA-256 `2B6D1C031A64A43BB6916433718A921AB860CC7A91BFBAAB28BDEB29A42E62A0`.
+- Final Android arm64 APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,531,818 bytes, SHA-256 `DEBBA16BB6D1C98AE70DA27093232B03DEE34F0A9F79CBC2FBB700C46CA2B793`; v2 signature verified.
+- Real acceptance used fresh PC project `e48a8de4-5c21-4773-8eb9-4d1b6f758bc8` and Android project `f24ed1a5-0369-44e7-8dfa-9a8eea924d15`, both automatic with AI2API and the selected template metadata. Both reached summary/identification success, a `current` rewrite body with `passed` quality, and stage 5; PC and Android UI checks showed one project retry field, model delay 5 seconds, and pause without a start button during execution. Template contents and credentials were not inspected or staged.
+- Implementation commit: `88d1951` (`fix: complete automatic pipeline retry controls`).
