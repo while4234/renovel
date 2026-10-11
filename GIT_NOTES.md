@@ -8,7 +8,7 @@
 - Final Android arm64 APK: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk, 30,731,946 bytes, SHA-256 EEA5ACB01949490FED21DCF9F2F347E06F3B549ED6CA171ACEC991E92496940B; APK v2 signature verified.
 - Final APK installed and launched on API 37 emulator emulator-5554; UIAutomator found the project/model/prompt/sync navigation surface. Existing Android user-novel automatic E2E evidence remains in .codex/android-usernovel-e2e-result.json.
 - Strict release packaging check passed after selecting the release APK; sourceCommit was ec4ff6096702905815efb41bae3949beed5d613a.
-- Implementation commit: ec4ff60 (fix: persist workbench recovery checkpoints); documentation follow-up and push are pending.
+- Implementation commit ec4ff60 and documentation commit 1fead1d were pushed to origin/main.
 
 ## 2026-10-11 — Final execution reset rebuild and Android automatic E2E
 

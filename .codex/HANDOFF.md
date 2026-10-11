@@ -3,7 +3,7 @@
 Last updated: 2026-10-11 22:20 +0800
 Project root: D:\workspace\reNovel
 Branch: main
-Status: implementation commit ec4ff60 complete; documentation follow-up and push pending
+Status: implementation and release records pushed to origin/main; tracked worktree clean
 
 ## Current Goal
 
@@ -54,6 +54,5 @@ Status: implementation commit ec4ff60 complete; documentation follow-up and push
 
 ## Next Steps
 
-1. Commit this documentation update with the recorded release hash.
-2. Push main to origin.
-3. Verify the tracked worktree and report commit/artifact details.
+1. Keep the generated release artifacts and ignored diagnostics outside Git.
+2. Resume from this handoff for any follow-up acceptance or release work.
