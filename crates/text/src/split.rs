@@ -226,12 +226,15 @@ where
     // Short numeric headings (for example `001. Title`) are common in
     // serialized web novels but are too ambiguous to enable unconditionally:
     // dates and prose such as `1.5 公里` can look similar.  Auto mode enables
-    // the rule only when the file contains a left-aligned, sequential series.
+    // the rule only when the file contains a left-aligned, sequential series
+    // and no stronger chapter dialect.  A numbered questionnaire or choice
+    // list inside an otherwise normally numbered novel must stay body text.
     // Explicit `allow_short_numeric` remains available for one-off formats.
     let mut effective_options = options.clone();
     let auto_numeric_series = effective_options.preset == SplitPreset::Auto
         && !effective_options.allow_short_numeric
-        && looks_like_short_numeric_series(&lines);
+        && looks_like_short_numeric_series(&lines)
+        && !has_explicit_chapter_series(&lines);
     if auto_numeric_series {
         effective_options.allow_short_numeric = true;
     }
@@ -510,6 +513,26 @@ fn looks_like_short_numeric_series(lines: &[SourceLine<'_>]) -> bool {
         .filter(|pair| pair[1] == pair[0].saturating_add(1))
         .count();
     sequential_pairs >= 2
+}
+
+fn has_explicit_chapter_series(lines: &[SourceLine<'_>]) -> bool {
+    let options = SplitOptions {
+        allow_short_numeric: false,
+        ..SplitOptions::default()
+    };
+    lines
+        .iter()
+        .filter_map(|line| {
+            let title = line.content.trim();
+            if title.is_empty() {
+                return None;
+            }
+            let mark = builtin_mark(line, &options)?;
+            (mark.kind == MarkKind::Chapter && mark.rule != "short-numeric").then_some(())
+        })
+        .take(2)
+        .count()
+        >= 2
 }
 
 fn custom_mark(line: &SourceLine<'_>, regex: &Regex) -> Option<BoundaryMark> {
@@ -2022,6 +2045,28 @@ mod tests {
                 .is_some_and(|title| title.contains("推荐条目"))
         }));
         assert_eq!(preview.preset, SplitPreset::Auto);
+    }
+
+    #[test]
+    fn numeric_lists_inside_explicit_chapters_stay_body_text() {
+        let text =
+            "第1章 开始\n正文。\n第2章 选择\n1. 选项一\n2. 选项二\n3. 选项三\n第3章 继续\n正文。\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 3);
+        assert_eq!(
+            preview
+                .nodes
+                .iter()
+                .filter(|node| node.rule == "short-numeric")
+                .count(),
+            0
+        );
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.text.contains("1. 选项一"))
+        );
     }
 
     #[test]
