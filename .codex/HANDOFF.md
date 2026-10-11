@@ -3,7 +3,7 @@
 Last updated: 2026-10-11 22:20 +0800
 Project root: D:\workspace\reNovel
 Branch: main
-Status: implementation and release validation complete; commit and push pending
+Status: implementation commit ec4ff60 complete; documentation follow-up and push pending
 
 ## Current Goal
 
@@ -40,11 +40,12 @@ Status: implementation and release validation complete; commit and push pending
 - npm.cmd --prefix apps/ui run test:unit passed, 103/103.
 - npm.cmd run test:contracts passed.
 - git diff --check passed.
+- npm.cmd run release:check -- --strict passed with the release APK selected.
 - npm.cmd run build:ui passed.
 - npm.cmd run build:desktop passed after stopping the stale executable lock.
 - npm.cmd run build:android:release passed; APK v2 signature verified.
 - Windows release: target/release/renovel-native.exe, 24,440,832 bytes, SHA-256 3BCFF5C342BA1ACA529E8F8C00633B5FB7ED954B855DEBED4FB5CA9931BF388E.
-- Android arm64 release: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk, 30,731,830 bytes, SHA-256 1A4206B0AF0A510767A5B4942291FAE15FCCA1CFD4F4092145EBEEBA35EB707B.
+- Android arm64 release: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk, 30,731,946 bytes, SHA-256 EEA5ACB01949490FED21DCF9F2F347E06F3B549ED6CA171ACEC991E92496940B.
 
 ## Blockers / Risks
 
@@ -53,6 +54,6 @@ Status: implementation and release validation complete; commit and push pending
 
 ## Next Steps
 
-1. Stage only the implementation, tests, generated legacy bundle, GIT_NOTES.md, and this handoff.
-2. Commit the changes and run strict release packaging checks.
-3. Push main to origin, then verify the tracked worktree and report commit/artifact details.
+1. Commit this documentation update with the recorded release hash.
+2. Push main to origin.
+3. Verify the tracked worktree and report commit/artifact details.
