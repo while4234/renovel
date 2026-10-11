@@ -3,7 +3,7 @@
 Last updated: 2026-10-11 14:30 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 
@@ -48,9 +48,9 @@ Status: ready_for_review
 
 ## Next Steps
 
-1. Review the staged diff and commit the recovery fix.
-2. Push `main` to `origin` and record the final commit hash here and in `GIT_NOTES.md`.
-3. If desired, install the two release artifacts and repeat the existing emulator/desktop UI smoke using the new recovery endpoint.
+1. Push commit `f9de542` to `origin/main`.
+2. If desired, install the two release artifacts and repeat the existing emulator/desktop UI smoke using the new recovery endpoint.
+3. Keep `.codex/` diagnostics and runtime data unstaged.
 
 ## Notes For Next Session
 

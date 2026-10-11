@@ -6,6 +6,7 @@
 - Windows Release: `target/release/renovel-native.exe`, SHA-256 `F497C31E33F91B8A81775016E6F4A9FB6ACB9D6EC1D9AAF23D448B4BEC3AFF3B`.
 - Android arm64 Release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `97181E6BB2C57EB2A24954174D0A254A531C1F05094A1C76A3CBD03F8BB29CEC`; APK Signature Scheme v2 verified with the project Android signer.
 - The release packages were rebuilt successfully. Native desktop UI launch smoke was not repeated in this pass because the native process launch helper was blocked by the local execution policy; route, storage, and bridge recovery tests exercised the new behavior directly.
+- Implementation commit: `f9de542` (`fix: recover project execution state before restart`).
 
 ## 2026-10-11 — Partial merge reader, restart fencing, and project concurrency
 
