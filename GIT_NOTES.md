@@ -1,3 +1,13 @@
+## 2026-10-11 — Partial merge reader, restart fencing, and project concurrency
+
+- Merge output is now a live reader during automatic and semi-automatic execution. Chapter rows load rewritten content when stage 4 is completed and otherwise load original content; chapter IDs, previous/next navigation, Android virtual-list fallback, and request sequencing prevent stale taps from replacing the selected body. Merge navigation remains available while a pipeline is running.
+- Native startup and resume fence orphaned pipeline, summary, and operation locks; paused summary continuation normalizes in-flight chapter rows back to queued checkpoints. This makes stop, force-close, and restart use the same recoverable state path across modes and stages.
+- Summary and rewrite scheduling read the current project strategy concurrency (1–64) after resume. Automatic scheduling reserves a rewrite lane when appropriate, and all in-memory workers, task logs, and pools are keyed by project. The processing footer receives compact merged rows for 内容总结, 场景识别, and AI改写, with rewrite scenes collapsed to one chapter row.
+- Validation: `cargo fmt --all -- --check`; `cargo test --workspace --no-fail-fast`; `npm.cmd run lint`; UI typecheck and 97/97 UI tests; `npm.cmd run build:ui`; Windows and Android Release builds.
+- Windows Release: `target/release/renovel-native.exe`, 24,269,824 bytes, SHA-256 `B336C0C6F73C8F790C58C3D2A764DF5A552EB26FB516EBFA00F15C1163C37372`.
+- Android arm64 Release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,538,414 bytes, SHA-256 `2FA58372B6F3B7A4BD7ED21344CB64C7CBBC65D0A516D9EAE13195D2684B9017`; APK Signature Scheme v2 verified.
+- Real smoke: rebuilt APK installed on `emulator-5554`; automatic and semi-automatic projects opened merge output while incomplete/running, showed正文 and reader navigation; force-stop/relaunch resumed `paused → running` unfinished identification. Windows Release CDP smoke verified automatic reader next-chapter and semi-automatic merge access while processing.
+- Implementation commit: `def81c5` (`fix: resume pipelines and read partial merge output`).
 ## 2026-10-11 — Preserve explicit chapters beside numeric lists
 
 - Fixed `crates/text/src/split.rs`: automatic `1. Title` detection is now disabled when a file already contains a stronger explicit chapter series, so numbered questionnaires inside a Chinese chapter book remain body text.
