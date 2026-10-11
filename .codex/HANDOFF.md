@@ -35,6 +35,7 @@ Status: complete and pushed
 - `npm.cmd run build:android:release` -> passed; APK SHA-256 `2FA58372B6F3B7A4BD7ED21344CB64C7CBBC65D0A516D9EAE13195D2684B9017`; apksigner v2 passed.
 - Android emulator `emulator-5554`: automatic and semi-automatic merge reader checks passed; force-stop/relaunch changed unfinished identification from queued to processing without hang; active progress events contained chapter-level task labels.
 - Windows Release CDP: automatic reader first chapter loaded and next moved `chapter-0 → chapter-1`; semi-automatic reader loaded while processing.
+- Fresh Windows reader projects: automatic `3dfdf7c2-beb2-467e-bc73-bcae5bcf96f8` and semi-automatic `4f5369be-e00b-49ed-a963-c87a5d1ff2b9`; both loaded正文 from merge output before processing.
 
 ## Blockers / Risks
 

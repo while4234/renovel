@@ -8,6 +8,7 @@
 - Android arm64 Release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,538,414 bytes, SHA-256 `2FA58372B6F3B7A4BD7ED21344CB64C7CBBC65D0A516D9EAE13195D2684B9017`; APK Signature Scheme v2 verified.
 - Real smoke: rebuilt APK installed on `emulator-5554`; automatic and semi-automatic projects opened merge output while incomplete/running, showed正文 and reader navigation; force-stop/relaunch resumed `paused → running` unfinished identification. Windows Release CDP smoke verified automatic reader next-chapter and semi-automatic merge access while processing.
 - Implementation commit: `def81c5` (`fix: resume pipelines and read partial merge output`).
+- Fresh Windows projects used for the final reader smoke: automatic `3dfdf7c2-beb2-467e-bc73-bcae5bcf96f8` and semi-automatic `4f5369be-e00b-49ed-a963-c87a5d1ff2b9`; both loaded a chapter body from merge output before processing.
 ## 2026-10-11 — Preserve explicit chapters beside numeric lists
 
 - Fixed `crates/text/src/split.rs`: automatic `1. Title` detection is now disabled when a file already contains a stronger explicit chapter series, so numbered questionnaires inside a Chinese chapter book remain body text.
