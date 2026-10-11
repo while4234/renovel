@@ -48,7 +48,7 @@ Status: done
 
 ## Next Steps
 
-1. Push commit `f9de542` to `origin/main`.
+1. Commits `f9de542` and `78525d2` are pushed to `origin/main`.
 2. If desired, install the two release artifacts and repeat the existing emulator/desktop UI smoke using the new recovery endpoint.
 3. Keep `.codex/` diagnostics and runtime data unstaged.
 
