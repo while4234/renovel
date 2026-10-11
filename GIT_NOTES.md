@@ -6,6 +6,7 @@
 - Desktop artifact: `target/release/renovel-native.exe`, 24,262,656 bytes, SHA-256 `6F867C49E233E39F75618A8491468DFAB3DA3218AD6DFDE713C08B822BD3DA71`.
 - Android arm64 Release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,532,770 bytes, SHA-256 `0D2CFCEF3CDF27DA771E7F275B275F389F6D048CC852C83F42E00484C3119BD3`; APK Signature Scheme v2 verification passed.
 - Implementation commit: `d11bb10` (`fix: preserve explicit chapters beside numeric lists`).
+- Documentation commit: `f920b9b` (`docs: record chapter import fix and release artifacts`), pushed with the implementation commit.
 
 ## 2026-10-11 — Separate semi-automatic summary and identification phases
 

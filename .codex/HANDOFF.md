@@ -3,7 +3,7 @@
 Last updated: 2026-10-11 10:45 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: in_progress
+Status: done
 
 ## Current Goal
 
@@ -11,7 +11,7 @@ Status: in_progress
 
 ## Current Position
 
-解析器已修复并提交为 `d11bb10`。自动短数字规则只有在没有更强的显式章节序列时才启用；原文件复测得到全部 303 个编号章节，另保留既有 `第三幕` 结构标题规则。Android 与桌面 Release 构建均成功，尚待推送本次提交。
+解析器已修复并提交为 `d11bb10`。自动短数字规则只有在没有更强的显式章节序列时才启用；原文件复测得到全部 303 个编号章节，另保留既有 `第三幕` 结构标题规则。Android 与桌面 Release 构建均成功；实现和交接记录已推送到 `origin/main`。
 
 ## Recent Actions
 
@@ -47,9 +47,13 @@ Status: in_progress
 
 ## Next Steps
 
-1. Push commit `d11bb10` to `origin/main` after confirming the remote is still fast-forwardable.
-2. Recheck `git status --short` and record the final remote/working-tree state.
-3. Run `dev-finish` and report artifact paths and hashes.
+1. Keep the pushed artifacts available for installation/review.
+2. If another native test process holds `renovel-native.exe`, wait for it before a future rebuild.
+
+## Commit / Working Tree
+
+- `d11bb10` and `f920b9b` are pushed to `origin/main`.
+- Tracked working tree is clean; generated outputs and `.codex/` diagnostics remain ignored/untracked.
 
 ## Notes For Next Session
 
