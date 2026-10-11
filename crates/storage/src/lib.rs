@@ -30,8 +30,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 19;
 mod sync_package;
+mod workbench;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -729,6 +730,23 @@ ALTER TABLE rewrite_revisions
     CHECK (quality_config_changed IN (0, 1));
 ALTER TABLE rewrite_revisions
     ADD COLUMN quality_config_change_reason TEXT;
+"#;
+
+const MIGRATION_18: &str = r#"
+ALTER TABLE summary_runs
+    ADD COLUMN process_stage TEXT NOT NULL DEFAULT 'summary'
+    CHECK (process_stage IN ('summary', 'identification'));
+"#;
+
+const MIGRATION_19: &str = r#"
+CREATE TABLE IF NOT EXISTS workbench_checkpoints (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    source_revision INTEGER NOT NULL,
+    split_revision INTEGER NOT NULL,
+    stage INTEGER NOT NULL CHECK (stage BETWEEN 0 AND 5),
+    updated_at INTEGER NOT NULL
+);
 "#;
 
 #[derive(Debug, Error)]
@@ -3004,7 +3022,7 @@ impl Storage {
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
         if let Some(existing) = transaction
             .query_row(
-                "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE idempotency_key = ?1",
+                "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, process_stage, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE idempotency_key = ?1",
                 [idempotency_key],
                 summary_run_from_row,
             )
@@ -3057,7 +3075,7 @@ impl Storage {
         let id = Uuid::new_v4();
         let timestamp = now();
         transaction.execute(
-            "INSERT INTO summary_runs(id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, status, idempotency_key, stop_requested, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, 0, ?10, ?10, 1)",
+            "INSERT INTO summary_runs(id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, process_stage, status, idempotency_key, stop_requested, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'summary', 'running', ?9, 0, ?10, ?10, 1)",
             params![id.to_string(), project_id.to_string(), source_id.to_string(), source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, idempotency_key, timestamp],
         )?;
         for chapter in chapters {
@@ -3080,7 +3098,7 @@ impl Storage {
         let connection = self.lock()?;
         connection
             .query_row(
-                "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE id = ?1",
+                "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, process_stage, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE id = ?1",
                 [run_id.to_string()],
                 summary_run_from_row,
             )
@@ -3094,7 +3112,7 @@ impl Storage {
     pub fn list_summary_runs(&self, project_id: EntityId) -> Result<Vec<SummaryRun>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE project_id = ?1 ORDER BY created_at, id",
+            "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, process_stage, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE project_id = ?1 ORDER BY created_at, id",
         )?;
         let rows = statement.query_map([project_id.to_string()], summary_run_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -3214,6 +3232,30 @@ impl Storage {
             params![timestamp, run_id.to_string()],
         )?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Persist the phase that was explicitly started by the workbench.  The
+    /// phase is written before the first provider call so a process restart
+    /// can distinguish "summary finished, waiting for Continue" from an
+    /// identification run that was already entered by the user.
+    pub fn mark_summary_run_stage(
+        &self,
+        run_id: EntityId,
+        stage: &str,
+    ) -> Result<(), StorageError> {
+        if !matches!(stage, "summary" | "identification") {
+            return Err(StorageError::InvalidPipelineConfig(
+                "summary stage must be summary or identification".to_owned(),
+            ));
+        }
+        let connection = self.lock()?;
+        connection.execute(
+            "UPDATE summary_runs
+             SET process_stage = ?1, updated_at = ?2, revision = revision + 1
+             WHERE id = ?3",
+            params![stage, now(), run_id.to_string()],
+        )?;
         Ok(())
     }
 
@@ -6205,6 +6247,25 @@ impl Storage {
         project_id: EntityId,
         force: bool,
     ) -> Result<usize, StorageError> {
+        self.recover_project_execution_state_with_options(project_id, force, false)
+    }
+
+    /// Prepare a project for a fresh Start command. Successful revisions are
+    /// retained as checkpoints; unfinished stages and their retry budgets are
+    /// queued from a clean execution epoch.
+    pub fn restart_project_execution_state(
+        &self,
+        project_id: EntityId,
+    ) -> Result<usize, StorageError> {
+        self.recover_project_execution_state_with_options(project_id, true, true)
+    }
+
+    fn recover_project_execution_state_with_options(
+        &self,
+        project_id: EntityId,
+        force: bool,
+        reset_retries: bool,
+    ) -> Result<usize, StorageError> {
         let connection = self.lock()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
@@ -6244,27 +6305,43 @@ impl Storage {
         for run_id in &summary_run_ids {
             recovered += transaction.execute(
                 "UPDATE summary_chapters SET
-                    summary_status = CASE WHEN summary_status IN ('processing', 'running') THEN 'queued' ELSE summary_status END,
-                    identification_status = CASE WHEN identification_status IN ('processing', 'running') THEN 'queued' ELSE identification_status END,
-                    status = CASE WHEN status IN ('processing', 'running')
-                                      OR summary_status IN ('processing', 'running')
-                                      OR identification_status IN ('processing', 'running')
-                                  THEN 'queued' ELSE status END,
+                    summary_status = CASE
+                        WHEN summary_status IN ('processing', 'running')
+                          OR (?3 = 1 AND summary_status NOT IN ('succeeded', 'succeeded_with_review'))
+                        THEN 'queued' ELSE summary_status END,
+                    identification_status = CASE
+                        WHEN summary_status IN ('processing', 'running')
+                          OR identification_status IN ('processing', 'running')
+                          OR (?3 = 1 AND identification_status <> 'succeeded')
+                        THEN 'queued' ELSE identification_status END,
+                    status = CASE
+                        WHEN status IN ('processing', 'running')
+                          OR summary_status IN ('processing', 'running')
+                          OR identification_status IN ('processing', 'running')
+                          OR (?3 = 1 AND (summary_status NOT IN ('succeeded', 'succeeded_with_review')
+                                          OR identification_status <> 'succeeded'))
+                        THEN 'queued' ELSE status END,
                     error_kind = CASE WHEN status IN ('processing', 'running')
-                                      OR summary_status IN ('processing', 'running')
-                                      OR identification_status IN ('processing', 'running')
-                                  THEN NULL ELSE error_kind END,
+                                       OR summary_status IN ('processing', 'running')
+                                       OR identification_status IN ('processing', 'running')
+                                       OR (?3 = 1 AND (summary_status NOT IN ('succeeded', 'succeeded_with_review')
+                                                       OR identification_status <> 'succeeded'))
+                                   THEN NULL ELSE error_kind END,
                     error_message = CASE WHEN status IN ('processing', 'running')
-                                      OR summary_status IN ('processing', 'running')
-                                      OR identification_status IN ('processing', 'running')
-                                  THEN NULL ELSE error_message END,
+                                       OR summary_status IN ('processing', 'running')
+                                       OR identification_status IN ('processing', 'running')
+                                       OR (?3 = 1 AND (summary_status NOT IN ('succeeded', 'succeeded_with_review')
+                                                       OR identification_status <> 'succeeded'))
+                                   THEN NULL ELSE error_message END,
                     revision = revision + 1,
                     updated_at = ?1
                  WHERE run_id = ?2
                    AND (status IN ('processing', 'running')
                         OR summary_status IN ('processing', 'running')
-                        OR identification_status IN ('processing', 'running'))",
-                params![timestamp, run_id],
+                        OR identification_status IN ('processing', 'running')
+                        OR (?3 = 1 AND (summary_status NOT IN ('succeeded', 'succeeded_with_review')
+                                        OR identification_status <> 'succeeded')))",
+                params![timestamp, run_id, i64::from(reset_retries)],
             )?;
             if force {
                 recovered += transaction.execute(
@@ -6275,6 +6352,22 @@ impl Storage {
                     params![timestamp, run_id],
                 )?;
             }
+        }
+
+        if reset_retries {
+            // Retry counters are execution state, not source-bound history.
+            // A fresh Start must give every chapter and every summary stage a
+            // new budget; immutable summary revisions remain available through
+            // the history endpoint.
+            recovered += transaction.execute(
+                "DELETE FROM summary_attempts
+                 WHERE task_id IN (
+                     SELECT c.id FROM summary_chapters c
+                     JOIN summary_runs r ON r.id = c.run_id
+                     WHERE r.project_id = ?1
+                 )",
+                [project_id.to_string()],
+            )?;
         }
 
         // Legacy pipeline runs use a separate lease table.  Fence attempts
@@ -6310,6 +6403,51 @@ impl Storage {
                     timestamp,
                 )?;
             }
+        }
+
+        if reset_retries {
+            // Reset retryable legacy pipeline jobs after fencing their old
+            // leases. Keep jobs with a published result immutable, but let
+            // failed/interrupted jobs start again at attempt 1 on Continue.
+            recovered += transaction.execute(
+                "DELETE FROM pipeline_attempts
+                 WHERE job_id IN (
+                     SELECT j.id FROM pipeline_jobs j
+                     JOIN pipeline_runs r ON r.id = j.run_id
+                     WHERE r.project_id = ?1
+                       AND j.status IN ('failed', 'retry_wait', 'cancelled', 'leased', 'running')
+                       AND NOT EXISTS (
+                           SELECT 1 FROM pipeline_results p WHERE p.job_id = j.id
+                       )
+                 )",
+                [project_id.to_string()],
+            )?;
+            recovered += transaction.execute(
+                "UPDATE pipeline_jobs
+                 SET status = 'queued', attempt = 0, next_run_at = ?2, revision = revision + 1
+                 WHERE run_id IN (SELECT id FROM pipeline_runs WHERE project_id = ?1)
+                   AND status IN ('failed', 'retry_wait', 'cancelled', 'leased', 'running')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM pipeline_results p WHERE p.job_id = pipeline_jobs.id
+                   )",
+                params![project_id.to_string(), timestamp],
+            )?;
+            recovered += transaction.execute(
+                "UPDATE pipeline_runs
+                 SET status = 'interrupted', stop_requested = 0,
+                     updated_at = ?2, revision = revision + 1
+                 WHERE project_id = ?1
+                   AND status IN ('paused', 'completed_with_issues', 'cancelled')
+                   AND EXISTS (
+                       SELECT 1 FROM pipeline_jobs j
+                       WHERE j.run_id = pipeline_runs.id
+                         AND j.status = 'queued'
+                         AND NOT EXISTS (
+                             SELECT 1 FROM pipeline_results p WHERE p.job_id = j.id
+                         )
+                   )",
+                params![project_id.to_string(), timestamp],
+            )?;
         }
 
         // Pipeline locks whose run is already terminal are stale even when
@@ -7378,6 +7516,37 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     params![17_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 18 {
+                let has_summary_runs: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'summary_runs')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if has_summary_runs {
+                    transaction.execute_batch(MIGRATION_18)?;
+                }
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![18_i64, now()],
+                )?;
+            }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 19 {
+                transaction.execute_batch(MIGRATION_19)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![19_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -7812,12 +7981,13 @@ fn summary_run_from_row(row: &Row<'_>) -> rusqlite::Result<SummaryRun> {
         source_hash: row.get(5)?,
         snapshot_hash: row.get(6)?,
         snapshot_json: row.get(7)?,
-        status: row.get(8)?,
-        idempotency_key: row.get(9)?,
-        stop_requested: row.get::<_, i64>(10)? != 0,
-        created_at: row.get(11)?,
-        updated_at: row.get(12)?,
-        revision: row.get(13)?,
+        process_stage: row.get(8)?,
+        status: row.get(9)?,
+        idempotency_key: row.get(10)?,
+        stop_requested: row.get::<_, i64>(11)? != 0,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        revision: row.get(14)?,
     })
 }
 
@@ -8993,6 +9163,17 @@ mod tests {
                 }],
             )
             .expect("summary run");
+        assert_eq!(run.process_stage, "summary");
+        storage
+            .mark_summary_run_stage(run.id, "identification")
+            .expect("persist identification stage");
+        assert_eq!(
+            storage
+                .get_summary_run(run.id)
+                .expect("summary stage")
+                .process_stage,
+            "identification"
+        );
         let visible_lock = storage
             .project_operation_lock(project.id)
             .expect("visible summary lock")
@@ -9332,6 +9513,137 @@ mod tests {
                 .project_operation_lock(project.id)
                 .expect("forced lock lookup")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn project_start_recovery_resets_failed_stages_and_retry_counters() {
+        let (_directory, storage) = storage();
+        let project = storage
+            .create_project("summary-retry-reset")
+            .expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let revision = storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("source revision");
+        storage
+            .append_split_revision(
+                source.id,
+                revision.revision,
+                "input",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"}]}"#,
+                1,
+                1,
+            )
+            .expect("split");
+        let run = storage
+            .start_summary_run(
+                project.id,
+                source.id,
+                revision.revision,
+                1,
+                "source-hash",
+                "snapshot-hash",
+                "{}",
+                "summary-retry-reset-run",
+                &[
+                    SummaryChapterSpec {
+                        chapter_id: "chapter-0".to_owned(),
+                        chapter_order: 0,
+                        source_hash: "chapter-hash".to_owned(),
+                    },
+                    SummaryChapterSpec {
+                        chapter_id: "chapter-1".to_owned(),
+                        chapter_order: 1,
+                        source_hash: "chapter-hash-1".to_owned(),
+                    },
+                ],
+            )
+            .expect("summary run");
+        let task = storage
+            .get_summary_chapter_by_id(run.id, "chapter-0")
+            .expect("task");
+        storage
+            .append_summary_revision(
+                task.id,
+                "failed",
+                "failed",
+                "failed",
+                None,
+                None,
+                Some("provider_error"),
+                Some("old failure"),
+                true,
+            )
+            .expect("failed revision");
+        storage
+            .record_summary_attempt(task.id, "summary", "failed", Some("provider_error"))
+            .expect("summary attempt");
+        storage
+            .record_summary_attempt(task.id, "identification", "failed", Some("provider_error"))
+            .expect("identification attempt");
+        let partially_completed = storage
+            .get_summary_chapter_by_id(run.id, "chapter-1")
+            .expect("partially completed task");
+        storage
+            .append_summary_revision(
+                partially_completed.id,
+                "succeeded",
+                "failed",
+                "failed",
+                Some(r#"{"plot":"kept"}"#),
+                None,
+                Some("schema_error"),
+                Some("old identification failure"),
+                true,
+            )
+            .expect("partially completed revision");
+        storage
+            .record_summary_attempt(
+                partially_completed.id,
+                "identification",
+                "failed",
+                Some("schema_error"),
+            )
+            .expect("partial identification attempt");
+        assert_eq!(
+            storage
+                .list_summary_attempts(task.id)
+                .expect("attempts")
+                .len(),
+            2
+        );
+
+        storage
+            .restart_project_execution_state(project.id)
+            .expect("restart recovery");
+        let recovered = storage
+            .get_summary_chapter_by_id(run.id, "chapter-0")
+            .expect("recovered task");
+        assert_eq!(recovered.summary_status, "queued");
+        assert_eq!(recovered.identification_status, "queued");
+        assert_eq!(recovered.status, "queued");
+        assert!(recovered.error_kind.is_none());
+        assert!(recovered.error_message.is_none());
+        assert!(
+            storage
+                .list_summary_attempts(task.id)
+                .expect("reset attempts")
+                .is_empty()
+        );
+        let partial = storage
+            .get_summary_chapter_by_id(run.id, "chapter-1")
+            .expect("recovered partial task");
+        assert_eq!(partial.summary_status, "succeeded");
+        assert_eq!(partial.identification_status, "queued");
+        assert_eq!(partial.status, "queued");
+        assert!(partial.error_kind.is_none());
+        assert!(
+            storage
+                .list_summary_attempts(partially_completed.id)
+                .expect("reset partial attempts")
+                .is_empty()
         );
     }
 

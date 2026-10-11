@@ -32,6 +32,7 @@ fn project_tables() -> Vec<(&'static str, String)> {
         ("source_dependents", format!("source_id IN ({SOURCE})")),
         ("template_snapshots", "project_id = ?1".into()),
         ("project_snapshots", "project_id = ?1".into()),
+        ("workbench_checkpoints", "project_id = ?1".into()),
         ("project_settings", "project_id = ?1".into()),
         ("project_settings_revisions", "project_id = ?1".into()),
         ("derived_invalidations", "project_id = ?1".into()),

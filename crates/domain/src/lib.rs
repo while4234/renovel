@@ -140,6 +140,19 @@ pub struct ResultRecord {
     pub revision: i64,
 }
 
+/// Last committed workbench stage for one source/split revision.
+/// Execution status is recovered separately from the running workers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchCheckpoint {
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub stage: i64,
+    pub updated_at: i64,
+}
+
 /// Mutable project configuration is kept as an append-only revision stream.
 /// The three JSON objects intentionally remain separate so the application can
 /// invalidate only the derived records affected by one field group.
@@ -890,6 +903,11 @@ pub struct SummaryRun {
     pub source_hash: String,
     pub snapshot_hash: String,
     pub snapshot_json: String,
+    /// The last explicitly requested processing phase.  A completed summary
+    /// run remains at `summary` until the user presses Continue; this marker
+    /// is durable so a native restart cannot infer scene identification from
+    /// the fact that all summary chapters are ready.
+    pub process_stage: String,
     pub status: String,
     pub idempotency_key: String,
     pub stop_requested: bool,

@@ -104,6 +104,12 @@ function chapterHasResumableRewrite(chapter: Record<string, unknown>): boolean {
   const original = stringValue(chapter.text);
   const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
   const rewritten = stringValue(rewrite.text);
+  const rewriteTextAvailable = Boolean(
+    rewrite.textAvailable
+      ?? rewrite.text_available
+      ?? chapter.rewriteTextAvailable
+      ?? chapter.rewrite_text_available,
+  ) || Boolean(rewritten);
   const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
   const rewriteStatus = stringValue(rewrite.status).toLowerCase();
   // A settings change can mark the quality assessment as based on an older
@@ -112,7 +118,7 @@ function chapterHasResumableRewrite(chapter: Record<string, unknown>): boolean {
   // retries the chapter with the new configuration.
   const retainedPublishedRewrite = rewriteStatus === "current"
     && !REJECTED_REWRITE_QUALITY.has(qualityStatus);
-  return Boolean(rewritten && rewritten !== original && (
+  return Boolean(rewriteTextAvailable && (
     USABLE_REWRITE_QUALITY.has(qualityStatus)
     || retainedPublishedRewrite
   ));
@@ -128,7 +134,13 @@ function chapterRewriteIsTerminalFallback(chapter: Record<string, unknown>): boo
   const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
   const qualityConfigChanged = Boolean(rewrite.qualityConfigChanged ?? rewrite.quality_config_changed);
   const status = stringValue(rewrite.status).toLowerCase();
-  const hasPublishedText = Boolean(stringValue(rewrite.text).trim());
+  const hasPublishedText = Boolean(
+    rewrite.textAvailable
+      ?? rewrite.text_available
+      ?? chapter.rewriteTextAvailable
+      ?? chapter.rewrite_text_available
+      ?? stringValue(rewrite.text).trim(),
+  );
   const retainedPublishedRewrite = hasPublishedText
     && (qualityConfigChanged || USABLE_REWRITE_QUALITY.has(qualityStatus));
   return ["failed", "error", "cancelled", "stale"].includes(status)
@@ -591,7 +603,13 @@ function toStageStatus(value: unknown): SummaryStageStatus {
 function summaryField(summary: Record<string, unknown>, camelName: string): unknown {
   const snakeName = camelName.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
   const revision = record(summary.summaryRevision ?? summary.summary_revision);
-  return summary[camelName] ?? summary[snakeName] ?? revision[camelName] ?? revision[snakeName];
+  // A workspace read model may deliberately publish `null` while recovery
+  // clears a stale error. Null is authoritative here; falling through to a
+  // historical revision would resurrect the old failure on the next poll.
+  if (Object.prototype.hasOwnProperty.call(summary, camelName)) return summary[camelName];
+  if (Object.prototype.hasOwnProperty.call(summary, snakeName)) return summary[snakeName];
+  if (Object.prototype.hasOwnProperty.call(revision, camelName)) return revision[camelName];
+  return revision[snakeName];
 }
 
 function hasStructuredPayload(value: unknown): boolean {
@@ -611,7 +629,11 @@ function summaryStageStatus(summary: Record<string, unknown>, stage: "summary" |
   const mapped = toStageStatus(status ?? fallbackStatus);
   // A terminal task row without its stage payload is not a completed stage.
   // This protects recovery from stale/partially written read models.
-  return mapped === "completed" && !hasStructuredPayload(summaryField(summary, payloadName))
+  const payloadAvailableName = stage === "summary" ? "summaryPayloadAvailable" : "identificationPayloadAvailable";
+  const payloadAvailable = summaryField(summary, payloadAvailableName);
+  return mapped === "completed"
+    && payloadAvailable !== true
+    && !hasStructuredPayload(summaryField(summary, payloadName))
     ? "pending"
     : mapped;
 }
@@ -746,6 +768,12 @@ function legacyChapter(
 ): Record<string, unknown> {
   const original = stringValue(chapter.text);
   const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+  const rewriteTextAvailable = Boolean(
+    rewrite.textAvailable
+      ?? rewrite.text_available
+      ?? chapter.rewriteTextAvailable
+      ?? chapter.rewrite_text_available,
+  ) || Boolean(stringValue(rewrite.text));
   const text = stringValue(rewrite.text, original);
   const summary = record(chapter.summary);
   const summaryJson = parseJson(summaryField(summary, "summaryJson"));
@@ -783,7 +811,10 @@ function legacyChapter(
       ?? qualityEvaluation.measured_status,
     qualityStatus,
   ).toLowerCase();
-  const originalCount = numberValue(qualityEvaluation.originalCount ?? qualityEvaluation.original_count, countGraphemesNonWhitespace(original));
+  const originalCount = numberValue(
+    qualityEvaluation.originalCount ?? qualityEvaluation.original_count ?? chapter.wordCount ?? chapter.word_count,
+    countGraphemesNonWhitespace(original),
+  );
   const resultCount = numberValue(qualityEvaluation.resultCount ?? qualityEvaluation.result_count, countGraphemesNonWhitespace(text));
   const actualDelta = numberValue(qualityEvaluation.actualDelta ?? qualityEvaluation.actual_delta ?? rewrite.actualDelta ?? rewrite.actual_delta, resultCount - originalCount);
   const targetDelta = numberValue(qualityEvaluation.targetDelta ?? qualityEvaluation.target_delta ?? rewrite.targetDelta ?? rewrite.target_delta, 0);
@@ -841,7 +872,7 @@ function legacyChapter(
       ? { status: "completed", ignored: true, skipReason: "summary_failed_keep_original" }
       : { status: unresolvedMarkers.length ? "error" : stageCompleted(identificationStatus) && identificationStage === "completed" ? "completed" : identificationStage, ...(locationError || identificationStage === "error" && errorMessage ? { errorInfo: locationError || errorMessage, errorCode: locationError ? "SCENE_LOCATION_REPAIR_REQUIRED" : errorKind } : {}) },
     4: {
-      status: text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
+      status: rewriteTextAvailable || text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
       ...(qualityStatus ? { qualityStatus } : {}),
       qualityMetricVersion: qualityMetric,
       originalCount,
@@ -850,7 +881,7 @@ function legacyChapter(
       targetDelta,
       ...(rewriteError ? { errorInfo: rewriteError } : {}),
     },
-    5: { status: text !== original ? "completed" : "pending", ...(qualityStatus ? { qualityStatus } : {}) },
+    5: { status: rewriteTextAvailable || text !== original ? "completed" : "pending", ...(qualityStatus ? { qualityStatus } : {}) },
   };
   return {
     ...chapter,
@@ -863,7 +894,7 @@ function legacyChapter(
     wordCount: originalCount,
     content: original,
     originalContent: original,
-    rewrittenContent: text !== original ? text : null,
+    rewrittenContent: rewriteTextAvailable || text !== original ? text : null,
     qualityStatus: qualityStatus || null,
     qualityWarning: qualityShortfall,
     qualityConfigChanged,
@@ -1063,6 +1094,46 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     "failed",
     "cancelled",
   ]);
+  const isTransientFetchError = (error: unknown): boolean => {
+    const message = error instanceof Error ? error.message : String(error);
+    const normalized = message.toLowerCase();
+    return normalized.includes("failed to fetch")
+      || normalized.includes("networkerror")
+      || normalized.includes("network error")
+      || normalized.includes("load failed")
+      || normalized.includes("connection reset")
+      || normalized.includes("connection refused")
+      || normalized.includes("econn");
+  };
+  const requestWithTransientRetry = async <T>(
+    request: () => Promise<T>,
+    attempts = 3,
+  ): Promise<T> => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        return await request();
+      } catch (error) {
+        lastError = error;
+        if (!isTransientFetchError(error) || attempt === attempts - 1) throw error;
+        // Keep transient read retries sparse enough that an interrupted WebView
+        // connection cannot turn one poll into a burst of requests.
+        await new Promise((resolve) => setTimeout(resolve, Math.min(5_000, 500 * (2 ** attempt))));
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  };
+  const retryDelayForFailure = (
+    configuredDelayMs: number,
+    attempt: number,
+    error?: unknown,
+  ): number => {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    const transient = isTransientFetchError(error)
+      || /连接|timeout|timed out|temporarily unavailable|503|429/i.test(message);
+    if (!transient) return configuredDelayMs;
+    return Math.min(120_000, Math.max(5_000, configuredDelayMs) * (2 ** Math.min(Math.max(0, attempt - 1), 4)));
+  };
   const waitForProjectSettingsUnlock = async (projectId: string, timeoutMs = 30_000): Promise<boolean> => {
     let settings: ProjectSettingsResponse["settings"];
     try {
@@ -1136,14 +1207,61 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
     return waitForSummaryRunToSettle(runId, projectId);
   };
-  const recoverProjectExecutionState = async (projectId: string, force = false): Promise<void> => {
-    const suffix = force ? "?force=true" : "";
+  const recoverProjectExecutionState = async (
+    projectId: string,
+    force = false,
+    resetRetries = false,
+  ): Promise<void> => {
+    const params = new URLSearchParams();
+    if (force) params.set("force", "true");
+    if (resetRetries) params.set("resetRetries", "true");
+    const suffix = params.toString() ? `?${params.toString()}` : "";
     await options.requestJson(
       `/api/projects/${encodeURIComponent(projectId)}/execution/recover${suffix}`,
       { method: "POST" },
     );
   };
-  const prepareProjectExecutionStart = async (projectId: string): Promise<void> => {
+  const persistWorkbenchStage = async (projectId: string, stage: number): Promise<void> => {
+    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
+    const source = record(workspace.source);
+    const split = record(workspace.split);
+    const sourceId = stringValue(source.id ?? source.sourceId ?? source.source_id);
+    const sourceRevision = numberValue(source.revision ?? source.sourceRevision ?? source.source_revision, 0);
+    const splitRevision = numberValue(split.revision ?? split.splitRevision ?? split.split_revision, 0);
+    if (!sourceId || sourceRevision <= 0 || splitRevision <= 0) throw new Error("无法保存工作台阶段：项目源版本不完整");
+    await options.requestJson(`/api/projects/${encodeURIComponent(projectId)}/workbench-checkpoint`, {
+      method: "PUT",
+      body: JSON.stringify({ sourceId, sourceRevision, splitRevision, stage }),
+    });
+  };
+  function clearProjectRetryState(projectId: string, resetRetries = false): void {
+    // A cancelled local execution may still be unwinding after the durable
+    // recovery transaction fences its provider work. Remove only cancelled
+    // fences so a new Start can allocate fresh retry maps without allowing an
+    // old promise to block the project or consume its retry budget.
+    const automaticExecution = automaticExecutions.get(projectId);
+    if (automaticExecution?.cancelRequested) {
+      automaticExecution.summaryRetries.clear();
+      automaticExecution.identificationRetries.clear();
+      automaticExecution.rewriteRetries.clear();
+      automaticExecution.retrying.clear();
+      automaticExecutions.delete(projectId);
+    }
+    const summaryExecution = summaryExecutions.get(projectId);
+    if (summaryExecution?.cancelRequested) summaryExecutions.delete(projectId);
+    const identificationExecution = identificationExecutions.get(projectId);
+    if (identificationExecution?.cancelRequested) identificationExecutions.delete(projectId);
+    const rewriteExecution = rewriteExecutions.get(projectId);
+    if (rewriteExecution?.cancelRequested) rewriteExecutions.delete(projectId);
+    summaryRegenerationExecutions.delete(projectId);
+    if (resetRetries) {
+      automaticFailureCounts.delete(projectId);
+      rewriteChapterOutcomes.delete(projectId);
+      rewriteRecoveryStages.delete(projectId);
+      rewriteBatchTerminal.delete(projectId);
+    }
+  }
+  const prepareProjectExecutionStart = async (projectId: string, resetRetries = true): Promise<void> => {
     // First remove locks that are already detached from a durable worker. If
     // a worker is still alive, request a graceful stop and wait for its
     // settings lock to disappear before fencing the remaining state.
@@ -1158,7 +1276,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // Recovery is best-effort for older hosts; the durable endpoint below
       // remains the final fence before the new mode starts.
     }
-    await recoverProjectExecutionState(projectId, true);
+    await recoverProjectExecutionState(projectId, true, resetRetries);
+    clearProjectRetryState(projectId, resetRetries);
   };
   // A rewrite can be blocked before any provider call when the persisted scene
   // candidates still contain an unresolved source anchor.  Remember the stage
@@ -1242,24 +1361,48 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const summaryRun = record(workspace.summaryRun ?? workspace.summary_run);
     const runStatus = stringValue(summaryRun.status).toLowerCase();
     const summaryProgress = inspectSummaryProgress(workspace, skippedChapterIds);
+    const snapshot = record(workspace.snapshot);
+    const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+    const checkpoint = record(workspace.workbenchCheckpoint ?? workspace.workbench_checkpoint);
+    const checkpointStage = numberValue(checkpoint.stage, -1);
+    const checkpointSourceRevision = numberValue(checkpoint.sourceRevision ?? checkpoint.source_revision, 0);
+    const checkpointSplitRevision = numberValue(checkpoint.splitRevision ?? checkpoint.split_revision, 0);
+    const sourceRevision = numberValue(record(workspace.source).revision, 0);
+    const splitRevision = numberValue(record(workspace.split).revision, 0);
+    const checkpointMatchesCurrentSource = checkpointStage >= 0
+      && checkpointStage <= 5
+      && checkpointSourceRevision === sourceRevision
+      && checkpointSplitRevision === splitRevision;
+    const mode = normalizeProcessingMode(
+      snapshot.mode
+        ?? snapshot.processingMode
+        ?? snapshotConfig.processingMode
+        ?? snapshotConfig.mode,
+    );
+    const durableStage = stringValue(
+      summaryRun.processStage
+        ?? summaryRun.process_stage
+        ?? record(workspace.workspace).stage,
+      "summary",
+    ).toLowerCase() === "identification" ? 3 : 2;
     // A persisted rewrite result means the rewrite stage has work to review;
     // it does not mean the user has approved advancing to merge.  Stage 5 is
     // intentionally entered only by the explicit Continue action, so a
     // native restart cannot skip the rewrite checkpoint or remove rollback.
     if (["queued", "running", "processing", "paused", "stopping"].includes(runStatus)) {
-      return { stage: summaryProgress.nextStage, status: runStatus === "processing" ? "running" : runStatus };
+      return {
+        stage: checkpointMatchesCurrentSource && checkpointStage < 5
+          ? checkpointStage
+          : mode === "automatic" ? summaryProgress.nextStage : durableStage,
+        status: runStatus === "processing" ? "running" : runStatus,
+      };
     }
-    if (["completed", "completed_with_issues", "succeeded", "succeeded_with_review"].includes(runStatus) && summaryProgress.identificationReady) {
-      const snapshot = record(workspace.snapshot);
-      const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
-      const mode = normalizeProcessingMode(
-        snapshot.mode
-          ?? snapshot.processingMode
-          ?? snapshotConfig.processingMode
-          ?? snapshotConfig.mode,
-      );
-      return { stage: mode === "automatic" ? 4 : 3, status: "pending" };
+    if (["completed", "completed_with_issues", "succeeded", "succeeded_with_review"].includes(runStatus)) {
+      if (checkpointMatchesCurrentSource) return { stage: checkpointStage, status: "pending" };
+      if (mode === "automatic" && summaryProgress.identificationReady) return { stage: 4, status: "pending" };
+      return { stage: mode === "automatic" ? summaryProgress.nextStage : durableStage, status: "pending" };
     }
+    if (checkpointMatchesCurrentSource) return { stage: checkpointStage, status: "pending" };
     return { stage: summaryProgress.nextStage, status: "pending" };
   };
   const applyInferredProjectProgress = (project: Record<string, unknown>, workspace: Record<string, unknown>, skippedChapterIds: ReadonlySet<string> = new Set()): void => {
@@ -2173,7 +2316,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const projectId = stringValue(project.id);
             if (!projectId) return withProjectOverrides(legacyProject(project));
             try {
-              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
               const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
               const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
               for (const chapter of chapters) {
@@ -2187,7 +2330,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 {
                   title: stringValue(project.name),
                   totalChapters: chapters.length,
-                  totalWords: chapters.reduce((sum, chapter) => sum + countGraphemesNonWhitespace(stringValue(chapter.text)), 0),
+                   totalWords: chapters.reduce((sum, chapter) => sum + numberValue(chapter.wordCount ?? chapter.word_count, countGraphemesNonWhitespace(stringValue(chapter.text))), 0),
                 },
               ));
             } catch {
@@ -2199,7 +2342,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "get_project": {
           const projectId = stringValue(value.id);
           currentProjectId = projectId;
-          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
           const snapshot = record(payload.snapshot);
           const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot, undefined, "summary");
@@ -2214,7 +2357,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           applyInferredProjectProgress(record(payload.project), payload, skippedChapterIds);
           const project = withProjectOverrides({
-            ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + countGraphemesNonWhitespace(stringValue(record(chapter).text)), 0) }),
+            ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(record(chapter).wordCount ?? record(chapter).word_count, countGraphemesNonWhitespace(stringValue(record(chapter).text))), 0) }),
             customPrompts: customPromptsFromDocument(rewriteTemplateDocument),
           });
           return result({ project, chapters });
@@ -2244,7 +2387,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "list_chapters": {
           const projectId = stringValue(value.projectId);
           currentProjectId = projectId;
-          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
           let categories: Record<string, unknown>[] = [];
           const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, record(payload.snapshot), undefined, "summary");
@@ -2265,7 +2408,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           let rawChapter: Record<string, unknown> | null = null;
 
           if (projectId) {
-            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?chapterId=${encodeURIComponent(chapterId)}`);
             const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
             rawChapter = chapters.find((chapter) => stringValue(chapter.id) === chapterId) ?? null;
             payload = workspace;
@@ -2559,14 +2702,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const activeRegeneration = summaryRegenerationExecutions.get(projectId);
           if (activeRegeneration) {
             const activeIds = [...activeRegeneration];
+            const activeStage: 2 | 3 = projectStageOverrides.get(projectId) === 3 ? 3 : 2;
             emit("pipeline-progress", {
               projectId,
-              stage: 2,
-              stageName: "内容总结",
-              operation: "summary",
+              stage: activeStage,
+              stageName: activeStage === 2 ? "内容总结" : "场景识别",
+              operation: activeStage === 2 ? "summary" : "identification",
               status: "running",
               chapterId: activeIds[0] ?? "",
-              chapterTitle: `正在重试总结：${activeIds.join("、")}`,
+              chapterTitle: `${activeStage === 2 ? "正在重试总结" : "正在重试识别"}：${activeIds.join("、")}`,
               activeChapterTitles: activeIds,
             });
             return result({ success: true, alreadyRunning: true, chapterIds: activeIds });
@@ -2584,13 +2728,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/continue`, { method: "POST" });
           }
           projectErrorOverrides.delete(projectId);
-          projectStageOverrides.set(projectId, 2);
-          projectStatusOverrides.set(projectId, "running");
-          emit("pipeline-project-status", { projectId, status: "running", currentStage: 2 });
           summaryRegenerationExecutions.set(projectId, new Set(chapterIds));
           const retryChapterTitles = new Map<string, string>();
           const retryPhases = new Map<string, SummaryPhase>();
           const phasesRun = new Set<SummaryPhase>();
+          const requestedRetryPhase: SummaryPhase | undefined = value.identificationOnly === true
+            ? "identification"
+            : value.summaryOnly === true || stringValue(value.stage) === "summary" ? "summary" : undefined;
           let retryMode: ProcessingMode = "semi_automatic";
           try {
             // Hydrate titles before the first request so the progress panel can
@@ -2598,7 +2742,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // only a generic running state. A refresh failure must not prevent
             // the retry itself; the chapter id remains a safe fallback label.
             try {
-              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
               const snapshot = record(workspace.snapshot);
               const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
               retryMode = normalizeProcessingMode(
@@ -2615,16 +2759,27 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                   const summary = record(chapter.summary);
                   const summaryStatus = summaryStageStatus(summary, "summary");
                   const identificationStatus = summaryStageStatus(summary, "identification");
-                  retryPhases.set(chapterId, summaryStatus === "completed" && identificationStatus !== "completed" ? "identification" : "summary");
+                  retryPhases.set(chapterId, requestedRetryPhase
+                    ?? (summaryStatus === "completed" && identificationStatus !== "completed" ? "identification" : "summary"));
                 }
               }
             } catch {
               // The regeneration endpoint remains authoritative. If this
               // optional title refresh races a workspace update, use IDs.
             }
+            // Keep an identification retry on the identification review stage
+            // from the first progress frame.  Setting stage 2 before reading
+            // the chapter lanes made the legacy bundle render identification
+            // failures in its summary statistics and hid the identification
+            // retry action while the request was still in flight.
+            const initialRetryStage: 2 | 3 = requestedRetryPhase === "identification"
+              || chapterIds.some((chapterId) => retryPhases.get(chapterId) === "identification") ? 3 : 2;
+            projectStageOverrides.set(projectId, initialRetryStage);
+            projectStatusOverrides.set(projectId, "running");
+            emit("pipeline-project-status", { projectId, status: "running", currentStage: initialRetryStage });
             for (const chapterId of chapterIds) {
               const chapterTitle = retryChapterTitles.get(chapterId) ?? chapterId;
-              const phase = retryPhases.get(chapterId) ?? "summary";
+              const phase = retryPhases.get(chapterId) ?? requestedRetryPhase ?? "summary";
               phasesRun.add(phase);
               const stage = phase === "identification" ? 3 : 2;
               emit("pipeline-progress", {
@@ -2679,9 +2834,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 throw new Error(message);
               }
             }
-            if (phasesRun.has("summary") && retryMode !== "automatic") {
-              await ensureSemiAutomaticIdentification(projectId, runId);
-            }
             if (retryMode === "automatic") {
               await persistDefaultSceneReview(projectId, runId, new Set(chapterIds));
             }
@@ -2699,9 +2851,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               // Keep the retry stage visible even if the final workspace read
               // races a provider publication or a transient network error.
             }
+            if (retryMode !== "automatic" && nextStage === 4) nextStage = 3;
+            // Apply the semi-automatic review boundary before persisting the
+            // bridge override.  Previously the map retained stage 4 while the
+            // emitted DTO said stage 3, so the next hydration jumped back to
+            // the summary/rewrite path and dropped the identification retry
+            // affordance.
             projectStageOverrides.set(projectId, nextStage);
             projectStatusOverrides.set(projectId, "pending");
-            if (retryMode !== "automatic" && nextStage === 4) nextStage = 3;
             const terminalProgressStage: 2 | 3 = phasesRun.has("identification") ? 3 : 2;
             emit("pipeline-progress", {
               projectId,
@@ -2721,8 +2878,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "skip_summary_failures": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
-          await prepareProjectExecutionStart(projectId);
-          const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          await prepareProjectExecutionStart(projectId, false);
+          const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const existingSkipped = await readSummarySkipChapterIds(options.requestJson, projectId);
           const progress = inspectSummaryProgress(workspace, existingSkipped);
           const requestedIds = Array.isArray(value.chapterIds)
@@ -2761,8 +2918,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary", skippedChapterCount: chapterIds.length });
           if (mode === "automatic") {
             emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification", skippedChapterCount: chapterIds.length });
-          } else {
-            scheduleSemiAutomaticIdentification(projectId);
           }
           return result({ success: true, chapterIds, nextStage });
         }
@@ -2789,18 +2944,31 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "get_project_category_config":
         case "get_category_config": {
           const projectId = stringValue(value.projectId);
-          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const document = await fetchProjectTemplateDocument(projectId, record(payload.snapshot), undefined, "summary");
           return result(record(document.identification));
         }
         case "start_pipeline": {
           const projectId = stringValue(record(value.request).projectId ?? value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
-          if (automaticExecutions.has(projectId) || rewriteExecutions.has(projectId) || summaryExecutions.has(projectId) || identificationExecutions.has(projectId)) {
+          const automaticExecution = automaticExecutions.get(projectId);
+          const rewriteExecution = rewriteExecutions.get(projectId);
+          const summaryExecution = summaryExecutions.get(projectId);
+          const identificationExecution = identificationExecutions.get(projectId);
+          if (automaticExecution?.cancelRequested
+            || rewriteExecution?.cancelRequested
+            || summaryExecution?.cancelRequested
+            || identificationExecution?.cancelRequested) {
+            clearProjectRetryState(projectId);
+          }
+          if ((automaticExecutions.has(projectId) && !automaticExecutions.get(projectId)?.cancelRequested)
+            || (rewriteExecutions.has(projectId) && !rewriteExecutions.get(projectId)?.cancelRequested)
+            || (summaryExecutions.has(projectId) && !summaryExecutions.get(projectId)?.cancelRequested)
+            || (identificationExecutions.has(projectId) && !identificationExecutions.get(projectId)?.cancelRequested)) {
             return result({ alreadyRunning: true });
           }
-          await prepareProjectExecutionStart(projectId);
-          const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          await prepareProjectExecutionStart(projectId, true);
+          const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const startSnapshot = record(startWorkspace.snapshot);
           const startConfig = parseJson(startSnapshot.configJson ?? startSnapshot.config_json);
            const processingMode = normalizeProcessingMode(
@@ -2831,6 +2999,26 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             projectStatusOverrides.set(projectId, (automaticFailureCounts.get(projectId) ?? 0) > 0 ? "completed_with_issues" : "pending");
             emit("pipeline-project-status", { projectId, status: projectStatusOverrides.get(projectId), currentStage: 5, processingMode: "automatic" });
             return result(true);
+          }
+          if (processingMode !== "automatic" && currentStage === 2) {
+            const summaryProgress = inspectSummaryProgress(
+              startWorkspace,
+              await readSummarySkipChapterIds(options.requestJson, projectId),
+            );
+            const summaryRun = record(startWorkspace.summaryRun ?? startWorkspace.summary_run);
+            const processStage = stringValue(
+              summaryRun.processStage
+                ?? summaryRun.process_stage
+                ?? record(startWorkspace.workspace).stage,
+              "summary",
+            ).toLowerCase();
+            if (summaryProgress.summaryReady && processStage === "summary") {
+              const nextStage = await runSummary(projectId, "identification");
+              projectStageOverrides.set(projectId, nextStage);
+              projectStatusOverrides.set(projectId, "pending");
+              emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
+              return result(true);
+            }
           }
           if (currentStage >= 4) {
             if (rewriteExecutions.has(projectId)) return result(true);
@@ -2875,8 +3063,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "start_rewrite_stage": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          const existingRewriteExecution = rewriteExecutions.get(projectId);
+          if (existingRewriteExecution?.cancelRequested) clearProjectRetryState(projectId);
           if (rewriteExecutions.has(projectId)) return result(true);
-          await prepareProjectExecutionStart(projectId);
+          await prepareProjectExecutionStart(projectId, true);
           // A rewrite can be restarted after the user has already visited
           // merge output. Pin the bridge-owned stage back to rewrite before
           // any refresh or provider request can observe the old stage-5
@@ -2904,13 +3094,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "regenerate_rewrite": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
-          await prepareProjectExecutionStart(projectId);
+          await prepareProjectExecutionStart(projectId, false);
+          const requestedIds = Array.isArray(value.chapterIds)
+            ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean))
+            : new Set<string>();
+          const identificationOnly = value.identificationOnly === true;
           if (command === "retry_failed") {
             const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
             const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
             const progress = inspectSummaryProgress(workspace, skippedChapterIds);
             if (!progress.identificationReady) {
-              if (progress.failedChapterIds.length > 0) {
+              const failedRetryIds = identificationOnly
+                ? progress.failureDetails.filter((failure) => failure.stage === 3).map((failure) => failure.chapterId).filter(Boolean)
+                : progress.failedChapterIds;
+              const retryChapterIds = requestedIds.size ? [...requestedIds] : failedRetryIds;
+              if (retryChapterIds.length > 0) {
                 // A previous run may still be draining after the user moved
                 // forward and returned to summary. Stop it first so the
                 // per-chapter regeneration can acquire the summary lock.
@@ -2918,7 +3116,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 if (settledStatus && !["paused", ...summaryTerminalStatuses].includes(settledStatus)) {
                   return failure("上一轮总结仍在停止，请稍后再重试", "SUMMARY_BUSY");
                 }
-                return invoke("regenerate_summary", { projectId, chapterIds: progress.failedChapterIds });
+                return invoke("regenerate_summary", {
+                  projectId,
+                  chapterIds: retryChapterIds,
+                  identificationOnly,
+                  ...(value.summaryOnly === true && !identificationOnly ? { summaryOnly: true, stage: "summary" } : {}),
+                });
               }
               projectStatusOverrides.set(projectId, "running");
               emit("pipeline-project-status", { projectId, status: "running", currentStage: progress.nextStage });
@@ -2932,18 +3135,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               );
               const retryPhase: SummaryPhase = retryMode === "automatic"
                 ? "all"
-                : progress.summaryReady ? "identification" : "summary";
+                : identificationOnly || progress.summaryReady ? "identification" : "summary";
               const nextStage = await runSummary(projectId, retryPhase);
               projectStageOverrides.set(projectId, nextStage);
               projectStatusOverrides.set(projectId, "pending");
               emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
               return result(true);
             }
+            if (identificationOnly) {
+              // A stale identification retry button must not turn a completed
+              // identification lane into a rewrite request.
+              projectStageOverrides.set(projectId, 3);
+              projectStatusOverrides.set(projectId, "pending");
+              emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+              return result(true);
+            }
           }
           if (rewriteExecutions.has(projectId)) return result(true);
-          const requestedIds = Array.isArray(value.chapterIds)
-            ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean))
-            : new Set<string>();
           // The legacy "重试失败章节" action is the technical-failure lane.
           // A too-short candidate is a valid model response with a quality
           // result, so it must remain exclusive to "重试字数不达标章节".
@@ -3052,7 +3260,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // conservative default review for every eligible chapter.
             if (stage >= 3) {
               try {
-                const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+                const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
                 const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
                 const progress = inspectSummaryProgress(workspace, skippedChapterIds);
                 const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
@@ -3086,12 +3294,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 return failure(detail.message, detail.code);
               }
             }
+            await persistWorkbenchStage(projectId, stage);
             projectStageOverrides.set(projectId, stage);
             projectStatusOverrides.set(projectId, "pending");
             emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
-            if (stage === 3) {
-              scheduleSemiAutomaticIdentification(projectId);
-            }
           }
           return result({ success: true });
         }
@@ -3243,7 +3449,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     };
     const executionMap = phase === "identification" ? identificationExecutions : summaryExecutions;
     executionMap.set(projectId, summaryExecution);
-    const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    const payload = await requestWithTransientRetry(() => options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`));
     await loadModelCatalog();
     if (summaryExecution.cancelRequested) {
       executionMap.delete(projectId);
@@ -3256,7 +3462,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const source = record(payload.source);
     const split = record(payload.split);
     const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-    const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+    const runs = await requestWithTransientRetry(() => options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`));
     if (summaryExecution.cancelRequested) {
       executionMap.delete(projectId);
       return 2;
@@ -3319,12 +3525,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         processRequest.headers = { "content-type": "application/json" };
         processRequest.body = JSON.stringify({ stage: phase });
       }
+      // `/process` mutates durable chapter state and may already be executing
+      // when the WebView reports `Failed to fetch`. Retrying that POST here
+      // would release the client slot while the server worker is still alive,
+      // then submit a second provider call. Observe the durable run through
+      // the polling loop instead; the server operation lock/phase state is
+      // authoritative for deciding whether a retry is safe.
       void options.requestJson(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/process`, processRequest)
         .then(() => { processSettled = true; })
         .catch((error) => {
           const message = error instanceof Error ? error.message : String(error);
           if (message.toLowerCase().includes("locked for summary")) {
             // A concurrent worker is authoritative; continue polling it.
+            processError = undefined;
+            processSettled = true;
+          } else if (isTransientFetchError(error)) {
+            // The provider worker can outlive the WebView's HTTP connection.
+            // Do not submit a second mutating request; the polling loop below
+            // will observe the durable task/run state.
             processError = undefined;
             processSettled = true;
           } else {
@@ -3335,9 +3553,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
 
     type SummaryRefresh = { status: string; progress: SummaryProgress };
+    const publishedChapterStages = new Map<string, string>();
     const refreshProgress = async (): Promise<SummaryRefresh> => {
-      const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
-      const refreshedChapters = Array.isArray(refreshed.chapters) ? refreshed.chapters : [];
+      const refreshed = await requestWithTransientRetry(() => options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?progressOnly=true`));
+      const refreshedChapters = (Array.isArray(refreshed.chapters) ? refreshed.chapters : [])
+        .map(record)
+        .sort(compareChapterOrder);
       const progress = inspectSummaryProgress(refreshed, skippedChapterIds);
       const activeTitles: string[] = [];
       const activeTaskLogs: ActiveTaskLog[] = [];
@@ -3356,14 +3577,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         if (isActive) activeTitles.push(chapterTitle);
         if (phase !== "identification" && summaryStage === "running") activeTaskLogs.push(activeTaskLog(2, chapterId, chapterTitle));
         if (phase !== "summary" && identificationStage === "running") activeTaskLogs.push(activeTaskLog(3, chapterId, chapterTitle));
-        emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStage, chapterTitle });
-        emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStage, chapterTitle });
+        const publishedKey = `${summaryStage}:${identificationStage}`;
+        if (publishedChapterStages.get(chapterId) !== publishedKey) {
+          publishedChapterStages.set(chapterId, publishedKey);
+          emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStage, chapterTitle });
+          emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStage, chapterTitle });
+        }
       }
       if (activeTitles.length) {
-        const firstActive = refreshedChapters.map(record).find((chapter) => stringValue(chapter.title) === activeTitles[0]);
+        const firstActive = refreshedChapters.find((chapter) => stringValue(chapter.title) === activeTitles[0]);
         const activeStage = phase === "all"
           ? (activeTitles.some((title) => {
-              const chapter = refreshedChapters.map(record).find((item) => stringValue(item.title) === title);
+              const chapter = refreshedChapters.find((item) => stringValue(item.title) === title);
               const summary = record(chapter?.summary);
               return summaryStageStatus(summary, "summary") === "running";
             }) ? 2 : 3)
@@ -3389,7 +3614,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           activeTaskLogs,
         });
       }
-      const latestRuns = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+      const latestRuns = await requestWithTransientRetry(() => options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`));
       return {
         status: stringValue(record((latestRuns.runs ?? []).at(-1)).status).toLowerCase(),
         progress,
@@ -3412,7 +3637,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         executionMap.delete(projectId);
         return latestProgress.nextStage;
       }
-      if (terminalStatuses.has(latestStatus) && processSettled) {
+      // The durable run is shared by both lanes.  While summary is complete
+      // but identification is still queued, the server quite correctly keeps
+      // the overall run `running`; a phase-specific request must still settle
+      // at its own checkpoint instead of waiting for the other lane forever.
+      const phaseReady = phase === "summary"
+        ? latestProgress.summaryReady
+        : phase === "identification"
+          ? latestProgress.identificationReady
+          : latestProgress.identificationReady;
+      const phaseSettled = phase !== "all"
+        && phaseReady
+        && !["failed", "cancelled"].includes(latestStatus);
+      if ((terminalStatuses.has(latestStatus) || phaseSettled) && processSettled) {
         processFinished = true;
         break;
       }
@@ -3453,6 +3690,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const key = `${stage}:${chapterId}`;
           const attempt = (retryAttempts.get(key) ?? 0) + 1;
           retryAttempts.set(key, attempt);
+          const delayMs = retryDelayForFailure(
+            summaryRetryDelayMs,
+            attempt,
+            new Error(detail.message),
+          );
           emit("pipeline-retry", {
             projectId,
             chapterId,
@@ -3460,9 +3702,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             retryStage: stage === 2 ? "summary" : "identification",
             attempt,
             maxRetries: projectRetryCount,
-            delayMs: summaryRetryDelayMs,
+            delayMs,
           });
-          if (summaryRetryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, summaryRetryDelayMs));
+          if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
           if (summaryExecution.cancelRequested) {
             executionMap.delete(projectId);
             return stage;
@@ -3512,14 +3754,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
     if (phase === "summary") {
       emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
-      projectStageOverrides.set(projectId, 3);
+      // Summary completion is a durable review boundary in semi-automatic
+      // mode. Keep the project on stage 2 until the user presses Continue;
+      // stage entry alone must never submit scene-identification work.
+      projectStageOverrides.set(projectId, 2);
       projectStatusOverrides.set(projectId, "pending");
-      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 2 });
       executionMap.delete(projectId);
-      // Let the stage-3 status reach the legacy panel before the next phase
-      // claims the summary operation lock and starts provider work.
-      scheduleSemiAutomaticIdentification(projectId, stringValue(run.id));
-      return 3;
+      return 2;
     }
     if (phase === "identification") {
       emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
@@ -3578,7 +3820,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
   async function ensureSemiAutomaticIdentification(projectId: string, expectedRunId?: string): Promise<2 | 3 | 4> {
     if (identificationExecutions.has(projectId) || summaryExecutions.has(projectId)) return 3;
-    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
     const snapshot = record(workspace.snapshot);
     const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
     const mode = normalizeProcessingMode(
@@ -3594,13 +3836,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       projectStageOverrides.set(projectId, 2);
       projectStatusOverrides.set(projectId, "pending");
       emit("pipeline-project-status", { projectId, status: "pending", currentStage: 2 });
-      return 2;
+      // Continue can arrive after the legacy bundle has already navigated to
+      // stage 3.  If summary still has queued/failed chapters, that click is
+      // the explicit recovery action for the missing summary work; leaving
+      // the helper at stage 2 without dispatching a worker made the UI look
+      // idle with no Start button.
+      return runSummary(projectId, "summary");
     }
-    // A failed identification remains visible at the review gate until the
-    // user chooses a retry action. Stage-entry hydration must not turn that
-    // error into an unbounded background retry loop.
-    if (projectErrorOverrides.has(projectId)) return 3;
     if (progress.identificationReady) return 3;
+    // This helper is reached only from the explicit Continue/Start command.
+    // A prior identification error is therefore a recovery checkpoint, not a
+    // reason to suppress the next identification worker invocation.
     projectStageOverrides.set(projectId, 3);
     projectStatusOverrides.set(projectId, "pending");
     emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
@@ -3610,26 +3856,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       if (currentRunId && currentRunId !== expectedRunId) return 3;
     }
     return runSummary(projectId, "identification");
-  }
-
-  function scheduleSemiAutomaticIdentification(projectId: string, expectedRunId?: string): void {
-    void Promise.resolve()
-      .then(() => ensureSemiAutomaticIdentification(projectId, expectedRunId))
-      .catch((error) => {
-        const detail = {
-          projectId,
-          stage: 3,
-          code: "IDENTIFICATION_INCOMPLETE",
-          message: error instanceof Error ? error.message : String(error),
-          retryable: true,
-          timestamp: new Date().toISOString(),
-        };
-        projectErrorOverrides.set(projectId, detail);
-        projectStageOverrides.set(projectId, 3);
-        projectStatusOverrides.set(projectId, "pending");
-        emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
-        emit("pipeline-error", detail);
-      });
   }
 
   type AutomaticExecution = {
@@ -3648,11 +3874,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     publishedRewriteSeen: Set<string>;
     summaryRetryDelayMs: number;
     rewriteRetryDelayMs: number;
-    // While summary/identification is still running the server reserves one
-    // project slot for rewrite. Once that durable run is terminal, the whole
-    // configured pool is available to chapter-level rewrite workers.
+    // The automatic scheduler owns one project-local pool and accounts for
+    // every summary, identification, and rewrite chapter task in it.
     rewriteConcurrency: number;
     activeSummaryTaskLogs: ActiveTaskLog[];
+    retryReadyAt: Map<string, number>;
+    // Every entry consumes one slot in this project's scheduler. The map is
+    // intentionally stored on the execution object so separate projects can
+    // change concurrency without sharing a global pool.
+    activeTasks: Map<string, Promise<unknown>>;
     rewritePromise?: Promise<void>;
   };
 
@@ -3690,68 +3920,97 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     label: activeTaskLogLabel(stage, chapterTitle),
   });
 
+  const chapterOrderValue = (chapter: Record<string, unknown>, fallback = Number.MAX_SAFE_INTEGER): number => numberValue(
+    chapter.chapterOrder
+      ?? chapter.chapter_order
+      ?? chapter.order
+      ?? chapter.chapterIndex
+      ?? chapter.chapter_index,
+    fallback,
+  );
+  const chapterNumberFallback = (chapter: Record<string, unknown>): number => {
+    const text = `${stringValue(chapter.title)} ${stringValue(chapter.id)}`;
+    const match = text.match(/(?:chapter|ch|第)\s*(\d+)/i);
+    return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+  };
+  const compareChapterOrder = (left: Record<string, unknown>, right: Record<string, unknown>): number => {
+    const orderDelta = chapterOrderValue(left) - chapterOrderValue(right);
+    if (orderDelta !== 0) return orderDelta;
+    const numberDelta = chapterNumberFallback(left) - chapterNumberFallback(right);
+    if (numberDelta !== 0) return numberDelta;
+    return stringValue(left.id).localeCompare(stringValue(right.id));
+  };
+
   const isActiveTaskStage = (status: SummaryStageStatus): boolean => status === "running";
 
   const automaticExecutions = new Map<string, AutomaticExecution>();
   const automaticFailureCounts = new Map<string, number>();
 
   const runAutomatic = async (projectId: string): Promise<5> => {
-    const existing = automaticExecutions.get(projectId);
-    if (existing) return 5;
+    if (automaticExecutions.has(projectId)) return 5;
     projectErrorOverrides.delete(projectId);
-    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    const workspace = await options.requestJson<Record<string, unknown>>(
+      `/api/projects/` + encodeURIComponent(projectId) + `/workspace?summaryOnly=true`,
+    );
     await loadModelCatalog();
     const snapshot = record(workspace.snapshot);
     const source = record(workspace.source);
     const split = record(workspace.split);
     const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
     const retryCount = Math.max(0, Math.min(10, numberValue(snapshotConfig.autoRetryCount, 3)));
-    const summaryRetryDelayMs = retryDelayMsFromConfig(parseJson(snapshotConfig.summaryModelConfig ?? snapshotConfig.modelConfig));
-    const rewriteRetryDelayMs = retryDelayMsFromConfig(parseJson(snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig));
-    // Concurrency is a live project scheduling setting. A paused run keeps
-    // its immutable model/template snapshot, but restarting it must use the
-    // latest project pool selected in settings rather than the old run value.
-    let settingsConcurrency = Number.NaN;
+    const summaryRetryDelayMs = retryDelayMsFromConfig(parseJson(
+      snapshotConfig.summaryModelConfig ?? snapshotConfig.modelConfig,
+    ));
+    const rewriteRetryDelayMs = retryDelayMsFromConfig(parseJson(
+      snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig,
+    ));
+    let configuredConcurrency = numberValue(snapshot.concurrency, 3);
     try {
-      const currentSettings = await readProjectSettings(options.requestJson, projectId);
-      const strategy = parseJson(currentSettings.strategyJson);
-      settingsConcurrency = numberValue(strategy.concurrency ?? strategy.maxConcurrency, Number.NaN);
+      const settings = await readProjectSettings(options.requestJson, projectId);
+      const strategy = parseJson(settings.strategyJson);
+      configuredConcurrency = numberValue(strategy.concurrency ?? strategy.maxConcurrency, configuredConcurrency);
     } catch {
-      // Older hosts may not expose the settings route; retain the snapshot
-      // fallback so an existing project can still be resumed.
+      // Older hosts may not expose the settings route.
     }
-    const configuredConcurrency = Math.max(
-      1,
-      Math.min(64, Number.isFinite(settingsConcurrency) ? settingsConcurrency : numberValue(snapshot.concurrency, 3)),
+    configuredConcurrency = Math.max(1, Math.min(64, configuredConcurrency));
+
+    const runs = await options.requestJson<{ runs?: unknown[] }>(
+      `/api/projects/` + encodeURIComponent(projectId) + `/summary-runs`,
     );
-    const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
     let run = record((runs.runs ?? []).at(-1));
     const sourceRevision = numberValue(source.revision);
     const splitRevision = numberValue(split.revision);
-    const runMatchesSnapshot = stringValue(run.sourceId ?? run.source_id) === stringValue(source.id)
-      && numberValue(run.sourceRevision ?? run.source_revision) === sourceRevision
-      && numberValue(run.splitRevision ?? run.split_revision) === splitRevision;
-    if (!stringValue(run.id) || !runMatchesSnapshot) {
-      const snapshotKey = stringValue(snapshot.id, `${sourceRevision}-${splitRevision}`);
-      const started = await options.requestJson<{ run?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`, {
-        method: "POST",
-        body: JSON.stringify({
-          sourceId: source.id,
-          sourceRevision,
-          splitRevision,
-          snapshotJson: JSON.stringify({ ...snapshot, mode: "automatic", processingMode: "automatic" }),
-          idempotencyKey: `renovel-auto-summary-${projectId}-${sourceRevision}-${splitRevision}-${snapshotKey}`,
-          options: {},
-        }),
-      });
+    const matchesSnapshot =
+      stringValue(run.sourceId ?? run.source_id) === stringValue(source.id) &&
+      numberValue(run.sourceRevision ?? run.source_revision) === sourceRevision &&
+      numberValue(run.splitRevision ?? run.split_revision) === splitRevision;
+    if (!stringValue(run.id) || !matchesSnapshot) {
+      const started = await options.requestJson<{ run?: unknown }>(
+        `/api/projects/` + encodeURIComponent(projectId) + `/summary-runs`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            sourceId: source.id,
+            sourceRevision,
+            splitRevision,
+            snapshotJson: JSON.stringify({ ...snapshot, mode: "automatic", processingMode: "automatic" }),
+            idempotencyKey: `renovel-auto-summary-` + projectId + `-` + sourceRevision + `-` + splitRevision,
+            options: {},
+          }),
+        },
+      );
       run = record(started.run);
     }
     const runId = stringValue(run.id);
     if (!runId) throw new Error("自动模式无法创建内容总结运行");
     if (["paused", "stopping"].includes(stringValue(run.status).toLowerCase())) {
-      const resumed = await options.requestJson<{ run?: unknown }>(`/api/summary-runs/${encodeURIComponent(runId)}/continue`, { method: "POST" });
+      const resumed = await options.requestJson<{ run?: unknown }>(
+        `/api/summary-runs/` + encodeURIComponent(runId) + `/continue`,
+        { method: "POST" },
+      );
       run = record(resumed.run ?? run);
     }
+
     const execution: AutomaticExecution = {
       projectId,
       runId,
@@ -3768,95 +4027,155 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       publishedRewriteSeen: new Set(),
       summaryRetryDelayMs,
       rewriteRetryDelayMs,
-      rewriteConcurrency: 1,
+      rewriteConcurrency: configuredConcurrency,
       activeSummaryTaskLogs: [],
+      retryReadyAt: new Map(),
+      activeTasks: new Map(),
     };
     automaticExecutions.set(projectId, execution);
-    summaryExecutions.set(projectId, { projectId, runId, phase: "all", cancelRequested: false });
+    const summaryExecution: SummaryExecution = {
+      projectId,
+      runId,
+      phase: "all",
+      cancelRequested: false,
+    };
+    summaryExecutions.set(projectId, summaryExecution);
     projectStageOverrides.set(projectId, 2);
     projectStatusOverrides.set(projectId, "running");
     emit("pipeline-project-status", { projectId, status: "running", currentStage: 2, processingMode: "automatic" });
-    emit("pipeline-stage-start", { projectId, stage: 2, stageName: "内容总结", operation: "summary", processingMode: "automatic" });
 
-    let processError: unknown;
+    const keyFor = (stage: 2 | 3 | 4, chapterId: string): string => `${stage}:${chapterId}`;
+    const retryMapFor = (stage: 2 | 3 | 4): Map<string, number> =>
+      stage === 2 ? execution.summaryRetries
+        : stage === 3 ? execution.identificationRetries
+          : execution.rewriteRetries;
+    const delayFor = (stage: 2 | 3 | 4): number =>
+      stage === 4 ? execution.rewriteRetryDelayMs : execution.summaryRetryDelayMs;
+    const nameFor = (stage: 2 | 3 | 4): string =>
+      stage === 2 ? "内容总结" : stage === 3 ? "场景识别" : "AI改写";
+    const operationFor = (stage: 2 | 3 | 4): "summary" | "identification" | "rewrite" =>
+      stage === 2 ? "summary" : stage === 3 ? "identification" : "rewrite";
 
-    const retrySummary = (chapterId: string, identificationOnly: boolean): void => {
-      const counter = identificationOnly ? execution.identificationRetries : execution.summaryRetries;
-      const current = counter.get(chapterId) ?? 0;
-      const key = `${identificationOnly ? "identification" : "summary"}:${chapterId}`;
-      // A retry request is asynchronous.  Polling sees the previous error
-      // until the request publishes its new revision; do not turn that
-      // transient window into a terminal chapter failure.
-      if (execution.retrying.has(key)) return;
+    const scheduleRetry = (stage: 2 | 3 | 4, chapterId: string, error?: unknown): void => {
+      if (execution.cancelRequested || execution.failed.has(chapterId)) return;
+      const retries = retryMapFor(stage);
+      const current = retries.get(chapterId) ?? 0;
       if (current >= retryCount) {
         execution.failed.add(chapterId);
         emit("pipeline-chapter-status", {
-          projectId,
-          chapterId,
-          stage: identificationOnly ? 3 : 2,
-          status: "error",
-          retryExhausted: true,
-          retryCount: current,
+          projectId, chapterId, stage, status: "error", retryExhausted: true, retryCount: current,
         });
         return;
       }
-      counter.set(chapterId, current + 1);
-      execution.retrying.add(key);
-      void (async () => {
-        const stage = identificationOnly ? 3 : 2;
-        const isSummaryExecutionLock = (error: unknown): boolean => {
-          const message = error instanceof Error ? error.message : String(error);
-          return /locked for summary(?:-chapter(?:-regeneration)?)?|summary and scene identification are running|single chapter (?:summary|regeneration) is running/i.test(message);
-        };
-        try {
-          projectStatusOverrides.set(projectId, "running");
-          emit("pipeline-project-status", { projectId, status: "running", currentStage: stage, processingMode: "automatic" });
-          emit("pipeline-retry", { projectId, chapterId, stage, retryStage: identificationOnly ? "identification" : "summary", attempt: current + 1, maxRetries: retryCount, delayMs: execution.summaryRetryDelayMs });
-          const delayMs = execution.summaryRetryDelayMs;
-          if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-          // Regeneration has one durable project lock. Automatic mode can
-          // discover several failed chapters in the same poll, so a lock
-          // response means another retry owns the slot, rather than a model
-          // failure. Wait for that retry to release the lock and then submit
-          // this chapter without consuming another model retry budget.
-          for (let lockWait = 0; ; lockWait += 1) {
-            if (execution.cancelRequested) return;
-            try {
-              await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
-                method: "POST",
-                body: JSON.stringify({ useCurrentModel: true, identificationOnly }),
-              });
-              break;
-            } catch (error) {
-              if (!isSummaryExecutionLock(error) || lockWait >= 600) throw error;
-              if (lockWait === 0) {
-                emit("pipeline-retry", {
-                  projectId,
-                  chapterId,
-                  stage,
-                  retryStage: "summary-lock-wait",
-                  attempt: current + 1,
-                  maxRetries: retryCount,
-                  delayMs: 500,
-                });
-              }
-              await new Promise((resolve) => setTimeout(resolve, 500));
-            }
-          }
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          emit("pipeline-error", { projectId, chapterId, stage, message, retryable: current + 1 < retryCount, code: identificationOnly ? "IDENTIFICATION_RETRY_FAILED" : "SUMMARY_RETRY_FAILED" });
-        } finally {
-          execution.retrying.delete(key);
-        }
-      })();
+      const attempt = current + 1;
+      retries.set(chapterId, attempt);
+      const configuredDelayMs = delayFor(stage);
+      const delayMs = retryDelayForFailure(configuredDelayMs, attempt, error);
+      execution.retryReadyAt.set(keyFor(stage, chapterId), Date.now() + delayMs);
+      emit("pipeline-retry", {
+        projectId, chapterId, stage,
+        retryStage: stage === 2 ? "summary" : stage === 3 ? "identification" : "rewrite",
+        attempt, maxRetries: retryCount, delayMs,
+        ...(error ? { message: error instanceof Error ? error.message : String(error) } : {}),
+      });
+    };
+    const retryReady = (stage: 2 | 3 | 4, chapterId: string): boolean => {
+      const readyAt = execution.retryReadyAt.get(keyFor(stage, chapterId));
+      return readyAt === undefined || readyAt <= Date.now();
+    };
+    const removeActive = (keys: string[], promise: Promise<unknown>): void => {
+      for (const key of keys) {
+        if (execution.activeTasks.get(key) === promise) execution.activeTasks.delete(key);
+      }
     };
 
-    const inspectCandidates = async (chapterId: string): Promise<Record<string, unknown>[]> => {
-      const payload = await options.requestJson<{ candidates?: unknown[] }>(`/api/summary-runs/${encodeURIComponent(runId)}/scene-candidates?chapterIds%5B%5D=${encodeURIComponent(chapterId)}`);
-      return (payload.candidates ?? [])
-        .map(record)
-        .filter((candidate) => stringValue(candidate.chapterId ?? candidate.chapter_id) === chapterId);
+    const waitForSummaryTaskAfterSubmitFailure = async (
+      stage: 2 | 3,
+      chapterId: string,
+    ): Promise<SummaryStageStatus | "unknown"> => {
+      // A fetch rejection says nothing about the server worker. Keep the
+      // scheduler slot occupied while reconciling the durable chapter row so
+      // a retry cannot overlap a provider request that is still running.
+      const deadline = Date.now() + 15 * 60_000;
+      let delayMs = 1_000;
+      while (Date.now() < deadline && !execution.cancelRequested) {
+        try {
+          const payload = await requestWithTransientRetry(() => options.requestJson<Record<string, unknown>>(
+            `/api/projects/${encodeURIComponent(projectId)}/workspace?progressOnly=true`,
+          ));
+          const chapter = (Array.isArray(payload.chapters) ? payload.chapters : [])
+            .map(record)
+            .find((item) => stringValue(item.id) === chapterId);
+          if (chapter) {
+            const status = summaryStageStatus(record(chapter.summary), stage === 2 ? "summary" : "identification");
+            if (status === "completed" || status === "error") return status;
+          }
+        } catch {
+          // Continue holding the slot. A transient read failure cannot be
+          // treated as proof that the server-side provider call ended.
+        }
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        delayMs = Math.min(5_000, Math.round(delayMs * 1.5));
+      }
+      return "unknown";
+    };
+
+    const startSummaryTask = (chapter: Record<string, unknown>, stage: 2 | 3): void => {
+      const chapterId = stringValue(chapter.id);
+      const key = keyFor(stage, chapterId);
+      if (!chapterId || execution.activeTasks.has(key) || !retryReady(stage, chapterId)) return;
+      execution.retryReadyAt.delete(key);
+      const chapterTitle = stringValue(chapter.title, chapterId);
+      emit("pipeline-chapter-status", {
+        projectId, chapterId, stage, stageName: nameFor(stage), operation: operationFor(stage),
+        status: "running", chapterTitle,
+      });
+      const promise = options.requestJson(
+        `/api/summary-runs/` + encodeURIComponent(runId) + `/process`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            stage: stage === 2 ? "summary" : "identification",
+            chapterIds: [chapterId],
+          }),
+        },
+      ).catch(async (error) => {
+        if (execution.cancelRequested) return;
+        const status = await waitForSummaryTaskAfterSubmitFailure(stage, chapterId);
+        if (!execution.cancelRequested && (status === "error" || status === "unknown")) {
+          scheduleRetry(stage, chapterId, error);
+        }
+      }).finally(() => {
+        if (execution.activeTasks.get(key) === promise) execution.activeTasks.delete(key);
+      });
+      execution.activeTasks.set(key, promise);
+    };
+
+    const startIdentificationRepair = (chapter: Record<string, unknown>): void => {
+      const chapterId = stringValue(chapter.id);
+      const key = keyFor(3, chapterId);
+      if (!chapterId || execution.activeTasks.has(key) || !retryReady(3, chapterId)) return;
+      execution.retryReadyAt.delete(key);
+      const chapterTitle = stringValue(chapter.title, chapterId);
+      emit("pipeline-chapter-status", {
+        projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification",
+        status: "running", chapterTitle, repair: true,
+      });
+      const promise = options.requestJson(
+        `/api/summary-runs/` + encodeURIComponent(runId) + `/chapters/` +
+          encodeURIComponent(chapterId) + `/regenerate`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ useCurrentModel: true, identificationOnly: true }),
+        },
+      ).catch((error) => {
+        if (!execution.cancelRequested) scheduleRetry(3, chapterId, error);
+      }).finally(() => {
+        if (execution.activeTasks.get(key) === promise) execution.activeTasks.delete(key);
+      });
+      execution.activeTasks.set(key, promise);
     };
 
     const markNoSceneSkipped = (chapter: Record<string, unknown>): void => {
@@ -3865,240 +4184,235 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       execution.skipped.add(chapterId);
       const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
       rewriteChapterOutcomes.set(projectId, outcomes);
-      const title = stringValue(chapter.title, chapterId);
-      outcomes.set(chapterId, { status: "skipped", skipReason: "no_scene", chapterTitle: title, qualityStatus: "no_scene_skipped" });
-      emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "skipped", skipReason: "no_scene", chapterTitle: title });
+      outcomes.set(chapterId, {
+        status: "skipped",
+        skipReason: "no_scene",
+        chapterTitle: stringValue(chapter.title, chapterId),
+        qualityStatus: "no_scene_skipped",
+      });
+      emit("pipeline-chapter-status", {
+        projectId, chapterId, stage: 4, status: "skipped", skipReason: "no_scene",
+        chapterTitle: stringValue(chapter.title, chapterId),
+      });
     };
 
     const markPublishedRewriteCompleted = (chapter: Record<string, unknown>): void => {
       const chapterId = stringValue(chapter.id);
-      if (!chapterId) return;
-      if (execution.publishedRewriteSeen.has(chapterId)) return;
+      if (!chapterId || execution.publishedRewriteSeen.has(chapterId)) return;
       execution.publishedRewriteSeen.add(chapterId);
       const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
       const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
       rewriteChapterOutcomes.set(projectId, outcomes);
       const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
-      const qualityEvaluation = record(rewrite.qualityEvaluation ?? rewrite.quality_evaluation ?? rewrite.evaluation ?? rewrite.quality);
       outcomes.set(chapterId, {
         status: "completed",
         chapterTitle: stringValue(chapter.title, chapterId),
         reused: true,
         ...(qualityStatus ? { qualityStatus } : {}),
-        actualDelta: numberValue(qualityEvaluation.actualDelta ?? qualityEvaluation.actual_delta ?? rewrite.actualDelta ?? rewrite.actual_delta, 0),
-      });
-      emit("pipeline-chapter-status", {
-        projectId,
-        chapterId,
-        stage: 4,
-        status: "completed",
-        reused: true,
-        chapterTitle: stringValue(chapter.title, chapterId),
-        ...(qualityStatus ? { qualityStatus } : {}),
       });
     };
 
-    const startRewriteBatch = (): void => {
-      if (execution.rewritePromise || execution.queuedRewrite.size === 0 || execution.cancelRequested) return;
-      const batchConcurrency = Math.max(1, Math.min(64, execution.rewriteConcurrency));
-      const chapterIds = new Set([...execution.queuedRewrite].slice(0, batchConcurrency));
-      chapterIds.forEach((chapterId) => {
-        execution.queuedRewrite.delete(chapterId);
-        execution.activeRewrite.add(chapterId);
-      });
-      projectStageOverrides.set(projectId, 4);
-      emit("pipeline-stage-start", { projectId, stage: 4, stageName: "AI改写", operation: "rewrite", processingMode: "automatic" });
-      execution.rewritePromise = executeRewrite(projectId, chapterIds, {
-        automatic: true,
-        autoRetryCount: retryCount,
-        maxConcurrency: batchConcurrency,
-        retryDelayMs: execution.rewriteRetryDelayMs,
-      }).then(() => {
-        const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
-        for (const chapterId of chapterIds) {
-          const outcome = outcomes.get(chapterId);
-          if (stringValue(outcome?.status) === "completed" || stringValue(outcome?.status) === "skipped") continue;
-          // Allocation and every generated scene already consumed their own
-          // retry budget. Requeuing the whole chapter would multiply that
-          // budget and regenerate scenes that had succeeded.
-          execution.failed.add(chapterId);
-          emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "error", retryExhausted: true, retryCount });
-        }
-      }).catch((error) => {
-        if (execution.cancelRequested) return;
-        const message = error instanceof Error ? error.message : String(error);
-        for (const chapterId of chapterIds) {
-          const current = execution.rewriteRetries.get(chapterId) ?? 0;
-          if (current < retryCount) {
-            execution.rewriteRetries.set(chapterId, current + 1);
-            execution.queuedRewrite.add(chapterId);
-          } else {
-            execution.failed.add(chapterId);
-          }
-        }
-        emit("pipeline-error", { projectId, stage: 4, message, retryable: false, code: "AUTO_REWRITE_FAILED" });
-      }).finally(() => {
-        chapterIds.forEach((chapterId) => execution.activeRewrite.delete(chapterId));
-        execution.rewritePromise = undefined;
-      });
+    const runRewriteBatch = async (chapters: Record<string, unknown>[]): Promise<void> => {
+      const chapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)).filter(Boolean));
+      if (!chapterIds.size || execution.cancelRequested) return;
+      try {
+        await executeRewrite(projectId, chapterIds, {
+          automatic: true,
+          autoRetryCount: retryCount,
+          maxConcurrency: chapterIds.size,
+          retryDelayMs: execution.rewriteRetryDelayMs,
+        });
+      } catch (error) {
+        for (const chapterId of chapterIds) scheduleRetry(4, chapterId, error);
+      }
+      const outcomes = rewriteChapterOutcomes.get(projectId);
+      for (const chapterId of chapterIds) {
+        const outcome = outcomes?.get(chapterId);
+        if (outcome && ["completed", "skipped"].includes(stringValue(outcome.status))) continue;
+        if (!execution.cancelRequested) scheduleRetry(4, chapterId, new Error("改写章节未产生可发布结果"));
+      }
     };
 
     const emitActiveTaskProgress = (chapters: Record<string, unknown>[]): void => {
-      const logsByKey = new Map<string, ActiveTaskLog>();
-      const add = (entry: ActiveTaskLog): void => {
-        if (!entry.chapterId) return;
-        // A chapter can have several rewrite windows/scenes in flight.  The
-        // chapter id is the stable key so the footer never expands that
-        // internal fan-out into duplicate rows.
-        logsByKey.set(`${entry.stage}:${entry.chapterId}`, entry);
-      };
-      for (const chapter of chapters) {
-        const chapterId = stringValue(chapter.id);
-        if (!chapterId || execution.failed.has(chapterId) || execution.skipped.has(chapterId)) continue;
-        const title = stringValue(chapter.title, chapterId);
-        const summary = record(chapter.summary);
-        if (isActiveTaskStage(summaryStageStatus(summary, "summary"))) add(activeTaskLog(2, chapterId, title));
-        if (isActiveTaskStage(summaryStageStatus(summary, "identification"))) add(activeTaskLog(3, chapterId, title));
-      }
-      execution.activeSummaryTaskLogs = [...logsByKey.values()];
-      const outcomes = rewriteChapterOutcomes.get(projectId);
-      for (const [chapterId, outcome] of outcomes ?? []) {
-        if (stringValue(outcome.status).toLowerCase() !== "running") continue;
-        add(activeTaskLog(4, chapterId, stringValue(outcome.chapterTitle, chapterId)));
-      }
-      const logs = [...logsByKey.values()];
-      const currentStage: 2 | 3 | 4 = logs.find((entry) => entry.stage === 4)
-        ? 4
-        : logs.find((entry) => entry.stage === 3)
-          ? 3
-          : 2;
-      const current = logs.length ? logs.map((entry) => entry.label).join("、") : "";
+      const titleById = new Map(
+        chapters.map((chapter) => [stringValue(chapter.id), stringValue(chapter.title, stringValue(chapter.id))]),
+      );
+      const logs = [...execution.activeTasks.keys()]
+        .map((key) => {
+          const separator = key.indexOf(":");
+          const stage = Number(key.slice(0, separator)) as 2 | 3 | 4;
+          const chapterId = key.slice(separator + 1);
+          return activeTaskLog(stage, chapterId, titleById.get(chapterId) ?? chapterId);
+        })
+        .sort((left, right) => right.stage - left.stage || left.chapterId.localeCompare(right.chapterId));
+      execution.activeSummaryTaskLogs = logs;
+      const currentStage: 2 | 3 | 4 = logs[0]?.stage ?? 2;
       emit("pipeline-progress", {
-        projectId,
-        stage: currentStage,
-        stageName: currentStage === 2 ? "内容总结" : currentStage === 3 ? "场景识别" : "AI改写",
-        operation: currentStage === 2 ? "summary" : currentStage === 3 ? "identification" : "rewrite",
-        status: "running",
+        projectId, stage: currentStage, stageName: nameFor(currentStage), operation: operationFor(currentStage),
+        status: logs.length ? "running" : "pending",
         chapterId: logs[0]?.chapterId ?? "",
-        chapterTitle: current,
+        chapterTitle: logs.map((entry) => entry.label).join("、"),
         activeChapterTitles: logs.map((entry) => entry.chapterTitle),
         activeTaskLogs: logs,
       });
     };
 
     try {
-      // Resume already identified chapters first. They can use the complete
-      // project pool while no summary worker is running, including projects
-      // upgraded from an interrupted Android package. Published revisions are
-      // durable checkpoints and are never added back to this queue.
-      execution.rewriteConcurrency = configuredConcurrency;
-      for (const chapter of (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record)) {
-        const chapterId = stringValue(chapter.id);
-        if (!chapterId) continue;
-        if (chapterHasResumableRewrite(chapter)) {
-          markPublishedRewriteCompleted(chapter);
-          continue;
-        }
-        const summary = record(chapter.summary);
-        if (summaryStageStatus(summary, "summary") !== "completed"
-          || summaryStageStatus(summary, "identification") !== "completed") continue;
-        const candidates = await inspectCandidates(chapterId);
-        if (candidates.some((candidate) => Boolean(candidate.reviewRequired ?? candidate.review_required))) continue;
-        if (candidates.length === 0) {
-          markNoSceneSkipped(chapter);
-          continue;
-        }
-        execution.queuedRewrite.add(chapterId);
-      }
-      while (execution.queuedRewrite.size > 0 && !execution.cancelRequested) {
-        startRewriteBatch();
-        await execution.rewritePromise;
-      }
-      if (execution.cancelRequested) return 5;
-      projectStageOverrides.set(projectId, 2);
-      void options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/process`, { method: "POST" })
-        .catch((error) => { processError = error; });
-
+      const candidateCache = new Map<string, Record<string, unknown>[]>();
       for (let poll = 0; poll < 86_400; poll += 1) {
-        if (execution.cancelRequested || summaryExecutions.get(projectId)?.cancelRequested) return 5;
-        const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
-        const chapters = (Array.isArray(refreshed.chapters) ? refreshed.chapters : []).map(record);
-        const latestRuns = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
-        const latestRun = record((latestRuns.runs ?? []).at(-1));
-        const runStatus = stringValue(latestRun.status).toLowerCase();
-        const summaryTerminal = summaryTerminalStatuses.has(runStatus);
-        // SummaryService uses the same project setting and reserves one slot
-        // for rewrite while its durable run is active. After it settles,
-        // expand the rewrite batch to the complete current project pool.
-        execution.rewriteConcurrency = summaryTerminal ? configuredConcurrency : 1;
+        if (execution.cancelRequested || summaryExecution.cancelRequested) return 5;
+        // Automatic scheduling only needs stage metadata and word counts. A
+        // full workspace response includes the source text and rewrite
+        // history for every chapter; polling that payload once per scheduler
+        // turn made long books look like provider failures and amplified
+        // WebView memory pressure.
+        const refreshed = await options.requestJson<Record<string, unknown>>(
+          `/api/projects/` + encodeURIComponent(projectId) + `/workspace?progressOnly=true`,
+        );
+        const chapters = (Array.isArray(refreshed.chapters) ? refreshed.chapters : [])
+          .map(record)
+          .sort(compareChapterOrder);
+        const skipped = await readSummarySkipChapterIds(options.requestJson, projectId);
+        const summaryTasks: Record<string, unknown>[] = [];
+        const identificationTasks: Record<string, unknown>[] = [];
+        const repairTasks: Record<string, unknown>[] = [];
+        const rewriteTasks: Record<string, unknown>[] = [];
+
         for (const chapter of chapters) {
           const chapterId = stringValue(chapter.id);
-          if (!chapterId || execution.failed.has(chapterId) || execution.skipped.has(chapterId) || execution.activeRewrite.has(chapterId)) continue;
-          const summary = record(chapter.summary);
-          const summaryStatus = summaryStageStatus(summary, "summary");
-          const identificationStatus = summaryStageStatus(summary, "identification");
-          emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStatus, chapterTitle: stringValue(chapter.title, chapterId) });
-          emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStatus, chapterTitle: stringValue(chapter.title, chapterId) });
-          if (summaryStatus === "error") {
-            retrySummary(chapterId, false);
-            continue;
-          }
-          if (summaryStatus !== "completed") continue;
-          if (identificationStatus === "error") {
-            retrySummary(chapterId, true);
-            continue;
-          }
-          if (identificationStatus !== "completed") continue;
-          // Resuming after a model/template change must keep an already
-          // published body. Only chapters without a usable body enter the
-          // automatic rewrite queue; the new settings apply to retries and
-          // chapters that have not produced a publishable result yet.
+          if (!chapterId || skipped.has(chapterId) || execution.failed.has(chapterId)) continue;
           if (chapterHasResumableRewrite(chapter)) {
-            execution.queuedRewrite.delete(chapterId);
             markPublishedRewriteCompleted(chapter);
             continue;
           }
-          const candidates = await inspectCandidates(chapterId);
-          if (candidates.some((candidate) => Boolean(candidate.reviewRequired ?? candidate.review_required))) {
-            retrySummary(chapterId, true);
-            continue;
-          }
-          if (candidates.length === 0) {
-            markNoSceneSkipped(chapter);
-            continue;
-          }
-          execution.queuedRewrite.add(chapterId);
-        }
-        // With a single slot the summary worker owns the entire pool until
-        // it settles. Larger pools reserve one slot for ready rewrites.
-        if (summaryTerminal || configuredConcurrency > 1) startRewriteBatch();
-        emitActiveTaskProgress(chapters);
-        const terminalChapterCount = chapters.filter((chapter) => {
-          const chapterId = stringValue(chapter.id);
           const summary = record(chapter.summary);
           const summaryStatus = summaryStageStatus(summary, "summary");
           const identificationStatus = summaryStageStatus(summary, "identification");
-          return execution.failed.has(chapterId) || execution.skipped.has(chapterId)
-            || (summaryStatus === "completed" && identificationStatus === "completed" && stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status) === "completed");
-        }).length;
-        if (summaryTerminal && terminalChapterCount >= chapters.length && execution.queuedRewrite.size === 0 && !execution.rewritePromise && execution.retrying.size === 0) {
-          emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary", processingMode: "automatic" });
-          emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "识别待处理", operation: "identification", processingMode: "automatic" });
-          emit("pipeline-stage-complete", { projectId, stage: 4, stageName: "AI改写", operation: "rewrite", processingMode: "automatic" });
+          const rawIdentificationStatus = stringValue(summaryField(summary, "identificationStatus")).toLowerCase();
+          if (summaryStatus === "error") {
+            if (!execution.activeTasks.has(keyFor(2, chapterId)) && retryReady(2, chapterId)) {
+              scheduleRetry(
+                2,
+                chapterId,
+                new Error(stringValue(summaryField(summary, "errorMessage"), "内容总结提供商请求失败")),
+              );
+            }
+            continue;
+          }
+          if (summaryStatus !== "completed") {
+            if (!execution.activeTasks.has(keyFor(2, chapterId)) && retryReady(2, chapterId)) summaryTasks.push(chapter);
+            continue;
+          }
+          if (identificationStatus === "error" && rawIdentificationStatus !== "succeeded_with_review") {
+            if (!execution.activeTasks.has(keyFor(3, chapterId)) && retryReady(3, chapterId)) {
+              scheduleRetry(
+                3,
+                chapterId,
+                new Error(stringValue(summaryField(summary, "errorMessage"), "场景识别提供商请求失败")),
+              );
+            }
+            continue;
+          }
+          if (identificationStatus !== "completed") {
+            if (!execution.activeTasks.has(keyFor(3, chapterId)) && retryReady(3, chapterId)) identificationTasks.push(chapter);
+            continue;
+          }
+          if (execution.activeTasks.has(keyFor(4, chapterId))) continue;
+          let candidates = candidateCache.get(chapterId);
+          if (!candidates) {
+            try {
+              const payload = await options.requestJson<{ candidates?: unknown[] }>(
+                `/api/summary-runs/` + encodeURIComponent(runId)
+                  + `/scene-candidates?chapterIds%5B%5D=` + encodeURIComponent(chapterId),
+              );
+              candidates = (payload.candidates ?? []).map(record).filter((candidate) =>
+                stringValue(candidate.chapterId ?? candidate.chapter_id) === chapterId,
+              );
+              candidateCache.set(chapterId, candidates);
+            } catch (error) {
+              if (retryReady(4, chapterId)) scheduleRetry(4, chapterId, error);
+              continue;
+            }
+          }
+          if (candidates.some((candidate) => Boolean(candidate.reviewRequired ?? candidate.review_required))) {
+            candidateCache.delete(chapterId);
+            if (retryReady(3, chapterId)) repairTasks.push(chapter);
+            continue;
+          }
+          if (!candidates.length) {
+            markNoSceneSkipped(chapter);
+            continue;
+          }
+          rewriteTasks.push(chapter);
+        }
+
+        let slots = Math.max(0, configuredConcurrency - execution.activeTasks.size);
+        // Strict project-local priority: rewrite, identification, summary.
+        if (slots > 0 && rewriteTasks.length) {
+          const batch = rewriteTasks.slice(0, slots);
+          const keys = batch.map((chapter) => keyFor(4, stringValue(chapter.id)));
+          const promise = runRewriteBatch(batch);
+          for (const key of keys) execution.activeTasks.set(key, promise);
+          promise.finally(() => removeActive(keys, promise)).catch(() => undefined);
+          slots -= batch.length;
+        }
+        for (const chapter of repairTasks) {
+          if (slots <= 0) break;
+          startIdentificationRepair(chapter);
+          if (execution.activeTasks.has(keyFor(3, stringValue(chapter.id)))) slots -= 1;
+        }
+        for (const chapter of identificationTasks) {
+          if (slots <= 0) break;
+          startSummaryTask(chapter, 3);
+          if (execution.activeTasks.has(keyFor(3, stringValue(chapter.id)))) slots -= 1;
+        }
+        for (const chapter of summaryTasks) {
+          if (slots <= 0) break;
+          startSummaryTask(chapter, 2);
+          if (execution.activeTasks.has(keyFor(2, stringValue(chapter.id)))) slots -= 1;
+        }
+        emitActiveTaskProgress(chapters);
+
+        const terminal = chapters.every((chapter) => {
+          const chapterId = stringValue(chapter.id);
+          if (!chapterId || skipped.has(chapterId) || execution.failed.has(chapterId)) return true;
+          if (chapterHasResumableRewrite(chapter)) return true;
+          return stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status) === "completed"
+            || stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status) === "skipped";
+        });
+        if (terminal && execution.activeTasks.size === 0) {
+          await persistDefaultSceneReview(projectId, runId).catch(() => undefined);
+          const failedCount = execution.failed.size;
+          automaticFailureCounts.set(projectId, failedCount);
+          for (const stage of [2, 3, 4] as const) {
+            emit("pipeline-stage-complete", {
+              projectId, stage, stageName: nameFor(stage), operation: operationFor(stage),
+              processingMode: "automatic",
+            });
+          }
           projectStageOverrides.set(projectId, 5);
-          projectStatusOverrides.set(projectId, execution.failed.size ? "completed_with_issues" : "pending");
-          automaticFailureCounts.set(projectId, execution.failed.size);
-          emit("pipeline-project-status", { projectId, status: execution.failed.size ? "completed_with_issues" : "pending", currentStage: 5, processingMode: "automatic", failedChapterCount: execution.failed.size });
+          await persistWorkbenchStage(projectId, 5).catch(() => undefined);
+          projectStatusOverrides.set(projectId, failedCount ? "completed_with_issues" : "pending");
+          emit("pipeline-project-status", {
+            projectId,
+            status: failedCount ? "completed_with_issues" : "pending",
+            currentStage: 5,
+            processingMode: "automatic",
+            failedChapterCount: failedCount,
+          });
           return 5;
         }
-        if (processError && summaryTerminal) processError = undefined;
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (execution.activeTasks.size) {
+          await Promise.race([...execution.activeTasks.values()]);
+        } else {
+          const nextRetryAt = Math.min(...execution.retryReadyAt.values(), Date.now() + 500);
+          await new Promise((resolve) => setTimeout(resolve, Math.max(100, Math.min(1000, nextRetryAt - Date.now()))));
+        }
       }
       throw new Error("自动模式任务等待超时");
     } finally {
-      summaryExecutions.delete(projectId);
-      identificationExecutions.delete(projectId);
-      automaticExecutions.delete(projectId);
+      if (summaryExecutions.get(projectId) === summaryExecution) summaryExecutions.delete(projectId);
+      if (automaticExecutions.get(projectId) === execution) automaticExecutions.delete(projectId);
     }
   };
 
@@ -4241,7 +4555,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const categoryEnabled = new Map(categories.map((category) => [stringValue(category.id), category.enabled !== false]));
       const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record)
         .filter((chapter) => !skippedChapterIds.has(stringValue(chapter.id)))
-        .filter((chapter) => !execution.chapterIds || execution.chapterIds.has(stringValue(chapter.id)));
+        .filter((chapter) => !execution.chapterIds || execution.chapterIds.has(stringValue(chapter.id)))
+        .sort(compareChapterOrder);
       const selectedChapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)));
       const chapterTitles = new Map(chapters.map((chapter) => [stringValue(chapter.id), stringValue(chapter.title, stringValue(chapter.id))]));
       if (chapters.length === 0) {
@@ -4617,7 +4932,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     try {
       return await runRewrite(projectId, execution);
     } finally {
-      rewriteExecutions.delete(projectId);
+      if (rewriteExecutions.get(projectId) === execution) rewriteExecutions.delete(projectId);
     }
   };
 

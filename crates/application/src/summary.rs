@@ -400,7 +400,38 @@ impl SummaryService {
         run_id: EntityId,
         stage: SummaryProcessStage,
     ) -> Result<SummaryRunResult, SummaryError> {
-        let tasks = self.storage.list_summary_chapters(run_id)?;
+        self.run_stage_for_chapters(run_id, stage, &[])
+    }
+
+    /// Process an explicit chapter subset. Automatic mode uses this narrow
+    /// entry point as one unit of its project scheduler, so a provider worker
+    /// cannot silently claim every queued chapter and bypass rewrite priority.
+    pub fn run_stage_for_chapters(
+        &self,
+        run_id: EntityId,
+        stage: SummaryProcessStage,
+        chapter_ids: &[String],
+    ) -> Result<SummaryRunResult, SummaryError> {
+        let all_tasks = self.storage.list_summary_chapters(run_id)?;
+        let selected = if chapter_ids.is_empty() {
+            all_tasks
+        } else {
+            let requested = chapter_ids.iter().collect::<std::collections::HashSet<_>>();
+            let tasks = all_tasks
+                .into_iter()
+                .filter(|task| requested.contains(&task.chapter_id))
+                .collect::<Vec<_>>();
+            if tasks.len() != requested.len() {
+                let missing = chapter_ids
+                    .iter()
+                    .find(|chapter_id| !tasks.iter().any(|task| &task.chapter_id == *chapter_id))
+                    .cloned()
+                    .unwrap_or_default();
+                return Err(SummaryError::ChapterNotFound(missing));
+            }
+            tasks
+        };
+        let tasks = selected;
         let run = self.storage.get_summary_run(run_id)?;
         if run.stop_requested || matches!(run.status.as_str(), "stopping" | "paused" | "cancelled")
         {
@@ -427,11 +458,12 @@ impl SummaryService {
         // Read only this project's strategy so another project's settings or
         // active workers cannot change this run's pool.
         let configured_concurrency = project_concurrency(&self.storage, run.project_id, &snapshot);
-        let summary_concurrency = if automatic_mode && configured_concurrency > 1 {
-            configured_concurrency - 1
-        } else {
-            configured_concurrency
-        };
+        let summary_concurrency =
+            if automatic_mode && chapter_ids.is_empty() && configured_concurrency > 1 {
+                configured_concurrency - 1
+            } else {
+                configured_concurrency
+            };
         // Semi-automatic runs retain the existing project-wide operation lock.
         // Automatic runs are fenced by the durable summary run and settings
         // lock, while rewrite publication takes short-lived chapter locks so
@@ -447,6 +479,13 @@ impl SummaryService {
                 tasks.len() as i64,
             )?)
         };
+        self.storage.mark_summary_run_stage(
+            run_id,
+            match stage {
+                SummaryProcessStage::Identification => "identification",
+                SummaryProcessStage::Summary | SummaryProcessStage::All => "summary",
+            },
+        )?;
         let mut pending = Vec::new();
         for task in tasks {
             let revision = self.storage.current_summary_revision(task.id)?;
@@ -468,6 +507,26 @@ impl SummaryService {
             if !ready {
                 pending.push(task);
             }
+        }
+        if automatic_mode && stage == SummaryProcessStage::All {
+            // A chapter with a usable summary only needs scene identification;
+            // schedule that work before chapters that still need the more
+            // expensive summary request. The automatic bridge uses the same
+            // ordering across its rewrite, identification, and summary slots;
+            // this combined path preserves that order for older callers.
+            pending.sort_by_key(|task| {
+                let summary_ready = matches!(
+                    task.summary_status.as_str(),
+                    "succeeded" | "succeeded_with_review"
+                );
+                let identification_ready = task.identification_status == "succeeded";
+                let priority = if summary_ready && !identification_ready {
+                    0
+                } else {
+                    1
+                };
+                (priority, task.chapter_order, task.id)
+            });
         }
         self.storage.begin_summary_processing(
             run_id,
@@ -680,6 +739,8 @@ impl SummaryService {
             && (identification_json.is_none()
                 || !matches!(identification_status.as_str(), "succeeded"))
         {
+            self.storage
+                .mark_summary_run_stage(run_id, "identification")?;
             self.storage
                 .mark_summary_chapter_processing(task.id, "identification")?;
             // Publish the summary as soon as its own model work succeeds.
@@ -2012,6 +2073,39 @@ mod tests {
     }
 
     #[derive(Debug, Default)]
+    struct PrioritySummaryModel {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl SummaryModel for PrioritySummaryModel {
+        fn generate(
+            &self,
+            input: &SummaryModelInput,
+        ) -> Result<SummaryModelOutput, SummaryModelError> {
+            let phase = match input.task {
+                SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => "summary",
+                SummaryTaskKind::Identification
+                | SummaryTaskKind::IdentificationAudit
+                | SummaryTaskKind::RepairIdentification => "identification",
+            };
+            self.calls
+                .lock()
+                .expect("priority call log")
+                .push(format!("{}:{phase}", input.chapter_id));
+            let text = if phase == "summary" {
+                r#"{"characters":[],"keyEvents":["事件"],"plot":"剧情"}"#
+            } else {
+                r#"{"scenes":[]}"#
+            };
+            Ok(SummaryModelOutput {
+                text: text.to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                refusal: None,
+            })
+        }
+    }
+
+    #[derive(Debug, Default)]
     struct RegenerationFailureModel {
         calls: AtomicUsize,
     }
@@ -2198,6 +2292,59 @@ mod tests {
                 .all(|chapter| chapter.status == "succeeded")
         );
         assert!(model.max_active.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn automatic_summary_queue_prioritizes_identification_before_summary() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let model = Arc::new(PrioritySummaryModel::default());
+        let model_for_service: Arc<dyn SummaryModel> = model.clone();
+        let service = SummaryService::with_model(Arc::clone(&storage), model_for_service);
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"mode":"automatic","concurrency":1}"#.to_owned(),
+                    idempotency_key: "summary-priority".to_owned(),
+                    options: SummaryOptions::default(),
+                },
+            )
+            .expect("run");
+        let chapter = storage
+            .get_summary_chapter_by_id(run.id, "chapter-0")
+            .expect("chapter");
+        storage
+            .append_summary_revision(
+                chapter.id,
+                "succeeded",
+                "failed",
+                "failed",
+                Some(r#"{"characters":[],"keyEvents":["旧总结"],"plot":"旧剧情"}"#),
+                None,
+                Some("provider_error"),
+                Some("旧识别失败"),
+                true,
+            )
+            .expect("failed identification checkpoint");
+
+        service.run(run.id).expect("automatic run");
+        let calls = model.calls.lock().expect("calls").clone();
+        assert_eq!(
+            calls.first().map(String::as_str),
+            Some("chapter-0:identification")
+        );
+        let chapter_one_summary = calls
+            .iter()
+            .position(|call| call == "chapter-1:summary")
+            .expect("chapter one summary call");
+        assert!(
+            calls[..chapter_one_summary]
+                .iter()
+                .all(|call| call == "chapter-0:identification")
+        );
     }
 
     #[test]

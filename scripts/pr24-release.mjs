@@ -94,8 +94,8 @@ const desktop = copyFile(
 if (desktop) artifacts.push(desktop);
 
 const androidCandidates = [
-  path.join(root, "apps", "native", "src-tauri", "gen", "android", "app", "build", "outputs", "apk", "arm64", "debug", "app-arm64-debug.apk"),
   path.join(root, "apps", "native", "src-tauri", "gen", "android", "app", "build", "outputs", "apk", "arm64", "release", "app-arm64-release.apk"),
+  path.join(root, "apps", "native", "src-tauri", "gen", "android", "app", "build", "outputs", "apk", "arm64", "debug", "app-arm64-debug.apk"),
 ];
 const android = androidCandidates.find(existsSync);
 const androidArtifact = copyFile(

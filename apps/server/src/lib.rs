@@ -234,6 +234,10 @@ fn base_router() -> Router<AppState> {
             get(project_workspace),
         )
         .route(
+            "/api/projects/{project_id}/workbench-checkpoint",
+            get(get_workbench_checkpoint).put(save_workbench_checkpoint),
+        )
+        .route(
             "/api/projects/{project_id}/execution/recover",
             post(recover_project_execution),
         )
@@ -495,6 +499,26 @@ struct SplitRevisionQuery {
 struct ExecutionRecoveryQuery {
     #[serde(default)]
     force: bool,
+    #[serde(default, rename = "resetRetries")]
+    reset_retries: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceQuery {
+    /// Return chapter metadata and stage read models without source text or
+    /// rewrite history.  Progress polling uses this form so large books do
+    /// not repeatedly transfer their entire source document.
+    #[serde(default)]
+    summary_only: bool,
+    /// Return only terminal stage metadata and payload-availability flags.
+    /// This is used by high-frequency execution polling; chapter list/detail
+    /// reads keep the decoded summary payload available for scene review.
+    #[serde(default)]
+    progress_only: bool,
+    /// Restrict the read model to one chapter.  Chapter refreshes triggered by
+    /// the legacy progress panel use this form after each terminal task event.
+    chapter_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2107,11 +2131,65 @@ async fn recover_project_execution(
             Json(json!({"error": "summary storage is not configured"})),
         );
     };
-    match summary
-        .storage()
-        .recover_project_execution_state(project_id, query.force)
-    {
+    let recovered = if query.reset_retries {
+        summary
+            .storage()
+            .restart_project_execution_state(project_id)
+    } else {
+        summary
+            .storage()
+            .recover_project_execution_state(project_id, query.force)
+    };
+    match recovered {
         Ok(recovered) => (StatusCode::OK, Json(json!({"recovered": recovered}))),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkbenchCheckpointRequest {
+    source_id: EntityId,
+    source_revision: i64,
+    split_revision: i64,
+    stage: i64,
+}
+
+async fn get_workbench_checkpoint(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        );
+    };
+    match wizard.storage().workbench_checkpoint(project_id) {
+        Ok(checkpoint) => (StatusCode::OK, Json(json!({"checkpoint": checkpoint}))),
+        Err(error) => storage_error_response(error),
+    }
+}
+
+async fn save_workbench_checkpoint(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(request): Json<WorkbenchCheckpointRequest>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        );
+    };
+    match wizard.storage().save_workbench_checkpoint(
+        project_id,
+        request.source_id,
+        request.source_revision,
+        request.split_revision,
+        request.stage,
+    ) {
+        Ok(checkpoint) => (StatusCode::OK, Json(json!({"checkpoint": checkpoint}))),
         Err(error) => storage_error_response(error),
     }
 }
@@ -2515,8 +2593,10 @@ async fn process_summary_run(
             }
         }
     };
-    let result =
-        tokio::task::spawn_blocking(move || service.run_stage(run_id, request.stage)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        service.run_stage_for_chapters(run_id, request.stage, &request.chapter_ids)
+    })
+    .await;
     match result {
         Ok(Ok(value)) => (StatusCode::OK, Json(json!(value))),
         Ok(Err(error)) => summary_error_response(error),
@@ -2531,6 +2611,8 @@ async fn process_summary_run(
 struct SummaryProcessRequest {
     #[serde(default)]
     stage: SummaryProcessStage,
+    #[serde(default, rename = "chapterIds")]
+    chapter_ids: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -3241,6 +3323,7 @@ async fn current_summary_chapter(
 async fn project_workspace(
     State(state): State<AppState>,
     Path(project_id): Path<EntityId>,
+    Query(query): Query<WorkspaceQuery>,
 ) -> impl IntoResponse {
     let Some(wizard) = state.service.wizard() else {
         return (
@@ -3301,11 +3384,28 @@ async fn project_workspace(
                 let approved_scene_set = summary_run
                     .as_ref()
                     .and_then(|run| storage.current_approved_scene_set(run.id).ok().flatten());
+                let durable_summary_stage = summary_run
+                    .as_ref()
+                    .map(|run| run.process_stage.as_str())
+                    .unwrap_or("summary");
+                let workbench_checkpoint = storage.workbench_checkpoint(project_id).ok().flatten();
+                let requested_chapter_id = query
+                    .chapter_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                let compact_workspace =
+                    (query.summary_only || query.progress_only) && requested_chapter_id.is_none();
                 let chapters = split
                     .nodes
                     .iter()
                     .enumerate()
                     .filter(|(_, node)| node.kind == DocumentNodeKind::Chapter)
+                    .filter(|(index, node)| {
+                        requested_chapter_id.is_none_or(|requested| {
+                            format!("chapter-{}", node.chapter_index.unwrap_or(*index)) == requested
+                        })
+                    })
                     .map(|(index, node)| {
                         let chapter_id = format!(
                             "chapter-{}",
@@ -3319,14 +3419,21 @@ async fn project_workspace(
                             )
                             .ok()
                             .flatten();
-                        let history = storage
-                            .list_rewrite_revisions(
-                                snapshot.source_id,
-                                snapshot.source_revision,
-                                &chapter_id,
-                            )
-                            .unwrap_or_default();
-                        let revisions = history
+                        let history = if compact_workspace {
+                            Vec::new()
+                        } else {
+                            storage
+                                .list_rewrite_revisions(
+                                    snapshot.source_id,
+                                    snapshot.source_revision,
+                                    &chapter_id,
+                                )
+                                .unwrap_or_default()
+                        };
+                        let revisions = if compact_workspace {
+                            Vec::new()
+                        } else {
+                            history
                             .iter()
                             .map(|revision| {
                                 let text = storage
@@ -3347,12 +3454,17 @@ async fn project_workspace(
                                     "text": text,
                                 })
                             })
-                            .collect::<Vec<_>>();
+                            .collect::<Vec<_>>()
+                        };
                         let current_json = current.as_ref().map(|revision| {
-                            let text = storage
-                                .read_rewrite_revision_text(revision.id)
-                                .unwrap_or_default();
-                            json!({
+                            let text = if compact_workspace {
+                                String::new()
+                            } else {
+                                storage
+                                    .read_rewrite_revision_text(revision.id)
+                                    .unwrap_or_default()
+                            };
+                            let mut payload = json!({
                                 "id": revision.id,
                                 "sourceRevision": revision.source_revision,
                                 "splitRevision": revision.split_revision,
@@ -3364,9 +3476,20 @@ async fn project_workspace(
                                 "qualityConfigChanged": revision.quality_config_changed,
                                 "qualityConfigChangeReason": revision.quality_config_change_reason,
                                 "createdAt": revision.created_at,
-                                "qualityEvaluation": rewrite_quality_payload(&snapshot, &node.text, revision, &text),
+                                "qualityEvaluation": if compact_workspace {
+                                    json!({"status": revision.quality_status})
+                                } else {
+                                    rewrite_quality_payload(&snapshot, &node.text, revision, &text)
+                                },
                                 "text": text,
-                            })
+                            });
+                            if compact_workspace {
+                                if let Some(object) = payload.as_object_mut() {
+                                    object.remove("text");
+                                    object.insert("textAvailable".to_owned(), json!(true));
+                                }
+                            }
+                            payload
                         });
                         let summary = summary_chapters
                             .iter()
@@ -3374,7 +3497,9 @@ async fn project_workspace(
                                 chapter.chapter_id
                                     == format!("chapter-{}", node.chapter_index.unwrap_or(index))
                             })
-                            .map(|chapter| summary_chapter_payload(storage, chapter));
+                            .map(|chapter| {
+                                summary_chapter_payload(storage, chapter, query.progress_only)
+                            });
                         let summary_revision = summary.as_ref().and_then(|value| {
                             value
                                 .get("summaryRevision")
@@ -3391,10 +3516,16 @@ async fn project_workspace(
                             "order": node.chapter_index.unwrap_or(index),
                             "title": node.title,
                             "kind": node.kind,
-                            "text": node.text,
+                            "text": if compact_workspace {
+                                "".to_owned()
+                            } else {
+                                node.text.clone()
+                            },
+                            "wordCount": count_graphemes_non_whitespace(&node.text),
                             "byteStart": node.byte_start,
                             "byteEnd": node.byte_end,
                             "sourceHash": sha256_hex(node.text.as_bytes()),
+                            "rewriteTextAvailable": current.is_some(),
                             "currentRewrite": current_json,
                             "rewriteHistory": revisions,
                             "summary": summary,
@@ -3409,7 +3540,17 @@ async fn project_workspace(
                     StatusCode::OK,
                     Json(json!({
                         "project": project,
-                        "snapshot": snapshot,
+                        "snapshot": if query.progress_only {
+                            let mut compact_snapshot =
+                                serde_json::to_value(&snapshot).unwrap_or_else(|_| json!({}));
+                            if let Some(object) = compact_snapshot.as_object_mut() {
+                                object.remove("configJson");
+                                object.remove("modelConfigJson");
+                            }
+                            compact_snapshot
+                        } else {
+                            serde_json::to_value(&snapshot).unwrap_or_else(|_| json!({}))
+                        },
                         "source": {
                             "id": source.id,
                             "revision": source_revision.revision,
@@ -3423,11 +3564,32 @@ async fn project_workspace(
                             "nodeCount": split_revision.node_count,
                             "chapterCount": split_revision.chapter_count,
                         },
-                        "summaryRun": summary_run,
-                        "summaryChapters": summary_chapters,
-                        "approvedSceneSet": approved_scene_set,
+                        "summaryRun": if query.progress_only {
+                            summary_run.as_ref().map(|run| {
+                                let mut value = serde_json::to_value(run).unwrap_or_else(|_| json!({}));
+                                if let Some(object) = value.as_object_mut() {
+                                    object.remove("snapshotJson");
+                                }
+                                value
+                            })
+                        } else {
+                            summary_run
+                                .as_ref()
+                                .map(|run| serde_json::to_value(run).unwrap_or_else(|_| json!({})))
+                        },
+                        "summaryChapters": if query.progress_only {
+                            serde_json::Value::Array(Vec::new())
+                        } else {
+                            serde_json::to_value(summary_chapters).unwrap_or_else(|_| json!([]))
+                        },
+                        "approvedSceneSet": if query.progress_only {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::to_value(approved_scene_set).unwrap_or(serde_json::Value::Null)
+                        },
+                        "workbenchCheckpoint": workbench_checkpoint,
                         "chapters": chapters,
-                        "workspace": {"stage": "summary", "reopenable": true},
+                        "workspace": {"stage": durable_summary_stage, "reopenable": true},
                     })),
                 )
             }
@@ -3530,7 +3692,34 @@ fn rewrite_quality_payload(
 fn summary_chapter_payload(
     storage: &Storage,
     task: &renovel_domain::SummaryChapterTask,
+    compact: bool,
 ) -> serde_json::Value {
+    if compact {
+        // Progress polling only needs the durable task state and whether a
+        // revision payload exists.  Do not serialize task hashes/timestamps
+        // or the potentially large summary/scene JSON on every poll.
+        let revision = storage.current_summary_revision(task.id).ok().flatten();
+        return json!({
+            "id": task.id,
+            "runId": task.run_id,
+            "chapterId": task.chapter_id,
+            "chapterOrder": task.chapter_order,
+            "summaryStatus": task.summary_status,
+            "identificationStatus": task.identification_status,
+            "status": task.status,
+            "errorKind": task.error_kind,
+            "errorMessage": task.error_message,
+            "revision": task.revision,
+            "summaryPayloadAvailable": revision
+                .as_ref()
+                .is_some_and(|value| value.summary_json.is_some()),
+            "identificationPayloadAvailable": revision
+                .as_ref()
+                .is_some_and(|value| value.identification_json.is_some()),
+            "summaryRevisionId": revision.as_ref().map(|value| value.id),
+        });
+    }
+
     let mut payload = serde_json::to_value(task).unwrap_or_else(|_| json!({}));
     let Some(object) = payload.as_object_mut() else {
         return payload;
@@ -3548,6 +3737,8 @@ fn summary_chapter_payload(
     let Some(revision) = storage.current_summary_revision(task.id).ok().flatten() else {
         object.insert("summaryJson".to_owned(), serde_json::Value::Null);
         object.insert("identificationJson".to_owned(), serde_json::Value::Null);
+        object.insert("summaryPayloadAvailable".to_owned(), json!(false));
+        object.insert("identificationPayloadAvailable".to_owned(), json!(false));
         return payload;
     };
 
@@ -6974,7 +7165,7 @@ mod tests {
         storage
             .reconcile_summary_run(summary_run.id)
             .expect("summary run status");
-        let response = router_with_storage(RuntimeService::new(HostKind::Web), storage)
+        let response = router_with_storage(RuntimeService::new(HostKind::Web), storage.clone())
             .oneshot(
                 Request::builder()
                     .uri(format!("/api/projects/{}/workspace", snapshot.project_id))
@@ -7025,6 +7216,102 @@ mod tests {
             payload["chapters"][0]["rewriteReason"],
             serde_json::json!({"scenes": []})
         );
+
+        let compact_response =
+            router_with_storage(RuntimeService::new(HostKind::Web), storage.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/api/projects/{}/workspace?summaryOnly=true",
+                            snapshot.project_id
+                        ))
+                        .body(Body::empty())
+                        .expect("compact workspace request"),
+                )
+                .await
+                .expect("compact workspace response");
+        assert_eq!(compact_response.status(), StatusCode::OK);
+        let compact_body = to_bytes(compact_response.into_body(), usize::MAX)
+            .await
+            .expect("compact workspace body");
+        let compact_payload: serde_json::Value =
+            serde_json::from_slice(&compact_body).expect("compact workspace json");
+        assert_eq!(
+            compact_payload["chapters"]
+                .as_array()
+                .expect("chapters")
+                .len(),
+            2
+        );
+        assert_eq!(compact_payload["chapters"][0]["text"], "");
+        assert_eq!(
+            compact_payload["chapters"][0]["wordCount"],
+            count_graphemes_non_whitespace("Chapter 1\nold\n")
+        );
+        assert_eq!(
+            compact_payload["chapters"][0]["rewriteHistory"],
+            serde_json::json!([])
+        );
+
+        let progress_response =
+            router_with_storage(RuntimeService::new(HostKind::Web), storage.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/api/projects/{}/workspace?progressOnly=true",
+                            snapshot.project_id
+                        ))
+                        .body(Body::empty())
+                        .expect("progress workspace request"),
+                )
+                .await
+                .expect("progress workspace response");
+        assert_eq!(progress_response.status(), StatusCode::OK);
+        let progress_body = to_bytes(progress_response.into_body(), usize::MAX)
+            .await
+            .expect("progress workspace body");
+        let progress_payload: serde_json::Value =
+            serde_json::from_slice(&progress_body).expect("progress workspace json");
+        assert_eq!(
+            progress_payload["chapters"][0]["summary"]["summaryJson"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            progress_payload["chapters"][0]["summary"]["summaryPayloadAvailable"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            progress_payload["chapters"][0]["summary"]["identificationPayloadAvailable"],
+            serde_json::json!(true)
+        );
+
+        let chapter_response = router_with_storage(RuntimeService::new(HostKind::Web), storage)
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/workspace?chapterId=chapter-1",
+                        snapshot.project_id
+                    ))
+                    .body(Body::empty())
+                    .expect("chapter workspace request"),
+            )
+            .await
+            .expect("chapter workspace response");
+        assert_eq!(chapter_response.status(), StatusCode::OK);
+        let chapter_body = to_bytes(chapter_response.into_body(), usize::MAX)
+            .await
+            .expect("chapter workspace body");
+        let chapter_payload: serde_json::Value =
+            serde_json::from_slice(&chapter_body).expect("chapter workspace json");
+        assert_eq!(
+            chapter_payload["chapters"]
+                .as_array()
+                .expect("chapters")
+                .len(),
+            1
+        );
+        assert_eq!(chapter_payload["chapters"][0]["id"], "chapter-1");
+        assert_eq!(chapter_payload["chapters"][0]["text"], "Chapter 2\ntext");
     }
 
     #[tokio::test]

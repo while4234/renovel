@@ -56,7 +56,7 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(bridge, /rewriteBatchTerminal\.set\(projectId, true\)/);
   assert.match(bridge, /return true;/);
   assert.match(bridge, /const USABLE_REWRITE_QUALITY = new Set/);
-  assert.match(bridge, /status: text !== original \? "completed"/);
+  assert.match(bridge, /status: rewriteTextAvailable \|\| text !== original \? "completed"/);
   assert.match(bridge, /qualityWarning: qualityShortfall/);
   // A rollback can leave the selected stage at 4 with a pending project even
   // though every chapter has a result. The legacy panel must expose Continue
@@ -82,15 +82,19 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(bridge, /case "start_rewrite_stage": \{[\s\S]*?projectStageOverrides\.set\(projectId, 4\);[\s\S]*?projectStatusOverrides\.set\(projectId, "running"\)/);
 });
 
-test("legacy identification stage auto-starts semiautomatic identification and keeps the Continue gate", async () => {
+test("legacy identification stage waits for the explicit Continue action", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
   assert.match(bridge, /data\.mode \?\? data\.defaultMode/);
   assert.match(bridge, /normalizeProcessingMode/);
   assert.match(bridge, /ensureSemiAutomaticIdentification/);
-  assert.match(progress, /RENOVEL semi-automatic identification stage entry/);
+  assert.doesNotMatch(progress, /RENOVEL semi-automatic identification stage entry/);
+  assert.doesNotMatch(progress, /a\.value===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"[\s\S]*?void N\(\)/);
   assert.doesNotMatch(progress, /o\.value&&d\.value&&!c\.showStopButton\?/);
   assert.match(progress, /Boolean\(0\)\?/);
+  assert.match(progress, /M===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"\)\{a\.value=k\.IDENTIFY,j\.value=!0;await E\.start\(l\.value,"semi-auto"\)/);
+  assert.doesNotMatch(progress, /M===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"\)\{await E\.gotoStage/);
+  assert.match(progress, /pending\.value>0&&i\.value===0\?"继续处理未完成章节":"重试失败章节"/);
 });
 
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {
@@ -124,7 +128,7 @@ test("summary failures cannot advance the legacy pipeline", async () => {
   // aggregate row can be terminal while one stage is still queued or failed.
   assert.match(bridge, /summaryField\(summary, "summaryStatus"\) \?\? summary\.status/);
   assert.match(bridge, /summaryField\(summary, "identificationStatus"\) \?\? summary\.status/);
-  assert.match(bridge, /mapped === "completed" && !hasStructuredPayload/);
+  assert.match(bridge, /mapped === "completed"\s+&& payloadAvailable !== true\s+&& !hasStructuredPayload/);
   // The workbench bundle uses `error`, not the server's `failed` label.
   assert.match(bridge, /SUMMARY_FAILURE_STATUSES/);
   assert.match(bridge, /return "error";/);
@@ -329,7 +333,7 @@ test("skipped summary failures remain original and are excluded from rewrite", a
 test("summary retry stops the prior worker before per-chapter regeneration", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /const settledStatus = await stopActiveSummaryRun\(projectId\)/);
-  assert.match(bridge, /return invoke\("regenerate_summary", \{ projectId, chapterIds: progress\.failedChapterIds \}\)/);
+  assert.match(bridge, /return invoke\("regenerate_summary", \{\s*projectId,\s*chapterIds: retryChapterIds,\s*identificationOnly,/s);
   assert.match(bridge, /message\.toLowerCase\(\)\.includes\("locked for summary"\)/);
   assert.match(bridge, /processSettled = true/);
   assert.match(bridge, /useCurrentModel: true/);
@@ -344,6 +348,7 @@ test("a newly created running summary run still dispatches its worker", async ()
   assert.ok(start >= 0 && end > start);
   const processDispatch = bridge.slice(start, end);
   assert.match(processDispatch, /void options\.requestJson\(`\/api\/summary-runs\/\$\{encodeURIComponent\(stringValue\(run\.id\)\)\}\/process`/);
+  assert.doesNotMatch(processDispatch, /requestWithTransientRetry/);
   assert.doesNotMatch(processDispatch, /const activeRun = \["running", "processing"\]/);
 });
 
@@ -440,7 +445,7 @@ test("completed identification persists default scene approvals before rewrite",
   assert.match(bridge, /filter\(\(candidate\) => !skippedChapterIds\.has\(stringValue\(candidate\.chapterId \?\? candidate\.chapter_id\)\)\)/);
   assert.match(bridge, /approved-scenes/);
   assert.match(bridge, /await persistDefaultSceneReview\(projectId, stringValue\(run\.id\)\)/);
-  assert.match(bridge, /ensureSemiAutomaticIdentification\(projectId, runId\)/);
+  assert.match(bridge, /const nextStage = await ensureSemiAutomaticIdentification\(projectId\)/);
   assert.match(bridge, /SCENE_APPROVAL_FAILED/);
 });
 
@@ -490,6 +495,7 @@ test("configured retries cover allocation validation and keep automatic actions 
   assert.match(bridge, /if \(isAbort\(error\) \|\| !isRetryableAutomaticError\(error\)/);
   assert.match(progress, /"show-continue-button":!h\.value&&g\.value\?\.defaultMode==="semi-auto"/);
   assert.match(progress, /"show-stop-button":!h\.value&&\(It\.value\|\|g\.value\?\.defaultMode==="auto"&&u\.value\)/);
+  assert.match(progress, /a\.value===Ee\.value&&Ee\.value>=k\.SUMMARIZE&&Ee\.value<k\.MERGE_BOOK/);
   assert.match(pipeline, /a\.automaticActive\?true:!1/);
 });
 
@@ -503,15 +509,27 @@ test("native restart recovery clears stale durable execution markers before resu
   assert.match(storage, /pub fn recover_project_execution_state/);
   assert.match(storage, /DELETE FROM project_operation_locks/);
   assert.match(storage, /summary_runs\.status IN \('running', 'stopping'\)/);
-  assert.match(bridge, /recoverProjectExecutionState\(projectId, true\)/);
+  assert.match(bridge, /recoverProjectExecutionState\(projectId, true, resetRetries\)/);
+});
+
+test("project start resets retry state and automatic work keeps priority order", async () => {
+  const storage = await read("crates/storage/src/lib.rs");
+  const summary = await read("crates/application/src/summary.rs");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(storage, /DELETE FROM summary_attempts/);
+  assert.match(storage, /summary_status NOT IN \('succeeded', 'succeeded_with_review'\)/);
+  assert.match(storage, /pipeline_jobs[\s\S]*attempt = 0/);
+  assert.match(bridge, /clearProjectRetryState\(projectId, resetRetries\)/);
+  assert.match(bridge, /\.sort\(compareChapterOrder\)/);
+  assert.match(summary, /summary_ready && !identification_ready/);
 });
 
 test("automatic concurrency refreshes after pause and stays project-scoped", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const summary = await read("crates/application/src/summary.rs");
-  assert.match(bridge, /execution\.rewriteConcurrency = summaryTerminal \? configuredConcurrency : 1/);
-  assert.match(bridge, /const batchConcurrency = Math\.max\(1, Math\.min\(64, execution\.rewriteConcurrency\)\)/);
-  assert.match(bridge, /maxConcurrency: batchConcurrency/);
+  assert.match(bridge, /Strict project-local priority: rewrite, identification, summary/);
+  assert.match(bridge, /configuredConcurrency - execution\.activeTasks\.size/);
+  assert.match(bridge, /chapterIds: \[chapterId\]/);
   assert.match(bridge, /readProjectSettings\(options\.requestJson, projectId\)/);
   assert.match(bridge, /strategy\.concurrency \?\? strategy\.maxConcurrency/);
   assert.match(bridge, /const automaticExecutions = new Map<string, AutomaticExecution>\(\)/);

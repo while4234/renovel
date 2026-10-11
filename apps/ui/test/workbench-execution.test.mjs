@@ -102,7 +102,7 @@ function createSummaryBackend({ initialRunStatus = "running", conflict = false, 
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
-    if (url === "/api/projects/project-neutral/workspace") return workspace();
+    if (url.startsWith("/api/projects/project-neutral/workspace")) return workspace();
     if (url === "/api/projects/project-neutral/summary-runs" && method === "GET") {
       summaryRunCalls += 1;
       return { runs: [run()] };
@@ -123,7 +123,7 @@ function createSummaryBackend({ initialRunStatus = "running", conflict = false, 
       runStatus = "running";
       return { run: run() };
     }
-    if (url === "/api/summary-runs/run-neutral/scene-candidates" && method === "GET") return { candidates: [] };
+    if (url.startsWith("/api/summary-runs/run-neutral/scene-candidates") && method === "GET") return { candidates: [] };
     if (url === "/api/summary-runs/run-neutral/approved-scenes" && method === "POST") {
       approvedScenePosts.push(JSON.parse(init.body));
       return { set: { scenes: [], categoryRules: [] } };
@@ -175,10 +175,10 @@ test("a newly created running summary run dispatches its worker and reports the 
   const recoveryCalls = backend.calls.filter((call) => call.url.includes("/execution/recover"));
   assert.equal(recoveryCalls.length, 2, "start must fence stale state before and after the stop drain");
   assert.equal(recoveryCalls[0].url.endsWith("/execution/recover"), true);
-  assert.equal(recoveryCalls[1].url.endsWith("/execution/recover?force=true"), true);
+  assert.equal(recoveryCalls[1].url.endsWith("/execution/recover?force=true&resetRetries=true"), true);
 });
 
-test("semi-automatic processing crosses the visible stage boundary before identification", async () => {
+test("semi-automatic processing waits at the visible stage boundary before identification", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   globalThis.window ??= { location: { origin: "http://renovel.test" } };
   const calls = [];
@@ -201,9 +201,16 @@ test("semi-automatic processing crosses the visible stage boundary before identi
     if (activePhase) {
       phasePolls += 1;
       if (phasePolls >= 2) {
-        if (activePhase === "summary") summaryStatus = "succeeded";
-        if (activePhase === "identification") identificationStatus = "succeeded";
-        runStatus = "completed";
+        if (activePhase === "summary") {
+          summaryStatus = "succeeded";
+          // The shared durable run remains running while the identification
+          // lane is queued.  The summary request must still settle at its
+          // own phase boundary instead of waiting for the whole run.
+        }
+        if (activePhase === "identification") {
+          identificationStatus = "succeeded";
+          runStatus = "completed";
+        }
         activePhase = "";
       }
     }
@@ -232,7 +239,7 @@ test("semi-automatic processing crosses the visible stage boundary before identi
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-phased/settings") return { settings: settings() };
-    if (url === "/api/projects/project-phased/workspace") return workspace();
+    if (url.startsWith("/api/projects/project-phased/workspace")) return workspace();
     if (url === "/api/projects/project-phased/summary-runs" && method === "GET") return { runs: [run()] };
     if (url === "/api/summary-runs/run-phased/process" && method === "POST") {
       const body = init.body ? JSON.parse(init.body) : {};
@@ -253,17 +260,126 @@ test("semi-automatic processing crosses the visible stage boundary before identi
   const first = await bridge.invoke("start_pipeline", { request: { projectId: "project-phased" } });
   assert.equal(first.success, true);
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.deepEqual(processStages, ["summary", "identification"]);
-  const stage3Index = timeline.indexOf("stage:3");
+  assert.deepEqual(processStages, ["summary"], "summary completion must wait at the visible Continue gate");
+  const stage2Index = timeline.indexOf("pipeline-project-status");
   const identificationRequest = timeline.indexOf("request:identification");
-  assert.ok(stage3Index >= 0, "stage 3 is published before identification starts");
-  assert.ok(identificationRequest >= 0, "identification phase is dispatched automatically");
-  assert.ok(stage3Index < identificationRequest, "the visible stage boundary precedes the identification request");
+  assert.ok(stage2Index >= 0, "summary completion stays on stage 2 before identification starts");
+  assert.equal(identificationRequest, -1, "identification must not start before Continue");
 
   await bridge.invoke("start_pipeline", { request: { projectId: "project-phased" } });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(processStages, ["summary", "identification"], "re-entering stage 3 is idempotent");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary", "identification"], "Continue dispatches identification exactly once");
+  assert.ok(timeline.indexOf("request:identification") > stage2Index, "Continue dispatches identification after the visible stage boundary");
   assert.ok(events.some((event) => event.event === "pipeline-project-status" && event.payload.currentStage === 3), "semi-automatic mode remains on the review gate");
+});
+
+test("semi-automatic Continue retries identification after an earlier identification error", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  const processStages = [];
+  let activePhase = "";
+  let phasePolls = 0;
+  let identificationAttempts = 0;
+  let summaryStatus = "queued";
+  let identificationStatus = "queued";
+  let runStatus = "running";
+  let processStage = "summary";
+  const run = () => ({
+    id: "run-identification-gate",
+    status: runStatus,
+    processStage,
+    sourceId: "source-identification-gate",
+    sourceRevision: 1,
+    splitRevision: 1,
+  });
+  const workspace = () => {
+    if (activePhase) {
+      phasePolls += 1;
+      if (phasePolls >= 2) {
+        if (activePhase === "summary") {
+          summaryStatus = "succeeded";
+          processStage = "summary";
+          runStatus = "completed";
+        } else {
+          identificationAttempts += 1;
+          processStage = "identification";
+          identificationStatus = identificationAttempts === 1 ? "provider_error" : "succeeded";
+          runStatus = identificationAttempts === 1 ? "completed_with_issues" : "completed";
+        }
+        activePhase = "";
+      }
+    }
+    return {
+      project: { id: "project-identification-gate", name: "识别阶段门控工程", status: "pending", currentStage: 2 },
+      snapshot: {
+        id: "snapshot-identification-gate",
+        mode: "semi_automatic",
+        processingMode: "semi_automatic",
+        configJson: JSON.stringify({ autoRetryCount: 0 }),
+      },
+      source: { id: "source-identification-gate", revision: 1 },
+      split: { id: "split-identification-gate", revision: 1 },
+      summaryRun: run(),
+      chapters: [{
+        id: "chapter-identification-gate",
+        title: "识别门控章节",
+        text: "原文识别门控章节",
+        summary: {
+          summaryStatus,
+          identificationStatus,
+          summaryJson: summaryStatus === "succeeded" ? JSON.stringify({ plot: "summary" }) : "",
+          identificationJson: identificationStatus === "succeeded" ? JSON.stringify({ scenes: [] }) : "",
+          ...(identificationStatus === "provider_error" ? { errorKind: "provider_error", errorMessage: "服务商连接中断" } : {}),
+        },
+      }],
+    };
+  };
+  const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-identification-gate/settings") return { settings: settings() };
+    if (url.startsWith("/api/projects/project-identification-gate/workspace")) return workspace();
+    if (url === "/api/projects/project-identification-gate/summary-runs" && method === "GET") return { runs: [run()] };
+    if (url === "/api/summary-runs/run-identification-gate/process" && method === "POST") {
+      const body = init.body ? JSON.parse(init.body) : {};
+      processStages.push(body.stage ?? "all");
+      activePhase = body.stage ?? "all";
+      phasePolls = 0;
+      return { run: run() };
+    }
+    throw new Error(`unexpected identification gate request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+
+  const first = await bridge.invoke("start_pipeline", { request: { projectId: "project-identification-gate" } });
+  assert.equal(first.success, true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary"]);
+
+  const firstContinue = await bridge.invoke("start_pipeline", { request: { projectId: "project-identification-gate" } });
+  assert.equal(firstContinue.success, true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary", "identification"]);
+  assert.ok(events.some((event) => event.event === "pipeline-error"
+    && event.payload.stage === 3
+    && event.payload.code === "IDENTIFICATION_INCOMPLETE"), "identification failures must publish a stage-3 error");
+
+  // The same explicit Continue action is the recovery path after a failed
+  // identification run. It must bypass the old project-error guard and start
+  // the durable identification worker again instead of leaving an empty stage.
+  const retryContinue = await bridge.invoke("start_pipeline", { request: { projectId: "project-identification-gate" } });
+  assert.equal(retryContinue.success, true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary", "identification", "identification"]);
+  assert.ok(events.some((event) => event.event === "pipeline-stage-complete"
+    && event.payload.stage === 3
+    && event.payload.operation === "identification"), "recovered Continue must complete the identification lane");
 });
 
 test("a paused summary run is resumed before the worker is dispatched", async () => {
@@ -319,7 +435,7 @@ test("summary chapter retries expose the active chapter and clear it when settle
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
     if (url === "/api/projects/project-neutral/settings/impact" && method === "POST") return { preview: { lock: null } };
-    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url.startsWith("/api/projects/project-neutral/workspace")) return workspace;
     if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
     if (url === "/api/summary-runs/run-neutral/chapters/chapter-0/regenerate" && method === "POST") {
       return {
@@ -357,6 +473,304 @@ test("summary chapter retries expose the active chapter and clear it when settle
   assert.equal(JSON.parse(retryCall.init.body).useCurrentModel, true);
 });
 
+test("identification-only retry stays on the identification stage", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const calls = [];
+  const events = [];
+  let identificationStatus = "provider_error";
+  const run = {
+    id: "run-identification-retry",
+    status: "completed",
+    processStage: "identification",
+    sourceId: "source-identification-retry",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const workspace = () => ({
+    project: { id: "project-identification-retry", name: "识别重试工程", status: "pending", currentStage: 3 },
+    snapshot: {
+      id: "snapshot-identification-retry",
+      mode: "semi_automatic",
+      processingMode: "semi_automatic",
+      configJson: JSON.stringify({ autoRetryCount: 0 }),
+    },
+    source: { id: "source-identification-retry", revision: 1 },
+    split: { id: "split-identification-retry", revision: 1 },
+    summaryRun: run,
+    chapters: [{
+      id: "chapter-identification-retry",
+      title: "识别失败章节",
+      order: 0,
+      text: "原文识别失败章节",
+      summary: {
+        summaryStatus: "succeeded",
+        identificationStatus,
+        summaryJson: JSON.stringify({ plot: "已完成总结" }),
+        identificationJson: identificationStatus === "succeeded" ? JSON.stringify({ scenes: [] }) : "",
+        errorKind: identificationStatus === "succeeded" ? null : "provider_error",
+        errorMessage: identificationStatus === "succeeded" ? null : "服务商连接中断",
+      },
+    }],
+  });
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-identification-retry/settings") return { settings: settings() };
+    if (url === "/api/projects/project-identification-retry/settings/impact" && method === "POST") return { preview: { lock: null } };
+    if (url.startsWith("/api/projects/project-identification-retry/workspace")) return workspace();
+    if (url === "/api/projects/project-identification-retry/summary-runs") return { runs: [run] };
+    if (url === "/api/summary-runs/run-identification-retry/chapters/chapter-identification-retry/regenerate" && method === "POST") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.useCurrentModel, true);
+      assert.equal(body.stage, "identification", "semi-automatic identification retries must select the identification lane");
+      identificationStatus = "succeeded";
+      return {
+        chapter: {
+          id: "chapter-identification-retry",
+          title: "识别失败章节",
+          summaryStatus: "succeeded",
+          identificationStatus: "succeeded",
+          summaryJson: JSON.stringify({ plot: "已完成总结" }),
+          identificationJson: JSON.stringify({ scenes: [] }),
+        },
+      };
+    }
+    throw new Error(`unexpected identification retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const result = await bridge.invoke("retry_failed", {
+    projectId: "project-identification-retry",
+    chapterIds: ["chapter-identification-retry"],
+    identificationOnly: true,
+  });
+  assert.equal(result.success, true);
+  assert.ok(calls.some((call) => call.url.endsWith("/regenerate")), "retry_failed must dispatch chapter regeneration");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "running"
+    && event.payload.currentStage === 3), "identification retry must publish a stage-3 running state");
+  assert.ok(events.some((event) => event.event === "pipeline-progress"
+    && event.payload.operation === "identification"
+    && event.payload.stage === 3), "identification retry must publish identification progress");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "pending"
+    && event.payload.currentStage === 3), "semi-automatic identification retry must remain at the stage-3 review gate");
+});
+
+test("summary-only retry does not follow an identification error", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const calls = [];
+  const events = [];
+  const run = {
+    id: "run-summary-only-retry",
+    status: "completed",
+    processStage: "summary",
+    sourceId: "source-summary-only-retry",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  let summaryStatus = "provider_error";
+  const workspace = () => ({
+    project: { id: "project-summary-only-retry", name: "总结重试工程", status: "pending", currentStage: 2 },
+    snapshot: {
+      id: "snapshot-summary-only-retry",
+      mode: "semi_automatic",
+      processingMode: "semi_automatic",
+      configJson: JSON.stringify({ autoRetryCount: 0 }),
+    },
+    source: { id: "source-summary-only-retry", revision: 1 },
+    split: { id: "split-summary-only-retry", revision: 1 },
+    summaryRun: run,
+    chapters: [{
+      id: "chapter-summary-only-retry",
+      title: "总结失败章节",
+      order: 0,
+      text: "原文总结失败章节",
+      summary: {
+        summaryStatus,
+        identificationStatus: "queued",
+        summaryJson: summaryStatus === "succeeded" ? JSON.stringify({ plot: "已完成总结" }) : "",
+        identificationJson: "",
+        errorKind: summaryStatus === "succeeded" ? null : "provider_error",
+        errorMessage: summaryStatus === "succeeded" ? null : "服务商连接中断",
+      },
+    }],
+  });
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-summary-only-retry/settings") return { settings: settings() };
+    if (url === "/api/projects/project-summary-only-retry/settings/impact" && method === "POST") return { preview: { lock: null } };
+    if (url.startsWith("/api/projects/project-summary-only-retry/workspace")) return workspace();
+    if (url === "/api/projects/project-summary-only-retry/summary-runs") return { runs: [run] };
+    if (url === "/api/summary-runs/run-summary-only-retry/chapters/chapter-summary-only-retry/regenerate" && method === "POST") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.stage, "summary", "summaryOnly retry must select the summary lane");
+      assert.equal(body.identificationOnly, undefined);
+      summaryStatus = "succeeded";
+      return {
+        chapter: {
+          id: "chapter-summary-only-retry",
+          title: "总结失败章节",
+          summaryStatus: "succeeded",
+          identificationStatus: "queued",
+          summaryJson: JSON.stringify({ plot: "已完成总结" }),
+          identificationJson: "",
+        },
+      };
+    }
+    throw new Error(`unexpected summary-only retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const result = await bridge.invoke("retry_failed", {
+    projectId: "project-summary-only-retry",
+    chapterIds: ["chapter-summary-only-retry"],
+    summaryOnly: true,
+  });
+  assert.equal(result.success, true);
+  assert.ok(calls.some((call) => call.url.endsWith("/regenerate")), "summary-only retry must dispatch chapter regeneration");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "running"
+    && event.payload.currentStage === 2), "summary-only retry must publish a stage-2 running state");
+  assert.ok(events.some((event) => event.event === "pipeline-progress"
+    && event.payload.operation === "summary"
+    && event.payload.stage === 2), "summary-only retry must publish summary progress");
+});
+
+test("Continue from stage 3 fills an incomplete summary before identification", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  const processStages = [];
+  let activePhase = "";
+  let phasePolls = 0;
+  let summaryStatus = "provider_error";
+  let identificationStatus = "queued";
+  let runStatus = "completed";
+  const run = {
+    id: "run-summary-fill",
+    status: runStatus,
+    processStage: "summary",
+    sourceId: "source-summary-fill",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const workspace = () => {
+    if (activePhase) {
+      phasePolls += 1;
+      if (phasePolls >= 2) {
+        if (activePhase === "summary") {
+          summaryStatus = "succeeded";
+          runStatus = "completed";
+        } else {
+          identificationStatus = "succeeded";
+          runStatus = "completed";
+        }
+        activePhase = "";
+      }
+    }
+    return {
+      project: { id: "project-summary-fill", name: "总结补齐工程", status: "pending", currentStage: 3 },
+      snapshot: { id: "snapshot-summary-fill", mode: "semi_automatic", processingMode: "semi_automatic" },
+      source: { id: "source-summary-fill", revision: 1 },
+      split: { id: "split-summary-fill", revision: 1 },
+      summaryRun: run,
+      chapters: [{
+        id: "chapter-summary-fill",
+        title: "补齐章节",
+        text: "原文补齐章节",
+        summary: {
+          summaryStatus,
+          identificationStatus,
+          summaryJson: summaryStatus === "succeeded" ? JSON.stringify({ plot: "summary" }) : "",
+          identificationJson: identificationStatus === "succeeded" ? JSON.stringify({ scenes: [] }) : "",
+          ...(summaryStatus !== "succeeded" ? { errorKind: "provider_error", errorMessage: "服务商连接中断" } : {}),
+        },
+      }],
+    };
+  };
+  const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-summary-fill/settings") return { settings: settings() };
+    if (url.startsWith("/api/projects/project-summary-fill/workspace")) return workspace();
+    if (url === "/api/projects/project-summary-fill/workbench-checkpoint" && method === "PUT") return { checkpoint: { stage: 3 } };
+    if (url === "/api/projects/project-summary-fill/summary-runs" && method === "GET") return { runs: [run] };
+    if (url === "/api/summary-runs/run-summary-fill/process" && method === "POST") {
+      const body = init.body ? JSON.parse(init.body) : {};
+      processStages.push(body.stage ?? "all");
+      activePhase = body.stage ?? "all";
+      phasePolls = 0;
+      runStatus = "running";
+      return { run };
+    }
+    throw new Error(`unexpected summary fill request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  // The legacy Continue handler navigates to stage 3 before invoking Start.
+  // Preserve that ordering here to reproduce the Android report.
+  const navigation = await bridge.invoke("goto_stage", { projectId: "project-summary-fill", stage: 3 });
+  assert.equal(navigation.success, true);
+  const started = await bridge.invoke("start_pipeline", { request: { projectId: "project-summary-fill" } });
+  assert.equal(started.success, true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary"], "stage-3 Continue must dispatch summary when one chapter is still incomplete");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.currentStage === 2), "incomplete summary must move the project back to stage 2");
+});
+
+test("merge checkpoint is persisted and restored during project hydration", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const project = { id: "project-merge-checkpoint", name: "合并检查点工程", status: "pending" };
+  const workspace = {
+    project,
+    snapshot: { id: "snapshot-merge-checkpoint", mode: "semi_automatic", processingMode: "semi_automatic" },
+    source: { id: "source-merge-checkpoint", revision: 1 },
+    split: { revision: 1 },
+    summaryRun: { id: "run-merge-checkpoint", status: "completed", processStage: "identification" },
+    workbenchCheckpoint: {
+      projectId: project.id,
+      sourceId: "source-merge-checkpoint",
+      sourceRevision: 1,
+      splitRevision: 1,
+      stage: 5,
+    },
+    chapters: [],
+  };
+  const requestJson = async (url) => {
+    if (url === "/api/projects") return { projects: [project] };
+    if (url.startsWith(`/api/projects/${project.id}/workspace`)) return workspace;
+    if (url === `/api/projects/${project.id}/settings`) return { settings: settings() };
+    throw new Error(`unexpected checkpoint hydration request: ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+  const result = await bridge.invoke("list_projects");
+  assert.equal(result.success, true);
+  assert.equal(result.data.projects[0].currentStage, 5);
+});
+
 function createNavigationBackend(summarySkipChapterIds) {
   const calls = [];
   const events = [];
@@ -377,7 +791,8 @@ function createNavigationBackend(summarySkipChapterIds) {
     if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
-    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url.startsWith("/api/projects/project-neutral/workspace")) return workspace;
+    if (url === "/api/projects/project-neutral/workbench-checkpoint" && method === "PUT") return { checkpoint: { stage: 5 } };
     if (url === "/api/projects/project-neutral/settings") return { settings: settings(summarySkipChapterIds) };
     if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
     if (url === "/api/summary-runs/run-neutral/scene-candidates") {
@@ -419,6 +834,8 @@ test("stage navigation keeps skipped summary failures out of default scene appro
   const approval = backend.calls.find((call) => call.approvedBody)?.approvedBody;
   assert.deepEqual(approval.chapterIds, ["chapter-0"]);
   assert.deepEqual(approval.decisions.map((decision) => decision.chapterId ?? decision.candidateId), ["candidate-chapter-0"]);
+  const checkpoint = backend.calls.find((call) => call.url?.endsWith("/workbench-checkpoint"));
+  assert.equal(JSON.parse(checkpoint.init.body).stage, 5, "entering merge must persist the stage checkpoint");
 });
 
 test("stage navigation skips the approval request when every chapter is original fallback", async () => {
@@ -468,7 +885,7 @@ test("completed rewrite batches can continue to merge with original fallback cha
   };
   const requestJson = async (url) => {
     if (url.includes("/execution/recover")) return { recovered: 0 };
-    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url.startsWith("/api/projects/project-neutral/workspace")) return workspace;
     if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
@@ -535,7 +952,7 @@ test("resuming rewrite keeps a too-short published result visible after a settin
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
-    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url.startsWith("/api/projects/project-neutral/workspace")) return workspace;
     if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
     if (url === "/api/summary-runs/run-neutral/scene-candidates") {
       return { candidates: approvedScenes.map((scene) => ({ ...scene, reviewRequired: false })) };
@@ -631,7 +1048,7 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
-    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url.startsWith("/api/projects/project-neutral/workspace")) return workspace;
     if (url === "/api/projects/project-neutral/summary-runs") return { runs: [workspace.summaryRun] };
     if (url === "/api/summary-runs/run-neutral/process" && method === "POST") return { run: workspace.summaryRun };
     if (url.startsWith("/api/summary-runs/run-neutral/scene-candidates")) {
@@ -710,7 +1127,7 @@ test("project settings save waits for a stopped summary worker before retrying",
     if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
-    if (url === "/api/projects/project-neutral/workspace") return workspace();
+    if (url.startsWith("/api/projects/project-neutral/workspace")) return workspace();
     if (url === "/api/projects/project-neutral/settings" && method === "GET") return { settings: settings() };
     if (url === "/api/projects/project-neutral/settings" && method === "PUT") {
       putAttempts += 1;
@@ -769,7 +1186,7 @@ test("project settings save waits for a terminal summary worker lock to drain", 
   const requestJson = async (url, init = {}) => {
     if (url.includes("/execution/recover")) return { recovered: 0 };
     const method = init.method ?? "GET";
-    if (url === "/api/projects/project-neutral/workspace") return workspace;
+    if (url.startsWith("/api/projects/project-neutral/workspace")) return workspace;
     if (url === "/api/projects/project-neutral/settings" && method === "GET") return { settings: settings() };
     if (url === "/api/projects/project-neutral/settings" && method === "PUT") {
       putAttempts += 1;
@@ -816,7 +1233,7 @@ test("project rename is persisted before the refreshed project is returned", asy
     if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
-    if (url === "/api/projects/project-neutral/workspace" && method === "GET") return workspace();
+    if (url.startsWith("/api/projects/project-neutral/workspace") && method === "GET") return workspace();
     if (url === "/api/projects/project-neutral/settings" && method === "GET") return { settings: settings() };
     if (url === "/api/projects/project-neutral/settings" && method === "PUT") return { settings: settings() };
     if (url === "/api/projects/project-neutral" && method === "PUT") {
@@ -971,7 +1388,7 @@ test("project role changes persist independently and preserve project prompt cop
       }
       return { settings: saved };
     }
-    if (url === "/api/projects/project-neutral/workspace") {
+    if (url.startsWith("/api/projects/project-neutral/workspace")) {
       return { project: { id: "project-neutral", name: "Project" }, snapshot: { configJson: saved.baseJson }, chapters: [] };
     }
     const templateId = url.match(/^\/api\/templates\/(.+)\/document$/)?.[1];

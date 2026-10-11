@@ -71,15 +71,23 @@ const patches = [
   },
   {
     name: "automatic mode start only at initial stage",
-    alreadyPatched: '"show-start-button":!h.value&&(g.value?.defaultMode==="auto"',
-    original: '"show-start-button":!h.value&&Et.value',
-    replacement: '"show-start-button":!h.value&&(g.value?.defaultMode==="auto"?(!u.value&&a.value===k.SUMMARIZE&&Ee.value===k.SUMMARIZE):Et.value)',
+    alreadyPatched: '"show-start-button":!h.value&&(g.value?.defaultMode==="auto"?(!u.value&&a.value===Ee.value&&Ee.value>=k.SUMMARIZE&&Ee.value<k.MERGE_BOOK):Et.value)',
+    original: '"show-start-button":!h.value&&(g.value?.defaultMode==="auto"?(!u.value&&a.value===k.SUMMARIZE&&Ee.value===k.SUMMARIZE):Et.value)',
+    replacement: '"show-start-button":!h.value&&(g.value?.defaultMode==="auto"?(!u.value&&a.value===Ee.value&&Ee.value>=k.SUMMARIZE&&Ee.value<k.MERGE_BOOK):Et.value)',
   },
   {
     name: "automatic mode keeps pause during retry",
     alreadyPatched: '"show-stop-button":!h.value&&(It.value||g.value?.defaultMode==="auto"',
     original: '"show-stop-button":!h.value&&It.value',
     replacement: '"show-stop-button":!h.value&&(It.value||g.value?.defaultMode==="auto"&&u.value)',
+  },
+  {
+    name: "semi automatic continue starts identification",
+    alreadyPatched: 'if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){a.value=k.IDENTIFY,j.value=!0',
+    legacyPatched: 'if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value);const V=g.value?.currentStage||k.SUMMARIZE;a.value=V<k.IDENTIFY?k.SUMMARIZE:V,j.value=!0;return}',
+    legacyReplacement: 'if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){a.value=k.IDENTIFY,j.value=!0;await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value);return}',
+    original: 'B=async()=>{if(!a.value)return;const M=a.value+1;M<=k.MERGE_BOOK&&(a.value<=Ee.value&&(await E.gotoStage(l.value,M,!1),await m.updateProject(l.value,{status:Y.PENDING})),a.value=M,j.value=!0),M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"&&await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value)}',
+    replacement: 'B=async()=>{if(!a.value)return;const M=a.value+1;if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){a.value=k.IDENTIFY,j.value=!0;await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value);return}M<=k.MERGE_BOOK&&(a.value<=Ee.value&&(await E.gotoStage(l.value,M,!1),await m.updateProject(l.value,{status:Y.PENDING})),a.value=M,j.value=!0),await E.fetchStatus(l.value)}',
   },
   {
     name: "merge stage indicator stays clickable while reading",
@@ -123,6 +131,11 @@ let patched = source;
 let changed = false;
 for (const patch of patches) {
   if (patched.includes(patch.replacement) || (patch.alreadyPatched && patched.includes(patch.alreadyPatched))) continue;
+  if (patch.legacyPatched && patched.includes(patch.legacyPatched)) {
+    patched = patched.replace(patch.legacyPatched, patch.legacyReplacement ?? patch.replacement);
+    changed = true;
+    continue;
+  }
   if (!patched.includes(patch.original)) {
     throw new Error(`legacy Progress asset is not at the expected revision (${patch.name})`);
   }
@@ -182,21 +195,22 @@ if (!patched.includes('skip_summary_failures')) {
   changed = true;
 }
 
-// Semi-automatic identification starts when the visible stage-3 panel is
-// entered. Keep this hook in the generated legacy bundle because both the
-// desktop and Android workbenches use the same asset. The bridge owns the
-// durable idempotency fence; the panel only supplies stage-entry intent.
+// Semi-automatic identification is an explicit Continue action. Older
+// bundles contained a stage-entry watcher that called start_pipeline as soon
+// as the stage-3 panel was hydrated, which made a native restart skip the
+// review gate and could start a second large polling loop. Remove that watcher
+// from existing generated assets so the build remains a safe migration for
+// already checked-in legacy bundles.
 const semiAutomaticIdentificationMarker = "RENOVEL semi-automatic identification stage entry";
-if (!patched.includes(semiAutomaticIdentificationMarker)) {
-  const stageWatcher = 'q(()=>g.value?.currentStage';
-  const watcherStart = patched.indexOf(stageWatcher);
-  const watcherEndMarker = '},{immediate:!0}),q(l,async M=>';
-  const watcherEnd = watcherStart < 0 ? -1 : patched.indexOf(watcherEndMarker, watcherStart);
+if (patched.includes(semiAutomaticIdentificationMarker)) {
+  const markerIndex = patched.indexOf(semiAutomaticIdentificationMarker);
+  const watcherStart = patched.lastIndexOf(",q(()=>", markerIndex);
+  const watcherEndMarker = "},{immediate:!0})";
+  const watcherEnd = patched.indexOf(watcherEndMarker, markerIndex);
   if (watcherStart < 0 || watcherEnd < 0) {
-    throw new Error("legacy Progress asset is not at the expected revision (semi-automatic identification entry)");
+    throw new Error("legacy Progress asset is not at the expected revision (semi-automatic identification removal)");
   }
-  const entryHook = `,q(()=>{if(l.value&&a.value===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"&&Re.value.some(M=>M.stageStatus?.[k.IDENTIFY]?.status!==x.COMPLETED)){/* ${semiAutomaticIdentificationMarker} */void N()}},{immediate:!0})`;
-  patched = `${patched.slice(0, watcherEnd)}},{immediate:!0})${entryHook},q(l,async M=>${patched.slice(watcherEnd + watcherEndMarker.length)}`;
+  patched = `${patched.slice(0, watcherStart)}${patched.slice(watcherEnd + watcherEndMarker.length)}`;
   changed = true;
 }
 
@@ -204,6 +218,131 @@ const oldSkipSuccessMessage = "已跳过失败章节，已进入改写阶段";
 const newSkipSuccessMessage = "已跳过失败章节，正在继续后续阶段";
 if (patched.includes(oldSkipSuccessMessage)) {
   patched = patched.replaceAll(oldSkipSuccessMessage, newSkipSuccessMessage);
+  changed = true;
+}
+
+// The identify panel used to inherit summary's retry action, which left
+// failed scene-identification chapters visible only as generic unfinished
+// rows. Keep the retry lane and its count in the identify statistics so a
+// user can recover the failed chapters from the stage they are reviewing.
+const identifyPanelMarker = 'Bo=ie({__name:"StagePanelIdentify"';
+const identifyPanelStart = patched.indexOf(identifyPanelMarker);
+const identifyPanelEnd = identifyPanelStart < 0 ? -1 : patched.indexOf('}),zo=le(Bo', identifyPanelStart);
+if (identifyPanelStart < 0 || identifyPanelEnd < 0) {
+  throw new Error("legacy Progress asset is not at the expected revision (identify retry lane)");
+}
+let identifyPanel = patched.slice(identifyPanelStart, identifyPanelEnd);
+const identifyCountsMarker = 'i=S(()=>r.currentChapters.filter(t=>t.stageStatus?.[3]?.status!==x.COMPLETED).map(t=>({id:t.id,title:t.title,status:t.stageStatus?.[3]?.status||x.PENDING,errorInfo:t.stageStatus?.[3]?.errorInfo||""}))),o=S(()=>';
+const identifyCountsReplacement = 'i=S(()=>r.currentChapters.filter(t=>t.stageStatus?.[3]?.status!==x.COMPLETED).map(t=>({id:t.id,title:t.title,status:t.stageStatus?.[3]?.status||x.PENDING,errorInfo:t.stageStatus?.[3]?.errorInfo||""}))),f=S(()=>r.currentChapters.filter(t=>t.stageStatus?.[3]?.status===x.ERROR).map(t=>({id:t.id,title:t.title,errorInfo:t.stageStatus?.[3]?.errorInfo||""}))),o=S(()=>';
+if (!identifyPanel.includes('f=S(()=>r.currentChapters.filter(t=>t.stageStatus?.[3]?.status===x.ERROR)')) {
+  if (!identifyPanel.includes(identifyCountsMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (identify retry count)");
+  }
+  identifyPanel = identifyPanel.replace(identifyCountsMarker, identifyCountsReplacement);
+  const identifyRetryMarker = 'o=S(()=>r.currentProject?.status===Y.RUNNING),skip=async()=>';
+  const identifyRetryReplacement = 'o=S(()=>r.currentProject?.status===Y.RUNNING),retry=async()=>{if(!r.currentProject?.id||f.value.length===0)return;try{const t=await Z("retry_failed",{projectId:r.currentProject.id,chapterIds:f.value.map(s=>s.id),identificationOnly:!0});t.success?(z.success("已开始重试识别失败章节"),r.getChapters(r.currentProject.id)):z.error(t.error?.message||"重试识别失败")}catch(t){z.error("重试识别失败: "+(t instanceof Error?t.message:"未知错误"))}},skip=async()=>';
+  if (!identifyPanel.includes(identifyRetryMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (identify retry handler)");
+  }
+  identifyPanel = identifyPanel.replace(identifyRetryMarker, identifyRetryReplacement);
+  const identifyStatsMarker = 'e("div",To,[e("div",Ro,[e("span",Mo,O(h.value),1),s[0]||(s[0]=e("span",{class:"stat-label"},"待改写",-1))]),e("div",Oo,[e("span",Do,O(m.value-h.value),1),s[1]||(s[1]=e("span",{class:"stat-label"},"保留原文",-1))])])';
+  const identifyStatsReplacement = 'e("div",To,[e("div",Ro,[e("span",Mo,O(h.value),1),s[0]||(s[0]=e("span",{class:"stat-label"},"待改写",-1))]),e("div",Oo,[e("span",Do,O(m.value-h.value),1),s[1]||(s[1]=e("span",{class:"stat-label"},"保留原文",-1))]),e("div",{class:te(["stat-item",{error:f.value.length>0}])},[e("span",Do,O(f.value.length),1),s[4]||(s[4]=e("span",{class:"stat-label"},"失败",-1))],2)])';
+  if (!identifyPanel.includes(identifyStatsMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (identify failure statistic)");
+  }
+  identifyPanel = identifyPanel.replace(identifyStatsMarker, identifyStatsReplacement);
+  const identifyActionMarker = '])):U("",!0),i.value.length>0?(p(),w("div",{key:4,class:"action-section"},';
+  const identifyActionReplacement = '])):U("",!0),f.value.length>0?(p(),w("div",{key:4,class:"action-section"},[e("button",{class:"action-btn danger",disabled:o.value,onClick:retry},[D(A($e),{size:14}),e("span",null,"重试失败章节")],8,[])])):U("",!0),i.value.length>0?(p(),w("div",{key:5,class:"action-section"},';
+  if (!identifyPanel.includes(identifyActionMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (identify retry button)");
+  }
+  identifyPanel = identifyPanel.replace(identifyActionMarker, identifyActionReplacement);
+  patched = `${patched.slice(0, identifyPanelStart)}${identifyPanel}${patched.slice(identifyPanelEnd)}`;
+  changed = true;
+}
+
+// Semi-automatic identification must expose the same actionable Start button
+// after Continue advances into stage 3. The old child guard hid it whenever
+// the selected stage was identification, leaving only a passive status row.
+const identifyStartGuard = 'c.showStartButton&&!(o.value&&d.value)';
+if (patched.includes(identifyStartGuard)) {
+  patched = patched.replace(identifyStartGuard, 'c.showStartButton');
+  changed = true;
+}
+const identifyRetryPatchFlags = 'onClick:retry},[D(A($e),{size:14}),e("span",null,"重试失败章节")],8,[]';
+if (patched.includes(identifyRetryPatchFlags)) {
+  patched = patched.replace(identifyRetryPatchFlags, 'onClick:retry},[D(A($e),{size:14}),e("span",null,"重试失败章节")],8,["disabled"]');
+  changed = true;
+}
+
+// Keep the shared summary panel coherent when a legacy build resolves stage 3
+// through it: use identification wording, filter its failure list to stage 3,
+// and carry the explicit identification retry intent to the bridge.
+const summaryPanelMarker = 'So=ie({__name:"StagePanelSummary"';
+const summaryPanelStart = patched.indexOf(summaryPanelMarker);
+const summaryPanelEnd = summaryPanelStart < 0 ? -1 : patched.indexOf('}),bo=le(So', summaryPanelStart);
+if (summaryPanelStart < 0 || summaryPanelEnd < 0) {
+  throw new Error("legacy Progress asset is not at the expected revision (summary identify parity)");
+}
+let summaryPanel = patched.slice(summaryPanelStart, summaryPanelEnd);
+const summaryMixedFailure = 'v=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.ERROR||_.stageStatus?.[3]?.status===x.ERROR).map(_=>({id:_.id,title:_.title,stage:_.stageStatus?.[2]?.status===x.ERROR?2:3,message:(_.stageStatus?.[2]?.status===x.ERROR?_.stageStatus?.[2]:_.stageStatus?.[3])?.errorInfo||""}))),i=S(()=>v.value.length),o=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.COMPLETED&&_.stageStatus?.[3]?.status===x.COMPLETED&&!!_.summary).length)';
+const summaryStage2Only = 'v=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.ERROR).map(_=>({id:_.id,title:_.title,stage:2,message:_.stageStatus?.[2]?.errorInfo||""}))),i=S(()=>v.value.length),pending=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status!==x.COMPLETED&&_.stageStatus?.[2]?.status!==x.ERROR).length),o=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.COMPLETED&&!!_.summary).length)';
+if (summaryPanel.includes(summaryMixedFailure)) {
+  summaryPanel = summaryPanel.replace(summaryMixedFailure, summaryStage2Only);
+  summaryPanel = summaryPanel.replace('i.value>0?(p(),w("div",yo', '(i.value>0||pending.value>0)?(p(),w("div",yo');
+  summaryPanel = summaryPanel.replace('"重试失败章节"', 'pending.value>0&&i.value===0?"继续处理未完成章节":"重试失败章节"');
+  changed = true;
+}
+const summaryStage3FailurePattern = 'v=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.ERROR||_.stageStatus?.[3]?.status===x.ERROR).map(_=>({id:_.id,title:_.title,stage:_.stageStatus?.[2]?.status===x.ERROR?2:3,message:(_.stageStatus?.[2]?.status===x.ERROR?_.stageStatus?.[2]:_.stageStatus?.[3])?.errorInfo||""}))),i=S(()=>v.value.length),o=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.COMPLETED&&_.stageStatus?.[3]?.status===x.COMPLETED&&!!_.summary).length)';
+if (summaryPanel.includes(summaryStage3FailurePattern)) {
+  summaryPanel = summaryPanel.replace(summaryStage3FailurePattern, summaryStage2Only);
+  summaryPanel = summaryPanel.replace('i.value>0?(p(),w("div",yo', '(i.value>0||pending.value>0)?(p(),w("div",yo');
+  summaryPanel = summaryPanel.replace('"重试失败章节"', 'pending.value>0&&i.value===0?"继续处理未完成章节":"重试失败章节"');
+  patched = `${patched.slice(0, summaryPanelStart)}${summaryPanel}${patched.slice(summaryPanelEnd)}`;
+  changed = true;
+}
+const summaryVisibleMixedPattern = 'v=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.ERROR||_.stageStatus?.[3]?.status===x.ERROR).map(_=>({id:_.id,title:_.title,stage:_.stageStatus?.[2]?.status===x.ERROR?2:3,message:(_.stageStatus?.[2]?.status===x.ERROR?_.stageStatus?.[2]:_.stageStatus?.[3])?.errorInfo||""}))),visibleFailures=S(()=>identifyView.value?v.value.filter(_=>_.stage===3):v.value),i=S(()=>visibleFailures.value.length),o=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.COMPLETED&&_.stageStatus?.[3]?.status===x.COMPLETED&&!!_.summary).length)';
+if (summaryPanel.includes(summaryVisibleMixedPattern)) {
+  summaryPanel = summaryPanel.replace(summaryVisibleMixedPattern, 'v=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.ERROR).map(_=>({id:_.id,title:_.title,stage:2,message:_.stageStatus?.[2]?.errorInfo||""}))),pending=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status!==x.COMPLETED&&_.stageStatus?.[2]?.status!==x.ERROR).length),i=S(()=>v.value.length),o=S(()=>n.value.filter(_=>_.stageStatus?.[2]?.status===x.COMPLETED&&!!_.summary).length)');
+  summaryPanel = summaryPanel.replace('(i.value>0||pending.value>0)?(p(),w("div",yo', '(i.value>0||pending.value>0)?(p(),w("div",yo');
+  summaryPanel = summaryPanel.replace('"重试失败章节"', 'pending.value>0&&i.value===0?"继续处理未完成章节":"重试失败章节"');
+  patched = `${patched.slice(0, summaryPanelStart)}${summaryPanel}${patched.slice(summaryPanelEnd)}`;
+  changed = true;
+}
+const summaryPendingActionMarker = 'i.value>0?(p(),w("div",yo,[D(F,{content:"请点击右下角「回到当前阶段」"';
+if (summaryPanel.includes(summaryPendingActionMarker)) {
+  summaryPanel = summaryPanel.replace(summaryPendingActionMarker, '(i.value>0||pending.value>0)?(p(),w("div",yo,[D(F,{content:"请点击右下角「回到当前阶段」"');
+  patched = `${patched.slice(0, summaryPanelStart)}${summaryPanel}${patched.slice(summaryPanelEnd)}`;
+  changed = true;
+}
+if (!summaryPanel.includes('identifyView=S(()=>')) {
+  const summaryModeMarker = 't=S(()=>r.currentStage===k.SUMMARIZE||r.currentStage===k.IDENTIFY),s=_=>';
+  const summaryModeReplacement = 't=S(()=>r.currentStage===k.SUMMARIZE||r.currentStage===k.IDENTIFY),identifyView=S(()=>r.currentStage===k.IDENTIFY||r.selectedStage===k.IDENTIFY),s=_=>';
+  if (!summaryPanel.includes(summaryModeMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary identify mode)");
+  }
+  summaryPanel = summaryPanel.replace(summaryModeMarker, summaryModeReplacement);
+  const summaryVisibleMarker = 'i=S(()=>v.value.length),o=S(()=>';
+  const summaryVisibleReplacement = 'visibleFailures=S(()=>identifyView.value?v.value.filter(_=>_.stage===3):v.value),i=S(()=>visibleFailures.value.length),o=S(()=>';
+  if (!summaryPanel.includes(summaryVisibleMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary identify failures)");
+  }
+  summaryPanel = summaryPanel.replace(summaryVisibleMarker, summaryVisibleReplacement);
+  summaryPanel = summaryPanel.replace('Z("retry_failed",{projectId:h.currentProject.id,summaryOnly:!0})', 'Z("retry_failed",{projectId:h.currentProject.id,summaryOnly:!0,identificationOnly:identifyView.value})');
+  summaryPanel = summaryPanel.replace('"总结统计"', 'identifyView.value?"识别统计":"总结统计"');
+  summaryPanel = summaryPanel.replace('P[7]||(P[7]=e("div",{class:"panel-header"},[e("h3",{class:"panel-title"},identifyView.value?"识别统计":"总结统计")],-1))', 'e("div",{class:"panel-header"},[e("h3",{class:"panel-title"},identifyView.value?"识别统计":"总结统计")])');
+  summaryPanel = summaryPanel.replace('de(v.value,', 'de(visibleFailures.value,');
+  patched = `${patched.slice(0, summaryPanelStart)}${summaryPanel}${patched.slice(summaryPanelEnd)}`;
+  changed = true;
+}
+const hoistedSummaryIdentifyTitle = 'P[7]||(P[7]=e("div",{class:"panel-header"},[e("h3",{class:"panel-title"},identifyView.value?"识别统计":"总结统计")],-1))';
+if (patched.includes(hoistedSummaryIdentifyTitle)) {
+  patched = patched.replace(hoistedSummaryIdentifyTitle, 'e("div",{class:"panel-header"},[e("h3",{class:"panel-title"},identifyView.value?"识别统计":"总结统计")])');
+  changed = true;
+}
+const identifyFailureStatCache = 's[4]||(s[4]=e("span",{class:"stat-label"},"失败",-1))';
+if (patched.includes(identifyFailureStatCache)) {
+  patched = patched.replace(identifyFailureStatCache, 's[5]||(s[5]=e("span",{class:"stat-label"},"失败",-1))');
   changed = true;
 }
 

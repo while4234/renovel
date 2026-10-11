@@ -1,58 +1,58 @@
 # Project Handoff
 
-Last updated: 2026-10-11 14:30 +0800
-Project root: `D:\workspace\reNovel`
-Branch: `main`
-Status: done
+Last updated: 2026-10-11 22:20 +0800
+Project root: D:\workspace\reNovel
+Branch: main
+Status: implementation and release validation complete; commit and push pending
 
 ## Current Goal
 
-修复恢复旧自动任务时总结阶段被 `summary-chapter-regeneration` 遗留锁卡住的问题，并让所有模式的开始/暂停/强制关闭恢复共用项目级状态清理；完成双端 Release 构建并推送。
+修复工作台阶段重启回退，以及自动改写中断后没有“开始改写”入口；重新构建 Windows 桌面端和 Android arm64 release，并提交推送。
 
 ## Current Position
 
-已在服务端增加项目级执行状态恢复事务。开始流程先清理脱离 worker 的旧锁，发现活跃总结运行时先请求停止，最后强制回收残留的总结、流水线租约和项目操作锁；已完成的总结、识别、改写版本保留，处理中章节回到可继续的 queued 检查点。自动模式的单章节总结/识别重试遇到同项目锁时会等待当前重试完成，不再把并发锁冲突误报为 `SUMMARY_RETRY_FAILED`。
+工作台阶段现在通过 workbench_checkpoints 持久化，绑定当前 project/source/source revision/split revision。进入合并输出或自动改写阶段会写入检查点，重启 hydration 优先恢复仍匹配当前源版本的阶段；源或拆分版本变化会自动使旧检查点失效。自动模式在总结、识别、改写三个未完成阶段都保留可恢复的开始入口，失败或进程中断后可继续剩余章节。
+
+最终 Android release APK 已安装到 API 37 emulator emulator-5554 并启动成功；UIAutomator 检查到“我的项目 / 模型配置 / 提示词配置 / 同步”主界面。此前的 Android 用户小说自动流程验收记录仍保存在 .codex/android-usernovel-e2e-result.json，覆盖总结、识别、改写和合并阶段。
 
 ## Recent Actions
 
-- Added `POST /api/projects/{project_id}/execution/recover` with optional `force=true` and wired it into `start_pipeline`, rewrite starts, failure retries, and skip actions.
-- Added storage coverage for stale paused locks and force recovery of an active orphaned summary run; added HTTP recovery-route coverage.
-- Added bridge coverage that verifies safe and forced recovery calls happen before a new pipeline start.
-- Rebuilt UI, Windows desktop Release, and Android arm64 Release packages.
+- Added schema migration 19, storage CRUD and sync packaging for source-bound workbench checkpoints, with restart/rollback/stale-version regression coverage.
+- Added server GET/PUT checkpoint endpoints and included the checkpoint in project workspace hydration.
+- Updated bridge hydration, stage navigation, automatic completion, and legacy bundle Start-button logic; added bridge and static regression tests.
+- Updated schema-version expectations in the PR-23/PR-24 release-flow tests.
+- Rebuilt UI, Windows desktop, and Android arm64 release artifacts; Android APK signature scheme v2 verification passed.
 
 ## Changed / Relevant Files
 
-- `crates/storage/src/lib.rs`: project-scoped durable execution recovery and regression tests.
-- `apps/server/src/lib.rs`: recovery route/query and HTTP regression test.
-- `apps/ui/src/workbench-bridge.ts`: shared start recovery sequence and serialized automatic summary retry lock handling.
-- `apps/ui/test/workbench-execution.test.mjs`, `apps/ui/test/workbench.test.mjs`: bridge/static regression coverage.
-- `GIT_NOTES.md`: release and validation record.
+- crates/domain/src/lib.rs, crates/storage/src/lib.rs, crates/storage/src/workbench.rs, crates/storage/src/sync_package.rs: checkpoint model, migration, persistence, and sync.
+- apps/server/src/lib.rs: checkpoint API and workspace read model.
+- apps/ui/src/workbench-bridge.ts: checkpoint persistence/restoration and automatic recovery affordance.
+- scripts/patch-legacy-progress.mjs, apps/ui/public/workbench/assets/Progress-DLX7DR-T.js: legacy automatic Start-button recovery condition.
+- apps/ui/test/workbench-execution.test.mjs, apps/ui/test/workbench.test.mjs: regression coverage.
+- GIT_NOTES.md: release and validation record.
 
 ## Validation
 
-- `cargo fmt --all -- --check` -> passed.
-- `cargo test --workspace --no-fail-fast` -> passed (all workspace suites).
-- `npm.cmd run lint` -> passed.
-- `npm.cmd --prefix apps/ui run typecheck` -> passed.
-- `npm.cmd --prefix apps/ui run test:unit` -> 97/97 passed.
-- `npm.cmd run build:ui` -> passed.
-- `npm.cmd run build:desktop` -> passed; EXE SHA-256 `F497C31E33F91B8A81775016E6F4A9FB6ACB9D6EC1D9AAF23D448B4BEC3AFF3B`.
-- `npm.cmd run build:android:release` -> passed; APK SHA-256 `97181E6BB2C57EB2A24954174D0A254A531C1F05094A1C76A3CBD03F8BB29CEC`; APK v2 signature verified.
-- `npm.cmd run release:check -- --strict` -> passed.
+- cargo fmt --all -- --check passed.
+- cargo test --workspace --no-fail-fast passed.
+- npm.cmd --prefix apps/ui run typecheck passed.
+- npm.cmd --prefix apps/ui run test:unit passed, 103/103.
+- npm.cmd run test:contracts passed.
+- git diff --check passed.
+- npm.cmd run build:ui passed.
+- npm.cmd run build:desktop passed after stopping the stale executable lock.
+- npm.cmd run build:android:release passed; APK v2 signature verified.
+- Windows release: target/release/renovel-native.exe, 24,440,832 bytes, SHA-256 3BCFF5C342BA1ACA529E8F8C00633B5FB7ED954B855DEBED4FB5CA9931BF388E.
+- Android arm64 release: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk, 30,731,830 bytes, SHA-256 1A4206B0AF0A510767A5B4942291FAE15FCCA1CFD4F4092145EBEEBA35EB707B.
 
 ## Blockers / Risks
 
-- Existing unrelated compiler warnings remain in `load_snapshot_template` and `SyncCoordinator::new`.
-- The local native desktop launch helper was blocked by execution policy during this pass; storage, HTTP, bridge, and full workspace tests cover the new recovery behavior. Existing prior Android/Windows real reader and restart smoke evidence remains recorded in the preceding handoff/GIT notes.
-- `.codex/` diagnostics, generated targets, databases, novels, credentials, and other untracked artifacts must stay unstaged.
+- Existing compiler warnings in unrelated server/native code remain.
+- .codex/ diagnostics, generated targets, emulator data, credentials, and novel source files are intentionally unstaged.
 
 ## Next Steps
 
-1. Commits `f9de542` and `78525d2` are pushed to `origin/main`.
-2. If desired, install the two release artifacts and repeat the existing emulator/desktop UI smoke using the new recovery endpoint.
-3. Keep `.codex/` diagnostics and runtime data unstaged.
-
-## Notes For Next Session
-
-- The recovery endpoint is intentionally project-scoped. `force=false` leaves active durable runs untouched; `force=true` is called only after the bridge's stop/drain attempt and fences the project's remaining state.
-- Do not stage `.codex/` artifacts or runtime data.
+1. Stage only the implementation, tests, generated legacy bundle, GIT_NOTES.md, and this handoff.
+2. Commit the changes and run strict release packaging checks.
+3. Push main to origin, then verify the tracked worktree and report commit/artifact details.
