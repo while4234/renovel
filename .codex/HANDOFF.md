@@ -1,64 +1,57 @@
 # Project Handoff
 
-Last updated: 2026-10-11 10:32 +0800
+Last updated: 2026-10-11 10:45 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
+Status: in_progress
 
-## Current goal
+## Current Goal
 
-完成两种处理模式、流式自动改写、独立重试策略和双端发布；修复自动运行时重复生成、错误重试后的错误按钮状态、字数不足误判，并确保创建向导只有一个项目级“重试次数”输入。
+修复 TXT 导入把正文里的短数字列表误识别为章节，导致《戏处理女仆相伴的这一周目 - 业卿.txt》只显示 15 章；完成 Android 与 Windows desktop Release 重打包，并提交推送修复。
 
-## Current position
+## Current Position
 
-- 自动模式使用有界并发池：总结/识别完成一个章节后立即把它放入改写优先队列；改写占用释放出的并发槽位，自动运行只显示暂停。半自动模式保留阶段审核与 Continue 闸门。
-- 总结、场景识别、场景分配、每个场景正文生成分别按章节维护重试计数；模型配置保存供应商独立的 `retryDelaySeconds`，默认 5 秒。项目默认 `autoRetryCount=3`，创建后可在基础配置修改。
-- 已接受 `too_short` 的正文结果为可用完成结果，同时保留质量修复入口；已完成章节在模型/模板切换后从自动队列跳过。发布去重集合防止轮询把已完成正文反复标记为新生成。
-- `scripts/patch-legacy-modes.mjs` 现在会先移除旧注入再插入一次字段，模型管理页和创建向导资源均幂等；最终 APK 中创建向导 `data-renovel-retry-count` 为 1，模型管理 `data-renovel-retry-delay` 为 1。
+解析器已修复并提交为 `d11bb10`。自动短数字规则只有在没有更强的显式章节序列时才启用；原文件复测得到全部 303 个编号章节，另保留既有 `第三幕` 结构标题规则。Android 与桌面 Release 构建均成功，尚待推送本次提交。
 
-## Intentional changed files for the feature commit
+## Recent Actions
 
-- `apps/server/src/lib.rs`
-- `apps/ui/src/App.tsx`
-- `apps/ui/src/desktop-bundle.ts`
-- `apps/ui/src/workbench-bridge.ts`
-- `apps/ui/test/workbench.test.mjs`
-- `apps/ui/test/workbench-execution.test.mjs`
-- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`
-- `apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js`
-- `apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js`
-- `apps/ui/public/workbench/assets/ModelManagement-CGJkAAxC.js`
-- `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`
-- `scripts/patch-legacy-modes.mjs`
-- `scripts/patch-legacy-progress.mjs`
+- 定位根因：正文后段的 `1.`～`11.` 选择项触发了全局短数字序列启发式，随后旧逻辑丢弃所有 `第N章` 标记。
+- 在 `crates/text/src/split.rs` 增加显式章节序列门控和“数字列表位于显式章节内”的回归测试。
+- 运行工作区 Rust 测试、UI 类型检查、92 个 UI 单测、lint/契约检查。
+- 运行 `npm.cmd run build:android:release`；APK v2 签名校验通过。
+- 运行 `npm.cmd run build:desktop`；生成 Windows portable executable。
 
-`crates/text/src/split.rs` contains a separate pre-existing numeric-list splitter change and is intentionally left unstaged.
+## Changed / Relevant Files
+
+- `crates/text/src/split.rs`: 本次导入章节识别修复与回归测试。
+- `GIT_NOTES.md`: 本次修复、验证和双端产物哈希记录。
+- `target/release/renovel-native.exe`: 本地忽略的桌面 Release 产物。
+- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`: 本地忽略的 Android arm64 Release 产物。
 
 ## Validation
 
-- `npm.cmd --prefix apps/ui run typecheck` passed.
-- UI unit suite passed: 92/92.
-- `cargo fmt --all -- --check` passed.
-- `cargo test --workspace --offline` passed (all workspace suites, including 33 server, 45 storage, 85 runtime-core, 31 text, and integration tests).
-- `git diff --check` passed.
-- Windows release executable rebuilt: `target/release/renovel-native.exe`, 24,262,144 bytes, SHA-256 `2B6D1C031A64A43BB6916433718A921AB860CC7A91BFBAAB28BDEB29A42E62A0`.
-- Android arm64 release APK rebuilt and installed: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,531,818 bytes, SHA-256 `DEBBA16BB6D1C98AE70DA27093232B03DEE34F0A9F79CBC2FBB700C46CA2B793`; `apksigner` v2 verification passed.
+- `cargo fmt --all -- --check` -> passed.
+- `cargo test --workspace --no-fail-fast` -> passed.
+- `npm.cmd --prefix apps/ui run typecheck` -> passed.
+- `npm.cmd --prefix apps/ui run test:unit` -> 92/92 passed.
+- `npm.cmd run lint` -> passed.
+- `npm.cmd run build:android:release` -> passed; APK v2 signature verified.
+- `npm.cmd run build:desktop` -> passed; `renovel-native.exe` generated.
+- Supplied novel direct parser reproduction -> 303 numbered chapter headings, versus 15 before the fix.
 
-## Real acceptance
+## Blockers / Risks
 
-- PC final release project `e48a8de4-5c21-4773-8eb9-4d1b6f758bc8` used a fresh one-chapter derivative of the supplied text, automatic mode, concurrency 1, target 500, retry 3, AI2API model `8951187e-af18-4689-9cdd-05bef9bf10da`, and the selected template metadata only. Workspace ended with summary `succeeded`, identification `succeeded`, rewrite `current`, quality `passed`, and a non-empty rewrite body. Stage 5 and stage-4 completed events were observed; the running UI exposed pause and no start button.
-- Android final release project `f24ed1a5-0369-44e7-8dfa-9a8eea924d15` used the same model/template metadata and automatic mode. Workspace ended with summary/identification `succeeded`, rewrite `current` with text, and stage 5 observed. During execution the UI exposed pause and no start button.
-- Desktop UI model editor showed exactly one retry-delay field with value 5; project settings showed exactly one retry-count field with value 3. Android showed the same one-field counts after the final APK install. The final APK archive contains one wizard retry-count marker and one model retry-delay marker. Template content was not read.
+- `target/release/renovel-native.exe` can be locked by another native test process; inspect the exact executable path before rebuilding.
+- Existing compiler warnings for `load_snapshot_template` and `SyncCoordinator::new` are unrelated.
+- No source text, credentials, or `.codex` diagnostics are staged.
 
-## Next steps
+## Next Steps
 
-1. Future sessions should read this handoff first and continue from `origin/main`.
-2. Leave `.codex/` diagnostics, build output, credentials, uploaded novels, and the separate `crates/text/src/split.rs` working-tree change unstaged.
+1. Push commit `d11bb10` to `origin/main` after confirming the remote is still fast-forwardable.
+2. Recheck `git status --short` and record the final remote/working-tree state.
+3. Run `dev-finish` and report artifact paths and hashes.
 
-## Commit / working tree
+## Notes For Next Session
 
-Feature commit `88d1951` and release record commit `6dab244` are pushed to `origin/main`. The only intentional source change left outside those commits is the separate `crates/text/src/split.rs` working-tree change; do not stage it without a separate request.
-
-## Risks / notes
-
-- Model/provider responses remain external and can be slow; retry backoff is bounded by the configured per-model delay.
-- Build warnings about unused `load_snapshot_template` and `SyncCoordinator::new` are pre-existing.
+- The user explicitly requested the Android build first and allowed desktop packaging after a 10-minute delay; both builds are now complete.
+- Do not stage `.codex/` diagnostics, generated `target/`, Android generated projects, uploaded novels, or credentials.

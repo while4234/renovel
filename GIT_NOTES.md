@@ -1,3 +1,12 @@
+## 2026-10-11 — Preserve explicit chapters beside numeric lists
+
+- Fixed `crates/text/src/split.rs`: automatic `1. Title` detection is now disabled when a file already contains a stronger explicit chapter series, so numbered questionnaires inside a Chinese chapter book remain body text.
+- Regression coverage verifies numeric lists inside `第N章` content stay in the chapter body. The supplied UTF-8 novel now yields all 303 numbered chapter headings (plus the existing `第三幕` structural heading handled by the general `幕` rule) instead of 15.
+- Validation: `cargo fmt --all -- --check`; `cargo test --workspace --no-fail-fast`; UI typecheck; UI unit tests 92/92; `npm.cmd run lint`; `npm.cmd run build:android:release` with APK v2 verification; `npm.cmd run build:desktop`.
+- Desktop artifact: `target/release/renovel-native.exe`, 24,262,656 bytes, SHA-256 `6F867C49E233E39F75618A8491468DFAB3DA3218AD6DFDE713C08B822BD3DA71`.
+- Android arm64 Release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,532,770 bytes, SHA-256 `0D2CFCEF3CDF27DA771E7F275B275F389F6D048CC852C83F42E00484C3119BD3`; APK Signature Scheme v2 verification passed.
+- Implementation commit: `d11bb10` (`fix: preserve explicit chapters beside numeric lists`).
+
 ## 2026-10-11 — Separate semi-automatic summary and identification phases
 
 - Added `SummaryProcessStage` (`all`, `summary`, `identification`) across the runtime and server API. Empty process bodies remain backward-compatible; identification requires a completed summary and can reopen a summary run whose summary phase is terminal while identification is queued.
