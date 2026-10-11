@@ -334,6 +334,13 @@ impl PipelineService {
 
     pub fn recover_after_restart(&self) -> Result<usize, PipelineError> {
         let recovered = self.storage.recover_interrupted_runs()?;
+        // A killed host can leave a second operation marker (for example a
+        // rewrite publication guard) beside the pipeline marker.  The normal
+        // pipeline recovery removes its own lock, but must fence every other
+        // orphaned marker before trying to reacquire the project lock.  Doing
+        // this between the two phases keeps restart recovery deterministic
+        // even when the old process died mid-stage.
+        self.storage.recover_interrupted_operations()?;
         for run in self.storage.list_pipeline_runs()? {
             if run.status == "interrupted" {
                 let resumed = self.storage.continue_pipeline_run(run.id)?;
@@ -427,6 +434,53 @@ mod tests {
         let summary = service.run_mock_worker(run.id, "worker").expect("worker");
         assert_eq!(summary.succeeded, 1);
         assert_eq!(summary.run.status, "completed");
+    }
+
+    #[test]
+    fn restart_recovery_fences_orphaned_operation_lock_before_resume() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage.create_project("restart-lock").expect("project");
+        let service = PipelineService::new(Arc::clone(&storage));
+        let run = service
+            .start_mock_run(
+                project.id,
+                PipelineRunRequest {
+                    project_snapshot_id: None,
+                    snapshot_json: "{}".to_owned(),
+                    idempotency_key: "restart-lock-run".to_owned(),
+                    tasks: vec![MockTask {
+                        key: "chapter".to_owned(),
+                        stage: "mock".to_owned(),
+                        provider_scope: None,
+                        output: "ok".to_owned(),
+                        fail_attempts: 0,
+                        delay_ms: 0,
+                        retry_after_seconds: 0,
+                    }],
+                },
+            )
+            .expect("run");
+
+        // Simulate a force-close after the run was created, then a stale
+        // rewrite guard left by the same process.  The next host must clear
+        // the guard before it tries to reacquire the pipeline lock.
+        assert_eq!(storage.recover_interrupted_runs().expect("fence"), 1);
+        storage
+            .acquire_project_operation_lock(project.id, "rewrite-publication", "stale", 1)
+            .expect("stale lock");
+
+        service
+            .recover_after_restart()
+            .expect("resume despite stale lock");
+        let resumed = storage.get_pipeline_run(run.id).expect("resumed run");
+        assert!(matches!(resumed.status.as_str(), "running" | "completed"));
     }
 
     #[test]

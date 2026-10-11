@@ -109,8 +109,19 @@ impl RuntimeService {
     }
 
     pub fn with_storage(host: HostKind, storage: Arc<Storage>) -> Self {
+        // Fence summary workers before resuming pipeline runs.  A force-stop
+        // can persist a running summary alongside an interrupted pipeline;
+        // clearing that summary marker first prevents the pipeline restart
+        // from racing an orphaned operation lock.
+        let _ = storage.recover_interrupted_summary_runs();
         let pipeline = PipelineService::new(Arc::clone(&storage));
         let _ = pipeline.recover_after_restart();
+        // Native and web hosts may be rebuilt while the previous UI process
+        // is gone. Fence every durable in-flight marker on startup, including
+        // summary locks left by a force-stop and rewrite publication guards
+        // whose Drop handler never ran. Published chapter revisions remain
+        // intact and the next start resumes only queued work.
+        let _ = storage.recover_interrupted_operations();
         let summary = SummaryService::new(Arc::clone(&storage));
         let scene_review = SceneReviewService::new(Arc::clone(&storage));
         let rewrite = RewriteService::new(Arc::clone(&storage));

@@ -185,6 +185,7 @@ await patchAsset("Progress-DLX7DR-T.js", [
   },
   {
     name: "allow live artifact navigation",
+    alreadyPatched: 'f=g=>{if(!h.project)return!1;const u=t.value[g];return u?u.stage===k.MERGE_BOOK?!0:',
     original: 'f=g=>{if(!h.project)return!1;const u=t.value[g];return u?a.value===Y.COMPLETED&&s.value===k.COMPLETED?!0:n.value===-1?!1:s.value>u.stage||u.stage===s.value:!1}',
     replacement: 'f=g=>{if(!h.project)return!1;const u=t.value[g];return u?a.value===Y.COMPLETED&&s.value===k.COMPLETED?!0:n.value===-1?!1:h.isRunning||s.value>=u.stage:!1}',
   },

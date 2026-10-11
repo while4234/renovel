@@ -836,14 +836,12 @@
   // leaving them available in the identify/rewrite stages.
   function isMergeOutputView() {
     var stageMain = document.querySelector(".stage-main-view");
-    if (!stageMain) return false;
-    var prose = stageMain.querySelector(".prose-content");
-    if (!prose) return false;
+    var activeLabel = document.querySelector(".stage-node.is-active .label-text");
+    if (!stageMain) return Boolean(activeLabel && roleText(activeLabel).indexOf("合并输出") >= 0);
     // StageDetailMerge is the only legacy stage whose chapter header carries
     // the source-tag badge. The active stage label covers bundles that omit
     // that badge while the chapter is loading.
     if (stageMain.querySelector(".source-tag")) return true;
-    var activeLabel = document.querySelector(".stage-node.is-active .label-text");
     return Boolean(activeLabel && roleText(activeLabel).indexOf("合并输出") >= 0);
   }
 
@@ -879,10 +877,17 @@
   }
 
   var mergeReaderChapterOrderState = { projectId: "", chapters: null, loading: null };
+  var mergeReaderContentState = { projectId: "", chapterId: "", loading: null };
+  var mergeReaderLoadSequence = 0;
 
   function mergeReaderChapterTitle(chapter) {
     if (!chapter || typeof chapter !== "object") return "";
     return String(chapter.title || chapter.name || chapter.chapterTitle || chapter.chapter_title || "").replace(/\s+/g, " ").trim();
+  }
+
+  function mergeReaderChapterId(chapter) {
+    if (!chapter || typeof chapter !== "object") return "";
+    return String(chapter.id || chapter.chapterId || chapter.chapter_id || "").trim();
   }
 
   function mergeReaderChapterOrderValue(chapter, fallback) {
@@ -925,8 +930,13 @@
     return match ? Number(match[1]) : null;
   }
 
-  function mergeReaderChapterOrderIndex(chapters, title) {
-    if (!Array.isArray(chapters) || !title) return -1;
+  function mergeReaderChapterOrderIndex(chapters, title, chapterId) {
+    if (!Array.isArray(chapters)) return -1;
+    if (chapterId) {
+      var identifiedIndex = chapters.findIndex(function (chapter) { return mergeReaderChapterId(chapter) === chapterId; });
+      if (identifiedIndex >= 0) return identifiedIndex;
+    }
+    if (!title) return -1;
     var exactIndex = chapters.findIndex(function (chapter) { return mergeReaderChapterTitle(chapter) === title; });
     if (exactIndex >= 0) return exactIndex;
     var chapterNumber = mergeReaderChapterNumber(title);
@@ -944,10 +954,15 @@
     return Array.prototype.slice.call(document.querySelectorAll(".chapter-navigation .chapter-item"));
   }
 
-  function mergeReaderMountedChapterItem(title) {
+  function mergeReaderMountedChapterItem(title, chapterId) {
+    if (chapterId) {
+      var identifiedItem = mergeReaderChapterItems().find(function (item) { return item.getAttribute("data-chapter-id") === chapterId; });
+      if (identifiedItem) return identifiedItem;
+    }
     if (!title) return null;
+    var normalized = String(title).replace(/\s+/g, " ").trim();
     return mergeReaderChapterItems().find(function (item) {
-      return roleText(item.querySelector(".chapter-title")) === title;
+      return roleText(item.querySelector(".chapter-title")).replace(/\s+/g, " ").trim() === normalized;
     }) || null;
   }
 
@@ -1008,8 +1023,8 @@
     });
   }
 
-  function mergeReaderClickChapter(title) {
-    var item = mergeReaderMountedChapterItem(title);
+  function mergeReaderClickChapter(title, chapterId) {
+    var item = mergeReaderMountedChapterItem(title, chapterId);
     if (!item) return false;
     item.click();
     if (typeof item.focus === "function") {
@@ -1019,11 +1034,145 @@
     return true;
   }
 
-  function mergeReaderRevealAndClick(index, title) {
+  function mergeReaderDisplayText(data) {
+    if (!data || typeof data !== "object") return "";
+    return String(data.content || data.originalContent || "");
+  }
+
+  function mergeReaderEnsureStageMain(chapter, title) {
+    var container = document.querySelector(".stage-container");
+    if (!container || !isMergeOutputView()) return null;
+    var existing = container.querySelector(".stage-main-view");
+    if (existing) return existing;
+    container.textContent = "";
+    var stageMain = document.createElement("div");
+    stageMain.className = "stage-main-view";
+    var header = document.createElement("div");
+    header.className = "chapter-header";
+    var info = document.createElement("div");
+    info.className = "chapter-info";
+    var heading = document.createElement("h2");
+    heading.className = "chapter-title";
+    heading.textContent = title || mergeReaderChapterTitle(chapter) || "章节";
+    var meta = document.createElement("div");
+    meta.className = "chapter-meta";
+    var wordCount = document.createElement("span");
+    wordCount.className = "meta-item";
+    wordCount.textContent = "加载中";
+    var sourceTag = document.createElement("span");
+    sourceTag.className = "meta-item source-tag is-origin";
+    sourceTag.textContent = "原文";
+    meta.appendChild(wordCount);
+    meta.appendChild(sourceTag);
+    info.appendChild(heading);
+    info.appendChild(meta);
+    header.appendChild(info);
+    var box = document.createElement("div");
+    box.className = "stage-content-box";
+    var scroll = document.createElement("div");
+    scroll.className = "stage-content-scroll";
+    var inner = document.createElement("div");
+    inner.className = "stage-content-inner";
+    var prose = document.createElement("div");
+    prose.className = "prose-content";
+    inner.appendChild(prose);
+    scroll.appendChild(inner);
+    box.appendChild(scroll);
+    stageMain.appendChild(header);
+    stageMain.appendChild(box);
+    container.appendChild(stageMain);
+    return stageMain;
+  }
+
+  function mergeReaderRenderContent(data, chapter) {
+    var stageMain = document.querySelector(".stage-main-view");
+    var prose = stageMain && stageMain.querySelector(".prose-content");
+    if (!stageMain || !prose || !isMergeOutputView()) return false;
+    var text = mergeReaderDisplayText(data);
+    prose.textContent = "";
+    var lines = text.split(/\r?\n/).filter(function (line) { return line.trim(); });
+    if (!lines.length) lines = ["（本章暂无可显示正文）"];
+    lines.forEach(function (line) {
+      var paragraph = document.createElement("p");
+      paragraph.className = "paragraph";
+      paragraph.textContent = line;
+      prose.appendChild(paragraph);
+    });
+    var title = String(data.title || mergeReaderChapterTitle(chapter) || "").trim();
+    var titleElement = stageMain.querySelector(".chapter-title");
+    if (titleElement && title) titleElement.textContent = title;
+    var sourceTag = stageMain.querySelector(".source-tag");
+    if (sourceTag) {
+      sourceTag.classList.toggle("is-ai", data.source === "rewrite");
+      sourceTag.classList.toggle("is-origin", data.source !== "rewrite");
+      sourceTag.textContent = data.source === "rewrite" ? "AI改写" : "原文";
+    }
+    stageMain.setAttribute("data-renovel-reader-chapter-id", String(data.chapterId || data.id || mergeReaderChapterId(chapter)));
+    mergeReaderContentState.chapterId = String(data.chapterId || data.id || mergeReaderChapterId(chapter));
+    mergeReaderContentState.loading = null;
+    removeSceneDecorations(prose);
+    mergeReaderAfterChapterChange();
+    syncMergeReader();
+    return true;
+  }
+
+  function mergeReaderLoadChapter(index, title, attempt) {
+    var projectId = currentProjectId();
+    var chapters = mergeReaderChapterOrderState.projectId === projectId ? mergeReaderChapterOrderState.chapters : null;
+    var chapter = chapters && chapters[index];
+    var chapterId = mergeReaderChapterId(chapter);
+    if (!projectId || !chapterId) return Promise.resolve(false);
+    var stageMain = document.querySelector(".stage-main-view");
+    if (!stageMain || !stageMain.querySelector(".prose-content")) {
+      if ((attempt || 0) >= 3) mergeReaderEnsureStageMain(chapter, title);
+      stageMain = document.querySelector(".stage-main-view");
+    }
+    if (!stageMain || !stageMain.querySelector(".prose-content")) {
+      if ((attempt || 0) < 20) {
+        return new Promise(function (resolve) {
+          window.setTimeout(function () { resolve(mergeReaderLoadChapter(index, title, (attempt || 0) + 1)); }, 35);
+        });
+      }
+      return Promise.resolve(false);
+    }
+    var requestSequence = ++mergeReaderLoadSequence;
+    mergeReaderContentState.projectId = projectId;
+    mergeReaderContentState.chapterId = chapterId;
+    mergeReaderContentState.loading = chapterId;
+    return Promise.resolve(bridge().invoke("get_chapter_reader_content", { id: chapterId, projectId: projectId }))
+      .then(function (response) {
+        if (!response || !response.success || !response.data) return false;
+        // Rapid taps on virtualized rows can resolve out of order. The
+        // latest selection owns the reader so an older response cannot
+        // replace it on Android WebView.
+        if (requestSequence !== mergeReaderLoadSequence) return false;
+        return mergeReaderRenderContent(response.data, chapter);
+      })
+      .catch(function () { return false; })
+      .finally(function () {
+        if (mergeReaderContentState.chapterId === chapterId) mergeReaderContentState.loading = null;
+      });
+  }
+
+  function mergeReaderSelectChapter(index) {
+    var projectId = currentProjectId();
+    var chapters = mergeReaderChapterOrderState.projectId === projectId ? mergeReaderChapterOrderState.chapters : null;
+    var chapter = chapters && chapters[index];
+    var title = mergeReaderChapterTitle(chapter);
+    if (!title) return;
+    // Keep Vue's selectedChapter in sync when the virtualized item is mounted.
+    // The direct reader request below is the reliable fallback for Android
+    // WebView instances where the recycled item is not present in the DOM.
+    var chapterId = mergeReaderChapterId(chapter);
+    if (!mergeReaderClickChapter(title, chapterId)) mergeReaderRevealAndClick(index, title, chapterId);
+    void mergeReaderLoadChapter(index, title, 0);
+  }
+
+  function mergeReaderRevealAndClick(index, title, chapterId) {
     mergeReaderScrollToChapter(index);
     var attempts = 0;
     var find = function () {
-      if (mergeReaderClickChapter(title)) return;
+      if (mergeReaderClickChapter(title, chapterId)) return;
       attempts += 1;
       if (attempts < 12) window.setTimeout(find, 35);
     };
@@ -1041,12 +1190,12 @@
       mergeReaderChapterOrder(projectId).then(function () { mergeReaderNavigate(direction); });
       return;
     }
-    var currentIndex = mergeReaderChapterOrderIndex(chapters, title);
+    var currentIndex = mergeReaderChapterOrderIndex(chapters, title, stageMain.getAttribute("data-renovel-reader-chapter-id"));
     var target = currentIndex + direction;
     if (currentIndex < 0 || target < 0 || target >= chapters.length) return;
     var targetTitle = mergeReaderChapterTitle(chapters[target]);
     if (!targetTitle) return;
-    if (!mergeReaderClickChapter(targetTitle)) mergeReaderRevealAndClick(target, targetTitle);
+    mergeReaderSelectChapter(target);
   }
 
   function mergeReaderNavigation(contentRoot, title) {
@@ -1078,7 +1227,8 @@
         if (isMergeOutputView()) syncMergeReader();
       });
     }
-    var currentIndex = chapters === null ? -1 : mergeReaderChapterOrderIndex(chapters, title);
+    var stageMain = contentRoot.closest(".stage-main-view");
+    var currentIndex = chapters === null ? -1 : mergeReaderChapterOrderIndex(chapters, title, stageMain && stageMain.getAttribute("data-renovel-reader-chapter-id"));
     var previousButton = navigation.querySelector(".chapter-reader-prev");
     var nextButton = navigation.querySelector(".chapter-reader-next");
     if (previousButton) previousButton.disabled = currentIndex <= 0;
@@ -1225,6 +1375,35 @@
   }
 
   var annotationTimer = 0;
+  var mergeReaderChapterClickInstalled = false;
+  function installMergeReaderChapterClicks() {
+    if (mergeReaderChapterClickInstalled || !document.body) return;
+    mergeReaderChapterClickInstalled = true;
+    // Capture the click before the virtual list recycles its row. The legacy
+    // Vue handler still receives the event; this listener only supplies a
+    // direct, project-aware content load so Android never depends on a
+    // particular WebView exposing Vue component internals.
+    document.addEventListener("click", function (event) {
+      var target = event.target && event.target.closest ? event.target.closest(".chapter-navigation .chapter-item") : null;
+      if (!target || !isMergeOutputView()) return;
+      var title = roleText(target.querySelector(".chapter-title"));
+      var chapterId = target.getAttribute("data-chapter-id");
+      var projectId = currentProjectId();
+      if (!title || !projectId) return;
+      var chapters = mergeReaderChapterOrderState.projectId === projectId ? mergeReaderChapterOrderState.chapters : null;
+      if (chapters === null) {
+        mergeReaderChapterOrder(projectId).then(function () {
+          if (isMergeOutputView()) {
+            var resolved = mergeReaderChapterOrderIndex(mergeReaderChapterOrderState.chapters, title, chapterId);
+            if (resolved >= 0) void mergeReaderLoadChapter(resolved, title, 0);
+          }
+        });
+        return;
+      }
+      var index = mergeReaderChapterOrderIndex(chapters, title, chapterId);
+      if (index >= 0) window.setTimeout(function () { void mergeReaderLoadChapter(index, title, 0); }, 0);
+    }, true);
+  }
   function scheduleSceneAnnotations() {
     if (annotationTimer) window.clearTimeout(annotationTimer);
     annotationTimer = window.setTimeout(function () {
@@ -1237,6 +1416,7 @@
     try {
       if (!document.body) return;
       new MutationObserver(scheduleSceneAnnotations).observe(document.body, { childList: true, subtree: true });
+      installMergeReaderChapterClicks();
       window.addEventListener("hashchange", scheduleSceneAnnotations);
       scheduleSceneAnnotations();
     } catch (_) {}

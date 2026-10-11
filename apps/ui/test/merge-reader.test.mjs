@@ -90,3 +90,16 @@ test("merge chapter navigation keeps boundary and keyboard semantics", async () 
   assert.match(navigation, /disabled/);
   assert.match(navigation, /(?:index|first|last|chapter|selected|current)/i);
 });
+
+test("merge reader loads a deterministic original-or-rewrite body through the parent bridge", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const source = await read("apps/ui/src/workbench-bridge.ts");
+
+  assert.match(bridge, /get_chapter_reader_content/);
+  assert.match(bridge, /mergeReaderRenderContent/);
+  assert.match(bridge, /mergeReaderEnsureStageMain/);
+  assert.match(bridge, /mergeReaderLoadChapter/);
+  assert.match(source, /case "get_chapter_reader_content"/);
+  assert.match(source, /const useRewrite = rewriteStatus === "completed"/);
+  assert.match(source, /source: useRewrite \? "rewrite" : "original"/);
+});

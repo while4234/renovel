@@ -106,3 +106,7 @@
     height: 64px !important;
   }
 }
+
+
+/* RENovel active processing tasks */
+.active-task-logs{display:flex;flex-direction:column;gap:6px;margin:10px 0;min-width:0}.active-task-log{border-left:2px solid var(--color-primary,#4b89ff);padding-left:8px;color:var(--text-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}.active-task-log-label{display:block;white-space:normal}

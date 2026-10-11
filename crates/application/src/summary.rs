@@ -421,12 +421,12 @@ impl SummaryService {
         // dispatches one rewrite worker, so summary and rewrite calls share
         // the configured project pool while a ready rewrite can start before
         // the next summary batch is filled.
-        let configured_concurrency = snapshot
-            .get("concurrency")
-            .or_else(|| snapshot.get("maxConcurrency"))
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .clamp(1, 64) as usize;
+        // Concurrency is a scheduling limit, not part of the immutable model
+        // input. A paused run keeps its source/model/template snapshot, but
+        // its next worker pool must use the project's latest saved limit.
+        // Read only this project's strategy so another project's settings or
+        // active workers cannot change this run's pool.
+        let configured_concurrency = project_concurrency(&self.storage, run.project_id, &snapshot);
         let summary_concurrency = if automatic_mode && configured_concurrency > 1 {
             configured_concurrency - 1
         } else {
@@ -1642,6 +1642,27 @@ fn is_grapheme_boundary(text: &str, offset: usize) -> bool {
             .any(|(index, _)| index == offset)
 }
 
+fn project_concurrency(storage: &Storage, project_id: EntityId, snapshot: &Value) -> usize {
+    storage
+        .get_project_settings(project_id)
+        .ok()
+        .and_then(|settings| serde_json::from_str::<Value>(&settings.strategy_json).ok())
+        .and_then(|strategy| {
+            strategy
+                .get("concurrency")
+                .or_else(|| strategy.get("maxConcurrency"))
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| {
+            snapshot
+                .get("concurrency")
+                .or_else(|| snapshot.get("maxConcurrency"))
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(1)
+        .clamp(1, 64) as usize
+}
+
 fn chunk_text(text: &str, options: &SummaryOptions) -> Vec<Chunk> {
     if text.is_empty() {
         return vec![Chunk {
@@ -2177,6 +2198,100 @@ mod tests {
                 .all(|chapter| chapter.status == "succeeded")
         );
         assert!(model.max_active.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn resumed_summary_run_uses_latest_project_concurrency() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let model = Arc::new(ParallelSummaryModel::default());
+        let service = SummaryService::with_model(Arc::clone(&storage), model.clone());
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"mode":"automatic","concurrency":1}"#.to_owned(),
+                    idempotency_key: "summary-concurrency-restart".to_owned(),
+                    options: SummaryOptions::default(),
+                },
+            )
+            .expect("run");
+
+        // Pause first so a settings edit is a legal durable operation, then
+        // change only the scheduling limit. Source/model/template inputs in
+        // the run snapshot remain frozen while the resumed worker sees 3.
+        storage.request_summary_stop(run.id).expect("stop");
+        storage.settle_summary_stop(run.id).expect("pause");
+        let settings = storage
+            .get_or_create_project_settings(project_id)
+            .expect("settings");
+        storage
+            .save_project_settings(
+                project_id,
+                settings.revision,
+                &settings.base_json,
+                &settings.ai_json,
+                r#"{"concurrency":3}"#,
+                &settings.config_json,
+                &[],
+            )
+            .expect("save concurrency");
+
+        service.continue_run(run.id).expect("continue");
+        let result = service.run(run.id).expect("resumed run");
+        assert_eq!(result.chapters.len(), 2);
+        assert!(
+            model.max_active.load(Ordering::SeqCst) >= 2,
+            "the resumed run must use the latest project pool instead of the frozen value 1"
+        );
+    }
+
+    #[test]
+    fn project_concurrency_is_isolated_between_settings_rows() {
+        let (_directory, storage, project_one, _source_id) = fixture();
+        let project_two = storage
+            .create_project("summary concurrency two")
+            .expect("project");
+        let settings_one = storage
+            .get_or_create_project_settings(project_one)
+            .expect("settings one");
+        let settings_two = storage
+            .get_or_create_project_settings(project_two.id)
+            .expect("settings two");
+        storage
+            .save_project_settings(
+                project_one,
+                settings_one.revision,
+                &settings_one.base_json,
+                &settings_one.ai_json,
+                r#"{"concurrency":3}"#,
+                &settings_one.config_json,
+                &[],
+            )
+            .expect("save one");
+        storage
+            .save_project_settings(
+                project_two.id,
+                settings_two.revision,
+                &settings_two.base_json,
+                &settings_two.ai_json,
+                r#"{"concurrency":1}"#,
+                &settings_two.config_json,
+                &[],
+            )
+            .expect("save two");
+
+        let frozen_snapshot = serde_json::json!({ "mode": "automatic", "concurrency": 1 });
+        assert_eq!(
+            project_concurrency(&storage, project_one, &frozen_snapshot),
+            3
+        );
+        assert_eq!(
+            project_concurrency(&storage, project_two.id, &frozen_snapshot),
+            1
+        );
     }
 
     #[test]

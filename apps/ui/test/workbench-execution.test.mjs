@@ -165,6 +165,11 @@ test("a newly created running summary run dispatches its worker and reports the 
   const progress = backend.events.find((event) => event.event === "pipeline-progress" && event.payload.stage === 2);
   assert.ok(progress, "summary progress event is emitted");
   assert.equal(progress.payload.chapterTitle, "正在总结：第一章");
+  assert.deepEqual(
+    progress.payload.activeTaskLogs?.map((task) => task.label),
+    ["内容总结：第一章"],
+    "the active summary lane is represented as a structured task row",
+  );
   assert.equal(backend.events.some((event) => event.event === "pipeline-error"), false);
 });
 

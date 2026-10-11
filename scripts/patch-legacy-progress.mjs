@@ -81,6 +81,42 @@ const patches = [
     original: '"show-stop-button":!h.value&&It.value',
     replacement: '"show-stop-button":!h.value&&(It.value||g.value?.defaultMode==="auto"&&u.value)',
   },
+  {
+    name: "merge stage indicator stays clickable while reading",
+    alreadyPatched: "return u?u.stage===k.MERGE_BOOK?!0:",
+    original: "return u?a.value===Y.COMPLETED&&s.value===k.COMPLETED?!0:n.value===-1?!1:h.isRunning||s.value>=u.stage:!1",
+    replacement: "return u?u.stage===k.MERGE_BOOK?!0:a.value===Y.COMPLETED&&s.value===k.COMPLETED?!0:n.value===-1?!1:h.isRunning||s.value>=u.stage:!1",
+  },
+  {
+    name: "merge stage metadata uses chapter list",
+    alreadyPatched: "Stage metadata is already included in list_chapters",
+    original: "for(const I of N){const T=await Z(\"get_chapter_stage_status\",{id:I.id,projectId:r.projectId,stage:k.MERGE_BOOK});T.success&&T.data&&(I.stageStatus=T.data);const R=await Z(\"get_chapter_stage_status\",{id:I.id,projectId:r.projectId,stage:k.REWRITE});R.success&&R.data&&(I.stage4Status=R.data)}",
+    replacement: "/* Stage metadata is already included in list_chapters; do not re-read every chapter serially. */",
+  },
+  {
+    name: "merge stage watcher refreshes selected chapter",
+    alreadyPatched: "o(j)||P(!0))},{immediate:!0}),Se",
+    original: "o(j)||P(!0))}),Se(()=>{r.projectId&&(L(),m.initEventListeners()",
+    replacement: "o(j)||P(!0))},{immediate:!0}),Se(()=>{r.projectId&&(L(),m.initEventListeners()",
+  },
+  {
+    name: "chapter navigation exposes chapter id",
+    alreadyPatched: 'zn=["onClick","data-chapter-id"]',
+    original: 'zn=["onClick"]',
+    replacement: 'zn=["onClick","data-chapter-id"]',
+  },
+  {
+    name: "chapter navigation row exposes chapter id",
+    alreadyPatched: 'onClick:J=>P(W),"data-chapter-id":W.id',
+    original: "onClick:J=>P(W)}",
+    replacement: 'onClick:J=>P(W),"data-chapter-id":W.id}',
+  },
+  {
+    name: "active task logs in processing footer",
+    alreadyPatched: '"data-renovel-active-task-logs":"processing"',
+    original: 'e("div",pc,[e("div",{class:te(["progress-bar",{"is-running":c.isRunning,"is-completed":P.value===100}])},[e("div",{class:"progress-fill",style:Ie({width:P.value+"%"})},null,4)],2)]),e("div",_c,',
+    replacement: 'e("div",pc,[e("div",{class:te(["progress-bar",{"is-running":c.isRunning,"is-completed":P.value===100}])},[e("div",{class:"progress-fill",style:Ie({width:P.value+"%"})},null,4)],2)]),c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?e("div",{class:"active-task-logs","data-renovel-active-task-logs":"processing",role:"status","aria-live":"polite"},t.activeTaskLogsByProject[c.projectId].map(R=>e("div",{class:"active-task-log",key:`${R.operation}:${R.chapterId}`},[e("span",{class:"active-task-log-label"},R.label||`${R.stageName}：${R.chapterTitle}`)]))):U("",!0),e("div",_c,',
+  },
 ];
 
 let patched = source;
@@ -258,4 +294,56 @@ if (!pipeline.includes('a?.data?.alreadyRunning||this.setProjectRunning')) {
     'this.currentMode=e||null,a?.data?.alreadyRunning||this.setProjectRunning(t,!1)',
   );
   await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
+// The previous footer consumed only the latest chapter-title array.  In
+// automatic mode summary/identification and rewrite run together, so one lane
+// could replace the other's labels. Keep structured per-project task rows in
+// the shared store and render them independently of the selected reader stage.
+const activeTaskPatches = [
+  ["activeChapterTitles:[],activeChapterTitlesByProject:{},lastStageStart:", "activeChapterTitles:[],activeChapterTitlesByProject:{},activeTaskLogsByProject:{},lastStageStart:"],
+  ["activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],recentLogs:", "activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],activeTaskLogsForProject:t=>e=>t.activeTaskLogsByProject[e]||[],recentLogs:"],
+  ["setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setCurrentProject(t)", "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs(t,e){if(!t)return;const s=Array.isArray(e)?e.filter(Boolean):[];this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}},setCurrentProject(t)"],
+  ["this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||this.setProjectRunning", "this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||this.setProjectRunning"],
+  ["this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);", "this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectActiveTaskLogs(e.payload.projectId,e.payload.activeTaskLogs);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);"],
+  ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineComplete", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineComplete"],
+  ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineCancelled", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineCancelled"],
+  ["this.lastChapterStageStatus=null,this.activeChapterTitles=[],this.activeChapterTitlesByProject={},this.lastStageStart=", "this.lastChapterStageStatus=null,this.activeChapterTitles=[],this.activeChapterTitlesByProject={},this.activeTaskLogsByProject={},this.lastStageStart="],
+  ["delete e[t];this.activeChapterTitlesByProject=e;this.runningProjectIds=", "delete e[t];this.activeChapterTitlesByProject=e;const s={...this.activeTaskLogsByProject};delete s[t];this.activeTaskLogsByProject=s;this.runningProjectIds="],
+];
+let activeTasksChanged = false;
+for (const [original, replacement] of activeTaskPatches) {
+  if (pipeline.includes(replacement)) continue;
+  if (!pipeline.includes(original)) throw new Error("legacy pipeline asset is not at the expected revision (active task logs)");
+  pipeline = pipeline.replace(original, replacement);
+  activeTasksChanged = true;
+}
+if (activeTasksChanged) await writeFile(pipelineAssetPath, pipeline, "utf8");
+
+const activeTaskCssMarker = "/* RENovel active processing tasks */";
+if (!css.includes(activeTaskCssMarker)) {
+  css += `
+
+${activeTaskCssMarker}
+.active-task-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+  min-width: 0;
+}
+.active-task-log {
+  border-left: 2px solid var(--color-primary, #4b89ff);
+  padding-left: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.active-task-log-label {
+  display: block;
+  white-space: normal;
+}
+`;
+  await writeFile(cssAssetPath, css, "utf8");
 }

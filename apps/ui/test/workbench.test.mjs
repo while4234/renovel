@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (file) => readFile(path.join(root, file), "utf8");
@@ -363,6 +364,55 @@ test("summary retries publish the active chapter and clear it in finally", async
   assert.match(bridge, /projectStageOverrides\.set\(projectId, nextStage\)/);
 });
 
+test("automatic processing exposes merged chapter-level task logs for every lane", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const patchScript = await read("scripts/patch-legacy-progress.mjs");
+  assert.match(bridge, /type ActiveTaskLog =/);
+  assert.match(bridge, /activeTaskLog\(4, chapterId/);
+  assert.match(bridge, /activeTaskLogs: logs/);
+  assert.match(bridge, /automaticExecutions\.get\(projectId\)\?\.activeSummaryTaskLogs/);
+  assert.match(bridge, /activeTaskLogs,/);
+  assert.match(pipeline, /activeTaskLogsByProject/);
+  assert.match(pipeline, /setProjectActiveTaskLogs/);
+  assert.match(progress, /data-renovel-active-task-logs/);
+  assert.match(progress, /activeTaskLogsByProject/);
+  assert.match(patchScript, /active processing tasks/);
+});
+
+test("active task logs stay project-scoped and are cleared when that project stops", async () => {
+  const source = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const listeners = new Map();
+  const context = {
+    u: (_name, definition) => definition,
+    r: async (event, callback) => { listeners.set(event, callback); return () => undefined; },
+    l: async () => ({ success: true }),
+    n: { EXTRACT_BOOK: 1 },
+    p: { RUNNING: "running", PENDING: "pending" },
+    i: { RUNNING: "running" },
+    o: () => ({ updateProjectStatus: () => undefined }),
+    Date,
+    Set,
+    console,
+  };
+  const definition = runInNewContext(
+    `${source.replace(/^import.*?;import.*?;/, "").replace(/export\{g as usePipelineStore\};/, "")}\ng;`,
+    context,
+  );
+  const store = { ...definition.state(), ...definition.actions };
+  await store.initEventListeners();
+  const summaryTask = { stage: 2, operation: "summary", chapterId: "chapter-1", chapterTitle: "第一章", label: "内容总结：第一章" };
+  const rewriteTask = { stage: 4, operation: "rewrite", chapterId: "chapter-1", chapterTitle: "第一章", label: "AI改写：第一章" };
+  listeners.get("pipeline-progress")({ payload: { projectId: "project-a", status: "running", activeTaskLogs: [summaryTask] } });
+  listeners.get("pipeline-progress")({ payload: { projectId: "project-b", status: "running", activeTaskLogs: [rewriteTask] } });
+  assert.equal(store.activeTaskLogsByProject["project-a"][0].operation, "summary");
+  assert.equal(store.activeTaskLogsByProject["project-b"][0].operation, "rewrite");
+  listeners.get("pipeline-cancelled")({ payload: { projectId: "project-a" } });
+  assert.equal(store.activeTaskLogsByProject["project-a"].length, 0);
+  assert.equal(store.activeTaskLogsByProject["project-b"].length, 1);
+});
+
 test("technical retry excludes too-short rewrite results", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
@@ -441,4 +491,27 @@ test("configured retries cover allocation validation and keep automatic actions 
   assert.match(progress, /"show-continue-button":!h\.value&&g\.value\?\.defaultMode==="semi-auto"/);
   assert.match(progress, /"show-stop-button":!h\.value&&\(It\.value\|\|g\.value\?\.defaultMode==="auto"&&u\.value\)/);
   assert.match(pipeline, /a\.automaticActive\?true:!1/);
+});
+
+test("native restart recovery clears stale durable execution markers before resume", async () => {
+  const application = await read("crates/application/src/lib.rs");
+  const storage = await read("crates/storage/src/lib.rs");
+  assert.match(application, /recover_interrupted_summary_runs/);
+  assert.match(application, /recover_interrupted_operations/);
+  assert.match(storage, /pub fn recover_interrupted_operations/);
+  assert.match(storage, /DELETE FROM project_operation_locks/);
+  assert.match(storage, /summary_runs\.status IN \('running', 'stopping'\)/);
+});
+
+test("automatic concurrency refreshes after pause and stays project-scoped", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const summary = await read("crates/application/src/summary.rs");
+  assert.match(bridge, /execution\.rewriteConcurrency = summaryTerminal \? configuredConcurrency : 1/);
+  assert.match(bridge, /const batchConcurrency = Math\.max\(1, Math\.min\(64, execution\.rewriteConcurrency\)\)/);
+  assert.match(bridge, /maxConcurrency: batchConcurrency/);
+  assert.match(bridge, /readProjectSettings\(options\.requestJson, projectId\)/);
+  assert.match(bridge, /strategy\.concurrency \?\? strategy\.maxConcurrency/);
+  assert.match(bridge, /const automaticExecutions = new Map<string, AutomaticExecution>\(\)/);
+  assert.match(summary, /project_concurrency\(&self\.storage, run\.project_id/);
+  assert.match(summary, /get\("concurrency"\)/);
 });

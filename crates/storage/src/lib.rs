@@ -3664,6 +3664,20 @@ impl Storage {
         if !matches!(status.as_str(), "paused" | "stopping") {
             return Err(StorageError::InvalidRunState { run_id, status });
         }
+        // A force-closed client can leave a summary operation lock behind
+        // after the summary run was already persisted as paused. There is no
+        // summary worker left to own summary-* markers, so remove those before
+        // Continue re-acquires the lock through the normal worker path. Keep
+        // locks owned by another stage (for example rewrite publication): a
+        // paused summary does not prove that a different stage is stale, and
+        // deleting that lock here would permit two writers to run together.
+        if status == "paused" {
+            transaction.execute(
+                "DELETE FROM project_operation_locks
+                 WHERE project_id = ?1 AND kind LIKE 'summary%'",
+                [project_id.to_string()],
+            )?;
+        }
         ensure_project_unlocked_tx(&transaction, project_id)?;
         let timestamp = now();
         // Older clients could persist `paused` after Stop without draining
@@ -6136,6 +6150,43 @@ impl Storage {
         }
         transaction.commit()?;
         Ok(run_ids.len())
+    }
+
+    /// Clear durable execution markers that can outlive the native process.
+    ///
+    /// Summary workers, rewrite publication guards, and pipeline workers are
+    /// all owned by the process that created them. If that process is killed
+    /// before its Drop handlers run, the database must not keep treating those
+    /// rows as an active worker. The stage payloads remain durable; only the
+    /// in-flight markers are fenced so the next start can resume them.
+    pub fn recover_interrupted_operations(&self) -> Result<usize, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let pipeline_locks = transaction.execute(
+            "DELETE FROM pipeline_project_locks
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM pipeline_runs
+                 WHERE pipeline_runs.id = pipeline_project_locks.run_id
+                   AND pipeline_runs.status IN ('running', 'stopping')
+             )",
+            [],
+        )?;
+        let operation_locks = transaction.execute(
+            "DELETE FROM project_operation_locks
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM pipeline_project_locks
+                 WHERE pipeline_project_locks.project_id = project_operation_locks.project_id
+             )
+               AND NOT EXISTS (
+                 SELECT 1 FROM summary_runs
+                 WHERE summary_runs.project_id = project_operation_locks.project_id
+                   AND summary_runs.status IN ('running', 'stopping')
+             )",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(pipeline_locks + operation_locks)
     }
 
     /// Fence attempts whose lease deadline passed. A future worker may claim
@@ -9005,6 +9056,39 @@ mod tests {
     }
 
     #[test]
+    fn restart_recovery_removes_orphaned_operation_locks() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("orphaned-lock").expect("project");
+        let lock = storage
+            .acquire_project_operation_lock(project.id, "rewrite-publication", "stale", 1)
+            .expect("lock");
+
+        assert!(
+            storage
+                .project_operation_lock(project.id)
+                .expect("lock lookup")
+                .is_some()
+        );
+        assert_eq!(
+            storage.recover_interrupted_operations().expect("recover"),
+            1
+        );
+        assert!(
+            storage
+                .project_operation_lock(project.id)
+                .expect("lock lookup")
+                .is_none()
+        );
+
+        // The cleanup is idempotent and does not make a later legitimate lock
+        // impossible to acquire.
+        let replacement = storage
+            .acquire_project_operation_lock(project.id, "rewrite-publication", "new", 1)
+            .expect("replacement lock");
+        assert_ne!(replacement.lock_id, lock.lock_id);
+    }
+
+    #[test]
     fn continuing_a_paused_summary_normalizes_legacy_inflight_chapters() {
         let (_directory, storage) = storage();
         let project = storage
@@ -9052,6 +9136,9 @@ mod tests {
         storage
             .mark_summary_chapter_processing(task.id, "summary")
             .expect("legacy processing row");
+        storage
+            .acquire_project_operation_lock(project.id, "summary", "stale-paused-lock", 1)
+            .expect("stale lock");
 
         storage.continue_summary_run(run.id).expect("continue");
 
@@ -9062,6 +9149,29 @@ mod tests {
         assert_eq!(resumed.summary_status, "queued");
         assert_eq!(resumed.error_kind, None);
         assert_eq!(resumed.error_message, None);
+
+        // A paused summary does not imply that a different stage's lock is
+        // stale. Preserve an active rewrite publication guard so Continue
+        // cannot start two writers for the same project.
+        storage.request_summary_stop(run.id).expect("stop again");
+        storage.settle_summary_stop(run.id).expect("pause again");
+        let rewrite_lock = storage
+            .acquire_project_operation_lock(project.id, "rewrite-publication", "active", 1)
+            .expect("rewrite lock");
+        assert!(matches!(
+            storage.continue_summary_run(run.id),
+            Err(StorageError::ProjectOperationLocked { kind, .. }) if kind == "rewrite-publication"
+        ));
+        storage
+            .release_project_operation_lock(project.id, rewrite_lock.lock_id)
+            .expect("release rewrite lock");
+        assert_eq!(
+            storage
+                .continue_summary_run(run.id)
+                .expect("continue after release")
+                .status,
+            "running"
+        );
     }
 
     #[test]

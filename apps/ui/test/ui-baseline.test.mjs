@@ -279,7 +279,10 @@ test("legacy pipeline events keep running state and active chapter titles per pr
   assert.match(progress, /get_chapter_original_content",\{id:r\.selectedChapter\.id,projectId:r\.projectId\}/);
   assert.match(progress, /function ut\(c,r=!0,projectId=""\)/);
   assert.match(progress, /projectId:projectId\|\|void 0/);
-  assert.match(progress, /get_chapter_stage_status",\{id:I\.id,projectId:r\.projectId,stage:k\.MERGE_BOOK\}/);
+  // `list_chapters` already carries the stage payload. The merge reader must
+  // not issue one serial status request per chapter, which made large books
+  // appear blank while Android waited for hundreds of round trips.
+  assert.doesNotMatch(progress, /get_chapter_stage_status",\{id:I\.id,projectId:r\.projectId,stage:k\.MERGE_BOOK\}/);
   assert.match(progress, /E\.clearProjectError\?\.\(h\.projectId\)/);
   assert.match(progress, /I\[11\].*暂停/);
 });
