@@ -1,3 +1,12 @@
+## 2026-10-11 — Project-scoped execution recovery and summary retry fencing
+
+- Added a project-scoped recovery endpoint and storage transaction for every processing mode. A new start first removes detached locks, drains an active summary run when present, then fences any remaining stale summary/pipeline state and returns chapters to resumable queued checkpoints. This covers `summary-chapter-regeneration` locks left by force-closed processes and keeps one project's recovery isolated from other projects.
+- Automatic summary and identification retries now treat a project lock as a scheduling wait. Concurrent failed chapters wait for the current single-chapter regeneration to release its lock instead of surfacing a false `SUMMARY_RETRY_FAILED` error and consuming a model retry budget.
+- Validation: `cargo fmt --all -- --check`; `cargo test --workspace --no-fail-fast` (all workspace tests passed, including storage 47 and server 34); `npm.cmd run lint`; UI typecheck; UI unit tests 97/97; `npm.cmd run build:ui`; `npm.cmd run release:check -- --strict`; APK signature verification v2.
+- Windows Release: `target/release/renovel-native.exe`, SHA-256 `F497C31E33F91B8A81775016E6F4A9FB6ACB9D6EC1D9AAF23D448B4BEC3AFF3B`.
+- Android arm64 Release: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `97181E6BB2C57EB2A24954174D0A254A531C1F05094A1C76A3CBD03F8BB29CEC`; APK Signature Scheme v2 verified with the project Android signer.
+- The release packages were rebuilt successfully. Native desktop UI launch smoke was not repeated in this pass because the native process launch helper was blocked by the local execution policy; route, storage, and bridge recovery tests exercised the new behavior directly.
+
 ## 2026-10-11 — Partial merge reader, restart fencing, and project concurrency
 
 - Merge output is now a live reader during automatic and semi-automatic execution. Chapter rows load rewritten content when stage 4 is completed and otherwise load original content; chapter IDs, previous/next navigation, Android virtual-list fallback, and request sequencing prevent stale taps from replacing the selected body. Merge navigation remains available while a pipeline is running.

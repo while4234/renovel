@@ -6189,6 +6189,150 @@ impl Storage {
         Ok(pipeline_locks + operation_locks)
     }
 
+    /// Reset the durable execution markers for one project before a new
+    /// workbench start.
+    ///
+    /// A process restart normally reaches the global recovery methods above,
+    /// but a force-closed legacy workbench can leave a summary regeneration
+    /// lock behind while the current native process is still alive.  The
+    /// explicit start path calls this method with `force = false` first so a
+    /// stale marker is removed without touching an active worker.  After the
+    /// UI has requested and waited for a stop it calls the method with
+    /// `force = true`; this fences any durable run that has no worker left to
+    /// settle and makes the next start resumable.
+    pub fn recover_project_execution_state(
+        &self,
+        project_id: EntityId,
+        force: bool,
+    ) -> Result<usize, StorageError> {
+        let connection = self.lock()?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        ensure_exists(&transaction, "projects", project_id)?;
+
+        let active_summary_runs = transaction
+            .prepare(
+                "SELECT id FROM summary_runs
+                 WHERE project_id = ?1 AND status IN ('queued', 'running', 'stopping')
+                 ORDER BY updated_at, id",
+            )?
+            .query_map([project_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let active_pipeline_runs = transaction
+            .prepare(
+                "SELECT r.id FROM pipeline_runs r
+                 WHERE r.project_id = ?1 AND r.status IN ('queued', 'running', 'stopping')
+                 ORDER BY r.updated_at, r.id",
+            )?
+            .query_map([project_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !force && (!active_summary_runs.is_empty() || !active_pipeline_runs.is_empty()) {
+            transaction.commit()?;
+            return Ok(0);
+        }
+
+        let timestamp = now();
+        let mut recovered = 0usize;
+
+        // Put any provider call that was in flight back in the resumable
+        // queue.  Published revisions remain untouched and are still used as
+        // checkpoints by the next run.
+        let summary_run_ids = transaction
+            .prepare("SELECT id FROM summary_runs WHERE project_id = ?1")?
+            .query_map([project_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for run_id in &summary_run_ids {
+            recovered += transaction.execute(
+                "UPDATE summary_chapters SET
+                    summary_status = CASE WHEN summary_status IN ('processing', 'running') THEN 'queued' ELSE summary_status END,
+                    identification_status = CASE WHEN identification_status IN ('processing', 'running') THEN 'queued' ELSE identification_status END,
+                    status = CASE WHEN status IN ('processing', 'running')
+                                      OR summary_status IN ('processing', 'running')
+                                      OR identification_status IN ('processing', 'running')
+                                  THEN 'queued' ELSE status END,
+                    error_kind = CASE WHEN status IN ('processing', 'running')
+                                      OR summary_status IN ('processing', 'running')
+                                      OR identification_status IN ('processing', 'running')
+                                  THEN NULL ELSE error_kind END,
+                    error_message = CASE WHEN status IN ('processing', 'running')
+                                      OR summary_status IN ('processing', 'running')
+                                      OR identification_status IN ('processing', 'running')
+                                  THEN NULL ELSE error_message END,
+                    revision = revision + 1,
+                    updated_at = ?1
+                 WHERE run_id = ?2
+                   AND (status IN ('processing', 'running')
+                        OR summary_status IN ('processing', 'running')
+                        OR identification_status IN ('processing', 'running'))",
+                params![timestamp, run_id],
+            )?;
+            if force {
+                recovered += transaction.execute(
+                    "UPDATE summary_runs
+                     SET status = 'paused', stop_requested = 0,
+                         updated_at = ?1, revision = revision + 1
+                     WHERE id = ?2 AND status IN ('queued', 'running', 'stopping')",
+                    params![timestamp, run_id],
+                )?;
+            }
+        }
+
+        // Legacy pipeline runs use a separate lease table.  Fence attempts
+        // before releasing their project lock so a late worker cannot publish
+        // into a newly started run.
+        for run_id in &active_pipeline_runs {
+            if force {
+                recovered += transaction.execute(
+                    "UPDATE pipeline_attempts
+                     SET status = 'fenced', finished_at = ?1, revision = revision + 1
+                     WHERE job_id IN (SELECT id FROM pipeline_jobs WHERE run_id = ?2)
+                       AND status IN ('leased', 'running')",
+                    params![timestamp, run_id],
+                )?;
+                recovered += transaction.execute(
+                    "UPDATE pipeline_jobs
+                     SET status = CASE WHEN status IN ('leased', 'running') THEN 'retry_wait' ELSE status END,
+                         next_run_at = ?1, revision = revision + 1
+                     WHERE run_id = ?2",
+                    params![timestamp, run_id],
+                )?;
+                recovered += transaction.execute(
+                    "UPDATE pipeline_runs SET status = 'interrupted', stop_requested = 0,
+                         updated_at = ?1, revision = revision + 1
+                     WHERE id = ?2 AND status IN ('queued', 'running', 'stopping')",
+                    params![timestamp, run_id],
+                )?;
+                append_pipeline_event_tx(
+                    &transaction,
+                    parse_id(run_id)?,
+                    "run_interrupted",
+                    "{\"reason\":\"project_start_recovery\"}",
+                    timestamp,
+                )?;
+            }
+        }
+
+        // Pipeline locks whose run is already terminal are stale even when
+        // this method is called in safe mode.  A force recovery also removes
+        // locks belonging to runs fenced above.
+        recovered += transaction.execute(
+            "DELETE FROM pipeline_project_locks
+             WHERE project_id = ?1
+               AND ( ?2 = 1 OR NOT EXISTS (
+                    SELECT 1 FROM pipeline_runs
+                    WHERE pipeline_runs.id = pipeline_project_locks.run_id
+                      AND pipeline_runs.status IN ('queued', 'running', 'stopping')
+               ))",
+            params![project_id.to_string(), i64::from(force)],
+        )?;
+        recovered += transaction.execute(
+            "DELETE FROM project_operation_locks WHERE project_id = ?1",
+            [project_id.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok(recovered)
+    }
+
     /// Fence attempts whose lease deadline passed. A future worker may claim
     /// the job again, but the old token can no longer publish a result.
     pub fn fence_expired_pipeline_leases(&self, at: i64) -> Result<usize, StorageError> {
@@ -9086,6 +9230,109 @@ mod tests {
             .acquire_project_operation_lock(project.id, "rewrite-publication", "new", 1)
             .expect("replacement lock");
         assert_ne!(replacement.lock_id, lock.lock_id);
+    }
+
+    #[test]
+    fn project_start_recovery_clears_stale_summary_regeneration_lock() {
+        let (_directory, storage) = storage();
+        let project = storage
+            .create_project("summary-regeneration-recovery")
+            .expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let revision = storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("source revision");
+        storage
+            .append_split_revision(
+                source.id,
+                revision.revision,
+                "input",
+                "{}",
+                br#"{"nodes":[{"type":"chapter"}]}"#,
+                1,
+                1,
+            )
+            .expect("split");
+        let run = storage
+            .start_summary_run(
+                project.id,
+                source.id,
+                revision.revision,
+                1,
+                "source-hash",
+                "snapshot-hash",
+                "{}",
+                "summary-regeneration-recovery-run",
+                &[SummaryChapterSpec {
+                    chapter_id: "chapter-0".to_owned(),
+                    chapter_order: 0,
+                    source_hash: "chapter-hash".to_owned(),
+                }],
+            )
+            .expect("summary run");
+        storage.request_summary_stop(run.id).expect("stop");
+        storage.settle_summary_stop(run.id).expect("pause");
+        storage
+            .acquire_project_operation_lock(
+                project.id,
+                "summary-chapter-regeneration",
+                "single chapter regeneration is running: chapter-0",
+                1,
+            )
+            .expect("stale regeneration lock");
+
+        let recovered = storage
+            .recover_project_execution_state(project.id, false)
+            .expect("recover stale project state");
+        assert_eq!(recovered, 1);
+        assert!(
+            storage
+                .project_operation_lock(project.id)
+                .expect("lock lookup")
+                .is_none()
+        );
+        assert_eq!(
+            storage.get_summary_run(run.id).expect("paused run").status,
+            "paused"
+        );
+
+        storage.continue_summary_run(run.id).expect("resume run");
+        storage
+            .acquire_project_operation_lock(
+                project.id,
+                "summary-chapter-regeneration",
+                "orphaned active retry",
+                1,
+            )
+            .expect("active retry lock");
+        assert_eq!(
+            storage
+                .recover_project_execution_state(project.id, false)
+                .expect("safe recovery keeps active run"),
+            0
+        );
+        assert!(
+            storage
+                .project_operation_lock(project.id)
+                .expect("active lock lookup")
+                .is_some()
+        );
+        assert!(
+            storage
+                .recover_project_execution_state(project.id, true)
+                .expect("force recovery")
+                > 0
+        );
+        assert_eq!(
+            storage.get_summary_run(run.id).expect("forced run").status,
+            "paused"
+        );
+        assert!(
+            storage
+                .project_operation_lock(project.id)
+                .expect("forced lock lookup")
+                .is_none()
+        );
     }
 
     #[test]

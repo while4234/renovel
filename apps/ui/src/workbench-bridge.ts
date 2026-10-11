@@ -1136,6 +1136,30 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
     return waitForSummaryRunToSettle(runId, projectId);
   };
+  const recoverProjectExecutionState = async (projectId: string, force = false): Promise<void> => {
+    const suffix = force ? "?force=true" : "";
+    await options.requestJson(
+      `/api/projects/${encodeURIComponent(projectId)}/execution/recover${suffix}`,
+      { method: "POST" },
+    );
+  };
+  const prepareProjectExecutionStart = async (projectId: string): Promise<void> => {
+    // First remove locks that are already detached from a durable worker. If
+    // a worker is still alive, request a graceful stop and wait for its
+    // settings lock to disappear before fencing the remaining state.
+    await recoverProjectExecutionState(projectId);
+    try {
+      const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+      const status = stringValue(record((runs.runs ?? []).at(-1)).status).toLowerCase();
+      if (["queued", "running", "stopping"].includes(status)) {
+        await stopActiveSummaryRun(projectId);
+      }
+    } catch {
+      // Recovery is best-effort for older hosts; the durable endpoint below
+      // remains the final fence before the new mode starts.
+    }
+    await recoverProjectExecutionState(projectId, true);
+  };
   // A rewrite can be blocked before any provider call when the persisted scene
   // candidates still contain an unresolved source anchor.  Remember the stage
   // so the command response keeps the user on identification with a repair
@@ -2697,6 +2721,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "skip_summary_failures": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          await prepareProjectExecutionStart(projectId);
           const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const existingSkipped = await readSummarySkipChapterIds(options.requestJson, projectId);
           const progress = inspectSummaryProgress(workspace, existingSkipped);
@@ -2774,6 +2799,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (automaticExecutions.has(projectId) || rewriteExecutions.has(projectId) || summaryExecutions.has(projectId) || identificationExecutions.has(projectId)) {
             return result({ alreadyRunning: true });
           }
+          await prepareProjectExecutionStart(projectId);
           const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
           const startSnapshot = record(startWorkspace.snapshot);
           const startConfig = parseJson(startSnapshot.configJson ?? startSnapshot.config_json);
@@ -2850,6 +2876,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
           if (rewriteExecutions.has(projectId)) return result(true);
+          await prepareProjectExecutionStart(projectId);
           // A rewrite can be restarted after the user has already visited
           // merge output. Pin the bridge-owned stage back to rewrite before
           // any refresh or provider request can observe the old stage-5
@@ -2877,6 +2904,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "regenerate_rewrite": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          await prepareProjectExecutionStart(projectId);
           if (command === "retry_failed") {
             const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
             const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
@@ -3776,17 +3804,45 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       execution.retrying.add(key);
       void (async () => {
         const stage = identificationOnly ? 3 : 2;
+        const isSummaryExecutionLock = (error: unknown): boolean => {
+          const message = error instanceof Error ? error.message : String(error);
+          return /locked for summary(?:-chapter(?:-regeneration)?)?|summary and scene identification are running|single chapter (?:summary|regeneration) is running/i.test(message);
+        };
         try {
           projectStatusOverrides.set(projectId, "running");
           emit("pipeline-project-status", { projectId, status: "running", currentStage: stage, processingMode: "automatic" });
           emit("pipeline-retry", { projectId, chapterId, stage, retryStage: identificationOnly ? "identification" : "summary", attempt: current + 1, maxRetries: retryCount, delayMs: execution.summaryRetryDelayMs });
           const delayMs = execution.summaryRetryDelayMs;
           if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-          if (execution.cancelRequested) return;
-          await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
-            method: "POST",
-            body: JSON.stringify({ useCurrentModel: true, identificationOnly }),
-          });
+          // Regeneration has one durable project lock. Automatic mode can
+          // discover several failed chapters in the same poll, so a lock
+          // response means another retry owns the slot, rather than a model
+          // failure. Wait for that retry to release the lock and then submit
+          // this chapter without consuming another model retry budget.
+          for (let lockWait = 0; ; lockWait += 1) {
+            if (execution.cancelRequested) return;
+            try {
+              await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
+                method: "POST",
+                body: JSON.stringify({ useCurrentModel: true, identificationOnly }),
+              });
+              break;
+            } catch (error) {
+              if (!isSummaryExecutionLock(error) || lockWait >= 600) throw error;
+              if (lockWait === 0) {
+                emit("pipeline-retry", {
+                  projectId,
+                  chapterId,
+                  stage,
+                  retryStage: "summary-lock-wait",
+                  attempt: current + 1,
+                  maxRetries: retryCount,
+                  delayMs: 500,
+                });
+              }
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           emit("pipeline-error", { projectId, chapterId, stage, message, retryable: current + 1 < retryCount, code: identificationOnly ? "IDENTIFICATION_RETRY_FAILED" : "SUMMARY_RETRY_FAILED" });

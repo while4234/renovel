@@ -98,6 +98,7 @@ function createSummaryBackend({ initialRunStatus = "running", conflict = false, 
 
   const requestJson = async (url, init = {}) => {
     calls.push({ url, init });
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
@@ -171,6 +172,10 @@ test("a newly created running summary run dispatches its worker and reports the 
     "the active summary lane is represented as a structured task row",
   );
   assert.equal(backend.events.some((event) => event.event === "pipeline-error"), false);
+  const recoveryCalls = backend.calls.filter((call) => call.url.includes("/execution/recover"));
+  assert.equal(recoveryCalls.length, 2, "start must fence stale state before and after the stop drain");
+  assert.equal(recoveryCalls[0].url.endsWith("/execution/recover"), true);
+  assert.equal(recoveryCalls[1].url.endsWith("/execution/recover?force=true"), true);
 });
 
 test("semi-automatic processing crosses the visible stage boundary before identification", async () => {
@@ -222,6 +227,7 @@ test("semi-automatic processing crosses the visible stage boundary before identi
     };
   };
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
@@ -307,6 +313,7 @@ test("summary chapter retries expose the active chapter and clear it when settle
     chapters: [chapter],
   };
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
@@ -367,6 +374,7 @@ function createNavigationBackend(summarySkipChapterIds) {
     chapters,
   };
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
     if (url === "/api/projects/project-neutral/workspace") return workspace;
@@ -459,6 +467,7 @@ test("completed rewrite batches can continue to merge with original fallback cha
     chapters,
   };
   const requestJson = async (url) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     if (url === "/api/projects/project-neutral/workspace") return workspace;
     if (url === "/api/projects/project-neutral/settings") return { settings: settings() };
     if (url === "/api/models") return { models: [] };
@@ -521,6 +530,7 @@ test("resuming rewrite keeps a too-short published result visible after a settin
   }));
   const approvedSet = { scenes: approvedScenes, categoryRules: [{ id: "literary_scene", name: "叙事场景", rule: "按原文证据范围进行安全改写", enabled: true }] };
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
@@ -616,6 +626,7 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   });
   const approvedSet = { scenes: [candidate("chapter-1")], categoryRules: [{ id: "literary_scene", name: "叙事场景", rule: "按原文证据范围进行安全改写", enabled: true }] };
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
     if (url === "/api/models") return { models: [] };
@@ -696,6 +707,7 @@ test("project settings save waits for a stopped summary worker before retrying",
     chapters: [neutralChapter("chapter-0", "running", "第一章")],
   });
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
     if (url === "/api/projects/project-neutral/workspace") return workspace();
@@ -755,6 +767,7 @@ test("project settings save waits for a terminal summary worker lock to drain", 
     chapters: [neutralChapter("chapter-0", "succeeded", "第一章")],
   };
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     const method = init.method ?? "GET";
     if (url === "/api/projects/project-neutral/workspace") return workspace;
     if (url === "/api/projects/project-neutral/settings" && method === "GET") return { settings: settings() };
@@ -800,6 +813,7 @@ test("project rename is persisted before the refreshed project is returned", asy
     chapters: [],
   });
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
     if (url === "/api/projects/project-neutral/workspace" && method === "GET") return workspace();
@@ -835,6 +849,7 @@ test("legacy Android model discovery normalizes a LAN AI2API endpoint and opts i
   globalThis.window ??= { location: { origin: "http://renovel.test" } };
   const calls = [];
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     if (url === "/api/models") return { models: [] };
     if (url === "/api/models/preview/info") {
@@ -883,6 +898,7 @@ test("global defaults persist independent summary and rewrite bindings", async (
     credentialRefsJson: "[]",
   };
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     calls.push({ url, init });
     const method = init.method ?? "GET";
     if (url === "/api/global-config" && method === "GET") return { config };
@@ -946,6 +962,7 @@ test("project role changes persist independently and preserve project prompt cop
     "next-rewrite-template": { name: "Next rewrite template", systemPrompt: "Next rewrite rule", revision: 3 },
   };
   const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
     if (url === "/api/projects/project-neutral/settings") {
       if (init.method === "PUT") {
         const body = JSON.parse(init.body);

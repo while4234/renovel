@@ -496,11 +496,14 @@ test("configured retries cover allocation validation and keep automatic actions 
 test("native restart recovery clears stale durable execution markers before resume", async () => {
   const application = await read("crates/application/src/lib.rs");
   const storage = await read("crates/storage/src/lib.rs");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(application, /recover_interrupted_summary_runs/);
   assert.match(application, /recover_interrupted_operations/);
   assert.match(storage, /pub fn recover_interrupted_operations/);
+  assert.match(storage, /pub fn recover_project_execution_state/);
   assert.match(storage, /DELETE FROM project_operation_locks/);
   assert.match(storage, /summary_runs\.status IN \('running', 'stopping'\)/);
+  assert.match(bridge, /recoverProjectExecutionState\(projectId, true\)/);
 });
 
 test("automatic concurrency refreshes after pause and stays project-scoped", async () => {

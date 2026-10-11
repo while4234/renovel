@@ -1,54 +1,58 @@
 # Project Handoff
 
-Last updated: 2026-10-11 12:55 +0800
+Last updated: 2026-10-11 14:30 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
-Status: complete and pushed
+Status: ready_for_review
 
 ## Current Goal
 
-修复自动/半自动运行期间合并输出无法阅读、暂停/强制关闭后重启挂死、任务并发日志缺失和项目并发数不能动态生效；完成 Android 与 Windows Release 重打包、真实冒烟并推送。
+修复恢复旧自动任务时总结阶段被 `summary-chapter-regeneration` 遗留锁卡住的问题，并让所有模式的开始/暂停/强制关闭恢复共用项目级状态清理；完成双端 Release 构建并推送。
 
 ## Current Position
 
-已完成并提交 `def81c5`。合并输出在运行期间可进入，章节按完成状态显示改写正文或原文，并支持上下章。启动恢复会统一清理孤立 pipeline/summary/operation 锁并把中断中的章节恢复为 queued 检查点。总结和改写调度按项目实时读取 strategy concurrency，自动模式按项目池调度；底部任务日志合并显示总结、识别和章节级改写。
+已在服务端增加项目级执行状态恢复事务。开始流程先清理脱离 worker 的旧锁，发现活跃总结运行时先请求停止，最后强制回收残留的总结、流水线租约和项目操作锁；已完成的总结、识别、改写版本保留，处理中章节回到可继续的 queued 检查点。自动模式的单章节总结/识别重试遇到同项目锁时会等待当前重试完成，不再把并发锁冲突误报为 `SUMMARY_RETRY_FAILED`。
+
+## Recent Actions
+
+- Added `POST /api/projects/{project_id}/execution/recover` with optional `force=true` and wired it into `start_pipeline`, rewrite starts, failure retries, and skip actions.
+- Added storage coverage for stale paused locks and force recovery of an active orphaned summary run; added HTTP recovery-route coverage.
+- Added bridge coverage that verifies safe and forced recovery calls happen before a new pipeline start.
+- Rebuilt UI, Windows desktop Release, and Android arm64 Release packages.
 
 ## Changed / Relevant Files
 
-- `apps/ui/src/workbench-bridge.ts`: 合并阅读命令、自动恢复优先级、动态并发、结构化活动任务日志。
-- `apps/ui/public/workbench/bridge.js`: Android/桌面合并阅读兜底、虚拟列表章节点击、上下章导航。
-- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`, `pipeline-CB9O-Iho.js`, `Progress-BU3DqSiX.css`: 生成的 legacy workbench 阅读和活动日志资源。
-- `crates/storage/src/lib.rs`, `crates/application/src/lib.rs`, `crates/application/src/pipeline.rs`, `crates/application/src/summary.rs`: 启动恢复、暂停继续归一化、项目级并发。
-- `scripts/patch-legacy-progress.mjs`, `scripts/patch-legacy-modes.mjs`: 可重复生成/补丁逻辑。
-- `target/release/renovel-native.exe`: Windows portable Release。
-- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`: Android arm64 Release。
+- `crates/storage/src/lib.rs`: project-scoped durable execution recovery and regression tests.
+- `apps/server/src/lib.rs`: recovery route/query and HTTP regression test.
+- `apps/ui/src/workbench-bridge.ts`: shared start recovery sequence and serialized automatic summary retry lock handling.
+- `apps/ui/test/workbench-execution.test.mjs`, `apps/ui/test/workbench.test.mjs`: bridge/static regression coverage.
+- `GIT_NOTES.md`: release and validation record.
 
 ## Validation
 
 - `cargo fmt --all -- --check` -> passed.
-- `cargo test --workspace --no-fail-fast` -> passed.
+- `cargo test --workspace --no-fail-fast` -> passed (all workspace suites).
 - `npm.cmd run lint` -> passed.
 - `npm.cmd --prefix apps/ui run typecheck` -> passed.
 - `npm.cmd --prefix apps/ui run test:unit` -> 97/97 passed.
 - `npm.cmd run build:ui` -> passed.
-- `npm.cmd run build:desktop` -> passed; EXE SHA-256 `B336C0C6F73C8F790C58C3D2A764DF5A552EB26FB516EBFA00F15C1163C37372`.
-- `npm.cmd run build:android:release` -> passed; APK SHA-256 `2FA58372B6F3B7A4BD7ED21344CB64C7CBBC65D0A516D9EAE13195D2684B9017`; apksigner v2 passed.
-- Android emulator `emulator-5554`: automatic and semi-automatic merge reader checks passed; force-stop/relaunch changed unfinished identification from queued to processing without hang; active progress events contained chapter-level task labels.
-- Windows Release CDP: automatic reader first chapter loaded and next moved `chapter-0 → chapter-1`; semi-automatic reader loaded while processing.
-- Fresh Windows reader projects: automatic `3dfdf7c2-beb2-467e-bc73-bcae5bcf96f8` and semi-automatic `4f5369be-e00b-49ed-a963-c87a5d1ff2b9`; both loaded正文 from merge output before processing.
+- `npm.cmd run build:desktop` -> passed; EXE SHA-256 `F497C31E33F91B8A81775016E6F4A9FB6ACB9D6EC1D9AAF23D448B4BEC3AFF3B`.
+- `npm.cmd run build:android:release` -> passed; APK SHA-256 `97181E6BB2C57EB2A24954174D0A254A531C1F05094A1C76A3CBD03F8BB29CEC`; APK v2 signature verified.
+- `npm.cmd run release:check -- --strict` -> passed.
 
 ## Blockers / Risks
 
-- Existing compiler warnings for `load_snapshot_template` and `SyncCoordinator::new` are unrelated.
-- Long provider-backed full-book completion was not required for this logic smoke; real reader, stop/restart, and event paths were exercised against existing fresh acceptance projects.
-- `.codex/` diagnostics, generated targets, databases, novels, credentials, and other untracked artifacts were not staged.
-
-## Commit / Working Tree
-
-- Implementation commit `def81c5` is pushed to `origin/main`.
-- `GIT_NOTES.md` contains this validation and artifact record; this handoff file is intentionally local/ignored.
-- Generated outputs remain ignored; intentional tracked product changes are committed.
+- Existing unrelated compiler warnings remain in `load_snapshot_template` and `SyncCoordinator::new`.
+- The local native desktop launch helper was blocked by execution policy during this pass; storage, HTTP, bridge, and full workspace tests cover the new recovery behavior. Existing prior Android/Windows real reader and restart smoke evidence remains recorded in the preceding handoff/GIT notes.
+- `.codex/` diagnostics, generated targets, databases, novels, credentials, and other untracked artifacts must stay unstaged.
 
 ## Next Steps
 
-No required product work remains. Future sessions can install the two artifacts above and repeat the same CDP/ADB smoke if a provider-backed regression is suspected.
+1. Review the staged diff and commit the recovery fix.
+2. Push `main` to `origin` and record the final commit hash here and in `GIT_NOTES.md`.
+3. If desired, install the two release artifacts and repeat the existing emulator/desktop UI smoke using the new recovery endpoint.
+
+## Notes For Next Session
+
+- The recovery endpoint is intentionally project-scoped. `force=false` leaves active durable runs untouched; `force=true` is called only after the bridge's stop/drain attempt and fences the project's remaining state.
+- Do not stage `.codex/` artifacts or runtime data.

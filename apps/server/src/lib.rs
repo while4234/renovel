@@ -233,6 +233,10 @@ fn base_router() -> Router<AppState> {
             "/api/projects/{project_id}/workspace",
             get(project_workspace),
         )
+        .route(
+            "/api/projects/{project_id}/execution/recover",
+            post(recover_project_execution),
+        )
         .route("/api/runs/{run_id}", get(get_pipeline_run))
         .route("/api/runs/{run_id}/stop", post(stop_pipeline_run))
         .route("/api/runs/{run_id}/cancel", post(cancel_pipeline_run))
@@ -485,6 +489,12 @@ struct SourceRevisionQuery {
 #[derive(Debug, Deserialize)]
 struct SplitRevisionQuery {
     source_revision: i64,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ExecutionRecoveryQuery {
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2077,6 +2087,32 @@ async fn start_pipeline_run(
     match pipeline.start_mock_run_and_spawn_worker(project_id, request) {
         Ok(run) => (StatusCode::CREATED, Json(json!({"run": run}))),
         Err(error) => pipeline_error_response(error),
+    }
+}
+
+/// Fence durable execution state for an explicit workbench start.
+///
+/// Native startup recovery runs when the service is constructed, but a
+/// legacy workbench can be restarted inside the same server process.  Keep
+/// this project-scoped endpoint idempotent so every processing mode can clear
+/// stale summary/rewrite markers before it resumes its durable checkpoints.
+async fn recover_project_execution(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Query(query): Query<ExecutionRecoveryQuery>,
+) -> impl IntoResponse {
+    let Some(summary) = state.service.summary() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "summary storage is not configured"})),
+        );
+    };
+    match summary
+        .storage()
+        .recover_project_execution_state(project_id, query.force)
+    {
+        Ok(recovered) => (StatusCode::OK, Json(json!({"recovered": recovered}))),
+        Err(error) => storage_error_response(error),
     }
 }
 
@@ -7444,6 +7480,52 @@ mod tests {
                     chapter["summaryStatus"] == "succeeded"
                         && chapter["identificationStatus"] == "succeeded"
                 })
+        );
+    }
+
+    #[tokio::test]
+    async fn project_execution_recovery_route_clears_stale_operation_lock() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let project = storage
+            .create_project("execution-recovery-http")
+            .expect("project");
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+        storage
+            .acquire_project_operation_lock(
+                project.id,
+                "summary-chapter-regeneration",
+                "single chapter regeneration is running: chapter-113",
+                1,
+            )
+            .expect("stale lock");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/projects/{}/execution/recover", project.id))
+                    .body(Body::empty())
+                    .expect("recovery request"),
+            )
+            .await
+            .expect("recovery response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("recovery body");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("recovery JSON");
+        assert_eq!(payload["recovered"], 1);
+        assert!(
+            storage
+                .project_operation_lock(project.id)
+                .expect("lock lookup")
+                .is_none()
         );
     }
 
