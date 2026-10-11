@@ -79,6 +79,12 @@ function numberValue(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+function retryDelayMsFromConfig(config: Record<string, unknown>, fallbackSeconds = 5): number {
+  const raw = config.retryDelaySeconds ?? config.retry_delay_seconds ?? config.retryDelay;
+  const seconds = typeof raw === "number" && Number.isFinite(raw) ? raw : fallbackSeconds;
+  return Math.round(Math.max(0, Math.min(3_600, seconds)) * 1_000);
+}
+
 // A published rewrite body is a usable checkpoint even when its measured
 // growth is below the requested target. `too_short` is a quality warning that
 // may be repaired explicitly; it is not a technical failure and must not
@@ -1025,6 +1031,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     automatic?: boolean;
     autoRetryCount?: number;
     maxConcurrency?: number;
+    retryDelayMs?: number;
   };
   // The workbench bundle invokes commands concurrently (the stop
   // button is a second invoke while start_rewrite_stage is still awaiting the
@@ -1524,6 +1531,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const capability = normalizeServerCapability(raw.capability, inferModelCapability(provider, modelId, protocol));
     const reasoning = normalizeReasoningSelection(raw.reasoning ?? config.reasoning ?? config.reasoningEffort ?? config.reasoning_effort);
     const timeoutSeconds = numberValue(raw.timeoutSeconds ?? raw.timeout_seconds ?? raw.timeout ?? config.timeoutSeconds ?? config.timeout_seconds, 300);
+    const retryDelaySeconds = retryDelayMsFromConfig({
+      retryDelaySeconds: raw.retryDelaySeconds
+        ?? raw.retry_delay_seconds
+        ?? raw.retryDelay
+        ?? config.retryDelaySeconds
+        ?? config.retry_delay_seconds
+        ?? config.retryDelay,
+    }) / 1000;
     return {
       id: stringValue(raw.id),
       name: stringValue(raw.displayName ?? raw.display_name, stringValue(raw.modelId ?? raw.model_id, "模型")),
@@ -1535,6 +1550,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       temperature: numberValue(raw.temperature ?? config.temperature, 0.7),
       maxTokens: numberValue(raw.maxTokens ?? raw.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
       timeout: timeoutSeconds > 0 ? timeoutSeconds : 300,
+      retryDelaySeconds,
       reasoning,
       reasoningSupported: capability.reasoningSupported,
       reasoningOptions: capability.reasoningOptions,
@@ -1657,6 +1673,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       temperature: numberValue(data.temperature, 0.7),
       maxTokens: numberValue(data.maxTokens, 128_000),
       timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)),
+      retryDelaySeconds: Math.max(0, Math.min(3_600, numberValue(data.retryDelaySeconds, Number(existingConfig.retryDelaySeconds ?? existingConfig.retry_delay_seconds ?? existingConfig.retryDelay ?? 5)))),
     } as Record<string, unknown>;
     if (baseUrl) {
       nextConfig.baseUrl = baseUrl;
@@ -1725,6 +1742,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         temperature: numberValue(model.temperature ?? config.temperature, 0.7),
         maxTokens: numberValue(model.maxTokens ?? model.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
         timeout: Math.max(1, numberValue(model.timeoutSeconds ?? model.timeout_seconds ?? model.timeout ?? config.timeoutSeconds ?? config.timeout_seconds, 300)),
+        retryDelaySeconds: Math.max(0, Math.min(3_600, numberValue(model.retryDelaySeconds ?? model.retry_delay_seconds ?? model.retryDelay ?? config.retryDelaySeconds ?? config.retry_delay_seconds ?? config.retryDelay, 5))),
         reasoning: normalizeReasoningSelection(model.reasoning ?? config.reasoning ?? config.reasoningEffort ?? config.reasoning_effort),
         apiKey: secret ?? "",
       });
@@ -1784,6 +1802,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         temperature: numberValue(model.temperature, 0.7),
         maxTokens: numberValue(model.maxTokens, 128_000),
         timeout: numberValue(model.timeout, 300),
+        retryDelaySeconds: numberValue(model.retryDelaySeconds ?? model.retry_delay_seconds ?? model.retryDelay, 5),
         reasoning: normalizeReasoningSelection(model.reasoning),
       }, existingModelId);
       importedModels.push(imported);
@@ -2428,6 +2447,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             summaryTemplateRevision: Number.isFinite(selectedSummaryTemplateRevision) ? selectedSummaryTemplateRevision : undefined,
             concurrency: numberValue(data.concurrency, NaN),
             targetCharacters: numberValue(data.expandWordCount, NaN),
+            autoRetryCount: numberValue(data.autoRetryCount, NaN),
             templateDocument: nextRewriteDocument,
             summaryTemplateDocument: nextSummaryDocument,
             rewriteTemplateDocument: nextRewriteDocument,
@@ -2754,8 +2774,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             emit("pipeline-complete", { projectId });
             return result(true);
           }
-           if (processingMode === "automatic" && currentStage < 5) {
-            if (!automaticExecutions.has(projectId)) await runAutomatic(projectId);
+          if (processingMode === "automatic" && currentStage < 5) {
+            await runAutomatic(projectId);
+            if ((projectStageOverrides.get(projectId) ?? 2) < 5) return result(true);
             projectStageOverrides.set(projectId, 5);
             projectStatusOverrides.set(projectId, (automaticFailureCounts.get(projectId) ?? 0) > 0 ? "completed_with_issues" : "pending");
             emit("pipeline-project-status", { projectId, status: projectStatusOverrides.get(projectId), currentStage: 5, processingMode: "automatic" });
@@ -2775,7 +2796,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               emit("pipeline-project-status", { projectId, status: "pending", currentStage: 5 });
               return result(true);
             }
-            await executeRewrite(projectId);
+            await executeRewrite(projectId, undefined, {
+              ...(await rewriteExecutionOptionsForProject(projectId)),
+            });
             const recoveryStage = rewriteRecoveryStages.get(projectId);
             rewriteRecoveryStages.delete(projectId);
             // Completing generation leaves the project on rewrite.  The
@@ -2813,7 +2836,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
           projectErrorOverrides.delete(projectId);
           const chapterIds = Array.isArray(value.chapterIds) ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean)) : undefined;
-          await executeRewrite(projectId, chapterIds?.size ? chapterIds : undefined);
+          await executeRewrite(projectId, chapterIds?.size ? chapterIds : undefined, {
+            ...(await rewriteExecutionOptionsForProject(projectId)),
+          });
           const recoveryStage = rewriteRecoveryStages.get(projectId);
           rewriteRecoveryStages.delete(projectId);
           // The rewrite command never advances automatically.  The legacy
@@ -2887,7 +2912,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectStatusOverrides.set(projectId, "running");
           projectStageOverrides.set(projectId, 4);
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
-          let rewriteReady = await executeRewrite(projectId, requestedIds.size ? requestedIds : undefined);
+          let rewriteReady = await executeRewrite(projectId, requestedIds.size ? requestedIds : undefined, {
+            ...(await rewriteExecutionOptionsForProject(projectId)),
+          });
           if (rewriteReady) {
             try {
               const refreshedWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
@@ -2914,6 +2941,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "cancel_pipeline": {
           const projectId = stringValue(value.projectId ?? record(value.request).projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          const automaticExecution = automaticExecutions.get(projectId);
+          if (automaticExecution) automaticExecution.cancelRequested = true;
+          const summaryExecution = summaryExecutions.get(projectId);
+          if (summaryExecution) summaryExecution.cancelRequested = true;
+          const identificationExecution = identificationExecutions.get(projectId);
+          if (identificationExecution) identificationExecution.cancelRequested = true;
           const execution = rewriteExecutions.get(projectId);
           if (execution) {
             execution.cancelRequested = true;
@@ -2930,17 +2963,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               execution.cancelledEventSent = true;
               emit("pipeline-cancelled", { projectId, stage: 4 });
             }
+            if (automaticExecution) await stopActiveSummaryRun(projectId).catch(() => undefined);
             return result(true);
           }
           // Summary runs use a durable server-side worker.  Keep stop useful
           // even when the bridge has no local rewrite controller (for example
           // after a native restart or while the summary stage is active).
-          const automaticExecution = automaticExecutions.get(projectId);
-          if (automaticExecution) automaticExecution.cancelRequested = true;
-          const summaryExecution = summaryExecutions.get(projectId);
-          if (summaryExecution) summaryExecution.cancelRequested = true;
-          const identificationExecution = identificationExecutions.get(projectId);
-          if (identificationExecution) identificationExecution.cancelRequested = true;
           projectStatusOverrides.set(projectId, "pending");
           const stopStage = projectStageOverrides.get(projectId) === 3 ? 3 : 2;
           projectStageOverrides.set(projectId, stopStage);
@@ -3170,6 +3198,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       return 2;
     }
     const snapshot = record(payload.snapshot);
+    const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+    const projectRetryCount = Math.max(0, Math.min(10, numberValue(snapshotConfig.autoRetryCount, 3)));
+    const summaryRetryDelayMs = retryDelayMsFromConfig(parseJson(snapshotConfig.summaryModelConfig ?? snapshotConfig.modelConfig));
     const source = record(payload.source);
     const split = record(payload.split);
     const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
@@ -3373,8 +3404,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             retryStage: stage === 2 ? "summary" : "identification",
             attempt,
             maxRetries: projectRetryCount,
-            delayMs: 0,
+            delayMs: summaryRetryDelayMs,
           });
+          if (summaryRetryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, summaryRetryDelayMs));
           if (summaryExecution.cancelRequested) {
             executionMap.delete(projectId);
             return stage;
@@ -3556,6 +3588,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     queuedRewrite: Set<string>;
     failed: Set<string>;
     skipped: Set<string>;
+    publishedRewriteSeen: Set<string>;
+    summaryRetryDelayMs: number;
+    rewriteRetryDelayMs: number;
     rewritePromise?: Promise<void>;
   };
   const automaticExecutions = new Map<string, AutomaticExecution>();
@@ -3572,6 +3607,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const split = record(workspace.split);
     const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
     const retryCount = Math.max(0, Math.min(10, numberValue(snapshotConfig.autoRetryCount, 3)));
+    const summaryRetryDelayMs = retryDelayMsFromConfig(parseJson(snapshotConfig.summaryModelConfig ?? snapshotConfig.modelConfig));
+    const rewriteRetryDelayMs = retryDelayMsFromConfig(parseJson(snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig));
     const configuredConcurrency = Math.max(1, Math.min(64, numberValue(snapshot.concurrency, 3)));
     // The summary worker reserves all but one slot for the rewrite lane. Keep
     // one rewrite worker so a ready chapter starts as soon as a pool slot is
@@ -3618,6 +3655,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       queuedRewrite: new Set(),
       failed: new Set(),
       skipped: new Set(),
+      publishedRewriteSeen: new Set(),
+      summaryRetryDelayMs,
+      rewriteRetryDelayMs,
     };
     automaticExecutions.set(projectId, execution);
     summaryExecutions.set(projectId, { projectId, runId, phase: "all", cancelRequested: false });
@@ -3652,14 +3692,26 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       }
       counter.set(chapterId, current + 1);
       execution.retrying.add(key);
-      emit("pipeline-retry", { projectId, chapterId, stage: identificationOnly ? 3 : 2, retryStage: identificationOnly ? "identification" : "summary", attempt: current + 1, maxRetries: retryCount });
-      void options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
-        method: "POST",
-        body: JSON.stringify({ useCurrentModel: true, identificationOnly }),
-      }).catch((error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        emit("pipeline-error", { projectId, chapterId, stage: identificationOnly ? 3 : 2, message, retryable: current + 1 < retryCount, code: identificationOnly ? "IDENTIFICATION_RETRY_FAILED" : "SUMMARY_RETRY_FAILED" });
-      }).finally(() => execution.retrying.delete(key));
+      void (async () => {
+        const stage = identificationOnly ? 3 : 2;
+        try {
+          projectStatusOverrides.set(projectId, "running");
+          emit("pipeline-project-status", { projectId, status: "running", currentStage: stage, processingMode: "automatic" });
+          emit("pipeline-retry", { projectId, chapterId, stage, retryStage: identificationOnly ? "identification" : "summary", attempt: current + 1, maxRetries: retryCount, delayMs: execution.summaryRetryDelayMs });
+          const delayMs = execution.summaryRetryDelayMs;
+          if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+          if (execution.cancelRequested) return;
+          await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
+            method: "POST",
+            body: JSON.stringify({ useCurrentModel: true, identificationOnly }),
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          emit("pipeline-error", { projectId, chapterId, stage, message, retryable: current + 1 < retryCount, code: identificationOnly ? "IDENTIFICATION_RETRY_FAILED" : "SUMMARY_RETRY_FAILED" });
+        } finally {
+          execution.retrying.delete(key);
+        }
+      })();
     };
 
     const inspectCandidates = async (chapterId: string): Promise<Record<string, unknown>[]> => {
@@ -3683,6 +3735,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const markPublishedRewriteCompleted = (chapter: Record<string, unknown>): void => {
       const chapterId = stringValue(chapter.id);
       if (!chapterId) return;
+      if (execution.publishedRewriteSeen.has(chapterId)) return;
+      execution.publishedRewriteSeen.add(chapterId);
       const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
       const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
       rewriteChapterOutcomes.set(projectId, outcomes);
@@ -3716,20 +3770,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         automatic: true,
         autoRetryCount: retryCount,
         maxConcurrency: rewriteConcurrency,
+        retryDelayMs: execution.rewriteRetryDelayMs,
       }).then(() => {
         const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
         for (const chapterId of chapterIds) {
           const outcome = outcomes.get(chapterId);
           if (stringValue(outcome?.status) === "completed" || stringValue(outcome?.status) === "skipped") continue;
-          const current = execution.rewriteRetries.get(chapterId) ?? 0;
-          if (current < retryCount) {
-            execution.rewriteRetries.set(chapterId, current + 1);
-            execution.queuedRewrite.add(chapterId);
-            emit("pipeline-retry", { projectId, chapterId, stage: 4, retryStage: "rewrite", attempt: current + 1, maxRetries: retryCount });
-          } else {
-            execution.failed.add(chapterId);
-            emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "error", retryExhausted: true, retryCount: current });
-          }
+          // Allocation and every generated scene already consumed their own
+          // retry budget. Requeuing the whole chapter would multiply that
+          // budget and regenerate scenes that had succeeded.
+          execution.failed.add(chapterId);
+          emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "error", retryExhausted: true, retryCount });
         }
       }).catch((error) => {
         if (execution.cancelRequested) return;
@@ -3824,13 +3875,26 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
   };
 
+  const rewriteExecutionOptionsForProject = async (
+    projectId: string,
+  ): Promise<Pick<RewriteExecution, "autoRetryCount" | "retryDelayMs">> => {
+    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    const snapshot = record(workspace.snapshot);
+    const config = parseJson(snapshot.configJson ?? snapshot.config_json);
+    return {
+      autoRetryCount: Math.max(0, Math.min(10, numberValue(config.autoRetryCount, 3))),
+      retryDelayMs: retryDelayMsFromConfig(parseJson(config.rewriteModelConfig ?? config.modelConfig)),
+    };
+  };
+
   const runRewrite = async (projectId: string, execution: RewriteExecution): Promise<boolean> => {
     const signal = execution.controller.signal;
     const request = <T>(url: string, init?: RequestInit): Promise<T> => options.requestJson<T>(url, { ...init, signal });
     const cancelled = (): boolean => execution.cancelRequested || signal.aborted;
     const isAbort = (error: unknown): boolean => cancelled() || (error instanceof DOMException && error.name === "AbortError") || record(error).name === "AbortError";
     const ensureActive = (): void => { if (cancelled()) throw new DOMException("改写已停止", "AbortError"); };
-    const retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount, 0)));
+    let retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount, 3)));
+    let allocationRetryDelayMs = 5_000;
     const isRetryableAutomaticError = (error: unknown): boolean => {
       const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
       // Provider refusals and content filters are terminal for this chapter:
@@ -3848,17 +3912,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         try {
           return await operation();
         } catch (error) {
-          if (isAbort(error) || !execution.automatic || !isRetryableAutomaticError(error) || attempt >= retryLimit) throw error;
+          if (isAbort(error) || !isRetryableAutomaticError(error) || attempt >= retryLimit) throw error;
           lastError = error;
+          const delayMs = stage === "allocation" ? allocationRetryDelayMs : execution.retryDelayMs ?? 5_000;
           emit("pipeline-retry", {
             projectId,
             stage: 4,
             retryStage: stage,
             attempt: attempt + 1,
             maxRetries: retryLimit,
+            delayMs,
             message: error instanceof Error ? error.message : String(error),
           });
-          await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, 250 * 2 ** attempt)));
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
       }
       throw lastError ?? new Error(`${stage} failed`);
@@ -3893,8 +3959,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       ensureActive();
       await loadModelCatalog();
       const workspace = await request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
-      const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
       const snapshot = record(workspace.snapshot);
+      const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+      retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount ?? snapshotConfig.autoRetryCount, 3)));
+      allocationRetryDelayMs = execution.retryDelayMs
+        ?? retryDelayMsFromConfig(parseJson(snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig));
+      const rewriteRetryDelayMs = execution.retryDelayMs
+        ?? retryDelayMsFromConfig(parseJson(snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig));
+      execution.retryDelayMs = rewriteRetryDelayMs;
+      const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
       const source = record(workspace.source);
       const split = record(workspace.split);
       const runs = await request<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
@@ -4117,18 +4190,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               execution.planIds.add(allocationPlanId);
               try {
                 try {
-                  const allocation = await retryAutomatic("allocation", () => request<Record<string, unknown>>("/api/rewrite/allocate", {
-                    method: "POST",
-                    body: JSON.stringify({
-                      projectId,
-                      sourceId: source.id,
-                      sourceRevision: numberValue(source.revision),
-                      splitRevision: numberValue(split.revision),
-                      plan: childPlan,
-                      chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
-                    }),
-                  }));
-                  allocationGroups = parseRewriteAllocation(childPlan, job.windows, allocation);
+                  allocationGroups = await retryAutomatic("allocation", async () => {
+                    const allocation = await request<Record<string, unknown>>("/api/rewrite/allocate", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        projectId,
+                        sourceId: source.id,
+                        sourceRevision: numberValue(source.revision),
+                        splitRevision: numberValue(split.revision),
+                        plan: childPlan,
+                        chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+                      }),
+                    });
+                    return parseRewriteAllocation(childPlan, job.windows, allocation);
+                  });
                 } catch (error) {
                   if (execution.automatic) throw error;
                   // Allocation is an advisory grouping step.  A malformed
@@ -4150,7 +4225,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             for (const [groupIndex, group] of allocationGroups.entries()) {
               ensureActive();
               const budgetById = new Map(group.budgets.map((budget) => [budget.windowId, budget.targetDelta]));
-              const groupWindows = group.windowIds.map((windowId) => {
+              const groupWindows: Record<string, unknown>[] = group.windowIds.map((windowId) => {
                 const window = windowsById.get(windowId);
                 if (!window) throw new Error(`场景字数规划引用了未知窗口：${windowId}`);
                 return { ...window, targetDelta: budgetById.get(windowId) ?? numberValue(window.targetDelta, 0) };
@@ -4166,17 +4241,29 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               };
               execution.planIds.add(groupPlanId);
               try {
-                generatedResponses.push(await retryAutomatic("rewrite", () => request<Record<string, unknown>>("/api/rewrite/generate", {
-                  method: "POST",
-                  body: JSON.stringify({
-                    projectId,
-                    sourceId: source.id,
-                    sourceRevision: numberValue(source.revision),
-                    splitRevision: numberValue(split.revision),
-                    plan: groupPlan,
-                    chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
-                  }),
-                })));
+                generatedResponses.push(await retryAutomatic("rewrite", async () => {
+                  const generated = await request<Record<string, unknown>>("/api/rewrite/generate", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      projectId,
+                      sourceId: source.id,
+                      sourceRevision: numberValue(source.revision),
+                      splitRevision: numberValue(split.revision),
+                      plan: groupPlan,
+                      chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+                    }),
+                  });
+                  const replacements = (Array.isArray(generated.replacements) ? generated.replacements : []).map(record);
+                  const expectedIds = new Set(groupWindows.map((window) => stringValue(window.windowId)));
+                  const returnedIds = new Set(replacements.map((replacement) => stringValue(replacement.windowId)).filter(Boolean));
+                  const missingCount = [...expectedIds].filter((windowId) => !returnedIds.has(windowId)).length;
+                  const emptyCount = replacements.filter((replacement) => !stringValue(replacement.replacement).trim()).length;
+                  const duplicateCount = replacements.length - returnedIds.size;
+                  if (replacements.length !== expectedIds.size || missingCount > 0 || emptyCount > 0 || duplicateCount > 0) {
+                    throw new Error(`模型响应校验失败：应返回${expectedIds.size}个场景片段，实际${replacements.length}个，缺失${missingCount}个，重复${duplicateCount}个，空响应${emptyCount}个`);
+                  }
+                  return generated;
+                }));
               } finally {
                 execution.planIds.delete(groupPlanId);
               }
@@ -4263,7 +4350,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const executeRewrite = async (
     projectId: string,
     chapterIds?: Set<string>,
-    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency"> = {},
+    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency" | "retryDelayMs"> = {},
   ): Promise<boolean> => {
     const existing = rewriteExecutions.get(projectId);
     if (existing) return false;
@@ -4288,7 +4375,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
   const emit = (event: string, payload: unknown) => {
     const frame = options.iframe?.();
-    frame?.contentWindow?.postMessage({ type: "renovel:workbench:event", event, payload }, window.location.origin);
+    const detail = record(payload);
+    const execution = automaticExecutions.get(stringValue(detail.projectId));
+    const automaticActive = Boolean(execution && !execution.cancelRequested);
+    frame?.contentWindow?.postMessage({
+      type: "renovel:workbench:event",
+      event,
+      payload: automaticActive && event !== "pipeline-project-status" ? { ...detail, automaticActive } : payload,
+    }, window.location.origin);
   };
 
   const registerFile = (name: string, bytes: Uint8Array): string => {

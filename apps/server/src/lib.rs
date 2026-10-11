@@ -4328,6 +4328,19 @@ fn prepare_model_config(
         "timeoutSeconds".to_owned(),
         serde_json::Value::from(timeout_seconds),
     );
+    // Retry spacing belongs to the saved model connection, so two models
+    // backed by the same provider can use different backoff policies. Keep a
+    // small non-negative default for legacy records that predate this field.
+    let retry_delay_seconds = json_u64(
+        object,
+        &["retryDelaySeconds", "retry_delay_seconds", "retryDelay"],
+    )
+    .unwrap_or(5)
+    .min(3_600);
+    object.insert(
+        "retryDelaySeconds".to_owned(),
+        serde_json::Value::from(retry_delay_seconds),
+    );
     let inferred_loopback_http = object
         .get("baseUrl")
         .or_else(|| object.get("base_url"))
@@ -4509,6 +4522,7 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "temperature": config.get("temperature"),
         "maxTokens": config.get("maxTokens").or_else(|| config.get("max_tokens")),
         "timeoutSeconds": config.get("timeoutSeconds").or_else(|| config.get("timeout_seconds")).and_then(serde_json::Value::as_u64).unwrap_or(300),
+        "retryDelaySeconds": config.get("retryDelaySeconds").or_else(|| config.get("retry_delay_seconds")).or_else(|| config.get("retryDelay")).and_then(serde_json::Value::as_u64).unwrap_or(5).min(3_600),
         "allowInsecureHttp": config.get("allowInsecureHttp").or_else(|| config.get("allow_insecure_http")).and_then(serde_json::Value::as_bool).unwrap_or(false),
         "completionRoute": config.get("completionRoute").or_else(|| config.get("completion_route")),
         "modelsRoute": config.get("modelsRoute").or_else(|| config.get("models_route")),

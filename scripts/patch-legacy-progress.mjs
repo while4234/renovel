@@ -63,6 +63,24 @@ const patches = [
     original: 'I[11]||(I[11]=e("span",null,"停止"',
     replacement: 'I[11]||(I[11]=e("span",null,"暂停"',
   },
+  {
+    name: "automatic mode hides continue",
+    alreadyPatched: '"show-continue-button":!h.value&&g.value?.defaultMode==="semi-auto"&&St.value',
+    original: '"show-continue-button":!h.value&&St.value',
+    replacement: '"show-continue-button":!h.value&&g.value?.defaultMode==="semi-auto"&&St.value',
+  },
+  {
+    name: "automatic mode start only at initial stage",
+    alreadyPatched: '"show-start-button":!h.value&&(g.value?.defaultMode==="auto"',
+    original: '"show-start-button":!h.value&&Et.value',
+    replacement: '"show-start-button":!h.value&&(g.value?.defaultMode==="auto"?(!u.value&&a.value===k.SUMMARIZE&&Ee.value===k.SUMMARIZE):Et.value)',
+  },
+  {
+    name: "automatic mode keeps pause during retry",
+    alreadyPatched: '"show-stop-button":!h.value&&(It.value||g.value?.defaultMode==="auto"',
+    original: '"show-stop-button":!h.value&&It.value',
+    replacement: '"show-stop-button":!h.value&&(It.value||g.value?.defaultMode==="auto"&&u.value)',
+  },
 ];
 
 let patched = source;
@@ -127,7 +145,6 @@ if (!patched.includes('skip_summary_failures')) {
   patched = `${patched.slice(0, identifyStart)}${identify}${patched.slice(identifyEnd)}`;
   changed = true;
 }
-
 
 // Semi-automatic identification starts when the visible stage-3 panel is
 // entered. Keep this hook in the generated legacy bundle because both the
@@ -216,5 +233,29 @@ if (!pipeline.includes(automaticStageCompletionMarker)) {
     throw new Error("legacy pipeline asset is not at the expected revision (automatic running state)");
   }
   pipeline = pipeline.replace(original, replacement);
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
+const automaticErrorMarker = 'this.error=a.message,this.setProjectRunning(a.projectId,!1),o().updateProjectError?.(a.projectId,a.message,a.code,a.stage)';
+if (!pipeline.includes('a.automaticActive?true:!1')) {
+  if (!pipeline.includes(automaticErrorMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (automatic retry state)");
+  }
+  pipeline = pipeline.replace(
+    automaticErrorMarker,
+    'this.error=a.message,this.setProjectRunning(a.projectId,a.automaticActive?true:!1),o().updateProjectError?.(a.projectId,a.message,a.code,a.stage)',
+  );
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
+const alreadyRunningStartMarker = 'this.currentMode=e||null,this.setProjectRunning(t,!1)';
+if (!pipeline.includes('a?.data?.alreadyRunning||this.setProjectRunning')) {
+  if (!pipeline.includes(alreadyRunningStartMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (already running start state)");
+  }
+  pipeline = pipeline.replace(
+    alreadyRunningStartMarker,
+    'this.currentMode=e||null,a?.data?.alreadyRunning||this.setProjectRunning(t,!1)',
+  );
   await writeFile(pipelineAssetPath, pipeline, "utf8");
 }

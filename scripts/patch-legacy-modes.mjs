@@ -10,7 +10,7 @@ async function patchAsset(fileName, patches) {
   let source = await readFile(filePath, "utf8");
   let changed = false;
   for (const patch of patches) {
-    if (source.includes(patch.replacement)) continue;
+    if (source.includes(patch.replacement) || (patch.alreadyPatched && source.includes(patch.alreadyPatched))) continue;
     if (!source.includes(patch.original)) {
       throw new Error(`legacy asset is not at the expected revision (${fileName}: ${patch.name})`);
     }
@@ -23,6 +23,7 @@ async function patchAsset(fileName, patches) {
 await patchAsset("Wizard-DMWAeO_F.js", [
   {
     name: "default semi automatic mode",
+    alreadyPatched: 'defaultMode:"semi-auto"',
     original: 'defaultMode:"auto",concurrency:3,expandWordCount:1e3',
     replacement: 'defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3',
   },
@@ -31,11 +32,44 @@ await patchAsset("Wizard-DMWAeO_F.js", [
     original: 't("div",{class:O(["mode-card","mode-card--disabled",{active:e.formData.defaultMode==="semi-auto"}]),onClick:q(()=>{},["prevent"])},[t("div",As,[d(x(Qt),{size:16})]),n[12]||(n[12]=t("div",{class:"mode-content"},[t("div",{class:"mode-name"},[P(" 半自动模式 "),t("span",{class:"dev-badge"},"开发中")]),t("div",{class:"mode-desc"},"用户标注 + 自动改写，平衡控制与效率")],-1))],2),t("div",{class:O(["mode-card","mode-card--disabled",{active:e.formData.defaultMode==="manual"}]),onClick:q(()=>{},["prevent"])},[t("div",Es,[d(x(ut),{size:16})]),n[13]||(n[13]=t("div",{class:"mode-content"},[t("div",{class:"mode-name"},[P(" 手动模式 "),t("span",{class:"dev-badge"},"开发中")]),t("div",{class:"mode-desc"},"AI 对话式精细改写，适合单章润色")],-1))],2)',
     replacement: 't("div",{class:O(["mode-card",{active:e.formData.defaultMode==="semi-auto"}]),onClick:()=>e.formData.defaultMode="semi-auto"},[t("div",As,[d(x(Qt),{size:16})]),n[12]||(n[12]=t("div",{class:"mode-content"},[t("div",{class:"mode-name"},"半自动模式"),t("div",{class:"mode-desc"},"分阶段审核后进入下一步")],-1))],2)',
   },
+  {
+    name: "wizard retry count state",
+    original: 'defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,modelId:null,txtSplitRules:null',
+    replacement: 'defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,autoRetryCount:3,modelId:null,txtSplitRules:null',
+  },
+  {
+    name: "wizard retry count submit",
+    original: 'expandWordCount:i.expandWordCount,customPrompts:i.customPrompts',
+    replacement: 'expandWordCount:i.expandWordCount,autoRetryCount:i.autoRetryCount,customPrompts:i.customPrompts',
+  },
+  {
+    name: "wizard confirmation semi automatic label",
+    original: 'b.formData.defaultMode==="auto"?"自动模式":b.formData.defaultMode==="manual"?"手动模式":"未知模式"',
+    replacement: 'b.formData.defaultMode==="auto"?"自动模式":b.formData.defaultMode==="semi-auto"?"半自动模式":"未知模式"',
+  },
 ]);
+
+{
+  const fileName = "Wizard-DMWAeO_F.js";
+  const filePath = path.join(assets, fileName);
+  let source = await readFile(filePath, "utf8");
+  const legacyRetryField = ',t("div",{class:"field retry-count-field"},[t("h3",{class:"section-title"},"重试次数"),t("div",{class:"retry-input"},[d(j,{modelValue:e.formData.autoRetryCount,"onUpdate:modelValue":n[3]||(n[3]=V=>e.formData.autoRetryCount=V),min:0,max:10,"default-value":3,"show-input":!0},null,8,["modelValue"])]),t("p",{class:"section-tip"},"默认 3 次；每个章节的每个流程独立计数。")])';
+  source = source.replaceAll(legacyRetryField, "");
+  const retryMarker = '"data-renovel-retry-count":"wizard"';
+  if (!source.includes(retryMarker)) {
+    const tipPattern = /n\[21\]\|\|\(n\[21\]=t\("p",\{class:"section-tip"\}.*?,-1\)\)/;
+    const match = source.match(tipPattern);
+    if (!match || match.index === undefined) throw new Error(`legacy asset is not at the expected revision (${fileName}: retry UI)`);
+    const retryField = `${match[0]},t("div",{class:"field retry-count-field","data-renovel-retry-count":"wizard"},[t("h3",{class:"section-title"},"重试次数"),t("div",{class:"retry-input"},[d(j,{modelValue:e.formData.autoRetryCount,"onUpdate:modelValue":V=>e.formData.autoRetryCount=V,min:0,max:10,"default-value":3,"show-input":!0},null,8,["modelValue"])]),t("p",{class:"section-tip"},"默认 3 次；每个章节的每个流程独立计数。")])`;
+    source = source.replace(match[0], retryField);
+  }
+  await writeFile(filePath, source, "utf8");
+}
 
 await patchAsset("ProjectEditDialog-HBPVTwhR.js", [
   {
     name: "project settings default mode",
+    alreadyPatched: 'defaultMode:"semi-auto"',
     original: 'defaultMode:"auto",concurrency:3,expandWordCount:1e3,aiConfig:null',
     replacement: 'defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,aiConfig:null',
   },
@@ -44,7 +78,96 @@ await patchAsset("ProjectEditDialog-HBPVTwhR.js", [
     original: 'e("div",{class:j(["mode-card-sm",{active:o.defaultMode==="auto",disabled:!0}])},[e("div",mt,[l(u(ae),{size:14})]),t[18]||(t[18]=e("div",{class:"mode-info-sm"},[e("div",{class:"mode-name-sm"},"自动模式"),e("div",{class:"mode-desc-sm"},"自动化批量处理，适合整本书改写")],-1)),o.defaultMode==="auto"?(m(),g("div",pt,[l(u(W),{size:14})])):P("",!0)],2),e("div",{class:j(["mode-card-sm",{active:o.defaultMode==="semi-auto",disabled:!0}])},[e("div",vt,[l(u(Fe),{size:14})]),t[19]||(t[19]=e("div",{class:"mode-info-sm"},[e("div",{class:"mode-name-sm"},"半自动模式"),e("div",{class:"mode-desc-sm"},"用户标注 + 自动改写，平衡控制与效率")],-1)),o.defaultMode==="semi-auto"?(m(),g("div",ft,[l(u(W),{size:14})])):P("",!0)],2),e("div",{class:j(["mode-card-sm",{active:o.defaultMode==="manual",disabled:!0}])},[e("div",bt,[l(u(ie),{size:14})]),t[20]||(t[20]=e("div",{class:"mode-info-sm"},[e("div",{class:"mode-name-sm"},"手动模式"),e("div",{class:"mode-desc-sm"},"AI 对话式精细改写，适合单章润色")],-1)),o.defaultMode==="manual"?(m(),g("div",_t,[l(u(W),{size:14})])):P("",!0)],2)])])',
     replacement: 'e("div",{class:j(["mode-card-sm",{active:o.defaultMode==="auto",disabled:!0}])},[e("div",mt,[l(u(ae),{size:14})]),t[18]||(t[18]=e("div",{class:"mode-info-sm"},[e("div",{class:"mode-name-sm"},"自动模式"),e("div",{class:"mode-desc-sm"},"章节完成总结后立即排队改写")],-1)),o.defaultMode==="auto"?(m(),g("div",pt,[l(u(W),{size:14})])):P("",!0)],2),e("div",{class:j(["mode-card-sm",{active:o.defaultMode==="semi-auto",disabled:!0}])},[e("div",vt,[l(u(Fe),{size:14})]),t[19]||(t[19]=e("div",{class:"mode-info-sm"},[e("div",{class:"mode-name-sm"},"半自动模式"),e("div",{class:"mode-desc-sm"},"分阶段审核后进入下一步")],-1)),o.defaultMode==="semi-auto"?(m(),g("div",ft,[l(u(W),{size:14})])):P("",!0)],2)])])',
   },
+  {
+    name: "project retry count state",
+    original: 'o=F({name:"",defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,aiConfig:null})',
+    replacement: 'o=F({name:"",defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,autoRetryCount:3,aiConfig:null})',
+  },
+  {
+    name: "project retry count reset",
+    original: 'o.expandWordCount=1e3,o.aiConfig=null,h.value=null',
+    replacement: 'o.expandWordCount=1e3,o.autoRetryCount=3,o.aiConfig=null,h.value=null',
+  },
+  {
+    name: "project retry count load",
+    original: 'o.expandWordCount=i.project.expandWordCount??1e3,await be()',
+    replacement: 'o.expandWordCount=i.project.expandWordCount??1e3,o.autoRetryCount=i.project.autoRetryCount??3,await be()',
+  },
+  {
+    name: "project retry count save",
+    original: 'const t={name:o.name,concurrency:o.concurrency,expandWordCount:o.expandWordCount,modelId:n.value.id,customPrompts:s}',
+    replacement: 'const t={name:o.name,concurrency:o.concurrency,expandWordCount:o.expandWordCount,autoRetryCount:o.autoRetryCount,modelId:n.value.id,customPrompts:s}',
+  },
 ]);
+
+// The native workbench uses the legacy model-management route. Keep the
+// provider-specific retry interval visible there as well as in the modern
+// management page; the bridge persists it with the selected model record.
+await patchAsset("ModelManagement-CGJkAAxC.js", [
+  {
+    name: "model retry delay state",
+    alreadyPatched: 'retryDelaySeconds:5',
+    original: 'timeout:300})',
+    replacement: 'timeout:300,retryDelaySeconds:5})',
+  },
+  {
+    name: "model retry delay load",
+    alreadyPatched: 't.retryDelaySeconds=a.retryDelaySeconds??5',
+    original: 't.timeout=a.timeout,h.value=!0',
+    replacement: 't.timeout=a.timeout,t.retryDelaySeconds=a.retryDelaySeconds??5,h.value=!0',
+  },
+  {
+    name: "model retry delay reset",
+    alreadyPatched: 't.retryDelaySeconds=5,D.value=[]',
+    original: 't.timeout=300,D.value=[]',
+    replacement: 't.timeout=300,t.retryDelaySeconds=5,D.value=[]',
+  },
+  {
+    name: "model retry delay save",
+    alreadyPatched: 'const a={...Ue(t),retryDelaySeconds:t.retryDelaySeconds}',
+    original: 'const a=Ue(t);if(T.value==="add")',
+    replacement: 'const a={...Ue(t),retryDelaySeconds:t.retryDelaySeconds};if(T.value==="add")',
+  },
+]);
+
+{
+  const fileName = "ModelManagement-CGJkAAxC.js";
+  const filePath = path.join(assets, fileName);
+  let source = await readFile(filePath, "utf8");
+  const timeoutField = 's("div",Bs,[e[51]||(e[51]=s("label",{class:"param-label"},"Timeout (s)",-1)),o(G,{modelValue:t.timeout,"onUpdate:modelValue":e[13]||(e[13]=l=>t.timeout=l),min:10,max:600,step:10,class:"param-input"},null,8,["modelValue"])])';
+  if (!source.includes(timeoutField)) {
+    throw new Error(`legacy asset is not at the expected revision (${fileName}: retry delay UI)`);
+  }
+  const retryField = 's("div",{class:"param-item retry-delay-field","data-renovel-retry-delay":"model"},[e[62]||(e[62]=s("label",{class:"param-label"},"重试间隔（秒）",-1)),o(G,{modelValue:t.retryDelaySeconds,"onUpdate:modelValue":l=>t.retryDelaySeconds=l,min:0,max:3600,step:1,class:"param-input"},null,8,["modelValue"])])';
+  // Remove every previously injected copy before inserting exactly one. This
+  // keeps the generated legacy asset stable when the patch script is rerun.
+  source = source.replaceAll(`,${retryField}`, "");
+  source = source.replace(timeoutField, `${timeoutField},${retryField}`);
+  await writeFile(filePath, source, "utf8");
+}
+
+// The generated settings dialog has no source component in this repository.
+// Add the project-level retry field to its basic tab while keeping the patch
+// idempotent across UI rebuilds.
+{
+  const fileName = "ProjectEditDialog-HBPVTwhR.js";
+  const filePath = path.join(assets, fileName);
+  let source = await readFile(filePath, "utf8");
+  const legacyRetryField = ',e("div",{class:"field retry-count-field"},[e("div",{class:"label"},"重试次数"),e("div",{class:"input-number-wrapper"},[l(he,{modelValue:o.autoRetryCount,"onUpdate:modelValue":t[28]||(t[28]=a=>o.autoRetryCount=a),min:0,max:10,disabled:p.value,"show-input":""},null,8,["modelValue","disabled"])]),e("div",{class:"field-tip"},"默认 3 次；每个章节的每个流程独立计数。")])';
+  source = source.replaceAll(legacyRetryField, "");
+  const retryMarker = '"data-renovel-retry-count":"project"';
+  if (!source.includes(retryMarker)) {
+    const wordInput = 'o.expandWordCount,"onUpdate:modelValue"';
+    const inputIndex = source.indexOf(wordInput);
+    if (inputIndex < 0) throw new Error(`legacy asset is not at the expected revision (${fileName}: retry UI)`);
+    const sectionEnd = source.indexOf('])])],512),[[L,b.value==="basic"]])', inputIndex);
+    if (sectionEnd < 0) throw new Error(`legacy asset is not at the expected revision (${fileName}: retry UI end)`);
+    const retryField = ',e("div",{class:"field retry-count-field","data-renovel-retry-count":"project"},[e("div",{class:"label"},"重试次数"),e("div",{class:"input-number-wrapper"},[l(he,{modelValue:o.autoRetryCount,"onUpdate:modelValue":a=>o.autoRetryCount=a,min:0,max:10,disabled:p.value,"show-input":""},null,8,["modelValue","disabled"])]),e("div",{class:"field-tip"},"默认 3 次；每个章节的每个流程独立计数。")])';
+    const insertionIndex = sectionEnd + 2;
+    source = `${source.slice(0, insertionIndex)}${retryField}${source.slice(insertionIndex)}`;
+  }
+  await writeFile(filePath, source, "utf8");
+}
 
 await patchAsset("ProjectList-R3GfWTol.js", [
   {

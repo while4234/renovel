@@ -88,7 +88,7 @@ function createSummaryBackend({ initialRunStatus = "running", conflict = false, 
         : "running";
     return {
       project: { id: "project-neutral", name: "中性验收工程", status: "running", currentStage: 2 },
-      snapshot: { id: "snapshot-neutral", templateId: "" },
+      snapshot: { id: "snapshot-neutral", templateId: "", configJson: JSON.stringify({ autoRetryCount: terminalWithIssues ? 0 : 3 }) },
       source: { id: "source-neutral", revision: 1 },
       split: { id: "split-neutral", revision: 1 },
       summaryRun: run(),
@@ -354,7 +354,7 @@ function createNavigationBackend(summarySkipChapterIds) {
   ];
   const workspace = {
     project: { id: "project-neutral", name: "中性验收工程", status: "pending", currentStage: 4 },
-    snapshot: { id: "snapshot-neutral", templateId: "" },
+    snapshot: { id: "snapshot-neutral", mode: "automatic", processingMode: "automatic", templateId: "" },
     source: { id: "source-neutral", revision: 1 },
     split: { id: "split-neutral", revision: 1 },
     summaryRun: { id: "run-neutral", status: "completed", sourceId: "source-neutral", sourceRevision: 1, splitRevision: 1 },

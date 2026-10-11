@@ -46,7 +46,7 @@ test("legacy stage rollback clears execution fences and can advance after a back
   assert.match(bridge, /value\.cleanupAfter === true/);
   assert.match(bridge, /summary-runs\/\$\{encodeURIComponent\(runId\)\}\/stop/);
   assert.match(progress, /a\.value<=Ee\.value&&\(await E\.gotoStage/);
-  assert.match(bridge, /let rewriteReady = await executeRewrite\(projectId, requestedIds\.size \? requestedIds : undefined\)/);
+  assert.match(bridge, /let rewriteReady = await executeRewrite\(projectId, requestedIds\.size \? requestedIds : undefined, \{/);
   assert.match(bridge, /const nextStage = recoveryStage \?\? 4/);
   assert.match(bridge, /if \(rewriteBatchTerminal\.get\(projectId\) === true \|\| workspaceRewriteIsReady\(workspace, skippedChapterIds\)\)/);
   assert.match(bridge, /currentStage: 5/);
@@ -400,4 +400,45 @@ test("stage navigation restores default scene approvals after identification", a
   assert.match(bridge, /if \(stage >= 3\)/);
   assert.match(bridge, /progress\.identificationReady/);
   assert.match(bridge, /await persistDefaultSceneReview\(projectId, stringValue\(run\.id\)\)/);
+});
+
+test("retry configuration is visible in both modern and legacy project settings", async () => {
+  const app = await read("apps/ui/src/App.tsx");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const projectDialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js");
+  const wizard = await read("apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js");
+  assert.match(app, /label="重试次数"/);
+  assert.match(app, /label="重试间隔（秒）"/);
+  assert.match(bridge, /retryDelayMsFromConfig/);
+  assert.match(bridge, /autoRetryCount/);
+  assert.match(bridge, /autoRetryCount: numberValue\(data\.autoRetryCount, NaN\)/);
+  assert.match(projectDialog, /retry-count-field/);
+  assert.match(projectDialog, /autoRetryCount/);
+  assert.match(wizard, /retry-count-field/);
+  assert.match(wizard, /autoRetryCount/);
+  assert.equal((projectDialog.match(/class:"field retry-count-field"/g) ?? []).length, 1);
+  assert.equal((wizard.match(/class:"field retry-count-field"/g) ?? []).length, 1);
+  assert.match(projectDialog, /"data-renovel-retry-count":"project"/);
+  assert.match(wizard, /"data-renovel-retry-count":"wizard"/);
+});
+
+test("legacy model management exposes one provider retry interval field", async () => {
+  const modelManagement = await read("apps/ui/public/workbench/assets/ModelManagement-CGJkAAxC.js");
+  assert.match(modelManagement, /重试间隔（秒）/);
+  assert.match(modelManagement, /retryDelaySeconds/);
+  assert.equal((modelManagement.match(/data-renovel-retry-delay/g) ?? []).length, 1);
+  assert.equal((modelManagement.match(/retry-delay-field/g) ?? []).length, 1);
+});
+
+test("configured retries cover allocation validation and keep automatic actions running", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  assert.match(bridge, /allocationGroups = await retryAutomatic\("allocation"/);
+  assert.match(bridge, /模型响应校验失败/);
+  assert.match(bridge, /const delayMs = stage === "allocation"/);
+  assert.match(bridge, /if \(isAbort\(error\) \|\| !isRetryableAutomaticError\(error\)/);
+  assert.match(progress, /"show-continue-button":!h\.value&&g\.value\?\.defaultMode==="semi-auto"/);
+  assert.match(progress, /"show-stop-button":!h\.value&&\(It\.value\|\|g\.value\?\.defaultMode==="auto"&&u\.value\)/);
+  assert.match(pipeline, /a\.automaticActive\?true:!1/);
 });
