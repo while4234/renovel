@@ -1,57 +1,64 @@
 # Project Handoff
 
-Last updated: 2026-10-11 08:25 +0800
+Last updated: 2026-10-11 10:32 +0800
 Project root: `D:\workspace\reNovel`
 Branch: `main`
 
-## Current Goal
+## Current goal
 
-完成场景识别到改写的确定性字数分配，并让模型或质量配置切换保留旧质量结果、同时标记配置已变化；重建 Windows/Android 产物，用上传的章节做真实 PC 验收，再提交并推送。
+完成两种处理模式、流式自动改写、独立重试策略和双端发布；修复自动运行时重复生成、错误重试后的错误按钮状态、字数不足误判，并确保创建向导只有一个项目级“重试次数”输入。
 
-## Current Position
+## Current position
 
-实现已完成，核心变更已提交为 `616421d`，legacy UI 资源配套修复已提交为 `dfeb2c7`，最终交接记录也已推送到 `origin/main`。数据库 schema 已升至 17。改写 revision 保留发布时的 `quality_status`，新增 `quality_config_changed` 和 `quality_config_change_reason`；旧版本把 `stale` 混作配置失效的迁移逻辑会从不可变 patch set 恢复真实质量状态。配置变更只标记新鲜度，不覆盖当前正文、指针或 `too_short`。
+- 自动模式使用有界并发池：总结/识别完成一个章节后立即把它放入改写优先队列；改写占用释放出的并发槽位，自动运行只显示暂停。半自动模式保留阶段审核与 Continue 闸门。
+- 总结、场景识别、场景分配、每个场景正文生成分别按章节维护重试计数；模型配置保存供应商独立的 `retryDelaySeconds`，默认 5 秒。项目默认 `autoRetryCount=3`，创建后可在基础配置修改。
+- 已接受 `too_short` 的正文结果为可用完成结果，同时保留质量修复入口；已完成章节在模型/模板切换后从自动队列跳过。发布去重集合防止轮询把已完成正文反复标记为新生成。
+- `scripts/patch-legacy-modes.mjs` 现在会先移除旧注入再插入一次字段，模型管理页和创建向导资源均幂等；最终 APK 中创建向导 `data-renovel-retry-count` 为 1，模型管理 `data-renovel-retry-delay` 为 1。
 
-## Implemented Behavior
+## Intentional changed files for the feature commit
 
-- 场景识别继续保留原始场景证据和窗口边界；重叠窗口才合并，直接相邻窗口由分组阶段决定是否合并。
-- 字数预算由本地 source-bound planner 按与质量门一致的非空白 grapheme 数分配，使用最大余数法，保证每个可执行窗口为正且总和精确等于章节目标。模型只决定相邻/重叠窗口分组，返回的数字预算会被程序重新绑定到 planner 预算。
-- `too_short` 是已发布正文的质量警告，仍可见、可恢复、可重试；质量配置变化显示为独立标记，不再把旧结果变成隐藏的 `stale`。
-- 服务端 read model、legacy bridge、章节列表、统计和历史版本均展示旧质量状态及配置变化原因。
+- `apps/server/src/lib.rs`
+- `apps/ui/src/App.tsx`
+- `apps/ui/src/desktop-bundle.ts`
+- `apps/ui/src/workbench-bridge.ts`
+- `apps/ui/test/workbench.test.mjs`
+- `apps/ui/test/workbench-execution.test.mjs`
+- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`
+- `apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js`
+- `apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js`
+- `apps/ui/public/workbench/assets/ModelManagement-CGJkAAxC.js`
+- `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`
+- `scripts/patch-legacy-modes.mjs`
+- `scripts/patch-legacy-progress.mjs`
+
+`crates/text/src/split.rs` contains a separate pre-existing numeric-list splitter change and is intentionally left unstaged.
 
 ## Validation
 
-- `npm.cmd run test:contracts` passed。
-- `npm.cmd run lint` passed。
-- `npm.cmd run test:unit` passed：Rust workspace 全部通过，UI 88/88 通过。
-- `cargo fmt --all -- --check`、`git diff --check` passed。
-- `npm.cmd run build:ui`、`npm.cmd run build:desktop`、`npm.cmd run build:android:release` passed。
-- `npm.cmd run release:check -- --strict` passed。
-- Android APK 经 `apksigner` 验证 v2 签名有效。
+- `npm.cmd --prefix apps/ui run typecheck` passed.
+- UI unit suite passed: 92/92.
+- `cargo fmt --all -- --check` passed.
+- `cargo test --workspace --offline` passed (all workspace suites, including 33 server, 45 storage, 85 runtime-core, 31 text, and integration tests).
+- `git diff --check` passed.
+- Windows release executable rebuilt: `target/release/renovel-native.exe`, 24,262,144 bytes, SHA-256 `2B6D1C031A64A43BB6916433718A921AB860CC7A91BFBAAB28BDEB29A42E62A0`.
+- Android arm64 release APK rebuilt and installed: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,531,818 bytes, SHA-256 `DEBBA16BB6D1C98AE70DA27093232B03DEE34F0A9F79CBC2FBB700C46CA2B793`; `apksigner` v2 verification passed.
 
-## Release Artifacts
+## Real acceptance
 
-- Windows: `target/release/renovel-native.exe`, SHA-256 `9D6A550C136629602F0F34AE77EEE8CEC642127465E1E982AA81EAED457738FF`。
-- Android arm64: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `5EBCD641B7E7EF9EA6866C142E58C25441910E9B53061C6C0458AC6A3B89A6A2`。
+- PC final release project `e48a8de4-5c21-4773-8eb9-4d1b6f758bc8` used a fresh one-chapter derivative of the supplied text, automatic mode, concurrency 1, target 500, retry 3, AI2API model `8951187e-af18-4689-9cdd-05bef9bf10da`, and the selected template metadata only. Workspace ended with summary `succeeded`, identification `succeeded`, rewrite `current`, quality `passed`, and a non-empty rewrite body. Stage 5 and stage-4 completed events were observed; the running UI exposed pause and no start button.
+- Android final release project `f24ed1a5-0369-44e7-8dfa-9a8eea924d15` used the same model/template metadata and automatic mode. Workspace ended with summary/identification `succeeded`, rewrite `current` with text, and stage 5 observed. During execution the UI exposed pause and no start button.
+- Desktop UI model editor showed exactly one retry-delay field with value 5; project settings showed exactly one retry-count field with value 3. Android showed the same one-field counts after the final APK install. The final APK archive contains one wizard retry-count marker and one model retry-delay marker. Template content was not read.
 
-## Real Acceptance Evidence
+## Next steps
 
-- 使用 `诡案组_004.txt` 在新构建 Windows 程序上完成拆分、总结、识别、字数规划和改写；项目 ID 为 `8207917d-1769-49ed-a021-a280fc1bedf8`，输入文件 SHA-256 为 `cea627a03d9bf296477227f382d49947429f0e48423b27ae5ba08054afb9f515`。
-- 5 个章节首次改写均发布为 `too_short`。切换改写模型后，5 个章节仍保留 `qualityStatus=too_short`，同时变为 `qualityConfigChanged=true`，正文长度和当前指针未被覆盖；阶段事件包含质量警告。
-- 完整 provider 提示词、模型响应和处理结果保存在本地 `.codex/pc-quality-acceptance-provider.log` 与 `.codex/pc-quality-acceptance-result.json`，仅作验收证据，不纳入 Git。
+1. Future sessions should read this handoff first and continue from `origin/main`.
+2. Leave `.codex/` diagnostics, build output, credentials, uploaded novels, and the separate `crates/text/src/split.rs` working-tree change unstaged.
 
-## Next Steps
+## Commit / working tree
 
-1. 后续若继续开发，先读取本交接记录并从 origin/main 继续。
-2. 保留本地验收证据供复核，不要把 .codex/ 诊断资料加入提交。
+Feature commit `88d1951` and release record commit `6dab244` are pushed to `origin/main`. The only intentional source change left outside those commits is the separate `crates/text/src/split.rs` working-tree change; do not stage it without a separate request.
 
-## Risks / Notes
+## Risks / notes
 
-- `.codex/`、构建目录、上传源文件和诊断截图均不纳入提交。
-- 当前 provider 日志中的中文在部分 PowerShell 输出中可能显示为乱码；验收 JSON、数据库字段和 UTF-8 文件内容均已按程序结果校验。
-
-
-
-
-
-
+- Model/provider responses remain external and can be slow; retry backoff is bounded by the configured per-model delay.
+- Build warnings about unused `load_snapshot_template` and `SyncCoordinator::new` are pre-existing.
