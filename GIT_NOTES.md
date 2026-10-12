@@ -812,3 +812,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: full UI tests 106/106; UI typecheck; Rust workspace tests; rustfmt; contracts; UI production build; Windows release build; Android arm64 release build; APK Signature Scheme v2 verification; Android APK installed/launched on `emulator-5554`; desktop release executable launched and stayed alive during the smoke interval.
 - Windows artifact: `target/release/renovel-native.exe`, 24,446,976 bytes, SHA-256 `D631172169843C7393EAE132F0287B594F52DE5B6037E3A33797E817A627781C`.
 - Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,718,934 bytes, SHA-256 `230175C78C52CE59B5E6ACCFAE31140759F04DEBB2F10BBEF53AB7D1E8FD112F`; APK v2 signature verified and installed as `com.while4234.renovel/.MainActivity`.
+- Implementation commit: `3a48112` (`fix: honor semi-automatic stage boundaries`).
