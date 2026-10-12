@@ -408,6 +408,91 @@ test("stage-3 Start retries identification after an earlier identification error
     && event.payload.operation === "identification"), "recovered stage-3 Start must complete the identification lane");
 });
 
+test("an in-flight identification keeps project running through workbench refreshes", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  let identificationStatus = "queued";
+  let runStatus = "completed";
+  let finishWorker;
+  let observeProgress;
+  const worker = new Promise((resolve) => { finishWorker = resolve; });
+  const progress = new Promise((resolve) => { observeProgress = resolve; });
+  let startSettled = false;
+  const run = () => ({
+    id: "run-active-identification",
+    status: runStatus,
+    processStage: "identification",
+    sourceId: "source-active-identification",
+    sourceRevision: 1,
+    splitRevision: 1,
+  });
+  const workspace = () => ({
+    project: { id: "project-active-identification", name: "运行中识别验收", status: "pending", currentStage: 3 },
+    snapshot: { id: "snapshot-active-identification", mode: "semi_automatic", configJson: JSON.stringify({ autoRetryCount: 0 }) },
+    source: { id: "source-active-identification", revision: 1 },
+    split: { revision: 1 },
+    summaryRun: run(),
+    chapters: [{
+      id: "chapter-active-identification", title: "处理中章节", text: "中性章节原文",
+      summary: {
+        summaryStatus: "succeeded", summaryJson: JSON.stringify({ plot: "neutral" }),
+        identificationStatus,
+        identificationJson: identificationStatus === "succeeded" ? JSON.stringify({ scenes: [] }) : "",
+      },
+    }],
+  });
+  const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-active-identification/settings") return { settings: settings() };
+    if (url.startsWith("/api/projects/project-active-identification/workspace")) return workspace();
+    if (url === "/api/projects/project-active-identification/summary-runs") return { runs: [run()] };
+    if (url === "/api/summary-runs/run-active-identification/process" && init.method === "POST") {
+      assert.equal(JSON.parse(init.body).stage, "identification");
+      identificationStatus = "processing";
+      // The aggregate run can report terminal before the chapter row has
+      // published its identification payload. The bridge must keep polling
+      // the phase read model instead of returning to the Start button.
+      runStatus = "completed";
+      void worker.then(() => {
+        identificationStatus = "succeeded";
+        runStatus = "completed";
+      });
+      return { run: run() };
+    }
+    throw new Error(`unexpected active identification request: ${init.method ?? "GET"} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => {
+      events.push(message);
+      if (message.event === "pipeline-progress" && message.payload.activeChapterTitles?.length) observeProgress();
+    } } }),
+  });
+  const start = bridge.invoke("start_pipeline", { request: { projectId: "project-active-identification" } }).finally(() => { startSettled = true; });
+  try {
+    await progress;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(startSettled, false, "a terminal aggregate run must not end an active identification phase");
+    const runningFrame = events.findLast((event) => event.event === "pipeline-project-status");
+    assert.equal(runningFrame.payload.status, "running", "the footer must remain on Pause while identification is active");
+    assert.equal(runningFrame.payload.currentStage, 3);
+    const refreshed = await bridge.invoke("get_project", { id: "project-active-identification" });
+    assert.equal(refreshed.success, true);
+    assert.equal(refreshed.data.project.status, "running", "a workbench refresh must preserve the same running state as the task logs");
+    assert.equal(refreshed.data.project.currentStage, 3);
+    assert.deepEqual(events.findLast((event) => event.event === "pipeline-progress").payload.activeTaskLogs.map((task) => task.label), ["场景识别：处理中章节"]);
+  } finally {
+    finishWorker();
+    await start;
+  }
+  const settled = await bridge.invoke("get_project", { id: "project-active-identification" });
+  assert.equal(settled.data.project.status, "pending", "only a settled batch returns the footer to Start/Continue");
+  assert.equal(settled.data.project.currentStage, 3);
+});
+
 test("a paused summary run is resumed before the worker is dispatched", async () => {
   const { result, backend } = await runSummaryPipeline({ initialRunStatus: "paused" });
   assert.equal(result.success, true);

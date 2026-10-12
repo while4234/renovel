@@ -3779,7 +3779,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const phaseSettled = phase !== "all"
         && phaseReady
         && !["failed", "cancelled"].includes(latestStatus);
-      if ((terminalStatuses.has(latestStatus) || phaseSettled) && processSettled) {
+      // A shared run can become terminal before every chapter read-model row
+      // has published its stage payload. Never let that aggregate status end
+      // a phase-specific wait while chapters are still queued or running;
+      // otherwise the bridge returns, clears the footer to Start, and later
+      // progress events arrive without a matching running project state.
+      const phaseHasErrors = phase === "summary"
+        ? latestProgress.summaryErrors > 0
+        : phase === "identification"
+          ? latestProgress.identificationErrors > 0
+          : latestProgress.summaryErrors > 0 || latestProgress.identificationErrors > 0;
+      const terminalPhaseSettled = terminalStatuses.has(latestStatus)
+        && (phaseReady || phaseHasErrors);
+      if ((terminalPhaseSettled || phaseSettled) && processSettled) {
         processFinished = true;
         break;
       }
@@ -3968,27 +3980,27 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const progress = inspectSummaryProgress(workspace, skippedChapterIds);
     if (!progress.summaryReady) {
       projectStageOverrides.set(projectId, 2);
-      projectStatusOverrides.set(projectId, "pending");
-      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 2 });
-      // Continue can arrive after the legacy bundle has already navigated to
-      // stage 3.  If summary still has queued/failed chapters, that click is
-      // the explicit recovery action for the missing summary work; leaving
-      // the helper at stage 2 without dispatching a worker made the UI look
-      // idle with no Start button.
+      projectStatusOverrides.set(projectId, "running");
+      emit("pipeline-project-status", { projectId, status: "running", currentStage: 2 });
+      // A stage-3 Start can recover missing summary work. Keep the project
+      // running during that recovery so the shared footer still offers Pause.
       return runSummary(projectId, "summary", new Map(), useCurrentModel);
     }
     if (progress.identificationReady) return 3;
-    // This helper is reached only from the explicit Continue/Start command.
+    // This helper is reached only from the stage-3 Start command.
     // A prior identification error is therefore a recovery checkpoint, not a
     // reason to suppress the next identification worker invocation.
     projectStageOverrides.set(projectId, 3);
-    projectStatusOverrides.set(projectId, "pending");
-    emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
     if (expectedRunId) {
       const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
       const currentRunId = stringValue(record((runs.runs ?? []).at(-1)).id);
       if (currentRunId && currentRunId !== expectedRunId) return 3;
     }
+    // The footer reads project.status, while activity logs read the pipeline
+    // store. Publishing pending here left Start visible throughout an active
+    // identification batch on both native hosts, even as its logs progressed.
+    projectStatusOverrides.set(projectId, "running");
+    emit("pipeline-project-status", { projectId, status: "running", currentStage: 3 });
     return runSummary(projectId, "identification", new Map(), useCurrentModel);
   }
 
