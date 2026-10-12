@@ -813,3 +813,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows artifact: `target/release/renovel-native.exe`, 24,446,976 bytes, SHA-256 `D631172169843C7393EAE132F0287B594F52DE5B6037E3A33797E817A627781C`.
 - Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,718,934 bytes, SHA-256 `230175C78C52CE59B5E6ACCFAE31140759F04DEBB2F10BBEF53AB7D1E8FD112F`; APK v2 signature verified and installed as `com.while4234.renovel/.MainActivity`.
 - Implementation commit: `3a48112` (`fix: honor semi-automatic stage boundaries`).
+
+## 2026-10-12 — Keep shared identification execution state running
+
+- Fixed the shared bridge state race shown by Android: stage-3 Start now publishes `running` before the worker begins instead of `pending`, and a terminal aggregate run cannot end a phase-specific wait while chapter rows are still processing. Desktop and Android therefore keep the same Pause state while active chapter logs are visible; refreshes retain stage 3 until the batch settles.
+- Added a regression that holds an identification worker in flight, refreshes the project, and verifies `running`, stage 3, active task logs, and final transition to `pending` only after the chapter payload succeeds.
+- Validation: UI tests 107/107; UI typecheck; rustfmt; full workspace Rust tests already passing on this source line; UI production build; Windows release build; Android arm64 release build; APK v2 verification; latest APK installed/launched on `emulator-5554`; desktop executable launch smoke passed; strict release packaging check passed.
+- Windows artifact: `target/release/renovel-native.exe`, 24,446,976 bytes, SHA-256 `283D1F6161B88A77E1B2E89800A29806B22A05200B30C20E5B05F265DA7D292C`.
+- Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,718,974 bytes, SHA-256 `5499D3C56A99373646949D5FD0F6C7B32EF5F4727A1396AADB4B986719BD94BB`; APK v2 signature verified and installed as `com.while4234.renovel/.MainActivity`.
+- Implementation commit: `2d2b931` (`fix: keep identification state running`).
