@@ -4,6 +4,7 @@
 - Project previews omit deleted project history and only expose directional current candidates: send shows local-missing or local-newer projects; receive is symmetric. The UI renders selectable plan checkboxes and sends only selected items.
 - Project deletion removes sync catalog rows and links permanently; imported project deletes are idempotent and do not record tombstones. Legacy project tombstones are cleaned during catalog refresh. Templates/models retain their existing deletion history.
 - Validation: Rust format; targeted storage/server sync tests; UI typecheck, 104 unit tests, syntax check; UI/desktop/Android builds. Real API 37 emulator + Windows native acceptance paired both directions, sent one selected project each way, and reported 1 sent / 1 received / 0 errors in both directions.
+- Implementation commit: `d43a293` (`fix: make LAN project sync directional and selectable`), pushed to `origin/main`.
 
 ## 2026-10-11 — Persist workbench recovery checkpoints and restore automatic Start
 
