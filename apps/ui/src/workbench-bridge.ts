@@ -729,6 +729,18 @@ function inspectSummaryProgress(
   };
 }
 
+function inspectSelectedSummaryProgress(
+  workspace: Record<string, unknown>,
+  chapterIds: ReadonlySet<string>,
+  skippedChapterIds: ReadonlySet<string> = summarySkipChapterIdsFromWorkspace(workspace),
+): SummaryProgress {
+  if (chapterIds.size === 0) return inspectSummaryProgress(workspace, skippedChapterIds);
+  const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : [])
+    .map(record)
+    .filter((chapter) => chapterIds.has(stringValue(chapter.id)));
+  return inspectSummaryProgress({ ...workspace, chapters }, skippedChapterIds);
+}
+
 function summaryProgressError(progress: SummaryProgress, phase: SummaryPhase = "all"): { stage: 2 | 3; message: string; chapterIds: string[]; failures: SummaryProgress["failureDetails"] } | null {
   const describeFailures = (stage: 2 | 3): string => {
     const details = progress.failureDetails.filter((failure) => failure.stage === stage);
@@ -2795,6 +2807,44 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             projectStageOverrides.set(projectId, initialRetryStage);
             projectStatusOverrides.set(projectId, "running");
             emit("pipeline-project-status", { projectId, status: "running", currentStage: initialRetryStage });
+            // The server's stage worker owns the configured concurrency pool.
+            // A multi-chapter retry must therefore be submitted as one
+            // selected batch; calling the single-chapter regeneration endpoint
+            // in a loop serialized every failed chapter and bypassed the
+            // project's concurrency setting. Keep the one-chapter path below
+            // for the detail card's truly isolated repair action.
+            if (chapterIds.length > 1) {
+              const grouped = new Map<SummaryPhase, string[]>();
+              for (const chapterId of chapterIds) {
+                const phase = retryPhases.get(chapterId) ?? requestedRetryPhase ?? "summary";
+                const ids = grouped.get(phase) ?? [];
+                ids.push(chapterId);
+                grouped.set(phase, ids);
+              }
+              for (const [phase, ids] of grouped) {
+                phasesRun.add(phase);
+                const stage = phase === "identification" ? 3 : 2;
+                const titles = ids.map((chapterId) => retryChapterTitles.get(chapterId) ?? chapterId);
+                emit("pipeline-progress", {
+                  projectId,
+                  stage,
+                  stageName: stage === 3 ? "场景识别" : "内容总结",
+                  operation: stage === 3 ? "identification" : "summary",
+                  status: "running",
+                  chapterId: ids[0] ?? "",
+                  chapterTitle: `${stage === 3 ? "正在批量重试识别" : "正在批量重试总结"}：${titles.join("、")}`,
+                  activeChapterTitles: titles,
+                  activeTaskLogs: ids.map((chapterId) => activeTaskLog(
+                    stage,
+                    chapterId,
+                    retryChapterTitles.get(chapterId) ?? chapterId,
+                  )),
+                });
+                projectStageOverrides.set(projectId, stage);
+                await runSummary(projectId, phase, new Map(), true, new Set(ids));
+              }
+              return result(true);
+            }
             for (const chapterId of chapterIds) {
               const chapterTitle = retryChapterTitles.get(chapterId) ?? chapterId;
               const phase = retryPhases.get(chapterId) ?? requestedRetryPhase ?? "summary";
@@ -2968,8 +3018,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result(record(document.identification));
         }
         case "start_pipeline": {
-          const projectId = stringValue(record(value.request).projectId ?? value.projectId);
+          const startRequest = record(value.request);
+          const projectId = stringValue(startRequest.projectId ?? value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          // The legacy Continue button and the ordinary bottom Start button
+          // share the same IPC command.  Carry the user action explicitly so
+          // a cold restart at stage 2 never advances into scene
+          // identification merely because all summaries happen to be ready.
+          const continueToIdentification = startRequest.continueToIdentification === true
+            || stringValue(startRequest.action).toLowerCase() === "continue-identification";
           projectCancellationFences.delete(projectId);
           const automaticExecution = automaticExecutions.get(projectId);
           const rewriteExecution = rewriteExecutions.get(projectId);
@@ -3030,7 +3087,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             emit("pipeline-project-status", { projectId, status: projectStatusOverrides.get(projectId), currentStage: 5, processingMode: "automatic" });
             return result(true);
           }
-          if (processingMode !== "automatic" && currentStage === 2) {
+          if (processingMode !== "automatic" && currentStage === 2 && continueToIdentification) {
             const summaryProgress = inspectSummaryProgress(
               startWorkspace,
               await readSummarySkipChapterIds(options.requestJson, projectId),
@@ -3043,10 +3100,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               "summary",
             ).toLowerCase();
             if (summaryProgress.summaryReady && processStage === "summary") {
-              const nextStage = await runSummary(projectId, "identification", new Map(), useCurrentSummaryModel);
-              projectStageOverrides.set(projectId, nextStage);
+              projectStageOverrides.set(projectId, 3);
+              // Continue is a navigation boundary in semi-automatic mode.
+              // Entering the identification panel must not submit provider
+              // work; the user presses that panel's Start button explicitly.
+              await persistWorkbenchStage(projectId, 3);
               projectStatusOverrides.set(projectId, "pending");
-              emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
+              emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
               return result(true);
             }
           }
@@ -3497,6 +3557,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     phase: SummaryPhase = "all",
     retryAttempts = new Map<string, number>(),
     useCurrentModel = false,
+    selectedChapterIds?: ReadonlySet<string>,
   ): Promise<2 | 3 | 4> => {
     projectErrorOverrides.delete(projectId);
     const summaryExecution: SummaryExecution = {
@@ -3559,7 +3620,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
     summaryExecution.runId = stringValue(run.id);
     const terminalStatuses = summaryTerminalStatuses;
-    const initialProgress = inspectSummaryProgress(payload, skippedChapterIds);
+    const inspectProgress = (workspace: Record<string, unknown>): SummaryProgress => selectedChapterIds
+      ? inspectSelectedSummaryProgress(workspace, selectedChapterIds, skippedChapterIds)
+      : inspectSummaryProgress(workspace, skippedChapterIds);
+    const initialProgress = inspectProgress(payload);
     // A terminal run may still contain queued/failed chapter tasks after a
     // crash or an older bridge incorrectly marked the stage complete.  Only
     // skip the worker when every chapter has both durable stage payloads.
@@ -3568,7 +3632,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       : phase === "identification"
         ? initialProgress.identificationReady
         : initialProgress.identificationReady;
-    let processSettled = terminalStatuses.has(runStatus) && phaseReady;
+    // A phase-specific request is already complete when its selected stage is
+    // durable, even if the shared run remains `running` for a later stage.
+    // This is the normal semi-automatic summary review boundary; dispatching
+    // `/process` again on an ordinary Start created a misleading processing
+    // cycle after all summaries had already finished.
+    let processSettled = phaseReady && (phase !== "all" || terminalStatuses.has(runStatus));
     let processError: unknown;
     if (!processSettled) {
       // `start_summary_run` persists a newly created run as `running` before
@@ -3582,6 +3651,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         processRequest.headers = { "content-type": "application/json" };
         processRequest.body = JSON.stringify({
           ...(phase !== "all" ? { stage: phase } : {}),
+          ...(selectedChapterIds ? { chapterIds: [...selectedChapterIds] } : {}),
           ...(useCurrentModel ? { useCurrentModel: true } : {}),
         });
       }
@@ -3619,7 +3689,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const refreshedChapters = (Array.isArray(refreshed.chapters) ? refreshed.chapters : [])
         .map(record)
         .sort(compareChapterOrder);
-      const progress = inspectSummaryProgress(refreshed, skippedChapterIds);
+      const progress = inspectProgress(refreshed);
       const activeTitles: string[] = [];
       const activeTaskLogs: ActiveTaskLog[] = [];
       for (const rawChapter of refreshedChapters) {
@@ -3743,7 +3813,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       };
       const retryChapterIds = (progressError?.chapterIds ?? [])
         .filter((chapterId) => (retryAttempts.get(`${stage}:${chapterId}`) ?? 0) < projectRetryCount);
-      if (latestStatus !== "cancelled" && retryChapterIds.length > 0) {
+      if (!selectedChapterIds && latestStatus !== "cancelled" && retryChapterIds.length > 0) {
         projectStatusOverrides.set(projectId, "running");
         emit("pipeline-project-status", { projectId, status: "running", currentStage: stage });
         for (const chapterId of retryChapterIds) {

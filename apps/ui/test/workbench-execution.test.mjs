@@ -270,12 +270,23 @@ test("semi-automatic processing waits at the visible stage boundary before ident
 
   await bridge.invoke("start_pipeline", { request: { projectId: "project-phased" } });
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.deepEqual(processStages, ["summary", "identification"], "Continue dispatches identification exactly once");
-  assert.ok(timeline.indexOf("request:identification") > stage2Index, "Continue dispatches identification after the visible stage boundary");
+  assert.deepEqual(processStages, ["summary"], "an ordinary Start at the summary boundary must not dispatch identification");
+
+  await bridge.invoke("start_pipeline", {
+    request: { projectId: "project-phased", continueToIdentification: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary"], "Continue only enters identification and does not submit provider work");
+  assert.equal(timeline.indexOf("request:identification"), -1, "identification starts only after the stage-3 Start button");
   assert.ok(events.some((event) => event.event === "pipeline-project-status" && event.payload.currentStage === 3), "semi-automatic mode remains on the review gate");
+
+  await bridge.invoke("start_pipeline", { request: { projectId: "project-phased" } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary", "identification"], "stage-3 Start dispatches identification");
+  assert.ok(timeline.indexOf("request:identification") > stage2Index, "identification starts after the visible stage boundary");
 });
 
-test("semi-automatic Continue retries identification after an earlier identification error", async () => {
+test("stage-3 Start retries identification after an earlier identification error", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   globalThis.window ??= { location: { origin: "http://renovel.test" } };
   const events = [];
@@ -343,6 +354,7 @@ test("semi-automatic Continue retries identification after an earlier identifica
     if (url === "/api/models") return { models: [] };
     if (url === "/api/projects/project-identification-gate/settings") return { settings: settings() };
     if (url.startsWith("/api/projects/project-identification-gate/workspace")) return workspace();
+    if (url === "/api/projects/project-identification-gate/workbench-checkpoint" && method === "PUT") return { checkpoint: {} };
     if (url === "/api/projects/project-identification-gate/summary-runs" && method === "GET") return { runs: [run()] };
     if (url === "/api/summary-runs/run-identification-gate/process" && method === "POST") {
       const body = init.body ? JSON.parse(init.body) : {};
@@ -364,24 +376,36 @@ test("semi-automatic Continue retries identification after an earlier identifica
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(processStages, ["summary"]);
 
-  const firstContinue = await bridge.invoke("start_pipeline", { request: { projectId: "project-identification-gate" } });
+  const firstContinue = await bridge.invoke("start_pipeline", {
+    request: { projectId: "project-identification-gate", continueToIdentification: true },
+  });
   assert.equal(firstContinue.success, true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(processStages, ["summary"]);
+
+  const firstIdentificationStart = await bridge.invoke("start_pipeline", {
+    request: { projectId: "project-identification-gate" },
+  });
+  assert.equal(firstIdentificationStart.success, true);
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(processStages, ["summary", "identification"]);
   assert.ok(events.some((event) => event.event === "pipeline-error"
     && event.payload.stage === 3
     && event.payload.code === "IDENTIFICATION_INCOMPLETE"), "identification failures must publish a stage-3 error");
 
-  // The same explicit Continue action is the recovery path after a failed
-  // identification run. It must bypass the old project-error guard and start
-  // the durable identification worker again instead of leaving an empty stage.
-  const retryContinue = await bridge.invoke("start_pipeline", { request: { projectId: "project-identification-gate" } });
-  assert.equal(retryContinue.success, true);
+  // Once the user is already on stage 3, the ordinary Start button is the
+  // recovery path after a failed identification run. It must bypass the old
+  // project-error guard and start the durable identification worker again
+  // instead of leaving an empty stage.
+  const retryStart = await bridge.invoke("start_pipeline", {
+    request: { projectId: "project-identification-gate" },
+  });
+  assert.equal(retryStart.success, true);
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(processStages, ["summary", "identification", "identification"]);
   assert.ok(events.some((event) => event.event === "pipeline-stage-complete"
     && event.payload.stage === 3
-    && event.payload.operation === "identification"), "recovered Continue must complete the identification lane");
+    && event.payload.operation === "identification"), "recovered stage-3 Start must complete the identification lane");
 });
 
 test("a paused summary run is resumed before the worker is dispatched", async () => {
@@ -473,6 +497,115 @@ test("summary chapter retries expose the active chapter and clear it when settle
   assert.equal(terminal.payload.chapterId, "");
   const retryCall = calls.find((call) => call.url.endsWith("/regenerate"));
   assert.equal(JSON.parse(retryCall.init.body).useCurrentModel, true);
+});
+
+test("multi-chapter summary retries use one selected concurrent stage batch", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const calls = [];
+  const events = [];
+  let activePhase = "";
+  let phasePolls = 0;
+  let runStatus = "completed_with_issues";
+  const run = {
+    id: "run-batch-retry",
+    status: runStatus,
+    processStage: "summary",
+    sourceId: "source-batch-retry",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const chapter = (id, title, status) => ({
+    id,
+    title,
+    text: `${title}原文`,
+    summary: {
+      summaryStatus: status,
+      identificationStatus: "queued",
+      summaryJson: status === "succeeded" ? JSON.stringify({ plot: title }) : "",
+      identificationJson: "",
+      ...(status === "provider_error" ? { errorKind: "provider_error", errorMessage: "provider request timed out" } : {}),
+    },
+  });
+  let chapters = [
+    chapter("chapter-batch-0", "批量章节一", "provider_error"),
+    chapter("chapter-batch-1", "批量章节二", "provider_error"),
+  ];
+  const workspace = () => {
+    if (activePhase) {
+      phasePolls += 1;
+      if (phasePolls >= 2) {
+        chapters = chapters.map((item) => ({
+          ...item,
+          summary: {
+            ...item.summary,
+            summaryStatus: "succeeded",
+            summaryJson: JSON.stringify({ plot: item.title }),
+            errorKind: null,
+            errorMessage: null,
+          },
+        }));
+        runStatus = "completed";
+        run.status = runStatus;
+        activePhase = "";
+      }
+    }
+    return {
+      project: { id: "project-batch-retry", name: "批量重试工程", status: "pending", currentStage: 2 },
+      snapshot: {
+        id: "snapshot-batch-retry",
+        mode: "semi_automatic",
+        processingMode: "semi_automatic",
+        configJson: JSON.stringify({ autoRetryCount: 0 }),
+      },
+      source: { id: "source-batch-retry", revision: 1 },
+      split: { id: "split-batch-retry", revision: 1 },
+      summaryRun: run,
+      chapters,
+    };
+  };
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-batch-retry/settings") return { settings: settings() };
+    if (url === "/api/projects/project-batch-retry/settings/impact" && method === "POST") return { preview: { lock: null } };
+    if (url.startsWith("/api/projects/project-batch-retry/workspace")) return workspace();
+    if (url === "/api/projects/project-batch-retry/summary-runs") return { runs: [run] };
+    if (url === "/api/summary-runs/run-batch-retry/process" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      assert.equal(body.stage, "summary");
+      assert.equal(body.useCurrentModel, true);
+      assert.deepEqual(new Set(body.chapterIds), new Set(["chapter-batch-0", "chapter-batch-1"]));
+      activePhase = "summary";
+      phasePolls = 0;
+      runStatus = "running";
+      run.status = runStatus;
+      return { run };
+    }
+    if (url.endsWith("/regenerate") && method === "POST") {
+      throw new Error("multi-chapter retry must not call the single-chapter endpoint");
+    }
+    throw new Error(`unexpected batch retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const result = await bridge.invoke("retry_failed", {
+    projectId: "project-batch-retry",
+    chapterIds: ["chapter-batch-0", "chapter-batch-1"],
+    summaryOnly: true,
+  });
+  assert.equal(result.success, true);
+  const processCalls = calls.filter((call) => call.url.endsWith("/process"));
+  assert.equal(processCalls.length, 1);
+  assert.equal(calls.some((call) => call.url.endsWith("/regenerate")), false);
+  assert.ok(events.some((event) => event.event === "pipeline-progress"
+    && event.payload.status === "running"
+    && event.payload.activeChapterTitles?.length === 2), "batch retry publishes both active chapter logs");
 });
 
 test("identification-only retry stays on the identification stage", async () => {

@@ -274,7 +274,7 @@ test("legacy pipeline events keep running state and active chapter titles per pr
   assert.match(pipeline, /this\.isRunning=Boolean\(this\.currentProjectId&&this\.runningProjectIds\.includes\(this\.currentProjectId\)\)/);
   assert.match(pipeline, /this\.currentProjectId===t&&\(this\.activeChapterTitles=e\)/);
   assert.match(pipeline, /setProjectRunning\(a\.projectId,a\.status===i\.RUNNING\)/);
-  assert.match(pipeline, /processingMode==="automatic"\|\|this\.setProjectRunning\(e\.payload\.projectId,!1\)/);
+  assert.match(pipeline, /processingMode==="automatic"\|\|o\(\)\.projects\.find\(t=>t\.id===e\.payload\.projectId\)\?\.status===i\.RUNNING\|\|this\.setProjectRunning\(e\.payload\.projectId,!1\)/);
   assert.match(pipeline, /clearProjectError\?\.\(t\)/);
   assert.match(pipeline, /a\.status===i\.RUNNING&&o\(\)\.clearProjectError\?\.\(a\.projectId\)/);
   assert.match(pipeline, /updateProjectError\?\.\(a\.projectId,a\.message,a\.code,a\.stage\)/);

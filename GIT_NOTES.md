@@ -803,3 +803,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows artifact: `target/release/renovel-native.exe`, SHA-256 `BFE2C875E6694DD0223027FD4237E448A6F3038D4739FD6CBBB40E8A5097B249`.
 - Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,714,458 bytes, SHA-256 `2722837AB38953E1BE40917C8483E5AC49A84B8B175F36BCB16442C8CDFDEBFD`; APK v2 signature verified with the project Android signer.
 - Implementation commit: `14251e0` (`fix: recover failed pipeline stages after provider timeouts`).
+
+## 2026-10-12 — Semi-automatic stage boundary and concurrent failure recovery
+
+- Corrected the semi-automatic stage contract: summary Start runs only the summary lane; summary completion stays on stage 2; Continue only persists/navigates to stage 3; the stage-3 Start button is the sole entry point for scene-identification model work. A cold restart at stage 2 no longer re-submits identification implicitly.
+- Multi-chapter failed-stage retries now submit one selected summary/identification batch so the server's configured project concurrency is preserved. A single chapter's detail-card `修复场景定位` remains an isolated repair request.
+- Identification footer counts stage-3 pending/error rows and keeps active chapter logs; stale stage-complete events cannot replace a running stage's Pause state with Start. Added regression coverage for the Continue gate, stage-3 Start/retry, selected concurrent batch retry, and generated legacy bundle guards.
+- Validation: full UI tests 106/106; UI typecheck; Rust workspace tests; rustfmt; contracts; UI production build; Windows release build; Android arm64 release build; APK Signature Scheme v2 verification; Android APK installed/launched on `emulator-5554`; desktop release executable launched and stayed alive during the smoke interval.
+- Windows artifact: `target/release/renovel-native.exe`, 24,446,976 bytes, SHA-256 `D631172169843C7393EAE132F0287B594F52DE5B6037E3A33797E817A627781C`.
+- Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,718,934 bytes, SHA-256 `230175C78C52CE59B5E6ACCFAE31140759F04DEBB2F10BBEF53AB7D1E8FD112F`; APK v2 signature verified and installed as `com.while4234.renovel/.MainActivity`.

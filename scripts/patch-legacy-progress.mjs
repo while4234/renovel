@@ -85,9 +85,9 @@ const patches = [
     name: "semi automatic continue starts identification",
     alreadyPatched: 'if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){a.value=k.IDENTIFY,j.value=!0',
     legacyPatched: 'if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value);const V=g.value?.currentStage||k.SUMMARIZE;a.value=V<k.IDENTIFY?k.SUMMARIZE:V,j.value=!0;return}',
-    legacyReplacement: 'if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){a.value=k.IDENTIFY,j.value=!0;await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value);return}',
+    legacyReplacement: 'if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){a.value=k.IDENTIFY,j.value=!0;await E.start(l.value,"semi-auto",{continueToIdentification:!0}),await E.fetchStatus(l.value);return}',
     original: 'B=async()=>{if(!a.value)return;const M=a.value+1;M<=k.MERGE_BOOK&&(a.value<=Ee.value&&(await E.gotoStage(l.value,M,!1),await m.updateProject(l.value,{status:Y.PENDING})),a.value=M,j.value=!0),M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"&&await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value)}',
-    replacement: 'B=async()=>{if(!a.value)return;const M=a.value+1;if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){a.value=k.IDENTIFY,j.value=!0;await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value);return}M<=k.MERGE_BOOK&&(a.value<=Ee.value&&(await E.gotoStage(l.value,M,!1),await m.updateProject(l.value,{status:Y.PENDING})),a.value=M,j.value=!0),await E.fetchStatus(l.value)}',
+    replacement: 'B=async()=>{if(!a.value)return;const M=a.value+1;if(M===k.IDENTIFY&&g.value?.defaultMode==="semi-auto"){a.value=k.IDENTIFY,j.value=!0;await E.start(l.value,"semi-auto",{continueToIdentification:!0}),await E.fetchStatus(l.value);return}M<=k.MERGE_BOOK&&(a.value<=Ee.value&&(await E.gotoStage(l.value,M,!1),await m.updateProject(l.value,{status:Y.PENDING})),a.value=M,j.value=!0),await E.fetchStatus(l.value)}',
   },
   {
     name: "merge stage indicator stays clickable while reading",
@@ -140,6 +140,29 @@ for (const patch of patches) {
     throw new Error(`legacy Progress asset is not at the expected revision (${patch.name})`);
   }
   patched = patched.replace(patch.original, patch.replacement);
+  changed = true;
+}
+
+// Migrate the already-patched Continue handler as well. The broad
+// `alreadyPatched` guard above intentionally recognizes the old stage-entry
+// shape, so this focused pass carries the explicit action marker into older
+// checked-in bundles.
+const continueIdentificationCall = 'await E.start(l.value,"semi-auto"),await E.fetchStatus(l.value)';
+const markedContinueIdentificationCall = 'await E.start(l.value,"semi-auto",{continueToIdentification:!0}),await E.fetchStatus(l.value)';
+if (patched.includes(continueIdentificationCall) && !patched.includes(markedContinueIdentificationCall)) {
+  patched = patched.replace(continueIdentificationCall, markedContinueIdentificationCall);
+  changed = true;
+}
+
+// The identification footer used the rewrite intent (`needsRewrite`) as its
+// pending count. That field is only known after scene identification and made
+// a running batch report `0 章待处理` even while hundreds of chapters were in
+// the identification queue. Count the stage-3 read model instead and include
+// the active chapter titles in the same live status line as summary.
+const identifyFooterPendingMarker = 'case k.IDENTIFY:{ue=ae.filter(pe=>pe.stageStatus?.[k.IDENTIFY]?.status===x.COMPLETED).length,ce=`${ae.filter(pe=>pe.needsRewrite).length}章待处理`;break}';
+const identifyFooterPendingReplacement = 'case k.IDENTIFY:{ue=ae.filter(pe=>pe.stageStatus?.[k.IDENTIFY]?.status===x.COMPLETED).length;const activeTitles=E.activeChapterTitlesByProject?.[l.value]||[],pendingCount=ae.filter(pe=>{const status=pe.stageStatus?.[k.IDENTIFY]?.status;return status!==x.COMPLETED&&status!==x.ERROR}).length;ce=activeTitles.length?`${pendingCount}章待处理 · ${activeTitles.join("、")}`:`${pendingCount}章待处理`;break}';
+if (patched.includes(identifyFooterPendingMarker)) {
+  patched = patched.replace(identifyFooterPendingMarker, identifyFooterPendingReplacement);
   changed = true;
 }
 
@@ -571,14 +594,38 @@ ${mobileTimelineMarker}
 // Keep the store running until the bridge emits the terminal project-status
 // event; semi-automatic stage completion keeps its existing behavior.
 let pipeline = await readFile(pipelineAssetPath, "utf8");
+
+// The legacy store uses the same `start` action for the bottom Start button
+// and the semi-automatic Continue button. Preserve the caller's explicit
+// continuation marker in the IPC request so the bridge can keep an ordinary
+// stage-2 restart at its review boundary.
+const pipelineStartRequestMarker = 'async start(t,e){this.error=null;this.setProjectRunning(t,!0);o().clearProjectError?.(t);o().updateProjectStatus(t,i.RUNNING);try{const a=await l("start_pipeline",{request:{projectId:t}})';
+const pipelineStartRequestReplacement = 'async start(t,e,s){this.error=null;this.setProjectRunning(t,!0);o().clearProjectError?.(t);o().updateProjectStatus(t,i.RUNNING);try{const a=await l("start_pipeline",{request:{projectId:t,...s}})';
+if (pipeline.includes(pipelineStartRequestMarker)) {
+  pipeline = pipeline.replace(pipelineStartRequestMarker, pipelineStartRequestReplacement);
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
 const automaticStageCompletionMarker = 'e.payload.processingMode==="automatic"||this.setProjectRunning(e.payload.projectId,!1)';
-if (!pipeline.includes(automaticStageCompletionMarker)) {
+const guardedStageCompletionMarker = 'e.payload.processingMode==="automatic"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning(e.payload.projectId,!1)';
+if (!pipeline.includes(automaticStageCompletionMarker) && !pipeline.includes(guardedStageCompletionMarker)) {
   const original = 'this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectRunning(e.payload.projectId,!1),this.updateStageComplete({projectId:e.payload.projectId,stage:e.payload.stage,stageName:e.payload.stageName,operation:e.payload.operation,timestamp:new Date().toISOString()})';
   const replacement = 'this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode==="automatic"||this.setProjectRunning(e.payload.projectId,!1),this.updateStageComplete({projectId:e.payload.projectId,stage:e.payload.stage,stageName:e.payload.stageName,operation:e.payload.operation,timestamp:new Date().toISOString()})';
   if (!pipeline.includes(original)) {
     throw new Error("legacy pipeline asset is not at the expected revision (automatic running state)");
   }
   pipeline = pipeline.replace(original, replacement);
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
+// A late completion event from the previous phase can arrive after a new
+// Start has already published `pipeline-project-status: running`. Do not let
+// that stale event turn the footer back into a Start button while the current
+// project is still running.
+const stageCompletionRunningGuard = 'e.payload.processingMode==="automatic"||this.setProjectRunning(e.payload.projectId,!1)';
+const guardedStageCompletion = guardedStageCompletionMarker;
+if (pipeline.includes(stageCompletionRunningGuard) && !pipeline.includes(guardedStageCompletion)) {
+  pipeline = pipeline.replace(stageCompletionRunningGuard, guardedStageCompletion);
   await writeFile(pipelineAssetPath, pipeline, "utf8");
 }
 
@@ -614,7 +661,7 @@ const activeTaskPatches = [
   ["activeChapterTitles:[],activeChapterTitlesByProject:{},lastStageStart:", "activeChapterTitles:[],activeChapterTitlesByProject:{},activeTaskLogsByProject:{},lastStageStart:"],
   ["activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],recentLogs:", "activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],activeTaskLogsForProject:t=>e=>t.activeTaskLogsByProject[e]||[],recentLogs:"],
   ["setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setCurrentProject(t)", "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs(t,e){if(!t)return;const s=Array.isArray(e)?e.filter(Boolean):[];this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}},setCurrentProject(t)"],
-  ["this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||this.setProjectRunning", "this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||this.setProjectRunning"],
+  ["this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning", "this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning"],
   ["this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);", "this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectActiveTaskLogs(e.payload.projectId,e.payload.activeTaskLogs);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);"],
   ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineComplete", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineComplete"],
   ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineCancelled", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineCancelled"],

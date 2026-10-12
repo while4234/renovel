@@ -85,14 +85,20 @@ test("legacy stage rollback clears execution fences and can advance after a back
 test("legacy identification stage waits for the explicit Continue action", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   assert.match(bridge, /data\.mode \?\? data\.defaultMode/);
   assert.match(bridge, /normalizeProcessingMode/);
   assert.match(bridge, /ensureSemiAutomaticIdentification/);
+  assert.match(bridge, /continueToIdentification/);
+  assert.match(pipeline, /async start\(t,e,s\)/);
+  assert.match(pipeline, /request:\{projectId:t,\.\.\.s\}/);
+  assert.match(progress, /continueToIdentification:!0/);
+  assert.match(progress, /pendingCount=ae\.filter/);
   assert.doesNotMatch(progress, /RENOVEL semi-automatic identification stage entry/);
   assert.doesNotMatch(progress, /a\.value===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"[\s\S]*?void N\(\)/);
   assert.doesNotMatch(progress, /o\.value&&d\.value&&!c\.showStopButton\?/);
   assert.match(progress, /Boolean\(0\)\?/);
-  assert.match(progress, /M===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"\)\{a\.value=k\.IDENTIFY,j\.value=!0;await E\.start\(l\.value,"semi-auto"\)/);
+  assert.match(progress, /M===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"\)\{a\.value=k\.IDENTIFY,j\.value=!0;await E\.start\(l\.value,"semi-auto",\{continueToIdentification:!0\}\)/);
   assert.doesNotMatch(progress, /M===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"\)\{await E\.gotoStage/);
   assert.match(progress, /pending\.value>0&&i\.value===0\?"继续处理未完成章节":"重试失败章节"/);
 });
@@ -374,7 +380,7 @@ test("summary retry stops the prior worker before per-chapter regeneration", asy
 
 test("a newly created running summary run still dispatches its worker", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
-  const start = bridge.indexOf("let processSettled = terminalStatuses.has(runStatus)");
+  const start = bridge.indexOf("let processSettled = phaseReady && (phase !== \"all\" || terminalStatuses.has(runStatus))");
   const end = bridge.indexOf("type SummaryRefresh", start);
   assert.ok(start >= 0 && end > start);
   const processDispatch = bridge.slice(start, end);
