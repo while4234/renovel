@@ -499,6 +499,19 @@ test("configured retries cover allocation validation and keep automatic actions 
   assert.match(pipeline, /a\.automaticActive\?true:!1/);
 });
 
+test("pause clears visible execution state and lets settings unlock immediately", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const projectDialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js");
+  assert.match(bridge, /const projectCancellationFences = new Set<string>\(\)/);
+  assert.match(bridge, /projectCancellationFences\.add\(projectId\)/);
+  assert.match(bridge, /stoppedStatus === "paused"/);
+  assert.match(bridge, /activeTaskLogs: \[\],\n\s+\}, true\)/);
+  assert.match(bridge, /if \(!force && projectId && projectCancellationFences\.has\(projectId\)\) return/);
+  assert.match(projectDialog, /pipeline=Re\(\)/);
+  assert.match(projectDialog, /lastPipelineCancelled\?\.projectId!==t/);
+  assert.match(projectDialog, /runningProjectIds/);
+});
+
 test("native restart recovery clears stale durable execution markers before resume", async () => {
   const application = await read("crates/application/src/lib.rs");
   const storage = await read("crates/storage/src/lib.rs");

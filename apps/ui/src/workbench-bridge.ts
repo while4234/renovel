@@ -1052,6 +1052,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
   const projectStageOverrides = new Map<string, number>();
   const projectStatusOverrides = new Map<string, string>();
+  // Stop is a generation boundary. A poll that was already in flight may
+  // finish after the stop response and must not publish a stale running frame
+  // over the paused state or repopulate the activity log.
+  const projectCancellationFences = new Set<string>();
   type RewriteExecution = {
     projectId: string;
     chapterIds?: Set<string>;
@@ -1204,7 +1208,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (execution) execution.cancelRequested = true;
     const identificationExecution = identificationExecutions.get(projectId);
     if (identificationExecution) identificationExecution.cancelRequested = true;
-    await options.requestJson(`/api/summary-runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
+    const stopped = await options.requestJson<{ run?: unknown }>(
+      `/api/summary-runs/${encodeURIComponent(runId)}/stop`,
+      { method: "POST" },
+    );
+    const stoppedStatus = stringValue(record(stopped.run).status).toLowerCase();
+    // New hosts cancel the provider transport and return a paused durable run
+    // from the stop endpoint. Do not hold the UI command open for the old
+    // worker-drain polling path; settings can be saved immediately now.
+    if (stoppedStatus === "paused") return stoppedStatus;
     return waitForSummaryRunToSettle(runId, projectId);
   };
   const recoverProjectExecutionState = async (
@@ -2162,6 +2174,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             address: stringValue(value.address),
             port: numberValue(value.port),
             code: stringValue(value.code) || undefined,
+            peerDeviceId: stringValue(value.peerDeviceId) || undefined,
             direction: stringValue(value.direction) || "send_to_peer",
             scopes: Array.isArray(value.scopes) ? value.scopes : [],
           }) }));
@@ -2170,6 +2183,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             address: stringValue(value.address),
             port: numberValue(value.port),
             code: stringValue(value.code) || undefined,
+            peerDeviceId: stringValue(value.peerDeviceId) || undefined,
             direction: stringValue(value.direction) || "send_to_peer",
             scopes: Array.isArray(value.scopes) ? value.scopes : [],
             plan: value.plan,
@@ -2699,6 +2713,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.projectId);
           const chapterIds = Array.isArray(value.chapterIds) ? value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean) : [];
           if (!projectId || chapterIds.length === 0) throw new Error("缺少要重新生成的章节");
+          // A manual retry is an explicit new execution boundary after a
+          // cancellation. Allow its progress frames through the fence that
+          // suppresses late events from the stopped run.
+          projectCancellationFences.delete(projectId);
           const activeRegeneration = summaryRegenerationExecutions.get(projectId);
           if (activeRegeneration) {
             const activeIds = [...activeRegeneration];
@@ -2878,6 +2896,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "skip_summary_failures": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          projectCancellationFences.delete(projectId);
           await prepareProjectExecutionStart(projectId, false);
           const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const existingSkipped = await readSummarySkipChapterIds(options.requestJson, projectId);
@@ -2951,6 +2970,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "start_pipeline": {
           const projectId = stringValue(record(value.request).projectId ?? value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          projectCancellationFences.delete(projectId);
           const automaticExecution = automaticExecutions.get(projectId);
           const rewriteExecution = rewriteExecutions.get(projectId);
           const summaryExecution = summaryExecutions.get(projectId);
@@ -3063,6 +3083,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "start_rewrite_stage": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          projectCancellationFences.delete(projectId);
           const existingRewriteExecution = rewriteExecutions.get(projectId);
           if (existingRewriteExecution?.cancelRequested) clearProjectRetryState(projectId);
           if (rewriteExecutions.has(projectId)) return result(true);
@@ -3094,6 +3115,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "regenerate_rewrite": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          projectCancellationFences.delete(projectId);
           await prepareProjectExecutionStart(projectId, false);
           const requestedIds = Array.isArray(value.chapterIds)
             ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean))
@@ -3201,6 +3223,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "cancel_pipeline": {
           const projectId = stringValue(value.projectId ?? record(value.request).projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          projectCancellationFences.add(projectId);
           const automaticExecution = automaticExecutions.get(projectId);
           if (automaticExecution) automaticExecution.cancelRequested = true;
           const summaryExecution = summaryExecutions.get(projectId);
@@ -3218,10 +3241,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             resetRunningRewriteChapters(projectId);
             projectStatusOverrides.set(projectId, "pending");
             projectStageOverrides.set(projectId, 4);
-            emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 }, true);
+            emit("pipeline-progress", {
+              projectId,
+              stage: 4,
+              stageName: "AI改写",
+              operation: "rewrite",
+              status: "pending",
+              chapterId: "",
+              chapterTitle: "",
+              activeChapterTitles: [],
+              activeTaskLogs: [],
+            }, true);
             if (!execution.cancelledEventSent) {
               execution.cancelledEventSent = true;
-              emit("pipeline-cancelled", { projectId, stage: 4 });
+              emit("pipeline-cancelled", { projectId, stage: 4 }, true);
             }
             if (automaticExecution) await stopActiveSummaryRun(projectId).catch(() => undefined);
             return result(true);
@@ -3232,8 +3266,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectStatusOverrides.set(projectId, "pending");
           const stopStage = projectStageOverrides.get(projectId) === 3 ? 3 : 2;
           projectStageOverrides.set(projectId, stopStage);
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: stopStage });
-          emit("pipeline-cancelled", { projectId, stage: stopStage });
+          emit("pipeline-project-status", { projectId, status: "pending", currentStage: stopStage }, true);
+          emit("pipeline-progress", {
+            projectId,
+            stage: stopStage,
+            stageName: stopStage === 3 ? "场景识别" : "内容总结",
+            operation: stopStage === 3 ? "identification" : "summary",
+            status: "pending",
+            chapterId: "",
+            chapterTitle: "",
+            activeChapterTitles: [],
+            activeTaskLogs: [],
+          }, true);
+          emit("pipeline-cancelled", { projectId, stage: stopStage }, true);
           // Stop is a durable request, but the worker may still be inside a
           // provider call. Wait for the run and its settings lock to settle so
           // a following project-model save cannot race the old summary.
@@ -3244,6 +3289,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.projectId ?? record(value.request).projectId);
           const stage = numberValue(value.stage ?? value.targetStage ?? record(value.request).stage, 0);
           if (projectId && stage > 0) {
+            projectCancellationFences.delete(projectId);
             if (value.cleanupAfter === true || record(value.request).cleanupAfter === true) {
               await resetProjectExecutionState(projectId, stage);
               if (stage <= 3) {
@@ -4936,10 +4982,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
   };
 
-  const emit = (event: string, payload: unknown) => {
+  const emit = (event: string, payload: unknown, force = false) => {
     const frame = options.iframe?.();
     const detail = record(payload);
-    const execution = automaticExecutions.get(stringValue(detail.projectId));
+    const projectId = stringValue(detail.projectId);
+    if (!force && projectId && projectCancellationFences.has(projectId)) return;
+    const execution = automaticExecutions.get(projectId);
     const automaticActive = Boolean(execution && !execution.cancelRequested);
     frame?.contentWindow?.postMessage({
       type: "renovel:workbench:event",

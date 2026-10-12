@@ -7,7 +7,10 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
 };
 
@@ -21,6 +24,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use unicode_segmentation::UnicodeSegmentation;
 
 const DEFAULT_CHUNK_CHARS: usize = 12_000;
@@ -181,6 +185,24 @@ pub enum SummaryModelError {
 /// by translating `SummaryModelInput` into its protocol request.
 pub trait SummaryModel: Send + Sync {
     fn generate(&self, input: &SummaryModelInput) -> Result<SummaryModelOutput, SummaryModelError>;
+
+    /// Generate one model response while observing a run-scoped cancellation
+    /// token. Existing deterministic/test models keep the synchronous method;
+    /// provider adapters override this hook to interrupt their transport.
+    fn generate_with_cancellation(
+        &self,
+        input: &SummaryModelInput,
+        cancellation: &CancellationToken,
+    ) -> Result<SummaryModelOutput, SummaryModelError> {
+        if cancellation.is_cancelled() {
+            return Err(SummaryModelError::Cancelled);
+        }
+        let output = self.generate(input)?;
+        if cancellation.is_cancelled() {
+            return Err(SummaryModelError::Cancelled);
+        }
+        Ok(output)
+    }
 }
 
 /// Provider-free neutral model used by the HTTP/UI preview and tests.  It
@@ -269,6 +291,33 @@ pub struct SummaryService {
     storage: Arc<Storage>,
     model: Arc<dyn SummaryModel>,
     options: Arc<Mutex<HashMap<EntityId, SummaryOptions>>>,
+    cancellations: Arc<Mutex<HashMap<EntityId, Arc<RunCancellation>>>>,
+}
+
+struct RunCancellation {
+    token: CancellationToken,
+    active_workers: AtomicUsize,
+}
+
+struct RunCancellationGuard {
+    cancellations: Arc<Mutex<HashMap<EntityId, Arc<RunCancellation>>>>,
+    run_id: EntityId,
+    state: Arc<RunCancellation>,
+}
+
+impl Drop for RunCancellationGuard {
+    fn drop(&mut self) {
+        if self.state.active_workers.fetch_sub(1, Ordering::AcqRel) != 1 {
+            return;
+        }
+        if let Ok(mut cancellations) = self.cancellations.lock()
+            && cancellations
+                .get(&self.run_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &self.state))
+        {
+            cancellations.remove(&self.run_id);
+        }
+    }
 }
 
 struct SummaryOperationGuard {
@@ -313,6 +362,7 @@ impl SummaryService {
             storage,
             model,
             options: Arc::new(Mutex::new(HashMap::new())),
+            cancellations: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -324,6 +374,50 @@ impl SummaryService {
             storage: Arc::clone(&self.storage),
             model,
             options: Arc::clone(&self.options),
+            cancellations: Arc::clone(&self.cancellations),
+        }
+    }
+
+    fn begin_cancellation(&self, run_id: EntityId) -> (CancellationToken, RunCancellationGuard) {
+        let state = self
+            .cancellations
+            .lock()
+            .ok()
+            .and_then(|mut cancellations| {
+                let state = cancellations
+                    .entry(run_id)
+                    .or_insert_with(|| {
+                        Arc::new(RunCancellation {
+                            token: CancellationToken::new(),
+                            active_workers: AtomicUsize::new(0),
+                        })
+                    })
+                    .clone();
+                state.active_workers.fetch_add(1, Ordering::AcqRel);
+                Some(state)
+            })
+            .unwrap_or_else(|| {
+                Arc::new(RunCancellation {
+                    token: CancellationToken::new(),
+                    active_workers: AtomicUsize::new(1),
+                })
+            });
+        let token = state.token.clone();
+        (
+            token,
+            RunCancellationGuard {
+                cancellations: Arc::clone(&self.cancellations),
+                run_id,
+                state,
+            },
+        )
+    }
+
+    fn cancel_run(&self, run_id: EntityId) {
+        if let Ok(cancellations) = self.cancellations.lock()
+            && let Some(state) = cancellations.get(&run_id)
+        {
+            state.token.cancel();
         }
     }
 
@@ -442,6 +536,10 @@ impl SummaryService {
                 self.require_completed_summary(task)?;
             }
         }
+        let (cancellation, _cancellation_guard) = self.begin_cancellation(run_id);
+        if cancellation.is_cancelled() {
+            return Err(SummaryError::Stopped);
+        }
         let snapshot = serde_json::from_str::<Value>(&run.snapshot_json).unwrap_or(Value::Null);
         let automatic_mode = snapshot
             .get("mode")
@@ -548,6 +646,7 @@ impl SummaryService {
             for _ in 0..worker_count {
                 let queue = Arc::clone(&queue);
                 let first_error = Arc::clone(&first_error);
+                let cancellation = cancellation.clone();
                 scope.spawn(move || {
                     loop {
                         let chapter_id = queue.lock().ok().and_then(|mut items| items.pop_front());
@@ -570,6 +669,7 @@ impl SummaryService {
                             &chapter_id,
                             stage,
                             ChapterRefresh::Reuse,
+                            &cancellation,
                         ) && let Ok(mut first) = first_error.lock()
                             && first.is_none()
                         {
@@ -602,6 +702,7 @@ impl SummaryService {
         chapter_id: &str,
     ) -> Result<SummaryChapterTask, SummaryError> {
         let run = self.storage.get_summary_run(run_id)?;
+        let (cancellation, _cancellation_guard) = self.begin_cancellation(run_id);
         let _operation_lock = SummaryOperationGuard::acquire(
             Arc::clone(&self.storage),
             run.project_id,
@@ -614,6 +715,7 @@ impl SummaryService {
             chapter_id,
             SummaryProcessStage::All,
             ChapterRefresh::Reuse,
+            &cancellation,
         );
         if self.storage.get_summary_run(run_id)?.stop_requested {
             self.storage.settle_summary_stop(run_id)?;
@@ -644,9 +746,12 @@ impl SummaryService {
         chapter_id: &str,
         stage: SummaryProcessStage,
         refresh: ChapterRefresh,
+        cancellation: &CancellationToken,
     ) -> Result<SummaryChapterTask, SummaryError> {
         let run = self.storage.get_summary_run(run_id)?;
-        if run.stop_requested || matches!(run.status.as_str(), "stopping" | "paused" | "cancelled")
+        if cancellation.is_cancelled()
+            || run.stop_requested
+            || matches!(run.status.as_str(), "stopping" | "paused" | "cancelled")
         {
             return Err(SummaryError::Stopped);
         }
@@ -710,7 +815,7 @@ impl SummaryService {
                 .storage
                 .record_summary_attempt(task.id, "summary", "started", None)?;
             let (summary, status, error) =
-                self.generate_summary(&run, &task, &chapter, &chunks, &options)?;
+                self.generate_summary(&run, &task, &chapter, &chunks, &options, cancellation)?;
             summary_status = status;
             if let Some(summary) = summary {
                 summary_json = Some(summary);
@@ -777,6 +882,7 @@ impl SummaryService {
                 &chunks,
                 &options,
                 summary_json.as_deref(),
+                cancellation,
             )?;
             identification_status = status;
             if let Some(identification) = identification {
@@ -805,7 +911,8 @@ impl SummaryService {
             "succeeded"
         };
         let latest_run = self.storage.get_summary_run(run_id)?;
-        if latest_run.stop_requested
+        if cancellation.is_cancelled()
+            || latest_run.stop_requested
             || matches!(
                 latest_run.status.as_str(),
                 "stopping" | "paused" | "cancelled"
@@ -851,6 +958,7 @@ impl SummaryService {
     ) -> Result<SummaryChapterTask, SummaryError> {
         let task = self.storage.get_summary_chapter_by_id(run_id, chapter_id)?;
         let run = self.storage.get_summary_run(run_id)?;
+        let (cancellation, _cancellation_guard) = self.begin_cancellation(run_id);
         let _operation_lock = SummaryOperationGuard::acquire(
             Arc::clone(&self.storage),
             run.project_id,
@@ -884,7 +992,7 @@ impl SummaryService {
             }
         };
         self.storage.begin_summary_processing(run_id, &[task.id])?;
-        let result = self.process_chapter_stage(run_id, chapter_id, stage, refresh);
+        let result = self.process_chapter_stage(run_id, chapter_id, stage, refresh, &cancellation);
         if self.storage.get_summary_run(run_id)?.stop_requested {
             self.storage.settle_summary_stop(run_id)?;
         }
@@ -907,6 +1015,7 @@ impl SummaryService {
     }
 
     pub fn stop(&self, run_id: EntityId) -> Result<SummaryRun, SummaryError> {
+        self.cancel_run(run_id);
         Ok(self.storage.request_summary_stop(run_id)?)
     }
 
@@ -993,9 +1102,13 @@ impl SummaryService {
         chapter: &ChapterData,
         chunks: &[Chunk],
         options: &SummaryOptions,
+        cancellation: &CancellationToken,
     ) -> Result<(Option<String>, String, Option<(SummaryFailureKind, String)>), SummaryError> {
         let mut summaries = Vec::with_capacity(chunks.len());
         for chunk in chunks {
+            if cancellation.is_cancelled() {
+                return Err(SummaryError::Stopped);
+            }
             let input = SummaryModelInput {
                 task: SummaryTaskKind::Summary,
                 chapter_id: task.chapter_id.clone(),
@@ -1009,7 +1122,7 @@ impl SummaryService {
                 validation_error: None,
                 snapshot_json: run.snapshot_json.clone(),
             };
-            let output = match self.generate_checked(&input, options) {
+            let output = match self.generate_checked(&input, options, cancellation) {
                 Ok(output) => output,
                 Err(SummaryError::Output { kind, message }) => {
                     return Ok((None, kind.as_str().to_owned(), Some((kind, message))));
@@ -1031,7 +1144,8 @@ impl SummaryService {
                         "started",
                         Some(first.kind.as_str()),
                     )?;
-                    let repaired = match self.generate_checked(&repair_input, options) {
+                    let repaired = match self.generate_checked(&repair_input, options, cancellation)
+                    {
                         Ok(output) => output,
                         Err(SummaryError::Output { kind, message }) => {
                             return Ok((None, kind.as_str().to_owned(), Some((kind, message))));
@@ -1085,10 +1199,14 @@ impl SummaryService {
         chunks: &[Chunk],
         options: &SummaryOptions,
         summary_json: Option<&str>,
+        cancellation: &CancellationToken,
     ) -> Result<(Option<String>, String, Option<(SummaryFailureKind, String)>), SummaryError> {
         let mut scenes = Vec::new();
         let mut chunk_assessments = Vec::with_capacity(chunks.len());
         for chunk in chunks {
+            if cancellation.is_cancelled() {
+                return Err(SummaryError::Stopped);
+            }
             let input = SummaryModelInput {
                 task: SummaryTaskKind::Identification,
                 chapter_id: task.chapter_id.clone(),
@@ -1102,7 +1220,7 @@ impl SummaryService {
                 validation_error: None,
                 snapshot_json: run.snapshot_json.clone(),
             };
-            let output = match self.generate_checked(&input, options) {
+            let output = match self.generate_checked(&input, options, cancellation) {
                 Ok(output) => output,
                 Err(SummaryError::Output { kind, message }) => {
                     return Ok((None, kind.as_str().to_owned(), Some((kind, message))));
@@ -1124,7 +1242,8 @@ impl SummaryService {
                         "started",
                         Some(first.kind.as_str()),
                     )?;
-                    let repaired = match self.generate_checked(&repair_input, options) {
+                    let repaired = match self.generate_checked(&repair_input, options, cancellation)
+                    {
                         Ok(output) => output,
                         Err(SummaryError::Output { kind, message }) => {
                             return Ok((None, kind.as_str().to_owned(), Some((kind, message))));
@@ -1164,7 +1283,9 @@ impl SummaryService {
             // against the immutable source.  The audit is best-effort: a
             // refusal or malformed response must not discard a valid primary
             // identification result.
-            if let Some(audit) = self.audit_identification(task.id, &input, &assessment, options)? {
+            if let Some(audit) =
+                self.audit_identification(task.id, &input, &assessment, options, cancellation)?
+            {
                 scenes.extend(audit.scenes);
             }
         }
@@ -1211,7 +1332,7 @@ impl SummaryService {
                     "started",
                     Some(SummaryFailureKind::EvidenceReviewRequired.as_str()),
                 )?;
-                let repaired = match self.generate_checked(&repair_input, options) {
+                let repaired = match self.generate_checked(&repair_input, options, cancellation) {
                     Ok(output) => output,
                     Err(SummaryError::Output { kind, message }) => {
                         let _ = self.storage.record_summary_attempt(
@@ -1292,6 +1413,7 @@ impl SummaryService {
         input: &SummaryModelInput,
         previous: &SceneAssessment,
         options: &SummaryOptions,
+        cancellation: &CancellationToken,
     ) -> Result<Option<SceneAssessment>, SummaryError> {
         let candidate_json =
             serde_json::to_string(previous).map_err(|error| SummaryError::Output {
@@ -1309,7 +1431,7 @@ impl SummaryService {
         let _ = self
             .storage
             .record_summary_attempt(task_id, "identification", "started", None)?;
-        let result = match self.generate_checked(&audit_input, options) {
+        let result = match self.generate_checked(&audit_input, options, cancellation) {
             Ok(output) => match parse_identification_output(&output, options.max_output_chars) {
                 Ok(assessment) => {
                     let _ = self.storage.record_summary_attempt(
@@ -1351,6 +1473,7 @@ impl SummaryService {
         &self,
         input: &SummaryModelInput,
         options: &SummaryOptions,
+        cancellation: &CancellationToken,
     ) -> Result<SummaryModelOutput, SummaryError> {
         let estimated = input
             .source_text
@@ -1379,21 +1502,21 @@ impl SummaryService {
                 ),
             });
         }
-        self.model.generate(input).map_err(|error| match error {
-            SummaryModelError::ContextBudgetExceeded => SummaryError::Output {
-                kind: SummaryFailureKind::ContextBudgetExceeded,
-                message: "provider rejected the request because its context budget was exceeded"
-                    .to_owned(),
-            },
-            SummaryModelError::Transport(message) => SummaryError::Output {
-                kind: SummaryFailureKind::ProviderError,
-                message,
-            },
-            SummaryModelError::Cancelled => SummaryError::Output {
-                kind: SummaryFailureKind::ProviderError,
-                message: "summary model request was cancelled".to_owned(),
-            },
-        })
+        self.model
+            .generate_with_cancellation(input, cancellation)
+            .map_err(|error| match error {
+                SummaryModelError::ContextBudgetExceeded => SummaryError::Output {
+                    kind: SummaryFailureKind::ContextBudgetExceeded,
+                    message:
+                        "provider rejected the request because its context budget was exceeded"
+                            .to_owned(),
+                },
+                SummaryModelError::Transport(message) => SummaryError::Output {
+                    kind: SummaryFailureKind::ProviderError,
+                    message,
+                },
+                SummaryModelError::Cancelled => SummaryError::Stopped,
+            })
     }
 }
 
@@ -2215,6 +2338,32 @@ mod tests {
         }
     }
 
+    #[derive(Debug)]
+    struct CancellationAwareSummaryModel {
+        started: Sender<()>,
+    }
+
+    impl SummaryModel for CancellationAwareSummaryModel {
+        fn generate(
+            &self,
+            _input: &SummaryModelInput,
+        ) -> Result<SummaryModelOutput, SummaryModelError> {
+            unreachable!("the cancellation-aware test model must receive a token")
+        }
+
+        fn generate_with_cancellation(
+            &self,
+            _input: &SummaryModelInput,
+            cancellation: &CancellationToken,
+        ) -> Result<SummaryModelOutput, SummaryModelError> {
+            self.started.send(()).expect("model started");
+            while !cancellation.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(SummaryModelError::Cancelled)
+        }
+    }
+
     fn fixture() -> (TempDir, Arc<Storage>, EntityId, EntityId) {
         let directory = TempDir::new().expect("directory");
         let storage = Arc::new(
@@ -2292,6 +2441,48 @@ mod tests {
                 .all(|chapter| chapter.status == "succeeded")
         );
         assert!(model.max_active.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn stopping_an_inflight_model_cancels_the_call_and_releases_the_lock() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let service = SummaryService::with_model(
+            Arc::clone(&storage),
+            Arc::new(CancellationAwareSummaryModel {
+                started: started_tx,
+            }),
+        );
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"concurrency":1}"#.to_owned(),
+                    idempotency_key: "summary-cancellation".to_owned(),
+                    options: SummaryOptions::default(),
+                },
+            )
+            .expect("run");
+        let worker_service = service.clone();
+        let worker = std::thread::spawn(move || worker_service.run(run.id));
+
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("provider call started");
+        let requested = service.stop(run.id).expect("stop");
+        assert!(matches!(requested.status.as_str(), "stopping" | "paused"));
+        let result = worker.join().expect("worker join").expect("paused result");
+        assert_eq!(result.run.status, "paused");
+        assert!(
+            storage
+                .project_operation_lock(project_id)
+                .expect("operation lock")
+                .is_none(),
+            "a cancelled provider call must release the settings lock"
+        );
     }
 
     #[test]

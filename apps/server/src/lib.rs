@@ -2805,6 +2805,14 @@ struct ProviderSummaryModel {
 
 impl SummaryModel for ProviderSummaryModel {
     fn generate(&self, input: &SummaryModelInput) -> Result<SummaryModelOutput, SummaryModelError> {
+        self.generate_with_cancellation(input, &CancellationToken::new())
+    }
+
+    fn generate_with_cancellation(
+        &self,
+        input: &SummaryModelInput,
+        cancellation: &CancellationToken,
+    ) -> Result<SummaryModelOutput, SummaryModelError> {
         let template = load_snapshot_template_for_role(&self.storage, &self.snapshot, "summary")
             .map_err(|error| {
                 SummaryModelError::Transport(format!("summary template is unavailable: {error}"))
@@ -2828,8 +2836,12 @@ impl SummaryModel for ProviderSummaryModel {
             reasoning_effort: self.reasoning_effort,
             response_format: None,
         };
-        let response = run_provider_sync(Arc::clone(&self.client), request)
-            .map_err(|error| SummaryModelError::Transport(error.safe_summary()))?;
+        let response =
+            match run_provider_sync(Arc::clone(&self.client), request, cancellation.clone()) {
+                Ok(response) => response,
+                Err(ProviderError::Cancelled) => return Err(SummaryModelError::Cancelled),
+                Err(error) => return Err(SummaryModelError::Transport(error.safe_summary())),
+            };
         Ok(SummaryModelOutput {
             text: response.text,
             finish_reason: response.finish_reason,
@@ -3084,13 +3096,14 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
 fn run_provider_sync(
     client: Arc<ProviderClient<PlatformSecretStore>>,
     request: ProviderRequest,
+    cancellation: CancellationToken,
 ) -> Result<renovel_providers::UnifiedResponse, ProviderError> {
     let handle = thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| ProviderError::Transport)?;
-        runtime.block_on(client.complete(request, &CancellationToken::new()))
+        runtime.block_on(client.complete(request, &cancellation))
     });
     handle.join().map_err(|_| ProviderError::Transport)?
 }

@@ -776,3 +776,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Rebuilt and verified Windows desktop and Android arm64 release artifacts. Desktop SHA-256: `97B36E3DB85FF6775772B4157CA673FA4A26D20E16B86A21ED385A8EBE4423CC`; Android APK SHA-256: `EEA5ACB01949490FED21DCF9F2F347E06F3B549ED6CA171ACEC991E92496940B`; APK v2 signature verified.
 - Existing PC project `23dd123b-4f50-413e-b5b9-f4ac55cbd9e6` (299 chapters, default model/template, concurrency 3): summary 299/299 succeeded; after explicit Continue and restart recovery, identification 299/299 succeeded with 0 failures. UI showed `识别统计` and a visible Start/Continue control.
 - Validation: UI 103/103, workspace Cargo tests, rustfmt, release check strict. Diagnostics and local source files remain outside Git.
+
+## 2026-10-12 — Cancel in-flight summary work and unlock settings after pause
+
+- Added provider cancellation propagation from `SummaryService::stop` through the server client, so an in-flight model request exits promptly and releases the project operation lock for both automatic and semi-automatic runs.
+- Added a project-scoped UI cancellation fence. Pause now publishes the authoritative paused state with empty active task logs, drops late progress frames, and keeps ProjectEditDialog synchronized with the cleared running-project set.
+- Validation: `cargo fmt --all -- --check`; `cargo test --workspace --offline --no-fail-fast`; UI typecheck and unit tests 104/104; desktop build; Android arm64 release build and APK v2 verification; `git diff --check`.
+- Real acceptance: Windows used 诡案组_009.txt (SHA-256 40c7229267f4968727219e6bb4a8afdff86a0aa30531206e689de2719230bfe6), cancellation about 0.36s, paused status, settings save and unlocked editor verified. Android used 诡案组_008.txt (SHA-256 894b4460574c909d5d29de943a86c1cf21aa9bc3f6a334bd06f44570e1a17ae4), emulator-5554 debug acceptance via adb reverse, cancellation about 2.548s, paused status, settings save and unlocked editor verified.
+- Release artifacts: Windows `target/release/renovel-native.exe` SHA-256 65A88DED255CDEC93B0C709BC6067060247CE437E1BA502E84BA513017630A97; Android arm64 release APK SHA-256 BCC53DAD1EE9F000E4DC6E8C6711C6E073EC255DC78469A82257DFBEDCE3B0EF. The unrelated LAN-sync edits and local diagnostics remain outside the feature commit.
+- Implementation commit: `8abdad0` (`fix: cancel active summary work immediately`); push to `origin/main` is the remaining delivery step.
