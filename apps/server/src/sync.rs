@@ -75,6 +75,8 @@ pub struct SyncPreviewRequest {
     pub address: String,
     pub port: u16,
     pub code: Option<String>,
+    #[serde(default)]
+    pub peer_device_id: Option<String>,
     pub direction: SyncDirection,
     #[serde(default)]
     pub scopes: Vec<SyncScope>,
@@ -86,6 +88,8 @@ pub struct SyncExecuteRequest {
     pub address: String,
     pub port: u16,
     pub code: Option<String>,
+    #[serde(default)]
+    pub peer_device_id: Option<String>,
     pub direction: SyncDirection,
     #[serde(default)]
     pub scopes: Vec<SyncScope>,
@@ -277,7 +281,7 @@ impl SyncCoordinator {
 
     pub async fn pair(&self, request: &SyncPairRequest) -> Result<DeviceAdvertisement, String> {
         let response = self
-            .send_hello(&request.address, request.port, &request.code)
+            .send_hello(&request.address, request.port, &request.code, None)
             .await?;
         self.storage
             .upsert_sync_device(
@@ -287,6 +291,9 @@ impl SyncCoordinator {
                 &response.public_key_fingerprint,
                 true,
             )
+            .map_err(|error| error.to_string())?;
+        self.storage
+            .trust_sync_device(&response.device_id)
             .map_err(|error| error.to_string())?;
         Ok(response)
     }
@@ -300,6 +307,7 @@ impl SyncCoordinator {
                 &request.address,
                 request.port,
                 request.code.as_deref().unwrap_or(""),
+                request.peer_device_id.as_deref(),
             )
             .await?;
         let scopes = normalized_scopes(&request.scopes);
@@ -310,18 +318,18 @@ impl SyncCoordinator {
                 &request.address,
                 request.port,
                 request.code.as_deref().unwrap_or(""),
+                request.peer_device_id.as_deref(),
                 &scopes,
             )
             .await?;
-        let linked_manifest = self.apply_saved_links(&peer.device_id, &peer_manifest)?;
-        let mut plan = match request.direction {
-            SyncDirection::SendToPeer => {
-                compare_manifests(&local_manifest, &linked_manifest, request.direction)
-            }
-            SyncDirection::ReceiveFromPeer => {
-                compare_manifests(&local_manifest, &linked_manifest, request.direction)
-            }
-        }
+        let linked_manifest =
+            omit_deleted_projects(self.apply_saved_links(&peer.device_id, &peer_manifest)?);
+        let local_manifest_for_plan = omit_deleted_projects(local_manifest.clone());
+        let mut plan = compare_manifests(
+            &local_manifest_for_plan,
+            &linked_manifest,
+            request.direction,
+        )
         .map_err(|error| error.to_string())?;
         for item in &mut plan.items {
             if let Some(original) = peer_manifest.items.iter().find(|candidate| {
@@ -347,6 +355,7 @@ impl SyncCoordinator {
                 }
             }
         }
+        filter_preview_plan(&mut plan);
         Ok(SyncPreviewResponse {
             peer,
             manifest: peer_manifest,
@@ -363,6 +372,7 @@ impl SyncCoordinator {
                 &request.address,
                 request.port,
                 request.code.as_deref().unwrap_or(""),
+                request.peer_device_id.as_deref(),
             )
             .await?;
         let scopes = normalized_scopes(&request.scopes);
@@ -373,11 +383,13 @@ impl SyncCoordinator {
             .plan
             .items
             .iter()
-            .filter(|item| {
-                matches!(
-                    item.action,
-                    SyncAction::Send | SyncAction::Delete | SyncAction::Receive
-                )
+            .filter(|item| match (request.direction, item.action) {
+                (SyncDirection::SendToPeer, SyncAction::Send)
+                | (SyncDirection::ReceiveFromPeer, SyncAction::Receive) => true,
+                (_, SyncAction::Delete) => {
+                    item.scope != SyncScope::Projects || item.entity_kind != "project"
+                }
+                _ => false,
             })
             .collect::<Vec<_>>();
         let manifest_json =
@@ -417,6 +429,7 @@ impl SyncCoordinator {
                         &request.address,
                         request.port,
                         request.code.as_deref().unwrap_or(""),
+                        request.peer_device_id.as_deref(),
                         entities,
                     )
                     .await
@@ -441,6 +454,7 @@ impl SyncCoordinator {
                             &request.address,
                             request.port,
                             request.code.as_deref().unwrap_or(""),
+                            request.peer_device_id.as_deref(),
                             keys,
                         )
                         .await?;
@@ -584,7 +598,7 @@ impl SyncCoordinator {
                 .into_iter()
                 .find(|device| device.device_id == peer_device_id)
             {
-                if device.revoked_at.is_some() || !device.trusted {
+                if (device.revoked_at.is_some() || !device.trusted) && preamble.code.is_empty() {
                     return Err("peer device is not trusted".to_owned());
                 }
             }
@@ -601,11 +615,21 @@ impl SyncCoordinator {
         let response = match message {
             WireMessage::Hello { code, .. } => {
                 self.validate_pairing_code(&code, Some(&peer_device_id))?;
+                if !code.is_empty() {
+                    self.storage
+                        .trust_sync_device(&peer_device_id)
+                        .map_err(|error| error.to_string())?;
+                }
                 let advertisement = self.advertisement()?;
                 WireMessage::HelloResponse { advertisement }
             }
             WireMessage::ManifestRequest { code, scopes, .. } => {
                 self.validate_pairing_code(&code, Some(&peer_device_id))?;
+                if !code.is_empty() {
+                    self.storage
+                        .trust_sync_device(&peer_device_id)
+                        .map_err(|error| error.to_string())?;
+                }
                 let manifest = self
                     .manifest(&normalized_scopes(&scopes))
                     .map_err(|error| error.to_string())?;
@@ -618,11 +642,21 @@ impl SyncCoordinator {
                 ..
             } => {
                 self.validate_pairing_code(&code, Some(&peer_device_id))?;
+                if !code.is_empty() {
+                    self.storage
+                        .trust_sync_device(&peer_device_id)
+                        .map_err(|error| error.to_string())?;
+                }
                 let report = self.apply_entities_with_secrets(entities, secrets).await?;
                 WireMessage::ApplyResponse { report }
             }
             WireMessage::Fetch { code, keys, .. } => {
                 self.validate_pairing_code(&code, Some(&peer_device_id))?;
+                if !code.is_empty() {
+                    self.storage
+                        .trust_sync_device(&peer_device_id)
+                        .map_err(|error| error.to_string())?;
+                }
                 let scopes = keys
                     .iter()
                     .map(|key| key.scope)
@@ -655,6 +689,11 @@ impl SyncCoordinator {
                 code, transfer_id, ..
             } => {
                 self.validate_pairing_code(&code, Some(&peer_device_id))?;
+                if !code.is_empty() {
+                    self.storage
+                        .trust_sync_device(&peer_device_id)
+                        .map_err(|error| error.to_string())?;
+                }
                 let mut chunks = std::collections::BTreeMap::<String, ChunkedEntity>::new();
                 let mut next = Some(first_message);
                 let secrets = loop {
@@ -748,23 +787,33 @@ impl SyncCoordinator {
         address: &str,
         port: u16,
         code: &str,
+        peer_device_id: Option<&str>,
     ) -> Result<DeviceAdvertisement, String> {
-        match self
+        let response = self
             .send_request(
                 address,
                 port,
                 code,
+                peer_device_id,
                 WireMessage::Hello {
                     device_id: self.device_id.clone(),
                     display_name: self.display_name.clone(),
                     code: code.to_owned(),
                 },
             )
-            .await?
+            .await?;
+        let WireMessage::HelloResponse { advertisement } = response else {
+            return Err("peer returned an invalid hello response".to_owned());
+        };
+        if let Some(expected) = peer_device_id.filter(|value| !value.is_empty())
+            && advertisement.device_id != expected
         {
-            WireMessage::HelloResponse { advertisement } => Ok(advertisement),
-            _ => Err("peer returned an invalid hello response".to_owned()),
+            return Err(format!(
+                "connected device {} does not match selected trusted device {}",
+                advertisement.device_id, expected
+            ));
         }
+        Ok(advertisement)
     }
 
     async fn request_manifest(
@@ -772,6 +821,7 @@ impl SyncCoordinator {
         address: &str,
         port: u16,
         code: &str,
+        peer_device_id: Option<&str>,
         scopes: &[SyncScope],
     ) -> Result<SyncManifest, String> {
         match self
@@ -779,6 +829,7 @@ impl SyncCoordinator {
                 address,
                 port,
                 code,
+                peer_device_id,
                 WireMessage::ManifestRequest {
                     device_id: self.device_id.clone(),
                     code: code.to_owned(),
@@ -797,13 +848,16 @@ impl SyncCoordinator {
         address: &str,
         port: u16,
         code: &str,
+        peer_device_id: Option<&str>,
         entities: Vec<SyncEntityRecord>,
     ) -> Result<SyncReport, String> {
         let sent = entities.len();
         let mut stream = TcpStream::connect((address, port))
             .await
             .map_err(|error| error.to_string())?;
-        let mut transport = self.open_initiator(&mut stream, code).await?;
+        let mut transport = self
+            .open_initiator(&mut stream, code, peer_device_id)
+            .await?;
         self.send_entity_chunks(&mut stream, &mut transport, code, entities)
             .await?;
         let encrypted = read_frame(&mut stream).await?;
@@ -907,6 +961,7 @@ impl SyncCoordinator {
         &self,
         stream: &mut TcpStream,
         code: &str,
+        peer_device_id: Option<&str>,
     ) -> Result<snow::TransportState, String> {
         let preamble = serde_json::to_vec(&WirePreamble {
             device_id: self.device_id.clone(),
@@ -914,7 +969,7 @@ impl SyncCoordinator {
         })
         .map_err(|error| error.to_string())?;
         write_frame(stream, &preamble).await?;
-        let psk = self.connection_psk(code)?;
+        let psk = self.connection_psk(code, peer_device_id)?;
         let mut noise = self.build_initiator_psk(&psk)?;
         let mut frame = vec![0_u8; 65_535];
         let length = noise
@@ -935,9 +990,27 @@ impl SyncCoordinator {
             .map_err(|error| format!("noise transport: {error}"))
     }
 
-    fn connection_psk(&self, code: &str) -> Result<[u8; 32], String> {
+    fn connection_psk(&self, code: &str, peer_device_id: Option<&str>) -> Result<[u8; 32], String> {
         if !code.is_empty() {
             return Ok(pairing_psk(code));
+        }
+        if let Some(peer_device_id) = peer_device_id.filter(|value| !value.is_empty()) {
+            let trusted = self
+                .storage
+                .list_sync_devices()
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .any(|device| {
+                    device.device_id == peer_device_id
+                        && device.trusted
+                        && device.revoked_at.is_none()
+                });
+            if !trusted {
+                return Err(format!(
+                    "selected sync device {peer_device_id} is not trusted"
+                ));
+            }
+            return Ok(trusted_pairing_psk(&self.device_id, peer_device_id));
         }
         let peers = self
             .storage
@@ -971,12 +1044,15 @@ impl SyncCoordinator {
         address: &str,
         port: u16,
         code: &str,
+        peer_device_id: Option<&str>,
         keys: Vec<RemoteEntityKey>,
     ) -> Result<(Vec<SyncEntityRecord>, Vec<SyncSecretEnvelope>), String> {
         let mut stream = TcpStream::connect((address, port))
             .await
             .map_err(|error| error.to_string())?;
-        let mut transport = self.open_initiator(&mut stream, code).await?;
+        let mut transport = self
+            .open_initiator(&mut stream, code, peer_device_id)
+            .await?;
         self.send_encrypted(
             &mut stream,
             &mut transport,
@@ -1060,12 +1136,15 @@ impl SyncCoordinator {
         address: &str,
         port: u16,
         code: &str,
+        peer_device_id: Option<&str>,
         message: WireMessage,
     ) -> Result<WireMessage, String> {
         let mut stream = TcpStream::connect((address, port))
             .await
             .map_err(|error| error.to_string())?;
-        let mut transport = self.open_initiator(&mut stream, code).await?;
+        let mut transport = self
+            .open_initiator(&mut stream, code, peer_device_id)
+            .await?;
         self.send_encrypted(&mut stream, &mut transport, &message)
             .await?;
         let encrypted = read_frame(&mut stream).await?;
@@ -1647,6 +1726,34 @@ fn normalized_scopes(scopes: &[SyncScope]) -> Vec<SyncScope> {
     values
 }
 
+/// Project tombstones are durable storage history, but they are not current
+/// projects a user can choose in the LAN sync center. Keep them available to
+/// the storage catalog while excluding them from a project preview so a
+/// deleted project cannot be shown as a selectable transfer.
+fn omit_deleted_projects(mut manifest: SyncManifest) -> SyncManifest {
+    manifest.items.retain(|item| {
+        !(item.scope == SyncScope::Projects && item.entity_kind == "project" && item.deleted)
+    });
+    manifest
+}
+
+/// A preview describes only work that the selected direction can actually
+/// apply. For project scope this also enforces the user-facing rule that a
+/// send shows local projects that are missing or newer on the peer, while a
+/// receive shows peer projects that are missing or newer locally. Other
+/// scopes retain their existing delete support.
+fn filter_preview_plan(plan: &mut SyncPlan) {
+    let direction = plan.direction;
+    plan.items.retain(|item| match (direction, item.action) {
+        (SyncDirection::SendToPeer, SyncAction::Send)
+        | (SyncDirection::ReceiveFromPeer, SyncAction::Receive) => true,
+        (_, SyncAction::Delete) => {
+            item.scope != SyncScope::Projects || item.entity_kind != "project"
+        }
+        _ => false,
+    });
+}
+
 fn validate_sync_plan(
     plan: &SyncPlan,
     direction: SyncDirection,
@@ -1881,6 +1988,61 @@ mod tests {
     }
 
     #[test]
+    fn selected_trusted_peer_resolves_multiple_devices() {
+        let (_directory, storage) = storage();
+        let coordinator = SyncCoordinator::new(storage.clone(), "Desktop").expect("coordinator");
+        storage
+            .upsert_sync_device("peer-a", "Android A", "public-a", "fingerprint-a", true)
+            .expect("peer a");
+        storage
+            .upsert_sync_device("peer-b", "Android B", "public-b", "fingerprint-b", true)
+            .expect("peer b");
+
+        assert!(coordinator.connection_psk("", None).is_err());
+        assert!(coordinator.connection_psk("", Some("peer-b")).is_ok());
+
+        storage.revoke_sync_device("peer-b").expect("revoke peer b");
+        assert!(coordinator.connection_psk("", Some("peer-b")).is_err());
+    }
+
+    #[test]
+    fn project_preview_keeps_only_directional_live_items() {
+        let version = renovel_sync::SyncVersion::new(1, 1, "device");
+        let item = |action| renovel_sync::SyncPlanItem {
+            scope: SyncScope::Projects,
+            entity_kind: "project".to_owned(),
+            entity_id: "project".to_owned(),
+            peer_entity_id: None,
+            name: "project".to_owned(),
+            action,
+            local_version: Some(version.clone()),
+            peer_version: None,
+            reason: String::new(),
+        };
+        let mut send = SyncPlan {
+            protocol_version: PROTOCOL_VERSION.to_owned(),
+            direction: SyncDirection::SendToPeer,
+            items: vec![
+                item(SyncAction::Send),
+                item(SyncAction::SkipPeerNewer),
+                item(SyncAction::Delete),
+            ],
+        };
+        filter_preview_plan(&mut send);
+        assert_eq!(send.items.len(), 1);
+        assert_eq!(send.items[0].action, SyncAction::Send);
+
+        let mut receive = SyncPlan {
+            protocol_version: PROTOCOL_VERSION.to_owned(),
+            direction: SyncDirection::ReceiveFromPeer,
+            items: vec![item(SyncAction::Receive), item(SyncAction::SkipPeerNewer)],
+        };
+        filter_preview_plan(&mut receive);
+        assert_eq!(receive.items.len(), 1);
+        assert_eq!(receive.items[0].action, SyncAction::Receive);
+    }
+
+    #[test]
     fn empty_sync_entities_use_a_valid_zero_chunk() {
         let mut entity = ChunkedEntity::new(
             SyncScope::Projects,
@@ -1962,22 +2124,73 @@ mod tests {
             .await
             .expect("pair");
         assert_eq!(peer.display_name, "Android");
+        let peer_device_id = peer.device_id.clone();
+        let left_device_id = left.state().expect("left state").device_id;
+        left_storage
+            .revoke_sync_device(&peer_device_id)
+            .expect("revoke local peer");
+        right_storage
+            .revoke_sync_device(&left_device_id)
+            .expect("revoke remote peer");
+        left.pair(&SyncPairRequest {
+            address: "127.0.0.1".to_owned(),
+            port: right_port,
+            code: right.state().expect("state").pairing_code.expect("code"),
+        })
+        .await
+        .expect("re-pair revoked devices");
+        assert!(
+            left_storage
+                .list_sync_devices()
+                .expect("left devices")
+                .iter()
+                .any(|device| device.device_id == peer_device_id && device.trusted)
+        );
+        assert!(
+            right_storage
+                .list_sync_devices()
+                .expect("right devices")
+                .iter()
+                .any(|device| device.device_id == left_device_id && device.trusted)
+        );
 
         left.preview(&SyncPreviewRequest {
             address: "127.0.0.1".to_owned(),
             port: right_port,
             code: None,
+            peer_device_id: None,
             direction: SyncDirection::SendToPeer,
             scopes: vec![SyncScope::Models],
         })
         .await
         .expect("trusted connection without a code");
 
+        left_storage
+            .upsert_sync_device(
+                "extra-peer",
+                "Another device",
+                "public-extra",
+                "fingerprint-extra",
+                true,
+            )
+            .expect("extra peer");
+        left.preview(&SyncPreviewRequest {
+            address: "127.0.0.1".to_owned(),
+            port: right_port,
+            code: None,
+            peer_device_id: Some(peer_device_id.clone()),
+            direction: SyncDirection::SendToPeer,
+            scopes: vec![SyncScope::Models],
+        })
+        .await
+        .expect("selected trusted connection with multiple devices");
+
         let preview = left
             .preview(&SyncPreviewRequest {
                 address: "127.0.0.1".to_owned(),
                 port: right_port,
                 code: Some(right.state().expect("state").pairing_code.expect("code")),
+                peer_device_id: None,
                 direction: SyncDirection::SendToPeer,
                 scopes: vec![SyncScope::Models, SyncScope::ProjectTemplates],
             })
@@ -1994,6 +2207,7 @@ mod tests {
             address: "127.0.0.1".to_owned(),
             port: right_port,
             code: Some(right.state().expect("state").pairing_code.expect("code")),
+            peer_device_id: None,
             direction: SyncDirection::SendToPeer,
             scopes: vec![SyncScope::Models, SyncScope::ProjectTemplates],
             plan: preview.plan,
@@ -2013,6 +2227,7 @@ mod tests {
                 address: "127.0.0.1".to_owned(),
                 port: right_port,
                 code: Some(right.state().expect("state").pairing_code.expect("code")),
+                peer_device_id: None,
                 direction: SyncDirection::SendToPeer,
                 scopes: vec![SyncScope::Projects],
             })
@@ -2022,6 +2237,7 @@ mod tests {
             address: "127.0.0.1".to_owned(),
             port: right_port,
             code: Some(right.state().expect("state").pairing_code.expect("code")),
+            peer_device_id: None,
             direction: SyncDirection::SendToPeer,
             scopes: vec![SyncScope::Projects],
             plan: project_preview.plan,
@@ -2057,6 +2273,7 @@ mod tests {
                 address: "127.0.0.1".to_owned(),
                 port: left_port,
                 code: None,
+                peer_device_id: None,
                 direction: SyncDirection::ReceiveFromPeer,
                 scopes: vec![SyncScope::Projects],
             })
@@ -2074,6 +2291,7 @@ mod tests {
                 address: "127.0.0.1".to_owned(),
                 port: left_port,
                 code: None,
+                peer_device_id: None,
                 direction: SyncDirection::ReceiveFromPeer,
                 scopes: vec![SyncScope::Projects],
                 plan: receive_preview.plan,
@@ -2107,6 +2325,7 @@ mod tests {
                 address: "127.0.0.1".to_owned(),
                 port: left_port,
                 code: Some(left_code.clone()),
+                peer_device_id: None,
                 direction: SyncDirection::SendToPeer,
                 scopes: vec![SyncScope::Models],
             })
@@ -2117,6 +2336,7 @@ mod tests {
                 address: "127.0.0.1".to_owned(),
                 port: left_port,
                 code: Some(left_code),
+                peer_device_id: None,
                 direction: SyncDirection::SendToPeer,
                 scopes: vec![SyncScope::Models],
                 plan: reverse_preview.plan,
@@ -2138,7 +2358,8 @@ mod tests {
             .preview(&SyncPreviewRequest {
                 address: "127.0.0.1".to_owned(),
                 port: right_port,
-                code: Some(right.state().expect("state").pairing_code.expect("code")),
+                code: None,
+                peer_device_id: None,
                 direction: SyncDirection::SendToPeer,
                 scopes: vec![SyncScope::Models],
             })
@@ -2199,6 +2420,7 @@ mod tests {
                 address: "127.0.0.1".to_owned(),
                 port: peer.port,
                 code: Some(right.state().expect("state").pairing_code.expect("code")),
+                peer_device_id: None,
                 direction: SyncDirection::SendToPeer,
                 scopes: vec![SyncScope::Models],
             })
@@ -2214,6 +2436,7 @@ mod tests {
             address: "127.0.0.1".to_owned(),
             port: peer.port,
             code: Some(right.state().expect("state").pairing_code.expect("code")),
+            peer_device_id: None,
             direction: SyncDirection::SendToPeer,
             scopes: vec![SyncScope::Models],
             plan: preview.plan,

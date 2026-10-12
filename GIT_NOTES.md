@@ -1,3 +1,10 @@
+## 2026-10-12 — LAN sync project selection and hard-delete semantics
+
+- LAN sync now persists an explicitly selected trusted peer, keeps the pairing code visible for immediate preview, and allows a fresh pairing code to restore a revoked peer. Preview/execute carry the peer ID when multiple trusted devices exist.
+- Project previews omit deleted project history and only expose directional current candidates: send shows local-missing or local-newer projects; receive is symmetric. The UI renders selectable plan checkboxes and sends only selected items.
+- Project deletion removes sync catalog rows and links permanently; imported project deletes are idempotent and do not record tombstones. Legacy project tombstones are cleaned during catalog refresh. Templates/models retain their existing deletion history.
+- Validation: Rust format; targeted storage/server sync tests; UI typecheck, 104 unit tests, syntax check; UI/desktop/Android builds. Real API 37 emulator + Windows native acceptance paired both directions, sent one selected project each way, and reported 1 sent / 1 received / 0 errors in both directions.
+
 ## 2026-10-11 — Persist workbench recovery checkpoints and restore automatic Start
 
 - Added schema migration 19 and a project-scoped workbench_checkpoints table bound to the current source and split revisions. Merge-output navigation and automatic completion persist the stage; hydration restores a matching stage after restart and ignores stale checkpoints after source or split replacement.

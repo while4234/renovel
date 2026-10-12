@@ -85,10 +85,18 @@ test("sync center is exposed as a rebuildable sibling navigation extension", asy
   assert.match(extension, /value="project_templates">/);
   assert.match(extension, /value="models">/);
   assert.match(extension, /defaultDirection/);
+  assert.match(extension, /selectedPeerDeviceId/);
+  assert.match(extension, /renovel\.sync\.selectedPeerDeviceId/);
+  assert.match(extension, /peerDeviceId/);
+  assert.match(extension, /已选择/);
+  assert.match(extension, /selectedPlanKeys/);
+  assert.match(extension, /renovel-sync-plan-select/);
+  assert.match(extension, /请至少选择一项同步内容/);
   assert.match(typedSource, /SYNC_CENTER_ROUTE/);
   for (const command of ["sync_state", "sync_pair", "sync_preview", "sync_execute", "sync_revoke_device"]) {
     assert.match(rustBridge, new RegExp(command));
   }
+  assert.match(rustBridge, /peerDeviceId/);
 });
 
 test("sync navigation keeps the four text routes available", async () => {

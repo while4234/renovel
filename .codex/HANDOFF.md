@@ -6,45 +6,45 @@ Branch: main
 
 ## Current Goal
 
-修复自动模式和半自动模式点击暂停后仍显示执行中、后台模型请求继续占用项目锁、项目设置无法立即编辑的问题；使用 008（Android）和 009（Windows）真实验收后提交并推送。
+修复 reNovel 电脑端与 Android 端局域网同步：配对后保留配对码并持久化可信设备，支持撤销后重新配对；项目预览只显示两端当前存在且目标方向确实需要覆盖的项目，并允许逐项选择；删除项目不保留可恢复的同步墓碑。完成双端真实配对和双向数据同步后提交并推送。
 
 ## Current Position
 
-实现和双端真实验收已完成，修复已提交为 `3fe01fb` 并推送到 `origin/main`。暂停现在会取消运行中的服务商请求，在持久化状态变为 paused 后立即清理前端执行状态、活动日志和运行项目集合；迟到的进度事件会被项目级取消栅栏丢弃。项目编辑对话框跟随取消状态解锁，暂停后可保存并发数、重试数和模型设置，重新开始仍可运行。
+实现已完成，双端真实验收通过，已提交本次局域网同步修复，待推送到 `origin/main`。历史项目墓碑会在同步目录刷新时清理；本地删除和远端删除项目都会从同步目录移除，不会重新生成项目墓碑或恢复入口。工程模板和模型的既有删除历史仍按原协议保留。
 
 ## Changed / Relevant Files
 
-- `crates/application/src/summary.rs`: 为总结模型请求接入 `CancellationToken`，停止时取消在途调用并释放项目操作锁。
-- `apps/server/src/lib.rs`: 将服务商请求的取消令牌传入 provider client，并把取消映射为停止结果。
-- `apps/ui/src/workbench-bridge.ts`: 停止后立即发布 paused/清空活动日志/取消事件，并过滤迟到事件；开始新运行时撤销取消栅栏。
-- `apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js`, `scripts/patch-legacy-modes.mjs`: 项目设置锁改为跟随流水线运行集合，取消后立即可编辑。
-- `apps/ui/test/workbench.test.mjs`: 覆盖暂停后状态清理、设置解锁和迟到事件过滤。
+- `apps/server/src/sync.rs`: 可信设备显式选择与配对恢复；预览过滤已删除项目、按方向只保留可执行项目；执行校验同样过滤项目删除动作；新增多设备和方向过滤测试。
+- `crates/storage/src/lib.rs`: 增加可信设备恢复；项目删除改为硬删除同步目录和链接；导入项目删除不记录墓碑；刷新目录清理旧项目墓碑；新增项目删除目录回归测试。
+- `apps/ui/public/workbench/sync-center.js`, `apps/ui/public/workbench/mobile.css`: 可信设备选择记忆、配对码保留、计划逐项复选和空选择保护。
+- `apps/ui/test/ui-baseline.test.mjs`: 覆盖设备选择、项目选择和空选择提示。
+- `docs/adr/0008-lan-sync.md`, `docs/platform/android-lan-sync.md`: 记录硬删除、方向过滤、逐项选择和重新配对行为。
 
-与本次功能无关的局域网同步改动仍留在工作区未提交，不能加入本次提交：`apps/server/src/sync.rs`、`apps/ui/public/workbench/sync-center.js`、`apps/ui/public/workbench/mobile.css`、`apps/ui/test/ui-baseline.test.mjs`、`crates/storage/src/lib.rs`、`docs/adr/0008-lan-sync.md`、`docs/platform/android-lan-sync.md`。
+与本次功能无关的既有工作区修改及 `.codex/` 诊断产物未加入提交。
 
 ## Validation
 
-- `cargo fmt --all -- --check` 通过。
-- `cargo test --workspace --offline --no-fail-fast` 通过；本次取消回归测试 `stopping_an_inflight_model_cancels_the_call_and_releases_the_lock` 通过。
-- `npm.cmd --prefix apps/ui run typecheck` 通过；UI 单元测试 104/104 通过；`npm.cmd run build:ui` 通过。
-- `npm.cmd run build:desktop` 通过。Windows 可执行文件 `target/release/renovel-native.exe` SHA-256 `65A88DED255CDEC93B0C709BC6067060247CE437E1BA502E84BA513017630A97`。
-- `npm.cmd run build:android:release` 通过，arm64 release APK v2 签名校验通过；APK SHA-256 `BCC53DAD1EE9F000E4DC6E8C6711C6E073EC255DC78469A82257DFBEDCE3B0EF`。
-- 为 emulator-5554 的真实 Android 验收另构建并安装 debug APK；debug APK v2 签名校验通过，SHA-256 `04E9D5707E0FFA5386C8367B498A43724634EE39C1113C07B526865C3302C00F`。
+- `cargo fmt --all -- --check` 通过；`git diff --check` 通过。
+- `cargo test -p renovel-storage deleting_project_removes_sync_catalog_entry` 通过。
+- `cargo test -p renovel-server sync::tests::two_native_hosts_pair_and_sync_both_directions -- --nocapture` 通过；错误配对码回归路径也按预期报错。
+- `cargo test -p renovel-server project_preview_keeps_only_directional_live_items` 通过。
+- `npm.cmd --prefix apps/ui run typecheck` 通过；UI 单元测试 104/104 通过；`node --check apps/ui/public/workbench/sync-center.js` 通过。
+- `npm.cmd run build:ui`、`npm.cmd run build:desktop`、Android debug 构建均通过；Android x86_64 debug APK 已安装到 emulator-5554。
 
 ## Real Acceptance
 
-- Windows 使用 `诡案组_009.txt`（75,443 bytes，SHA-256 `40c7229267f4968727219e6bb4a8afdff86a0aa30531206e689de2719230bfe6`）：观察到在途 provider 请求后取消耗时约 0.36 秒，run 状态为 `paused`；暂停后设置保存成功，项目编辑可打开且未锁定，重新开始观察到运行状态。
-- Android 使用 `诡案组_008.txt`（88,301 bytes，SHA-256 `894b4460574c909d5d29de943a86c1cf21aa9bc3f6a334bd06f44570e1a17ae4`）：在 API 37 emulator-5554 上用 debug APK 和本地可达的确定性 provider 完成验收；取消耗时约 2.548 秒，run 状态为 `paused`；设置保存成功，项目编辑可打开且未锁定，重新开始观察到运行状态。
-- 两端暂停后的事件均包含空的活动任务日志和 `pipeline-cancelled`，说明底部执行状态已清除。测试脚本及运行产物保留在未跟踪的 `.codex/` 下，不纳入提交。
+- 电脑端等待连接、Android 端输入电脑地址/端口/配对码，配对成功；Android 端可信设备列表显示电脑端，电脑端可信设备可选择，配对码保留。
+- 电脑端发送到 Android：预览只列当前项目，取消勾选 4 项只保留 1 项后执行；结果为发送 1、接收 1、错误 0。
+- Android 端发送到电脑：预览得到 19 个方向候选，选择单个 `安卓自动模式_第63至73章_Mock3验收` 执行；结果为发送 1、接收 1、错误 0，电脑端项目列表出现该项目。
+- 电脑端和 Android 端均验证了对端设备重新配对及可信通道连接；配对码过期后可使用已选择可信设备通道。
 
 ## Blockers / Risks
 
-- 构建仅有既有未使用函数警告，不影响测试或运行。
-- release APK 的网络安全策略不允许直接访问 emulator host alias；Android 真实验收使用 debug APK 配合 `adb reverse` 连接本地 mock provider，这是测试通道限制，不是暂停逻辑限制。
-- 工作区仍有未提交的局域网同步改动和本地诊断文件；提交时只显式暂存本次暂停修复、handoff 与 Git 记录。
+- 构建仅有既有未使用函数警告。
+- 真实验收使用本地 Android emulator 与 `adb reverse` 代替实体手机 Wi-Fi 路由，覆盖了相同 TCP/Noise/配对/同步协议路径。
+- 工作区存在大量未跟踪 `.codex/` 诊断产物和与本次无关的既有修改，提交必须显式指定文件。
 
 ## Next Steps
 
-1. 确认远端提交 `3fe01fb` 和工作区中无误加入的同步改动。
-
-\n
+1. 推送本次同步修复提交到 `origin/main`。
+2. 检查远端和工作区状态。

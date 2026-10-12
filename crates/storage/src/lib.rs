@@ -1199,6 +1199,25 @@ impl Storage {
         Ok(())
     }
 
+    /// Explicit pairing is allowed to restore a device that was previously
+    /// revoked. Ordinary trusted-channel traffic never calls this method, so
+    /// a revoked device cannot silently regain access without a fresh pairing
+    /// code.
+    pub fn trust_sync_device(&self, device_id: &str) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "UPDATE sync_devices SET trusted = 1, revoked_at = NULL, last_seen = ?1 WHERE device_id = ?2",
+            params![sync_now_seconds(), device_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound {
+                entity: "sync device",
+                id: device_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Persist the first unique name association between a peer entity and a
     /// local entity.  Later renames continue to use this stable mapping.
     pub fn save_sync_link(
@@ -1353,6 +1372,10 @@ impl Storage {
         if let Some(payload) = entity.payload_json.as_deref() {
             validate_sync_json(payload)?;
         }
+        let project_deleted = matches!(
+            (entity.scope, entity.entity_kind.as_str(), entity.deleted),
+            (SyncScope::Projects, "project", true)
+        );
         match (entity.scope, entity.entity_kind.as_str(), entity.deleted) {
             (SyncScope::ProjectTemplates, "project_template", true) => {
                 let connection = self.lock()?;
@@ -1491,7 +1514,14 @@ impl Storage {
                 )));
             }
         }
-        self.record_imported_sync_version(entity)
+        if project_deleted {
+            // Projects are hard-deleted and are intentionally not represented
+            // by durable sync tombstones. A deleted project must not reappear
+            // in a later preview or be restored by a future full sync.
+            Ok(())
+        } else {
+            self.record_imported_sync_version(entity)
+        }
     }
 
     fn apply_sync_model(&self, entity: &SyncEntityRecord) -> Result<(), StorageError> {
@@ -1742,11 +1772,6 @@ impl Storage {
         let transaction = connection.unchecked_transaction()?;
         let project_key = project_id.to_string();
         ensure_exists(&transaction, "projects", project_id)?;
-        let project_name: String = transaction.query_row(
-            "SELECT name FROM projects WHERE id = ?1",
-            [&project_key],
-            |row| row.get(0),
-        )?;
         let wizard_draft_id: Option<String> = transaction
             .query_row(
                 "SELECT draft_id FROM wizard_sources WHERE project_id = ?1",
@@ -1807,9 +1832,19 @@ impl Storage {
             // transaction so the database does not accumulate ghost rows.
             transaction.execute("DELETE FROM wizard_drafts WHERE id = ?1", [draft_id])?;
         }
+        // Project deletion is final for LAN sync as well. Remove any catalog
+        // row (including legacy tombstones) so a later preview only sees
+        // projects that still exist locally.
+        transaction.execute(
+            "DELETE FROM sync_entities WHERE scope = ?1 AND entity_kind = 'project' AND entity_id = ?2",
+            params![SyncScope::Projects.as_str(), project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM sync_links WHERE entity_kind = 'project' AND local_entity_id = ?1",
+            [&project_key],
+        )?;
         transaction.commit()?;
         drop(connection);
-        self.mark_sync_deleted(SyncScope::Projects, "project", &project_key, &project_name)?;
         self.collect_unreferenced_blobs()?;
         Ok(())
     }
@@ -7146,6 +7181,16 @@ impl Storage {
             }
         }
         if requested.contains(&SyncScope::Projects) {
+            // Older builds persisted project tombstones. Project deletion is
+            // final, so clean those historical rows while refreshing the
+            // catalog before exposing a manifest to a peer.
+            {
+                let connection = self.lock()?;
+                connection.execute(
+                    "DELETE FROM sync_entities WHERE scope = ?1 AND entity_kind = 'project' AND deleted_at_ms IS NOT NULL",
+                    [SyncScope::Projects.as_str()],
+                )?;
+            }
             for project in self.list_projects()? {
                 let payload = self.project_sync_payload(
                     project.id,
@@ -8772,6 +8817,36 @@ mod tests {
         storage
             .apply_sync_entity(&entity)
             .expect("missing tombstone is a no-op");
+        assert!(
+            storage
+                .list_sync_entities(&[SyncScope::Projects])
+                .expect("project catalog")
+                .into_iter()
+                .all(|item| item.entity_id != entity.entity_id)
+        );
+    }
+
+    #[test]
+    fn deleting_project_removes_sync_catalog_entry() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("不可恢复项目").expect("project");
+        assert!(
+            storage
+                .list_sync_entities(&[SyncScope::Projects])
+                .expect("project catalog")
+                .iter()
+                .any(|item| item.entity_id == project.id.to_string() && !item.deleted)
+        );
+
+        storage.delete_project(project.id).expect("delete project");
+
+        assert!(
+            storage
+                .list_sync_entities(&[SyncScope::Projects])
+                .expect("project catalog after delete")
+                .into_iter()
+                .all(|item| item.entity_id != project.id.to_string())
+        );
     }
 
     #[test]

@@ -8,6 +8,32 @@
   var plan = null;
   var busy = false;
   var syncRoute = "#/projects?view=sync";
+  var selectedPeerDeviceId = "";
+  var selectedPeerStorageKey = "renovel.sync.selectedPeerDeviceId";
+  var selectedPlanKeys = Object.create(null);
+
+  function loadSelectedPeerDevice() {
+    try {
+      selectedPeerDeviceId = window.localStorage.getItem(selectedPeerStorageKey) || "";
+    } catch (_) {
+      selectedPeerDeviceId = "";
+    }
+  }
+
+  function saveSelectedPeerDevice() {
+    try {
+      if (selectedPeerDeviceId) window.localStorage.setItem(selectedPeerStorageKey, selectedPeerDeviceId);
+      else window.localStorage.removeItem(selectedPeerStorageKey);
+    } catch (_) {
+      // A restricted WebView may not expose localStorage. The current page
+      // still keeps the selection in memory for the active sync session.
+    }
+  }
+
+  function selectPeerDevice(deviceId) {
+    selectedPeerDeviceId = String(deviceId || "").trim();
+    saveSelectedPeerDevice();
+  }
 
   function bridge() {
     if (!parent.__RENOVEL_WORKBENCH__ || typeof parent.__RENOVEL_WORKBENCH__.invoke !== "function") {
@@ -113,9 +139,62 @@
       address: String(document.querySelector("#renovel-sync-address") && document.querySelector("#renovel-sync-address").value || "").trim(),
       port: Number(document.querySelector("#renovel-sync-port") && document.querySelector("#renovel-sync-port").value || 0),
       code: String(document.querySelector("#renovel-sync-code") && document.querySelector("#renovel-sync-code").value || "").trim(),
+      peerDeviceId: selectedPeerDeviceId || undefined,
       direction: String(document.querySelector("#renovel-sync-direction") && document.querySelector("#renovel-sync-direction").value || defaultDirection()),
       scopes: selectedScopes(),
     };
+  }
+
+  function planItemKey(item, index) {
+    return [item.scope || "", item.entityKind || "", item.entityId || "", item.peerEntityId || "", index].join("/");
+  }
+
+  function selectedPlanItems() {
+    if (!plan || !Array.isArray(plan.items)) return [];
+    return plan.items.filter(function (item, index) { return selectedPlanKeys[planItemKey(item, index)] !== false; });
+  }
+
+  function updateExecuteButton() {
+    var execute = document.querySelector("#renovel-sync-execute");
+    if (execute) execute.disabled = busy || !plan || selectedPlanItems().length === 0;
+  }
+
+  function actionLabel(action) {
+    return ({ send: "发送", receive: "接收", delete: "删除" })[action] || action;
+  }
+
+  function renderPlan() {
+    var node = document.querySelector("#renovel-sync-plan");
+    if (!node) return;
+    if (!plan) {
+      node.innerHTML = "";
+      return;
+    }
+    var items = Array.isArray(plan.items) ? plan.items : [];
+    var selected = selectedPlanItems().length;
+    node.innerHTML = "<p><strong>预览结果</strong>：可同步 " + items.length + " 项，已选择 " + selected + " 项</p>";
+    if (!items.length) {
+      node.innerHTML += '<p class="renovel-sync-empty">两端没有需要同步的当前项目。</p>';
+      return;
+    }
+    items.forEach(function (item, index) {
+      var line = document.createElement("label");
+      line.className = "renovel-sync-plan-item";
+      var checkbox = document.createElement("input");
+      checkbox.className = "renovel-sync-plan-select";
+      checkbox.type = "checkbox";
+      checkbox.checked = selectedPlanKeys[planItemKey(item, index)] !== false;
+      checkbox.onchange = function () {
+        selectedPlanKeys[planItemKey(item, index)] = checkbox.checked;
+        renderPlan();
+        updateExecuteButton();
+      };
+      line.appendChild(checkbox);
+      var text = document.createElement("span");
+      text.textContent = (item.name || item.entityId) + " · " + actionLabel(item.action) + " · " + (item.reason || "");
+      line.appendChild(text);
+      node.appendChild(line);
+    });
   }
 
   function setNotice(message, danger) {
@@ -132,10 +211,11 @@
       + '<div id="renovel-sync-notice" class="renovel-sync-notice" role="status"></div>'
       + '<section class="renovel-sync-card renovel-sync-connection"><div class="renovel-sync-card-heading"><div><h2>局域网连接</h2><p>打开等待连接后，设备会在本地网络公布临时端口和配对码。</p></div><div class="renovel-sync-actions"><button class="renovel-sync-button primary" id="renovel-sync-start">等待连接</button><button class="renovel-sync-button ghost" id="renovel-sync-stop">停止监听</button></div></div><dl class="renovel-sync-details"><div><dt>设备 ID</dt><dd id="renovel-sync-device">—</dd></div><div><dt>监听地址</dt><dd id="renovel-sync-listener">—</dd></div><div><dt>配对码</dt><dd class="renovel-sync-code" id="renovel-sync-pairing-code">—</dd></div><div><dt>有效期</dt><dd id="renovel-sync-expires">—</dd></div></dl></section>'
       + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>连接设备</h2><p>自动发现不可用时，可以填写同步中心显示的地址和端口。</p></div><button class="renovel-sync-button ghost" id="renovel-sync-refresh">刷新</button></div><div class="renovel-sync-form"><label>地址<input id="renovel-sync-address" placeholder="例如 192.168.1.20"></label><label>端口<input id="renovel-sync-port" type="number" min="1" max="65535" placeholder="随机端口"></label><label>6 位配对码<input id="renovel-sync-code" inputmode="numeric" maxlength="6" placeholder="等待对端显示"></label><button class="renovel-sync-button secondary" id="renovel-sync-pair">配对并信任</button></div><div id="renovel-sync-devices" class="renovel-sync-devices"></div></section>'
-      + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>同步范围</h2><p>项目默认同步；工程模板和模型配置只有勾选后才会传输。先预览变更，再确认覆盖。完整项目必须处于停止状态。</p></div></div><div class="renovel-sync-form"><label>方向<select id="renovel-sync-direction"><option value="send_to_peer">发送到对端</option><option value="receive_from_peer">从对端接收</option></select></label></div><div class="renovel-sync-scopes"><label><input class="renovel-sync-scope" type="checkbox" value="projects" checked>完整项目</label><label><input class="renovel-sync-scope" type="checkbox" value="project_templates">工程模板</label><label><input class="renovel-sync-scope" type="checkbox" value="models">模型配置</label></div><div class="renovel-sync-actions"><button class="renovel-sync-button secondary" id="renovel-sync-preview">预览同步</button><button class="renovel-sync-button primary" id="renovel-sync-execute" disabled>确认同步</button><button class="renovel-sync-button ghost" id="renovel-sync-cancel" disabled>取消</button></div><div id="renovel-sync-plan" class="renovel-sync-plan"></div></section>'
-      + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>已信任设备</h2><p>撤销后再次连接需要重新配对。</p></div></div><div id="renovel-sync-trusted" class="renovel-sync-devices"></div></section>'
+      + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>同步范围</h2><p>项目默认同步；预览只显示当前存在且本端更适合覆盖的项目，可逐项勾选。工程模板和模型配置只有勾选后才会传输。完整项目必须处于停止状态。</p></div></div><div class="renovel-sync-form"><label>方向<select id="renovel-sync-direction"><option value="send_to_peer">发送到对端</option><option value="receive_from_peer">从对端接收</option></select></label></div><div class="renovel-sync-scopes"><label><input class="renovel-sync-scope" type="checkbox" value="projects" checked>完整项目</label><label><input class="renovel-sync-scope" type="checkbox" value="project_templates">工程模板</label><label><input class="renovel-sync-scope" type="checkbox" value="models">模型配置</label></div><div class="renovel-sync-actions"><button class="renovel-sync-button secondary" id="renovel-sync-preview">预览同步</button><button class="renovel-sync-button primary" id="renovel-sync-execute" disabled>确认同步</button><button class="renovel-sync-button ghost" id="renovel-sync-cancel" disabled>取消</button></div><div id="renovel-sync-plan" class="renovel-sync-plan"></div></section>'
+      + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>已信任设备</h2><p>选择本次同步的设备；配对码过期后仍可使用已选择的可信设备。撤销后再次连接需要重新配对。</p></div></div><div id="renovel-sync-trusted" class="renovel-sync-devices"></div></section>'
       + '</div>';
     bind();
+    loadSelectedPeerDevice();
     var direction = document.querySelector("#renovel-sync-direction");
     if (direction) direction.value = defaultDirection();
     void refresh();
@@ -154,8 +234,8 @@
   function setBusy(value) {
     busy = value;
     Array.prototype.forEach.call(document.querySelectorAll(".renovel-sync-button"), function (button) { button.disabled = value; });
-    var execute = document.querySelector("#renovel-sync-execute");
-    if (execute) execute.disabled = value || !plan;
+    Array.prototype.forEach.call(document.querySelectorAll(".renovel-sync-plan-select"), function (checkbox) { checkbox.disabled = value; });
+    updateExecuteButton();
     var cancelButton = document.querySelector("#renovel-sync-cancel");
     if (cancelButton) cancelButton.disabled = !value;
   }
@@ -172,21 +252,40 @@
     document.querySelector("#renovel-sync-expires").textContent = state.pairingExpiresAt ? new Date(state.pairingExpiresAt * 1000).toLocaleTimeString() : "—";
     var devices = document.querySelector("#renovel-sync-devices");
     var trusted = document.querySelector("#renovel-sync-trusted");
+    var trustedDevices = (state.devices || []).filter(function (device) { return device.trusted; });
+    if (selectedPeerDeviceId && !trustedDevices.some(function (device) { return device.deviceId === selectedPeerDeviceId; })) {
+      selectPeerDevice("");
+    }
+    if (!selectedPeerDeviceId && trustedDevices.length === 1) {
+      selectPeerDevice(trustedDevices[0].deviceId);
+    }
     var renderDevices = function (list, target, trustedList) {
       target.innerHTML = "";
       (list || []).forEach(function (device) {
         var item = document.createElement("div");
-        item.className = "renovel-sync-device";
-        item.innerHTML = "<div><strong></strong><span></span></div><button class=\"renovel-sync-button quiet\"></button>";
+        item.className = "renovel-sync-device" + (trustedList === "trusted" && selectedPeerDeviceId === device.deviceId ? " is-selected" : "");
+        item.innerHTML = "<div><strong></strong><span></span></div><div class=\"renovel-sync-device-actions\"><button class=\"renovel-sync-button quiet select\"></button><button class=\"renovel-sync-button quiet revoke\"></button></div>";
         item.querySelector("strong").textContent = device.displayName || device.deviceId || "未知设备";
         item.querySelector("span").textContent = (device.fingerprint || device.deviceId || "") + (device.revokedAt ? " · 已撤销" : "");
-        var action = item.querySelector("button");
-        if (trustedList) {
-          action.textContent = "撤销";
-          action.onclick = function () { void revoke(device.deviceId); };
+        var select = item.querySelector("button.select");
+        var revokeButton = item.querySelector("button.revoke");
+        if (trustedList === "trusted") {
+          select.textContent = selectedPeerDeviceId === device.deviceId ? "已选择" : "使用";
+          select.disabled = selectedPeerDeviceId === device.deviceId;
+          select.onclick = function () {
+            selectPeerDevice(device.deviceId);
+            renderDevices(trustedDevices, target, "trusted");
+            setNotice("已选择设备：" + (device.displayName || device.deviceId));
+          };
+          revokeButton.textContent = "撤销";
+          revokeButton.onclick = function () {
+            if (selectedPeerDeviceId === device.deviceId) selectPeerDevice("");
+            void revoke(device.deviceId);
+          };
         } else if (trustedList === "nearby") {
-          action.textContent = "使用";
-          action.onclick = function () {
+          revokeButton.remove();
+          select.textContent = "使用";
+          select.onclick = function () {
             var address = document.querySelector("#renovel-sync-address");
             var port = document.querySelector("#renovel-sync-port");
             if (address) address.value = device.host || "";
@@ -199,7 +298,7 @@
       if (!target.children.length) target.innerHTML = '<p class="renovel-sync-empty">暂无设备</p>';
     };
     renderDevices(state.nearbyDevices || [], devices, "nearby");
-    renderDevices((state.devices || []).filter(function (device) { return device.trusted; }), trusted, true);
+    renderDevices(trustedDevices, trusted, "trusted");
   }
 
   function refresh() {
@@ -221,11 +320,9 @@
     if (!value.address || !value.port || !value.code) { setNotice("请填写对端地址、端口和 6 位配对码", true); return Promise.resolve(); }
     setBusy(true);
     return call("sync_pair", value).then(function (payload) {
-      // Pairing establishes trust. Clear the one-time code so later preview
-      // and execute calls use the trusted-device session even after the code
-      // expires.
-      var code = document.querySelector("#renovel-sync-code");
-      if (code) code.value = "";
+      // Keep the code visible for an immediate preview. The selected trusted
+      // device is persisted as well, so later previews can omit the code.
+      if (payload && payload.peer && payload.peer.deviceId) selectPeerDevice(payload.peer.deviceId);
       setNotice("已配对：" + ((payload.peer || {}).displayName || "对端设备"));
       return refresh();
     }).catch(function (error) { setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
@@ -234,34 +331,40 @@
   function preview() {
     var value = values();
     if (!value.address || !value.port) { setNotice("请先填写对端地址和端口", true); return Promise.resolve(); }
+    if (!value.code && !value.peerDeviceId) {
+      setNotice("请在已信任设备中点击“使用”，或输入当前 6 位配对码", true);
+      return Promise.resolve();
+    }
     setBusy(true);
     return call("sync_preview", value).then(function (payload) {
       plan = payload.plan;
-      var counts = (plan.items || []).reduce(function (result, item) { result[item.action] = (result[item.action] || 0) + 1; return result; }, {});
-      var node = document.querySelector("#renovel-sync-plan");
-      node.innerHTML = "<p><strong>预览结果</strong>：发送 " + (counts.send || 0) + "，删除 " + (counts.delete || 0) + "，跳过对端更新 " + (counts.skipPeerNewer || 0) + "，不变 " + (counts.unchanged || 0) + "</p>";
-      (plan.items || []).slice(0, 80).forEach(function (item) { var line = document.createElement("div"); line.className = "renovel-sync-plan-item"; line.textContent = (item.name || item.entityId) + " · " + item.action + " · " + item.reason; node.appendChild(line); });
-      document.querySelector("#renovel-sync-execute").disabled = false;
+      selectedPlanKeys = Object.create(null);
+      renderPlan();
+      updateExecuteButton();
       setNotice("预览已生成，请确认同步");
-    }).catch(function (error) { plan = null; setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
+    }).catch(function (error) { plan = null; selectedPlanKeys = Object.create(null); renderPlan(); setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
   }
 
   function execute() {
     if (!plan || busy) return Promise.resolve();
+    var items = selectedPlanItems();
+    if (!items.length) { setNotice("请至少选择一项同步内容", true); return Promise.resolve(); }
     var value = values();
     setBusy(true);
-    return call("sync_execute", Object.assign({}, value, { plan: plan })).then(function (payload) {
+    var selectedPlan = Object.assign({}, plan, { items: items });
+    return call("sync_execute", Object.assign({}, value, { plan: selectedPlan })).then(function (payload) {
       var report = payload.report || {};
       plan = null;
+      selectedPlanKeys = Object.create(null);
       var planNode = document.querySelector("#renovel-sync-plan");
       if (planNode) planNode.innerHTML = "";
       setNotice("同步完成：发送 " + (report.sent || 0) + "，接收 " + (report.received || 0) + "，错误 " + ((report.errors || []).length));
       return refresh();
-    }).catch(function (error) { setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
+    }).catch(function (error) { setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); updateExecuteButton(); });
   }
 
   function cancel() {
-    return call("sync_cancel").then(function () { setNotice("同步已取消"); }).catch(function (error) { setNotice(error.message || String(error), true); });
+    return call("sync_cancel").then(function () { plan = null; selectedPlanKeys = Object.create(null); renderPlan(); updateExecuteButton(); setNotice("同步已取消"); }).catch(function (error) { setNotice(error.message || String(error), true); });
   }
 
   function revoke(deviceId) {
