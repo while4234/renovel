@@ -2987,6 +2987,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             || (identificationExecutions.has(projectId) && !identificationExecutions.get(projectId)?.cancelRequested)) {
             return result({ alreadyRunning: true });
           }
+          // Every explicit workbench Start is a recovery boundary. Refresh
+          // only the provider binding used by the worker; the source, split,
+          // and template remain tied to the durable run snapshot. This also
+          // covers a cold restart, where the bridge has no in-memory error map
+          // left to tell a fresh Start from a retry of a timed-out run.
+          const useCurrentSummaryModel = true;
           await prepareProjectExecutionStart(projectId, true);
           const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const startSnapshot = record(startWorkspace.snapshot);
@@ -3002,6 +3008,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             applyInferredProjectProgress(record(startWorkspace.project), startWorkspace, skippedChapterIds);
           }
           const currentStage = projectStageOverrides.get(projectId) ?? 2;
+          // A new explicit Start owns the next execution epoch. Do not let a
+          // previous provider error remain visible after the durable recovery
+          // transaction has reopened the selected stage.
+          projectErrorOverrides.delete(projectId);
           projectStatusOverrides.set(projectId, "running");
           emit("pipeline-project-status", { projectId, status: "running", currentStage });
           if (currentStage >= 5) {
@@ -3013,7 +3023,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             return result(true);
           }
           if (processingMode === "automatic" && currentStage < 5) {
-            await runAutomatic(projectId);
+            await runAutomatic(projectId, useCurrentSummaryModel);
             if ((projectStageOverrides.get(projectId) ?? 2) < 5) return result(true);
             projectStageOverrides.set(projectId, 5);
             projectStatusOverrides.set(projectId, (automaticFailureCounts.get(projectId) ?? 0) > 0 ? "completed_with_issues" : "pending");
@@ -3033,7 +3043,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               "summary",
             ).toLowerCase();
             if (summaryProgress.summaryReady && processStage === "summary") {
-              const nextStage = await runSummary(projectId, "identification");
+              const nextStage = await runSummary(projectId, "identification", new Map(), useCurrentSummaryModel);
               projectStageOverrides.set(projectId, nextStage);
               projectStatusOverrides.set(projectId, "pending");
               emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
@@ -3068,13 +3078,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             return result(true);
           }
           if (currentStage === 3) {
-            const nextStage = await ensureSemiAutomaticIdentification(projectId);
+            const nextStage = await ensureSemiAutomaticIdentification(projectId, undefined, useCurrentSummaryModel);
             projectStageOverrides.set(projectId, nextStage === 2 ? 2 : 3);
             projectStatusOverrides.set(projectId, "pending");
             emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage === 2 ? 2 : 3 });
             return result(true);
           }
-          const nextStage = await runSummary(projectId, "summary");
+          const nextStage = await runSummary(projectId, "summary", new Map(), useCurrentSummaryModel);
           projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
           emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
@@ -3158,7 +3168,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const retryPhase: SummaryPhase = retryMode === "automatic"
                 ? "all"
                 : identificationOnly || progress.summaryReady ? "identification" : "summary";
-              const nextStage = await runSummary(projectId, retryPhase);
+              const nextStage = await runSummary(projectId, retryPhase, new Map(), true);
               projectStageOverrides.set(projectId, nextStage);
               projectStatusOverrides.set(projectId, "pending");
               emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
@@ -3486,6 +3496,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     projectId: string,
     phase: SummaryPhase = "all",
     retryAttempts = new Map<string, number>(),
+    useCurrentModel = false,
   ): Promise<2 | 3 | 4> => {
     projectErrorOverrides.delete(projectId);
     const summaryExecution: SummaryExecution = {
@@ -3567,9 +3578,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // server-side project lock makes a concurrent invocation harmless and
       // the lock response is handled below as an observer-only path.
       const processRequest: RequestInit = { method: "POST" };
-      if (phase !== "all") {
+      if (phase !== "all" || useCurrentModel) {
         processRequest.headers = { "content-type": "application/json" };
-        processRequest.body = JSON.stringify({ stage: phase });
+        processRequest.body = JSON.stringify({
+          ...(phase !== "all" ? { stage: phase } : {}),
+          ...(useCurrentModel ? { useCurrentModel: true } : {}),
+        });
       }
       // `/process` mutates durable chapter state and may already be executing
       // when the WebView reports `Failed to fetch`. Retrying that POST here
@@ -3766,7 +3780,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           });
         }
         executionMap.delete(projectId);
-        return runSummary(projectId, phase, retryAttempts);
+        return runSummary(projectId, phase, retryAttempts, useCurrentModel);
       }
       // The legacy progress store only clears its running flag when it sees a
       // terminal progress/stage event.  A run with failed chapters is still a
@@ -3864,7 +3878,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return 4;
   };
 
-  async function ensureSemiAutomaticIdentification(projectId: string, expectedRunId?: string): Promise<2 | 3 | 4> {
+  async function ensureSemiAutomaticIdentification(
+    projectId: string,
+    expectedRunId?: string,
+    useCurrentModel = false,
+  ): Promise<2 | 3 | 4> {
     if (identificationExecutions.has(projectId) || summaryExecutions.has(projectId)) return 3;
     const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
     const snapshot = record(workspace.snapshot);
@@ -3887,7 +3905,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // the explicit recovery action for the missing summary work; leaving
       // the helper at stage 2 without dispatching a worker made the UI look
       // idle with no Start button.
-      return runSummary(projectId, "summary");
+      return runSummary(projectId, "summary", new Map(), useCurrentModel);
     }
     if (progress.identificationReady) return 3;
     // This helper is reached only from the explicit Continue/Start command.
@@ -3901,7 +3919,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const currentRunId = stringValue(record((runs.runs ?? []).at(-1)).id);
       if (currentRunId && currentRunId !== expectedRunId) return 3;
     }
-    return runSummary(projectId, "identification");
+    return runSummary(projectId, "identification", new Map(), useCurrentModel);
   }
 
   type AutomaticExecution = {
@@ -3992,7 +4010,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const automaticExecutions = new Map<string, AutomaticExecution>();
   const automaticFailureCounts = new Map<string, number>();
 
-  const runAutomatic = async (projectId: string): Promise<5> => {
+  const runAutomatic = async (projectId: string, useCurrentModel = false): Promise<5> => {
     if (automaticExecutions.has(projectId)) return 5;
     projectErrorOverrides.delete(projectId);
     const workspace = await options.requestJson<Record<string, unknown>>(
@@ -4184,6 +4202,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           body: JSON.stringify({
             stage: stage === 2 ? "summary" : "identification",
             chapterIds: [chapterId],
+            ...(useCurrentModel ? { useCurrentModel: true } : {}),
           }),
         },
       ).catch(async (error) => {

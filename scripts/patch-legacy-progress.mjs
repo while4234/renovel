@@ -315,6 +315,31 @@ if (summaryPanel.includes(summaryPendingActionMarker)) {
   patched = `${patched.slice(0, summaryPanelStart)}${summaryPanel}${patched.slice(summaryPanelEnd)}`;
   changed = true;
 }
+
+// Some checked-in legacy bundles already contain the stage-aware identify
+// title but missed the computed list that the render function consumes. That
+// leaves `visibleFailures` undefined, so the failure list and recovery
+// actions disappear as soon as the summary panel renders after a restart.
+// Keep this migration idempotent and define the list before its count.
+if (summaryPanel.includes('de(visibleFailures.value') && !summaryPanel.includes('visibleFailures=S(()=>')) {
+  const visibleFailureCountMarker = 'i=S(()=>v.value.length),o=S(()=>';
+  const visibleFailureCountReplacement = 'visibleFailures=S(()=>identifyView.value?v.value.filter(_=>_.stage===3):v.value),i=S(()=>visibleFailures.value.length),o=S(()=>';
+  if (!summaryPanel.includes(visibleFailureCountMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary failure visibility)");
+  }
+  summaryPanel = summaryPanel.replace(visibleFailureCountMarker, visibleFailureCountReplacement);
+  patched = `${patched.slice(0, summaryPanelStart)}${summaryPanel}${patched.slice(summaryPanelEnd)}`;
+}
+
+// StageDetailSummary uses one retry action for both summary and scene
+// identification. Render a stage-aware label so a summary error does not
+// misleadingly offer a scene-location repair.
+const summaryRetryLabel = 'u[3]||(u[3]=re(" 修复场景定位 ",-1))';
+const dynamicRetryLabel = 'e("span",{class:"renovel-summary-retry-label"},a.value?" 修复章节总结 ":" 修复场景定位 ")';
+if (patched.includes(summaryRetryLabel)) {
+  patched = patched.replaceAll(summaryRetryLabel, dynamicRetryLabel);
+  changed = true;
+}
 if (!summaryPanel.includes('identifyView=S(()=>')) {
   const summaryModeMarker = 't=S(()=>r.currentStage===k.SUMMARIZE||r.currentStage===k.IDENTIFY),s=_=>';
   const summaryModeReplacement = 't=S(()=>r.currentStage===k.SUMMARIZE||r.currentStage===k.IDENTIFY),identifyView=S(()=>r.currentStage===k.IDENTIFY||r.selectedStage===k.IDENTIFY),s=_=>';
@@ -344,6 +369,152 @@ const identifyFailureStatCache = 's[4]||(s[4]=e("span",{class:"stat-label"},"失
 if (patched.includes(identifyFailureStatCache)) {
   patched = patched.replace(identifyFailureStatCache, 's[5]||(s[5]=e("span",{class:"stat-label"},"失败",-1))');
   changed = true;
+}
+
+// Normalize the shared summary panel after the compatibility migrations above.
+// Older generated bundles mixed stage-2 and stage-3 failures, then rendered a
+// `visibleFailures` variable that was never declared.  Keep one stage-aware
+// source of truth so a cold restart exposes the same retry lane as a live run.
+{
+  const panelStart = patched.indexOf(summaryPanelMarker);
+  const panelEnd = panelStart < 0 ? -1 : patched.indexOf('}),bo=le(So', panelStart);
+  if (panelStart < 0 || panelEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary panel normalization)");
+  }
+  let panel = patched.slice(panelStart, panelEnd);
+  const setupStart = panel.indexOf('t=S(()=>');
+  const setupEnd = panel.indexOf('function $', setupStart);
+  const stageAwareSetup = 't=S(()=>{const P=r.selectedStage??r.currentStage;return P===k.SUMMARIZE||P===k.IDENTIFY}),identifyView=S(()=>{const P=r.selectedStage??r.currentStage;return P===k.IDENTIFY}),activeStage=S(()=>identifyView.value?k.IDENTIFY:k.SUMMARIZE),s=_=>{const P=_.stageStatus||{};for(let L=1;L<=activeStage.value;L++)if(P[L]?.ignored)return!0;return _.ignored===!0},n=S(()=>h.currentChapters.filter(_=>!s(_))),a=S(()=>n.value.length),v=S(()=>n.value.filter(_=>_.stageStatus?.[activeStage.value]?.status===x.ERROR).map(_=>({id:_.id,title:_.title,stage:activeStage.value,message:_.stageStatus?.[activeStage.value]?.errorInfo||""}))),pending=S(()=>n.value.filter(_=>{const P=_.stageStatus?.[activeStage.value]?.status;return P!==x.COMPLETED&&P!==x.ERROR}).length),visibleFailures=S(()=>v.value),i=S(()=>visibleFailures.value.length),o=S(()=>n.value.filter(_=>_.stageStatus?.[activeStage.value]?.status===x.COMPLETED&&(activeStage.value===k.IDENTIFY||!!_.summary)).length),d=S(()=>a.value===0?0:Math.round(o.value/a.value*100)),f=S(()=>h.currentProject?.status===Y.RUNNING),l=S(()=>{const _=h.currentProject;if(!_)return!1;if(_.status===Y.COMPLETED)return!0;const P=(_.currentStage||0)>activeStage.value,L=a.value>0&&o.value===a.value;return P||L});';
+  if (setupStart < 0 || setupEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary panel setup)");
+  }
+  if (!panel.includes('activeStage=S(()=>identifyView.value?k.IDENTIFY:k.SUMMARIZE)')) {
+    panel = `${panel.slice(0, setupStart)}${stageAwareSetup}${panel.slice(setupEnd)}`;
+    changed = true;
+  }
+  const progressLabel = 'P[2]||(P[2]=e("span",{class:"progress-label"},"总结进度",-1))';
+  if (panel.includes(progressLabel)) {
+    panel = panel.replace(progressLabel, 'e("span",{class:"progress-label"},identifyView.value?"识别进度":"总结进度")');
+    changed = true;
+  }
+  if (panel.includes('v.value.length>0?(p(),w("div",{key:3,class:"failure-list"')) {
+    panel = panel.replace('v.value.length>0?(p(),w("div",{key:3,class:"failure-list"', 'visibleFailures.value.length>0?(p(),w("div",{key:3,class:"failure-list"');
+    changed = true;
+  }
+  const skipAction = 'i.value>0?(p(),w("div",{key:4,class:"action-section skip-summary-action"';
+  if (panel.includes(skipAction)) {
+    panel = panel.replace(skipAction, 'i.value>0&&!identifyView.value?(p(),w("div",{key:4,class:"action-section skip-summary-action"');
+    changed = true;
+  }
+  const retryLabel = 'P[3]||(P[3]=e("span",null,pending.value>0&&i.value===0?"继续处理未完成章节":"重试失败章节",-1))';
+  if (panel.includes(retryLabel)) {
+    panel = panel.replace(retryLabel, 'e("span",null,identifyView.value?(pending.value>0&&i.value===0?"继续处理未完成识别章节":"重试识别失败章节"):(pending.value>0&&i.value===0?"继续处理未完成章节":"重试失败章节"))');
+    changed = true;
+  }
+  if (panel !== patched.slice(panelStart, panelEnd)) {
+    patched = `${patched.slice(0, panelStart)}${panel}${patched.slice(panelEnd)}`;
+  }
+}
+
+// StageDetailSummary must inspect and retry the stage the user is viewing.
+// Passing identificationOnly is essential: without it a scene-location retry
+// re-enters the summary lane and immediately fails before the model is called.
+{
+  const detailMarker = 'Ar=ie({__name:"StageDetailSummary"';
+  const detailStart = patched.indexOf(detailMarker);
+  const detailEnd = detailStart < 0 ? -1 : patched.indexOf('}),jr=le(Ar', detailStart);
+  if (detailStart < 0 || detailEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary detail normalization)");
+  }
+  let detail = patched.slice(detailStart, detailEnd);
+  const setupStart = detail.indexOf('E=S(()=>');
+  const setupEnd = detail.indexOf(',$=async', setupStart);
+  const stageAwareSetup = 'E=S(()=>{const g=r.selectedStage??r.currentStage;return g===k.SUMMARIZE||g===k.IDENTIFY}),identifyView=S(()=>{const g=r.selectedStage??r.currentStage;return g===k.IDENTIFY}),t=S(()=>{if(!r.selectedChapter?.summary)return null;try{return JSON.parse(r.selectedChapter.summary)}catch{return null}}),s=S(()=>{if(!r.selectedChapter?.rewriteReason)return null;try{const g=r.selectedChapter.rewriteReason;if(Array.isArray(g)&&g.length>0){const b=g[0];if(b.rewriteSuggestion){const y=typeof b.rewriteSuggestion=="string"?JSON.parse(b.rewriteSuggestion):b.rewriteSuggestion;return y.markers?.length&&y.type!=="unknown"?y:null}}const u=g;if(typeof u=="object"&&u!==null&&!Array.isArray(u))return u.markers?.length&&u.type!=="unknown"?u:null;if(typeof u=="string"){const b=JSON.parse(u);return b.markers?.length&&b.type!=="unknown"?b:null}return null}catch{return null}}),activeStage=S(()=>identifyView.value?k.IDENTIFY:k.SUMMARIZE),n=S(()=>r.selectedChapter?.stageStatus?.[activeStage.value]?.status||x.PENDING),a=S(()=>n.value===x.ERROR),i=S(()=>{const g=r.selectedChapter?.stageStatus?.[activeStage.value]?.errorInfo;if(g)return typeof g=="string"?g:g.message||(identifyView.value?"场景识别过程中发生错误":"总结过程中发生错误");const u=r.selectedChapter?.errorInfo;return u?typeof u=="string"?u:u.message||(identifyView.value?"场景识别过程中发生错误":"总结过程中发生错误"):(identifyView.value?"场景识别过程中发生错误":"总结过程中发生错误")}),o=S(()=>{const g=r.selectedChapter?.stageStatus?.[activeStage.value]?.errorInfo??r.selectedChapter?.errorInfo;return !g||typeof g=="string"?"":g.code||""}),d=g=>g<1e3?`${g}字`:`${(g/1e3).toFixed(1)}k字`,f=g=>{const u=g.match(/^([^（(]+)/);return u?u[1].trim():g},l=g=>{const u=g.match(/[（(](.+)[）)]/);return u?u[1].trim():""}'
+  if (setupStart < 0 || setupEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (summary detail setup)");
+  }
+  if (!detail.includes('activeStage=S(()=>identifyView.value?k.IDENTIFY:k.SUMMARIZE)')) {
+    detail = `${detail.slice(0, setupStart)}${stageAwareSetup}${detail.slice(setupEnd)}`;
+    changed = true;
+  }
+  const plainRegenerate = 'Z("regenerate_summary",{projectId:r.projectId,chapterIds:[g.id]})';
+  const conditionalRegenerate = 'Z("regenerate_summary",{projectId:r.projectId,chapterIds:[g.id],...(identifyView.value?{identificationOnly:!0}:{})})';
+  const stageRegenerate = 'Z("regenerate_summary",{projectId:r.projectId,chapterIds:[g.id],identificationOnly:identifyView.value})';
+  if (detail.includes(plainRegenerate)) {
+    detail = detail.replace(plainRegenerate, stageRegenerate);
+    changed = true;
+  }
+  if (detail.includes(conditionalRegenerate)) {
+    detail = detail.replace(conditionalRegenerate, stageRegenerate);
+    changed = true;
+  }
+  if (detail.includes('a.value?" 修复章节总结 ":" 修复场景定位 "')) {
+    detail = detail.replaceAll('a.value?" 修复章节总结 ":" 修复场景定位 "', 'identifyView.value?" 修复场景定位 ":" 修复章节总结 "');
+    changed = true;
+  }
+  if (detail.includes('z.success("总结任务已提交")')) {
+    detail = detail.replace('z.success("总结任务已提交")', 'z.success(identifyView.value?"场景识别任务已提交":"总结任务已提交")');
+    changed = true;
+  }
+  // A first migration accidentally left a semicolon before the handler's
+  // comma, producing `...l=...;,$=async` in the generated chunk. Repair that
+  // malformed boundary before writing the asset.
+  if (detail.includes(';,$=async')) {
+    detail = detail.replaceAll(';,$=async', ',$=async');
+    changed = true;
+  }
+  const staticRetryLabels = ['u[3]||(u[3]=re(" 修复场景定位 ",-1))', 'u[4]||(u[4]=re(" 修复场景定位 ",-1))'];
+  for (const label of staticRetryLabels) {
+    if (detail.includes(label)) {
+      detail = detail.replace(label, 'e("span",{class:"renovel-summary-retry-label"},identifyView.value?" 修复场景定位 ":" 修复章节总结 ")');
+      changed = true;
+    }
+  }
+  const staticFailureTitle = 'u[5]||(u[5]=e("h3",null,"总结失败",-1))';
+  if (detail.includes(staticFailureTitle)) {
+    detail = detail.replace(staticFailureTitle, 'e("h3",null,identifyView.value?"场景识别失败":"总结失败")');
+    changed = true;
+  }
+  if (detail !== patched.slice(detailStart, detailEnd)) {
+    patched = `${patched.slice(0, detailStart)}${detail}${patched.slice(detailEnd)}`;
+  }
+}
+
+// Identification can show pending chapters while the batch is still settling,
+// but the skip command only accepts terminal failures.  Keep pending rows
+// visible for diagnosis while preventing a broad skip from marking them as
+// intentionally kept originals.
+{
+  const identifyMarker = 'Bo=ie({__name:"StagePanelIdentify"';
+  const identifyStart = patched.indexOf(identifyMarker);
+  const identifyEnd = identifyStart < 0 ? -1 : patched.indexOf('}),zo=le(Bo', identifyStart);
+  if (identifyStart < 0 || identifyEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (identify skip normalization)");
+  }
+  let identify = patched.slice(identifyStart, identifyEnd);
+  const pendingSkipGuard = 'skip=async()=>{if(!r.currentProject?.id||i.value.length===0)return;';
+  const failedSkipGuard = 'skip=async()=>{if(!r.currentProject?.id||f.value.length===0)return;';
+  if (identify.includes(pendingSkipGuard)) {
+    identify = identify.replace(pendingSkipGuard, failedSkipGuard);
+    changed = true;
+  }
+  const pendingSkipIds = 'chapterIds:i.value.map(s=>s.id)});';
+  if (identify.includes(pendingSkipIds)) {
+    identify = identify.replace(pendingSkipIds, 'chapterIds:f.value.map(s=>s.id)});');
+    changed = true;
+  }
+  const pendingSkipButton = 'i.value.length>0?(p(),w("div",{key:5,class:"action-section"';
+  if (identify.includes(pendingSkipButton)) {
+    identify = identify.replace(pendingSkipButton, 'f.value.length>0?(p(),w("div",{key:5,class:"action-section"');
+    changed = true;
+  }
+  if (identify.includes('e("span",null,"重试失败章节")')) {
+    identify = identify.replace('e("span",null,"重试失败章节")', 'e("span",null,"重试识别失败章节")');
+    changed = true;
+  }
+  if (identify !== patched.slice(identifyStart, identifyEnd)) {
+    patched = `${patched.slice(0, identifyStart)}${identify}${patched.slice(identifyEnd)}`;
+  }
 }
 
 if (changed) await writeFile(assetPath, patched, "utf8");

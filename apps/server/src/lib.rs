@@ -2575,11 +2575,6 @@ async fn process_summary_run(
             Json(json!({"error": "summary storage is not configured"})),
         );
     };
-    let service = match summary_model_for_run(summary, &state.secrets, run_id) {
-        Ok(Some(model)) => summary.using_model(model),
-        Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
-        Err(error) => return summary_error_response(error),
-    };
     let request = if body.is_empty() {
         SummaryProcessRequest::default()
     } else {
@@ -2591,6 +2586,24 @@ async fn process_summary_run(
                     Json(json!({"error": "summary process request is invalid JSON"})),
                 );
             }
+        }
+    };
+    // A user-triggered recovery after a provider/network failure must be able
+    // to use the current project binding. The original run snapshot remains
+    // the source/split/template boundary, while this explicit flag refreshes
+    // only the provider/model credentials that may have changed or become
+    // unreachable during the interrupted run.
+    let service = if request.use_current_model {
+        match summary_model_for_current_project(summary, &state, run_id) {
+            Ok(Some(model)) => summary.using_model(model),
+            Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
+            Err(error) => return summary_error_response(error),
+        }
+    } else {
+        match summary_model_for_run(summary, &state.secrets, run_id) {
+            Ok(Some(model)) => summary.using_model(model),
+            Ok(None) => summary.using_model(Arc::new(DeterministicSummaryModel)),
+            Err(error) => return summary_error_response(error),
         }
     };
     let result = tokio::task::spawn_blocking(move || {
@@ -2613,6 +2626,8 @@ struct SummaryProcessRequest {
     stage: SummaryProcessStage,
     #[serde(default, rename = "chapterIds")]
     chapter_ids: Vec<String>,
+    #[serde(default, rename = "useCurrentModel")]
+    use_current_model: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -6049,6 +6064,110 @@ mod tests {
     use tower::util::ServiceExt;
 
     use super::*;
+
+    #[test]
+    fn summary_process_request_accepts_explicit_current_model_recovery() {
+        let request = serde_json::from_str::<SummaryProcessRequest>(
+            r#"{"stage":"identification","chapterIds":["chapter-1"],"useCurrentModel":true}"#,
+        )
+        .expect("current-model recovery request");
+        assert_eq!(request.stage, SummaryProcessStage::Identification);
+        assert_eq!(request.chapter_ids, vec!["chapter-1"]);
+        assert!(request.use_current_model);
+    }
+
+    #[tokio::test]
+    async fn summary_provider_recovers_after_timeout_with_the_same_client() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let route_calls = Arc::clone(&calls);
+        let provider = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let calls = Arc::clone(&route_calls);
+                async move {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    Json(json!({"choices":[{"message":{"content":"recovered"}}]}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("provider listener");
+        let address = listener.local_addr().expect("provider address");
+        let provider_task = tokio::spawn(async move { axum::serve(listener, provider).await });
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/recovery-test", SecretValue::new("not-real"))
+            .await
+            .expect("test secret");
+        let client = Arc::new(
+            ProviderClient::new(
+                ProviderConfig {
+                    id: EntityId::new_v4(),
+                    display_name: "recovery test".to_owned(),
+                    protocol: Protocol::OpenAiChatCompletions,
+                    base_url: format!("http://{address}"),
+                    credential_ref: "provider/recovery-test".to_owned(),
+                    completion_route: None,
+                    models_route: None,
+                    allow_insecure_http: true,
+                    timeout_seconds: 1,
+                    revision: 1,
+                },
+                secrets,
+            )
+            .expect("provider client"),
+        );
+        let worker = tokio::task::spawn_blocking(move || {
+            let request = ProviderRequest {
+                model: "neutral".to_owned(),
+                system: None,
+                messages: vec![Message {
+                    role: MessageRole::User,
+                    content: "neutral".to_owned(),
+                }],
+                max_tokens: None,
+                temperature: None,
+                reasoning_effort: None,
+                response_format: None,
+            };
+            assert_eq!(
+                run_provider_sync(
+                    Arc::clone(&client),
+                    request.clone(),
+                    CancellationToken::new()
+                )
+                .expect("initial chapter request")
+                .text,
+                "recovered"
+            );
+            assert!(matches!(
+                run_provider_sync(
+                    Arc::clone(&client),
+                    request.clone(),
+                    CancellationToken::new()
+                ),
+                Err(ProviderError::Timeout)
+            ));
+            for _ in 0..3 {
+                let response = run_provider_sync(
+                    Arc::clone(&client),
+                    request.clone(),
+                    CancellationToken::new(),
+                )
+                .expect("a new chapter must reach the provider after a timeout");
+                assert_eq!(response.text, "recovered");
+            }
+        });
+        let result = worker.await;
+        provider_task.abort();
+        result.expect("provider recovery worker");
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+    }
 
     #[test]
     fn percent_utf8_upload_file_names_are_decoded_before_ingestion() {

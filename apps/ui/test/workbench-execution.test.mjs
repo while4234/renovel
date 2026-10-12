@@ -162,6 +162,8 @@ test("a newly created running summary run dispatches its worker and reports the 
   assert.equal(result.success, true);
   assert.equal(result.data?.success ?? true, true);
   assert.equal(backend.processCalls, 1);
+  const processCall = backend.calls.find((call) => call.url.endsWith("/summary-runs/run-neutral/process"));
+  assert.equal(JSON.parse(processCall?.init.body ?? "{}").useCurrentModel, true, "explicit Start refreshes the provider binding");
   assert.ok(backend.workspaceCalls >= 3, "the bridge must poll the worker until the terminal state");
   const progress = backend.events.find((event) => event.event === "pipeline-progress" && event.payload.stage === 2);
   assert.ok(progress, "summary progress event is emitted");
