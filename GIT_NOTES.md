@@ -897,6 +897,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Long chapters are split to the context budget and each part goes through identification plus review. With concurrency 1 this creates a long serial request chain, explaining the delay and gateway pressure, but the successful run shows length alone is not a deterministic failure cause.
 - Provider completion now retries one transient timeout, transport interruption, rate-limit, or gateway/5xx response; the UI recognizes localized Chinese gateway and connection errors as retryable. The server timeout recovery regression now asserts same-client recovery after the transient retry.
 - Validation: `npm.cmd --prefix apps/ui run test:unit` (121/121), `cargo test --workspace --no-fail-fast`, `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run build:desktop` all passed. Windows Release binary was rebuilt and launched for final status verification.
-- Implementation commit: `6dd31c4` (`fix: recover long chapter scene requests`).
+- Implementation commit: `d450a9f` (`fix: recover long chapter scene requests`).
+
 
 
