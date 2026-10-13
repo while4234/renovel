@@ -30,7 +30,7 @@ use renovel_templates::{
     parse_template,
 };
 use renovel_text::split::{DocumentNodeKind, SplitDocument, SplitOptions, SplitPreview};
-use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind};
+use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind, split_text_balanced};
 use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
 use runtime_core::{
@@ -945,7 +945,7 @@ struct RewriteAllocationResponse {
 /// individual windows fit into the chapter.  The planner and publisher keep
 /// using `RewriteChapter`; these fields are prompt context only and are never
 /// trusted for coordinates or publication.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RewriteGenerationChapter {
     #[serde(flatten)]
@@ -956,6 +956,83 @@ struct RewriteGenerationChapter {
     summary: serde_json::Value,
     #[serde(default)]
     rewrite_reason: serde_json::Value,
+}
+
+/// Keep provider-facing rewrite requests comfortably below the default model
+/// context budget.  The immutable planner and publisher still receive the
+/// complete chapter; only the read-only prompt context is divided into parts.
+const REWRITE_PART_MAX_CHARS: usize = 6_000;
+
+#[derive(Debug, Clone)]
+struct RewriteModelPart {
+    plan: RewritePlan,
+    chapters: Vec<RewriteGenerationChapter>,
+}
+
+/// Partition rewrite prompt context with the same natural-boundary splitter
+/// used by summary/scene identification. Window coordinates remain global
+/// byte ranges, so publication continues to validate against the immutable
+/// full chapter text.
+fn rewrite_model_parts(
+    plan: &RewritePlan,
+    chapters: &[RewriteGenerationChapter],
+) -> Result<Vec<RewriteModelPart>, String> {
+    let mut result = Vec::new();
+    for chapter in chapters {
+        let windows = plan
+            .windows
+            .iter()
+            .filter(|window| window.chapter_id == chapter.chapter.chapter_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        if windows.is_empty() {
+            continue;
+        }
+        let text_parts = split_text_balanced(&chapter.chapter.text, REWRITE_PART_MAX_CHARS);
+        let part_count = text_parts.len();
+        for (part_index, text_part) in text_parts.iter().copied().enumerate() {
+            let part_windows = windows
+                .iter()
+                .filter(|window| {
+                    window.start_byte >= text_part.start_byte
+                        && window.start_byte < text_part.end_byte
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if part_windows.is_empty() {
+                continue;
+            }
+            let target_delta = part_windows
+                .iter()
+                .map(|window| window.target_delta)
+                .sum::<usize>();
+            let mut part_plan = plan.clone();
+            part_plan.plan_id = format!("{}:part:{}", plan.plan_id, result.len() + 1);
+            part_plan.target_delta = target_delta;
+            part_plan.total_target_delta = target_delta;
+            part_plan.windows = part_windows;
+
+            let mut part_chapter = chapter.clone();
+            let base_title = if part_chapter.title.trim().is_empty() {
+                part_chapter.chapter.chapter_id.clone()
+            } else {
+                part_chapter.title.trim().to_owned()
+            };
+            if part_count > 1 {
+                part_chapter.title =
+                    format!("{base_title}（第{}部分/{}）", part_index + 1, part_count);
+            }
+            part_chapter.chapter.text = text_part.text(&chapter.chapter.text).to_owned();
+            result.push(RewriteModelPart {
+                plan: part_plan,
+                chapters: vec![part_chapter],
+            });
+        }
+    }
+    if result.is_empty() && !plan.windows.is_empty() {
+        return Err("rewrite windows do not belong to any chapter part".to_owned());
+    }
+    Ok(result)
 }
 
 /// This is the generic execution contract that the original FleshOut rewrite
@@ -1103,51 +1180,61 @@ async fn allocate_rewrite(
         &model_name,
         protocol,
     );
-    let system_prompt = rewrite_allocation_system_prompt(&template, &request.plan);
-    let prompt = rewrite_allocation_prompt(&request.plan, &request.chapters);
-    let provider_request = ProviderRequest {
-        model: model_name,
-        system: Some(system_prompt),
-        messages: vec![Message {
-            role: MessageRole::User,
-            content: prompt,
-        }],
-        max_tokens: Some(configured_max_tokens),
-        temperature: (protocol != Protocol::OpenAiResponses)
-            .then_some(configured_temperature)
-            .flatten(),
-        reasoning_effort: reasoning_effort_from_config(model_config_json),
-        response_format: None,
+    let parts = match rewrite_model_parts(&request.plan, &request.chapters) {
+        Ok(parts) => parts,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+        }
     };
     let allocation_plan_id = format!("{}:allocation", request.plan.plan_id);
     let generation = match state.rewrite_requests.begin(&allocation_plan_id) {
         Ok(generation) => generation,
         Err(error) => return (StatusCode::CONFLICT, Json(json!({"error": error}))).into_response(),
     };
-    let response = match client.complete(provider_request, &generation.token).await {
-        Ok(response) => response,
-        Err(error) => return provider_error_response(error).into_response(),
-    };
-    let parsed = match parse_rewrite_allocation_response(&response.text) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
-            )
-                .into_response();
-        }
-    };
-    let groups = match normalize_rewrite_allocation(&request.plan, &request.chapters, &parsed) {
-        Ok(groups) => groups,
-        Err(error) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
-            )
-                .into_response();
-        }
-    };
+    let mut groups = Vec::new();
+    for part in parts {
+        let system_prompt = rewrite_allocation_system_prompt(&template, &part.plan);
+        let prompt = rewrite_allocation_prompt(&part.plan, &part.chapters);
+        let provider_request = ProviderRequest {
+            model: model_name.clone(),
+            system: Some(system_prompt),
+            messages: vec![Message {
+                role: MessageRole::User,
+                content: prompt,
+            }],
+            max_tokens: Some(configured_max_tokens),
+            temperature: (protocol != Protocol::OpenAiResponses)
+                .then_some(configured_temperature)
+                .flatten(),
+            reasoning_effort: reasoning_effort_from_config(model_config_json),
+            response_format: None,
+        };
+        let response = match client.complete(provider_request, &generation.token).await {
+            Ok(response) => response,
+            Err(error) => return provider_error_response(error).into_response(),
+        };
+        let parsed = match parse_rewrite_allocation_response(&response.text) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
+                )
+                    .into_response();
+            }
+        };
+        let part_groups = match normalize_rewrite_allocation(&part.plan, &part.chapters, &parsed) {
+            Ok(groups) => groups,
+            Err(error) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
+                )
+                    .into_response();
+            }
+        };
+        groups.extend(part_groups);
+    }
     (StatusCode::OK, Json(RewriteAllocationResponse { groups })).into_response()
 }
 
@@ -1245,25 +1332,11 @@ async fn generate_rewrite(
         &model_name,
         protocol,
     );
-    let system_prompt = rewrite_system_prompt(&template, &request.plan);
-    let prompt = rewrite_prompt(&request.plan, &request.chapters);
-    let provider_request = ProviderRequest {
-        model: model_name,
-        system: Some(system_prompt),
-        messages: vec![Message {
-            role: MessageRole::User,
-            content: prompt,
-        }],
-        max_tokens: Some(configured_max_tokens),
-        // The original RENovel call preserved the configured temperature on
-        // chat-completions requests.  AI2API's Responses gateway rejects an
-        // explicit temperature for reasoning models, so only send it on the
-        // compatible wire protocols.
-        temperature: (protocol != Protocol::OpenAiResponses)
-            .then_some(configured_temperature)
-            .flatten(),
-        reasoning_effort: reasoning_effort_from_config(model_config_json),
-        response_format: None,
+    let parts = match rewrite_model_parts(&request.plan, &request.chapters) {
+        Ok(parts) => parts,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+        }
     };
     let generation = match state.rewrite_requests.begin(&request.plan.plan_id) {
         Ok(generation) => generation,
@@ -1271,54 +1344,74 @@ async fn generate_rewrite(
     };
     // Never join a provider thread from an async HTTP handler. Parallel
     // chapters must leave runtime threads available for progress and stop.
-    let parsed = {
-        let mut last_error = None;
-        let mut parsed = None;
-        for attempt in 0..=1 {
-            let response = match client
-                .complete(provider_request.clone(), &generation.token)
-                .await
-            {
-                Ok(response) => response,
-                Err(error) => return provider_error_response(error).into_response(),
-            };
-            match parse_model_response(&response.text) {
-                Ok(value) => {
-                    parsed = Some(value);
-                    break;
-                }
-                Err(error @ runtime_core::RewriteError::InvalidResponse(_)) if attempt == 0 => {
-                    last_error = Some(error);
-                    tokio::select! {
-                        _ = generation.token.cancelled() => {
-                            return provider_error_response(ProviderError::Cancelled).into_response();
+    let mut replacements = Vec::new();
+    for part in parts {
+        let system_prompt = rewrite_system_prompt(&template, &part.plan);
+        let prompt = rewrite_prompt(&part.plan, &part.chapters);
+        let provider_request = ProviderRequest {
+            model: model_name.clone(),
+            system: Some(system_prompt),
+            messages: vec![Message {
+                role: MessageRole::User,
+                content: prompt,
+            }],
+            max_tokens: Some(configured_max_tokens),
+            // The original RENovel call preserved the configured temperature
+            // on chat-completions requests.  AI2API's Responses gateway
+            // rejects an explicit temperature for reasoning models, so only
+            // send it on the compatible wire protocols.
+            temperature: (protocol != Protocol::OpenAiResponses)
+                .then_some(configured_temperature)
+                .flatten(),
+            reasoning_effort: reasoning_effort_from_config(model_config_json),
+            response_format: None,
+        };
+        let parsed = {
+            let mut last_error = None;
+            let mut parsed = None;
+            for attempt in 0..=1 {
+                let response = match client
+                    .complete(provider_request.clone(), &generation.token)
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(error) => return provider_error_response(error).into_response(),
+                };
+                match parse_model_response(&response.text) {
+                    Ok(value) => {
+                        parsed = Some(value);
+                        break;
+                    }
+                    Err(error @ runtime_core::RewriteError::InvalidResponse(_)) if attempt == 0 => {
+                        last_error = Some(error);
+                        tokio::select! {
+                            _ = generation.token.cancelled() => {
+                                return provider_error_response(ProviderError::Cancelled).into_response();
+                            }
+                            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                         }
-                        _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    }
+                    Err(error) => {
+                        last_error = Some(error);
+                        break;
                     }
                 }
-                Err(error) => {
-                    last_error = Some(error);
-                    break;
+            }
+            match parsed {
+                Some(value) => value,
+                None => {
+                    let error = last_error.expect("rewrite response parse error");
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({"error": format!("provider rewrite response was invalid: {error}"), "kind": "format_error"})),
+                    )
+                        .into_response();
                 }
             }
-        }
-        match parsed {
-            Some(value) => value,
-            None => {
-                let error = last_error.expect("rewrite response parse error");
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({"error": format!("provider rewrite response was invalid: {error}"), "kind": "format_error"})),
-                )
-                    .into_response();
-            }
-        }
-    };
-    (
-        StatusCode::OK,
-        Json(json!({"replacements": parsed.replacements})),
-    )
-        .into_response()
+        };
+        replacements.extend(parsed.replacements);
+    }
+    (StatusCode::OK, Json(json!({"replacements": replacements}))).into_response()
 }
 
 fn default_rewrite_allocation(plan: &RewritePlan) -> Vec<RewriteAllocationGroup> {
@@ -6485,6 +6578,54 @@ mod tests {
         assert!(prompt.contains("已审核证据"));
         assert!(prompt.contains("window-0"));
         assert!(prompt.contains("10"));
+    }
+
+    #[test]
+    fn rewrite_model_parts_split_large_chapters_without_losing_window_ids() {
+        let source = "甲。".repeat(8_000);
+        let text_parts = split_text_balanced(&source, REWRITE_PART_MAX_CHARS);
+        assert!(text_parts.len() >= 2);
+        let mut plan = prompt_test_plan(&["cat_a", "cat_a", "cat_a"]);
+        for (index, window) in plan.windows.iter_mut().enumerate() {
+            let part = text_parts[index.min(text_parts.len() - 1)];
+            window.start_byte = part.start_byte;
+            window.end_byte = part.start_byte + "甲。".len();
+            window.original_text = "甲。".to_owned();
+        }
+        plan.total_target_delta = plan.windows.iter().map(|window| window.target_delta).sum();
+        plan.target_delta = plan.total_target_delta;
+        let chapter = RewriteGenerationChapter {
+            chapter: RewriteChapter {
+                chapter_id: "chapter-4".to_owned(),
+                text: source.clone(),
+                protected_ranges: Vec::new(),
+                preceding_context: String::new(),
+                following_context: String::new(),
+            },
+            title: "第四章".to_owned(),
+            summary: serde_json::Value::Null,
+            rewrite_reason: serde_json::Value::Null,
+        };
+
+        let parts = rewrite_model_parts(&plan, &[chapter]).expect("rewrite parts");
+        let returned_ids = parts
+            .iter()
+            .flat_map(|part| {
+                part.plan
+                    .windows
+                    .iter()
+                    .map(|window| window.window_id.clone())
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(returned_ids.len(), plan.windows.len());
+        assert!(parts.iter().all(|part| {
+            part.chapters[0].chapter.text.chars().count() <= REWRITE_PART_MAX_CHARS
+        }));
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.chapters[0].title.contains("第1部分"))
+        );
     }
 
     #[tokio::test]

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub mod chunk;
 pub mod split;
+pub use chunk::{TextPart, split_text_balanced};
 pub use split::{
     DocumentNode, DocumentNodeKind, PresetScore, SplitDocument, SplitError, SplitOptions,
     SplitPreset, SplitPreview, preview as preview_split, preview_with_cancellation, split,

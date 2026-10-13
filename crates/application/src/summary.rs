@@ -19,7 +19,7 @@ use renovel_domain::{
     SummaryChapterTask, SummaryFailureKind, SummaryRevision, SummaryRun,
 };
 use renovel_storage::{Storage, StorageError, SummaryChapterSpec};
-use renovel_text::SplitDocument;
+use renovel_text::{SplitDocument, TextPart, split_text_balanced};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -31,6 +31,12 @@ const DEFAULT_CHUNK_CHARS: usize = 12_000;
 const DEFAULT_OVERLAP_CHARS: usize = 500;
 const DEFAULT_CONTEXT_CHARS: usize = 16_000;
 const DEFAULT_OUTPUT_CHARS: usize = 100_000;
+const MODEL_INPUT_FIXED_CHARS: usize = 512;
+// Identification carries the chapter summary and may carry a previous
+// candidate during the audit/repair pass. Reserve a bounded cushion while
+// choosing parts so a long summary cannot make the first identification part
+// fail after summary generation has already succeeded.
+const IDENTIFICATION_AUXILIARY_CHARS: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -761,7 +767,6 @@ impl SummaryService {
             return Err(SummaryError::SourceChanged);
         }
         let options = self.options_for(run_id);
-        let chunks = chunk_text(&chapter.text, &options);
         let history = self.storage.list_summary_revisions(task.id)?;
         // `created_at` is second-resolution, so two revisions published in
         // one request can sort unpredictably by UUID.  The task's current
@@ -814,8 +819,15 @@ impl SummaryService {
             let _ = self
                 .storage
                 .record_summary_attempt(task.id, "summary", "started", None)?;
-            let (summary, status, error) =
-                self.generate_summary(&run, &task, &chapter, &chunks, &options, cancellation)?;
+            let summary_chunks = chunks_for_model(&chapter.text, &options, 0);
+            let (summary, status, error) = self.generate_summary(
+                &run,
+                &task,
+                &chapter,
+                &summary_chunks,
+                &options,
+                cancellation,
+            )?;
             summary_status = status;
             if let Some(summary) = summary {
                 summary_json = Some(summary);
@@ -875,11 +887,17 @@ impl SummaryService {
             let _ =
                 self.storage
                     .record_summary_attempt(task.id, "identification", "started", None)?;
+            let identification_auxiliary = summary_json
+                .as_deref()
+                .map_or(0, |value| value.chars().count())
+                .saturating_add(IDENTIFICATION_AUXILIARY_CHARS);
+            let identification_chunks =
+                chunks_for_model(&chapter.text, &options, identification_auxiliary);
             let (identification, status, error) = self.generate_identification(
                 &run,
                 &task,
                 &chapter,
-                &chunks,
+                &identification_chunks,
                 &options,
                 summary_json.as_deref(),
                 cancellation,
@@ -1848,6 +1866,15 @@ fn project_concurrency(storage: &Storage, project_id: EntityId, snapshot: &Value
 }
 
 fn chunk_text(text: &str, options: &SummaryOptions) -> Vec<Chunk> {
+    chunks_for_model(text, options, 0)
+}
+
+/// Build model-sized parts after reserving space for stage-specific metadata.
+/// The retry loop is intentional: paragraph labels and configured overlap add
+/// a small amount of text that cannot be known from the raw character budget
+/// alone.  We shrink the natural parts until every generated input fits the
+/// same local guard used immediately before the provider call.
+fn chunks_for_model(text: &str, options: &SummaryOptions, reserved_chars: usize) -> Vec<Chunk> {
     if text.is_empty() {
         return vec![Chunk {
             index: 0,
@@ -1855,30 +1882,61 @@ fn chunk_text(text: &str, options: &SummaryOptions) -> Vec<Chunk> {
             numbered_text: String::new(),
         }];
     }
-    let boundaries = text
-        .char_indices()
-        .map(|(index, _)| index)
-        .chain(std::iter::once(text.len()))
-        .collect::<Vec<_>>();
-    let max_chars = options.max_chunk_chars.max(1);
-    let overlap = options.overlap_chars.min(max_chars.saturating_sub(1));
-    let mut start_char = 0usize;
-    let mut chunks = Vec::new();
-    while start_char < boundaries.len() - 1 {
-        let end_char = (start_char + max_chars).min(boundaries.len() - 1);
-        let start = boundaries[start_char];
-        let end = boundaries[end_char];
-        chunks.push(Chunk {
-            index: chunks.len(),
-            text: text[start..end].to_owned(),
-            numbered_text: numbered_chunk_text(text, start, end),
+    let available = options
+        .max_context_chars
+        .saturating_sub(reserved_chars.saturating_add(MODEL_INPUT_FIXED_CHARS))
+        .max(1);
+    let mut max_chars = options.max_chunk_chars.max(1).min(available);
+    loop {
+        let parts = split_text_balanced(text, max_chars);
+        let chunks = chunks_from_parts(text, &parts, options.overlap_chars);
+        let fits = chunks.iter().all(|chunk| {
+            chunk
+                .text
+                .chars()
+                .count()
+                .max(chunk.numbered_text.chars().count())
+                .saturating_add(reserved_chars)
+                .saturating_add(MODEL_INPUT_FIXED_CHARS)
+                <= options.max_context_chars
         });
-        if end_char == boundaries.len() - 1 {
-            break;
+        if fits || max_chars == 1 {
+            return chunks;
         }
-        start_char = end_char.saturating_sub(overlap).max(start_char + 1);
+        let reduced = max_chars.saturating_mul(9) / 10;
+        max_chars = reduced.max(1).min(max_chars.saturating_sub(1).max(1));
     }
-    chunks
+}
+
+fn chunks_from_parts(text: &str, parts: &[TextPart], overlap_chars: usize) -> Vec<Chunk> {
+    parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let start = if index == 0 {
+                part.start_byte
+            } else {
+                byte_before_chars(text, part.start_byte, overlap_chars)
+            };
+            let end = part.end_byte;
+            Chunk {
+                index,
+                text: text[start..end].to_owned(),
+                numbered_text: numbered_chunk_text(text, start, end),
+            }
+        })
+        .collect()
+}
+
+fn byte_before_chars(text: &str, byte: usize, count: usize) -> usize {
+    if count == 0 || byte == 0 {
+        return byte;
+    }
+    text[..byte]
+        .char_indices()
+        .rev()
+        .nth(count.saturating_sub(1))
+        .map_or(0, |(index, _)| index)
 }
 
 fn numbered_chunk_text(text: &str, start: usize, end: usize) -> String {
@@ -2411,6 +2469,49 @@ mod tests {
         assert!(reconstructed.len() > text.len());
         assert_eq!(chunks.first().expect("first").text, &text[..1_000 * 3]);
         assert_eq!(chunks.last().expect("last").text.chars().last(), Some('甲'));
+    }
+
+    #[test]
+    fn identification_parts_reserve_summary_and_keep_natural_boundaries() {
+        let text =
+            "甲".repeat(4_000) + "。" + &"乙".repeat(4_000) + "。" + &"丙".repeat(4_000) + "。";
+        let options = SummaryOptions {
+            max_chunk_chars: 12_000,
+            max_context_chars: 16_000,
+            overlap_chars: 0,
+            ..SummaryOptions::default()
+        };
+        let chunks = chunks_for_model(&text, &options, 4_096);
+        assert!(chunks.len() >= 2);
+        assert!(chunks.iter().all(|chunk| {
+            chunk
+                .text
+                .chars()
+                .count()
+                .max(chunk.numbered_text.chars().count())
+                + 4_096
+                + MODEL_INPUT_FIXED_CHARS
+                <= options.max_context_chars
+        }));
+        assert!(chunks.iter().all(|chunk| {
+            chunk.text.starts_with("甲")
+                || chunk.text.starts_with("乙")
+                || chunk.text.starts_with("丙")
+        }));
+        let total: usize = chunks.iter().map(|chunk| chunk.text.chars().count()).sum();
+        assert_eq!(total, text.chars().count());
+        let lengths = chunks
+            .iter()
+            .map(|chunk| chunk.text.chars().count())
+            .collect::<Vec<_>>();
+        assert!(
+            lengths
+                .iter()
+                .max()
+                .unwrap()
+                .abs_diff(*lengths.iter().min().unwrap())
+                < 2_000
+        );
     }
 
     #[test]
