@@ -781,7 +781,6 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - A second fresh project `2fc60f46-bab2-4279-a2d4-a0bf36885b70` with the final executable and retry count 0 reached 7/7 summary and identification and emitted early stage-4 progress, then was stopped when the same provider left the first rewrite request pending. Both projects and all diagnostics remain ignored under `.codex/`.
 - Local implementation commit is `0733fab` (`feat: add streaming automatic processing mode`); final release hashes are recorded above and in `.codex/HANDOFF.md`.
 
-\n
 
 ## 2026-10-11 — Automatic retry controls, single project retry field, and final dual-platform acceptance
 
@@ -866,4 +865,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: bridge syntax, UI unit tests 113/113 (scene regression 6/6), UI typecheck, contracts, server workspace regression, UI build, and desktop release build passed. Windows release SHA-256: `DB14C7F42EDCC460CA4122B392363D4C92D82F80749038E272740BDC2021BC89`.
 - Android release build was attempted but stopped at the local Rust `serde` compilation step with exit 101; no failed APK was delivered as a replacement.
 
-\n
+## 2026-10-13 — Natural oversized chapter parts for summary and rewrite
+
+- Added `crates/text/src/chunk.rs` with balanced UTF-8 part ranges that prefer paragraph/newline and sentence boundaries, then reuse it for context-budgeted summary/scene identification and server-side rewrite allocation/generation.
+- Rewrite prompts now use per-part chapter labels while publication keeps the original full-chapter byte ranges and response contract.
+- Uploaded-source smoke evidence: `全卷.txt` chapters `第一卷 第7话 化妆品` and `第三卷 第10话 夏日祭典` were imported in the rebuilt desktop wizard; the shared splitter measured three parts each at a 6,000-character cap (part ranges approximately 4.4k characters, full coverage).
+- Validation: targeted Rust text/application/server tests passed (35/91/39 plus integration tests); UI typecheck passed; 86 completed UI regression tests passed; desktop build passed. The full `workbench-execution.test.mjs` process was stopped after a prolonged no-output hang.
+- Windows desktop artifact: `target/release/renovel-native.exe`, SHA-256 `54B2C4378EA238A77A7F03F4DA59DAF4677BD536A0E1B84A28258B22B3F8F8BA`.
+- Android arm64 release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,757,750 bytes, SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`; APK Signature Scheme v2 verification passed after building from `e0c11cf`.
+- Default template/model generation was not started because the selected default template is unsafe for this source content; no template or generated正文 content was inspected.
+- Implementation commit: `e0c11cf` (`fix: split oversized model chapter requests`).
