@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 mod sync_package;
 mod workbench;
 
@@ -749,6 +749,20 @@ CREATE TABLE IF NOT EXISTS workbench_checkpoints (
 );
 "#;
 
+const MIGRATION_20: &str = r#"
+ALTER TABLE sync_devices ADD COLUMN last_host TEXT;
+ALTER TABLE sync_devices ADD COLUMN last_port INTEGER;
+ALTER TABLE sync_devices ADD COLUMN endpoint_updated_at INTEGER;
+ALTER TABLE sync_devices ADD COLUMN last_connected_at INTEGER;
+CREATE TABLE IF NOT EXISTS sync_project_keys (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    sync_key TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO sync_project_keys(project_id, sync_key, created_at)
+SELECT id, id, created_at FROM projects;
+"#;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -865,6 +879,10 @@ pub struct SyncDeviceRecord {
     pub revoked_at: Option<i64>,
     pub first_seen: i64,
     pub last_seen: i64,
+    pub last_host: Option<String>,
+    pub last_port: Option<u16>,
+    pub endpoint_updated_at: Option<i64>,
+    pub last_connected_at: Option<i64>,
 }
 
 /// A source-bound chapter prepared by the application summary planner.
@@ -1127,7 +1145,7 @@ impl Storage {
     pub fn list_sync_devices(&self) -> Result<Vec<SyncDeviceRecord>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            "SELECT device_id, display_name, public_key, fingerprint, trusted, revoked_at, first_seen, last_seen FROM sync_devices ORDER BY trusted DESC, last_seen DESC, device_id",
+            "SELECT device_id, display_name, public_key, fingerprint, trusted, revoked_at, first_seen, last_seen, last_host, last_port, endpoint_updated_at, last_connected_at FROM sync_devices ORDER BY trusted DESC, last_seen DESC, device_id",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(SyncDeviceRecord {
@@ -1139,6 +1157,12 @@ impl Storage {
                 revoked_at: row.get(5)?,
                 first_seen: row.get(6)?,
                 last_seen: row.get(7)?,
+                last_host: row.get(8)?,
+                last_port: row
+                    .get::<_, Option<i64>>(9)?
+                    .and_then(|value| u16::try_from(value).ok()),
+                endpoint_updated_at: row.get(10)?,
+                last_connected_at: row.get(11)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -1166,7 +1190,7 @@ impl Storage {
         )?;
         connection
             .query_row(
-                "SELECT device_id, display_name, public_key, fingerprint, trusted, revoked_at, first_seen, last_seen FROM sync_devices WHERE device_id = ?1",
+                "SELECT device_id, display_name, public_key, fingerprint, trusted, revoked_at, first_seen, last_seen, last_host, last_port, endpoint_updated_at, last_connected_at FROM sync_devices WHERE device_id = ?1",
                 [device_id],
                 |row| {
                     Ok(SyncDeviceRecord {
@@ -1178,10 +1202,94 @@ impl Storage {
                         revoked_at: row.get(5)?,
                         first_seen: row.get(6)?,
                         last_seen: row.get(7)?,
+                        last_host: row.get(8)?,
+                        last_port: row.get::<_, Option<i64>>(9)?.and_then(|value| u16::try_from(value).ok()),
+                        endpoint_updated_at: row.get(10)?,
+                        last_connected_at: row.get(11)?,
                     })
                 },
             )
             .map_err(StorageError::from)
+    }
+
+    pub fn update_sync_endpoint(
+        &self,
+        device_id: &str,
+        host: &str,
+        port: u16,
+    ) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "UPDATE sync_devices SET last_host = ?1, last_port = ?2, endpoint_updated_at = ?3, last_connected_at = ?3, last_seen = ?3 WHERE device_id = ?4",
+            params![host.trim(), i64::from(port), sync_now_seconds(), device_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound {
+                entity: "sync device",
+                id: device_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn sync_listen_port(&self) -> Result<Option<u16>, StorageError> {
+        let connection = self.lock()?;
+        let value: Option<String> = connection
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'listen_port'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.and_then(|value| value.parse::<u16>().ok()))
+    }
+
+    pub fn set_sync_listen_port(&self, port: u16) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO sync_meta(key,value) VALUES ('listen_port',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [port.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_or_create_sync_project_key(
+        &self,
+        project_id: EntityId,
+    ) -> Result<String, StorageError> {
+        let connection = self.lock()?;
+        let existing: Option<String> = connection
+            .query_row(
+                "SELECT sync_key FROM sync_project_keys WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(key) = existing {
+            return Ok(key);
+        }
+        let key = Uuid::new_v4().to_string();
+        connection.execute(
+            "INSERT INTO sync_project_keys(project_id,sync_key,created_at) VALUES (?1,?2,?3)",
+            params![project_id.to_string(), key, sync_now_seconds()],
+        )?;
+        Ok(key)
+    }
+
+    pub fn find_project_by_sync_key(
+        &self,
+        sync_key: &str,
+    ) -> Result<Option<EntityId>, StorageError> {
+        let connection = self.lock()?;
+        let id: Option<String> = connection
+            .query_row(
+                "SELECT project_id FROM sync_project_keys WHERE sync_key = ?1",
+                [sync_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        id.map(|value| EntityId::parse_str(&value).map_err(|_| StorageError::InvalidId(value)))
+            .transpose()
     }
 
     pub fn revoke_sync_device(&self, device_id: &str) -> Result<(), StorageError> {
@@ -7592,6 +7700,29 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     params![19_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 20 {
+                // Legacy fixtures may not contain the synchronization tables.
+                // Additive ALTER statements are safe for released databases;
+                // create the project identity table only when projects exist.
+                let has_devices: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_devices')",
+                    [], |row| row.get(0)
+                )?;
+                if has_devices {
+                    transaction.execute_batch(MIGRATION_20)?;
+                } else {
+                    transaction.execute_batch("CREATE TABLE IF NOT EXISTS sync_project_keys (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, sync_key TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);")?;
+                }
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![20_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -8614,6 +8745,45 @@ mod tests {
             storage.schema_version().expect("schema version"),
             SCHEMA_VERSION
         );
+    }
+
+    #[test]
+    fn sync_endpoint_and_project_identity_survive_reopen() {
+        let directory = TempDir::new().expect("temporary directory");
+        let db = directory.path().join("renovel.db");
+        let blobs = directory.path().join("blobs");
+        let project_id;
+        let sync_key;
+        {
+            let storage = Storage::open(&db, &blobs).expect("open");
+            storage.set_sync_listen_port(43123).expect("port");
+            assert_eq!(storage.sync_listen_port().expect("port"), Some(43123));
+            let project = storage.create_project("identity").expect("project");
+            project_id = project.id;
+            sync_key = storage
+                .get_or_create_sync_project_key(project.id)
+                .expect("key");
+            storage
+                .upsert_sync_device("peer", "Phone", "public", "fingerprint", true)
+                .expect("device");
+            storage
+                .update_sync_endpoint("peer", "192.168.1.7", 43124)
+                .expect("endpoint");
+        }
+        let storage = Storage::open(&db, &blobs).expect("reopen");
+        assert_eq!(storage.sync_listen_port().expect("port"), Some(43123));
+        assert_eq!(
+            storage.find_project_by_sync_key(&sync_key).expect("key"),
+            Some(project_id)
+        );
+        let peer = storage
+            .list_sync_devices()
+            .expect("devices")
+            .into_iter()
+            .find(|item| item.device_id == "peer")
+            .expect("peer");
+        assert_eq!(peer.last_host.as_deref(), Some("192.168.1.7"));
+        assert_eq!(peer.last_port, Some(43124));
     }
 
     #[test]

@@ -52,8 +52,8 @@ pub use auth::WebAuth;
 mod sync;
 pub use sync::sync_identity_reference;
 use sync::{
-    sync_cancel, sync_execute, sync_list_devices, sync_pair, sync_preview, sync_revoke, sync_start,
-    sync_state, sync_stop,
+    sync_cancel, sync_connect, sync_connection_requests, sync_decide_connection, sync_execute,
+    sync_list_devices, sync_pair, sync_preview, sync_revoke, sync_start, sync_state, sync_stop,
 };
 
 #[derive(Clone)]
@@ -195,6 +195,15 @@ fn base_router() -> Router<AppState> {
         .route("/api/sync/discovery/stop", post(sync_stop))
         .route("/api/sync/cancel", post(sync_cancel))
         .route("/api/sync/pair", post(sync_pair))
+        .route("/api/sync/connect", post(sync_connect))
+        .route(
+            "/api/sync/connection-requests",
+            get(sync_connection_requests),
+        )
+        .route(
+            "/api/sync/connection-requests/{request_id}/decision",
+            post(sync_decide_connection),
+        )
         .route("/api/sync/preview", post(sync_preview))
         .route("/api/sync/execute", post(sync_execute))
         .route(
@@ -405,6 +414,15 @@ pub fn router_with_storage_and_secrets(
             .ok()
         })
         .map(Arc::new);
+    if let (Some(coordinator), Ok(runtime)) = (sync.as_ref(), tokio::runtime::Handle::try_current())
+    {
+        let coordinator = Arc::clone(coordinator);
+        runtime.spawn(async move {
+            if let Err(error) = coordinator.start_trusted().await {
+                eprintln!("sync listener startup failed: {error}");
+            }
+        });
+    }
     base_router()
         .with_state(AppState {
             secrets,

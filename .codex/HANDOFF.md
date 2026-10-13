@@ -1,46 +1,45 @@
 # Project Handoff
 
-Last updated: 2026-10-13 21:40 Asia/Shanghai
+Last updated: 2026-10-13 22:15 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: ready_for_review
 
 ## Current Goal
-复现 Android 长章节场景识别失败，确认根因并修复半自动总结/场景识别的瞬态失败恢复，重新生成 Windows 与 Android 包并完成验收、提交和推送。
+实现安卓/电脑局域网同步 v2：持久化可信设备端点和监听端口，手机确认连接并发放短期授权，按稳定项目身份导入完整项目包，避免空项目和同名覆盖。
 
 ## Current Position
-修复已提交为 d450a9f（fix: recover long chapter scene requests）。半自动重试等待期间保持项目 running 但清空活动槽位，多个失败章节并行等待后作为一个批次重试；Provider 对超时、连接中断、限流和网关/5xx 增加一次可取消的瞬态重试。超长章节继续使用自然边界分片。
+本次同步实现已完成，尚未提交。协议升级为 `sync.v2`；schema 20 保存设备端点、稳定端口和 `sync_project_keys`。桌面端可信设备只显示“连接/撤销”，连接请求由 Android 确认后生成内存授权；项目包 v2 做源文、拆分、章节、改写统计及 blob 完整性校验，并在单事务中回滚失败导入。
 
 ## Recent Actions
-- 从用户原始 TXT 提取六个 Android 失败章节，建立桌面半自动工程，固定并发 1。
-- 成功验收 6/6 总结、6/6 场景识别，共 77 个场景；最大章节 31,863 字。
-- 重建 Windows desktop Release 与 Android arm64 Release；新 APK 安装到 API 37 模拟器并读取现有已完成工程，确认 1 章 summary/identification 均 succeeded、并发 1。
-- 按用户要求停止重复长时间复测，未将临时复测工程作为最终验收证据。
+- 完成 `apps/server/src/sync.rs` 的稳定监听、mDNS 端点恢复、连接请求/授权、双向授权校验和逐项目报告。
+- 完成 storage schema 20、项目包 v2 强一致性导入/导出及同名/空壳冲突保护。
+- 完成同步中心 UI/bridge 的“连接”路径、手机确认轮询和项目统计展示。
+- 新增 `scripts/prepare-sync-emulator-fixture.py`，可确定性生成 3 个以上、每个 120–240 章且含正文/总结/识别/改写结果的模拟器夹具。
 
 ## Changed / Relevant Files
-- apps/ui/src/workbench-bridge.ts: 半自动重试等待和可重试错误识别。
-- apps/ui/test/workbench-execution.test.mjs: 重试活动槽位回归测试。
-- crates/providers/src/lib.rs: Provider 瞬态请求重试。
-- apps/server/src/lib.rs: timeout recovery 回归契约。
-- target/release/renovel-native.exe: Windows Release。
-- apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk: Android arm64 Release。
+- `apps/server/src/sync.rs`, `apps/server/src/lib.rs`: sync.v2 transport, persistent listener, connection grants and routes.
+- `crates/storage/src/lib.rs`, `crates/storage/src/sync_package.rs`: schema 20, endpoint/project identity, package v2 validation.
+- `crates/sync/src/lib.rs`: identity-safe manifest matching and per-project report types.
+- `apps/ui/public/workbench/sync-center.js`, `apps/ui/src/workbench-bridge.ts`: trusted-device connect flow and grant-aware preview/execute.
+- `scripts/prepare-sync-emulator-fixture.py`: deterministic Android database/blob fixture generator.
+- `docs/adr/0008-lan-sync.md`, `docs/platform/android-lan-sync.md`: protocol and Android behavior documentation.
 
 ## Validation
-- cargo test --workspace --no-fail-fast -> passed.
-- cargo fmt --all -- --check, git diff --check, npm.cmd run lint, UI typecheck -> passed.
-- npm.cmd --prefix apps/ui run test:unit -> 121/121 passed.
-- npm.cmd run build:desktop -> passed; SHA-256 96C06A8174F80B25F6960B1FD82AEE2921AB471E36B710B813CC1E5853838BF2.
-- npm.cmd run build:android:release -> passed; APK 30,766,798 bytes, SHA-256 50340D78E93B1AAAA03A9B357F8F35784A112D5A2F1B88E9F6A4D24B577D1DD; apksigner v2 verified.
-- npm.cmd run release:check -- --strict -> passed.
-- Final successful semi-automatic evidence: .codex/scene-identification-long-chapters-final.json (status-only local evidence; source/model response bodies not committed).
+- `cargo fmt --all`, `cargo check -p renovel-server -p renovel-storage -p renovel-sync` passed.
+- `cargo test --workspace --no-fail-fast` passed.
+- `npm.cmd --prefix apps/ui run test:unit` passed: 121 tests.
+- `git diff --check` passed.
+- Fixture generation produced 5 projects and content-addressed blobs successfully.
 
 ## Blockers / Risks
-none
+- Fresh physical emulator acceptance of the new persistent connection/phone-confirmation UI was not rerun in this turn; existing real TCP/Noise and Android sync evidence remains in ignored `.codex` artifacts.
+- Do not stage the large pre-existing `.codex/` diagnostics, `assets/`, `novel/`, or unrelated untracked files.
 
 ## Next Steps
-1. origin/main contains the pushed commits; install the APK only if a later device re-test is requested.
+1. Review the sync v2 diff, commit the intentional files, and update `GIT_NOTES.md` with the new commit.
+2. If release packaging is required, rebuild desktop and Android artifacts and run the emulator acceptance checklist from the user request.
 
 ## Notes For Next Session
-- .codex/ contains local diagnostics and temporary scripts; do not stage them.
-- Stop the exact renovel-native.exe process before rebuilding the desktop package.
-
+- Keep local diagnostics and generated databases outside Git.
+- The deterministic fixture script can regenerate the Android sync dataset without model services.

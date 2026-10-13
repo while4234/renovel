@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: &str = "sync.v1";
+pub const PROTOCOL_VERSION: &str = "sync.v2";
 pub const SERVICE_TYPE: &str = "_renovel-sync._tcp.local.";
 pub const PAIRING_CODE_TTL_SECONDS: i64 = 5 * 60;
 pub const MAX_PAIRING_ATTEMPTS: u32 = 5;
@@ -171,6 +171,12 @@ pub struct SyncManifestItem {
     pub deleted: bool,
     #[serde(default)]
     pub dependencies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +274,21 @@ pub struct SyncReport {
     pub missing_credentials: usize,
     pub resumed_chunks: usize,
     pub errors: Vec<String>,
+    #[serde(default)]
+    pub projects: Vec<SyncProjectResult>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProjectResult {
+    pub project_id: String,
+    pub project_name: String,
+    pub chapter_count: i64,
+    pub rewritten_chapter_count: i64,
+    pub source_hash: Option<String>,
+    pub split_revision: Option<i64>,
+    pub status: String,
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -336,8 +357,25 @@ pub fn compare_manifests(
                     && peer_key.0 == local_key.0
                     && peer_key.1 == local_key.1
                     && normalized_name(&peer_item.name) == normalized_name(&local_item.name)
+                    && identity_compatible(local_item, peer_item)
             })
             .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            let same_name = peer_items
+                .iter()
+                .filter(|(peer_key, peer_item)| {
+                    !peer_used.contains(*peer_key)
+                        && peer_key.0 == local_key.0
+                        && peer_key.1 == local_key.1
+                        && normalized_name(&peer_item.name) == normalized_name(&local_item.name)
+                })
+                .map(|(peer_key, _)| peer_key.clone())
+                .collect::<Vec<_>>();
+            if !same_name.is_empty() {
+                ambiguous_keys.insert(local_key.clone());
+                ambiguous_keys.extend(same_name);
+            }
+        }
         if candidates.len() == 1 {
             let (peer_key, peer_item) = candidates[0];
             local_used.insert(local_key.clone());
@@ -491,6 +529,20 @@ pub fn compare_manifests(
     })
 }
 
+fn identity_compatible(local: &SyncManifestItem, peer: &SyncManifestItem) -> bool {
+    if local.entity_kind != "project" || peer.entity_kind != "project" {
+        return true;
+    }
+    if let (Some(left), Some(right)) = (&local.sync_key, &peer.sync_key) {
+        if left == right {
+            return true;
+        }
+    }
+    local.source_hash.is_some()
+        && local.source_hash == peer.source_hash
+        && local.chapter_count == peer.chapter_count
+}
+
 fn normalized_name(name: &str) -> String {
     name.trim().to_lowercase()
 }
@@ -545,6 +597,9 @@ mod tests {
             byte_len: hash.len() as u64,
             deleted,
             dependencies: Vec::new(),
+            sync_key: None,
+            source_hash: None,
+            chapter_count: None,
         }
     }
 
@@ -589,10 +644,14 @@ mod tests {
         let mut local = SyncManifest::empty("device-a", vec![SyncScope::Projects]);
         let mut left = item(SyncScope::Projects, "local-id", 10, "same", false);
         left.name = "同名项目".to_owned();
+        left.source_hash = Some("source".to_owned());
+        left.chapter_count = Some(1);
         local.items.push(left);
         let mut peer = SyncManifest::empty("device-b", vec![SyncScope::Projects]);
         let mut right = item(SyncScope::Projects, "peer-id", 1, "old", false);
         right.name = "同名项目".to_owned();
+        right.source_hash = Some("source".to_owned());
+        right.chapter_count = Some(1);
         peer.items.push(right);
         let plan = compare_manifests(&local, &peer, SyncDirection::SendToPeer).expect("plan");
         assert_eq!(plan.items[0].entity_id, "local-id");

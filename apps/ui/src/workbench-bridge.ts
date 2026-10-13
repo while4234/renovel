@@ -2314,12 +2314,25 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             code: stringValue(value.code),
             displayName: stringValue(value.displayName) || undefined,
           }) }));
+        case "sync_connect":
+          return result(await options.requestJson("/api/sync/connect", { method: "POST", body: JSON.stringify({
+            peerDeviceId: stringValue(value.peerDeviceId),
+            address: stringValue(value.address) || undefined,
+            port: numberValue(value.port) || undefined,
+            direction: stringValue(value.direction) || "send_to_peer",
+            scopes: Array.isArray(value.scopes) ? value.scopes : [],
+          }) }));
+        case "sync_connection_requests":
+          return result(await options.requestJson("/api/sync/connection-requests"));
+        case "sync_decide_connection":
+          return result(await options.requestJson(`/api/sync/connection-requests/${encodeURIComponent(stringValue(value.requestId))}/decision`, { method: "POST", body: JSON.stringify({ accept: Boolean(value.accept) }) }));
         case "sync_preview":
           return result(await options.requestJson("/api/sync/preview", { method: "POST", body: JSON.stringify({
             address: stringValue(value.address),
             port: numberValue(value.port),
             code: stringValue(value.code) || undefined,
             peerDeviceId: stringValue(value.peerDeviceId) || undefined,
+            grantId: stringValue(value.grantId) || undefined,
             direction: stringValue(value.direction) || "send_to_peer",
             scopes: Array.isArray(value.scopes) ? value.scopes : [],
           }) }));
@@ -2329,6 +2342,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             port: numberValue(value.port),
             code: stringValue(value.code) || undefined,
             peerDeviceId: stringValue(value.peerDeviceId) || undefined,
+            grantId: stringValue(value.grantId) || undefined,
             direction: stringValue(value.direction) || "send_to_peer",
             scopes: Array.isArray(value.scopes) ? value.scopes : [],
             plan: value.plan,

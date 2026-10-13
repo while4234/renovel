@@ -75,6 +75,16 @@ struct ProjectPackage {
     package_version: u32,
     schema_version: i64,
     project_id: String,
+    #[serde(default)]
+    sync_key: String,
+    #[serde(default)]
+    source_hash: Option<String>,
+    #[serde(default)]
+    split_revision: Option<i64>,
+    #[serde(default)]
+    chapter_count: i64,
+    #[serde(default)]
+    rewritten_chapter_count: i64,
     tables: BTreeMap<String, Vec<Map<String, Value>>>,
     blobs: BTreeMap<String, String>,
 }
@@ -86,6 +96,7 @@ impl Storage {
         include_models: bool,
         include_templates: bool,
     ) -> Result<Value, StorageError> {
+        let sync_key = self.get_or_create_sync_project_key(project_id)?;
         let connection = self.lock()?;
         let transaction = connection.unchecked_transaction()?;
         ensure_project_settings_unlocked_tx(&transaction, project_id)?;
@@ -153,11 +164,25 @@ impl Storage {
         for hash in hashes {
             blobs.insert(hash.clone(), BASE64.encode(self.blobs.read(&hash)?));
         }
+        let (source_hash, split_revision, chapter_count) = transaction.query_row(
+            "SELECT sr.blob_hash, s.current_split_revision, COALESCE((SELECT chapter_count FROM split_revisions sp WHERE sp.source_id=s.id AND sp.revision=s.current_split_revision),0) FROM sources s LEFT JOIN source_revisions sr ON sr.source_id=s.id AND sr.revision=s.current_revision WHERE s.project_id=?1",
+            [project_id.to_string()],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+        ).optional()?.unwrap_or((None, 0, 0));
+        let rewritten_chapter_count: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM rewrite_current rc JOIN sources s ON s.id=rc.source_id WHERE s.project_id=?1",
+            [project_id.to_string()], |row| row.get(0)
+        ).unwrap_or(0);
         transaction.commit()?;
         serde_json::to_value(ProjectPackage {
-            package_version: 1,
+            package_version: 2,
             schema_version: SCHEMA_VERSION,
             project_id: project_id.to_string(),
+            sync_key,
+            source_hash,
+            split_revision: Some(split_revision),
+            chapter_count,
+            rewritten_chapter_count,
             tables,
             blobs,
         })
@@ -173,7 +198,7 @@ impl Storage {
             .as_deref()
             .ok_or_else(|| invalid_package("missing project package"))?;
         let mut package: ProjectPackage = serde_json::from_str(payload).map_err(invalid_package)?;
-        if package.package_version != 1 || package.schema_version != SCHEMA_VERSION {
+        if !matches!(package.package_version, 1 | 2) || package.schema_version != SCHEMA_VERSION {
             return Err(invalid_package("unsupported project package version"));
         }
         let project_id = EntityId::parse_str(&entity.entity_id).map_err(invalid_package)?;
@@ -189,6 +214,51 @@ impl Storage {
             .any(|table| !allowed.contains(table.as_str()))
         {
             return Err(invalid_package("unexpected project table"));
+        }
+        if package.package_version >= 2 {
+            let source_rows = package
+                .tables
+                .get("sources")
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if source_rows.len() != 1 {
+                return Err(invalid_package(
+                    "project package must contain exactly one source",
+                ));
+            }
+            let source = &source_rows[0];
+            let current_revision = source
+                .get("current_revision")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let current_split = source
+                .get("current_split_revision")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if current_revision <= 0
+                || (current_split <= 0 && package.chapter_count > 0)
+                || package.split_revision != Some(current_split)
+            {
+                return Err(invalid_package(
+                    "source current revision or split revision is incomplete",
+                ));
+            }
+            let split_count = package
+                .tables
+                .get("split_revisions")
+                .into_iter()
+                .flatten()
+                .find(|row| row.get("revision").and_then(Value::as_i64) == Some(current_split))
+                .and_then(|row| row.get("chapter_count").and_then(Value::as_i64))
+                .unwrap_or(-1);
+            if current_split > 0 && split_count != package.chapter_count {
+                return Err(invalid_package(
+                    "chapter count does not match split revision",
+                ));
+            }
+            if package.source_hash.is_none() || package.sync_key.trim().is_empty() {
+                return Err(invalid_package("project package identity is incomplete"));
+            }
         }
         if package
             .tables
@@ -286,6 +356,37 @@ impl Storage {
                     .unwrap_or_default(),
                 false,
             )?;
+        }
+        if package.package_version >= 2 && !package.sync_key.trim().is_empty() {
+            transaction.execute(
+                "INSERT INTO sync_project_keys(project_id,sync_key,created_at) VALUES (?1,?2,?3) ON CONFLICT(project_id) DO UPDATE SET sync_key=excluded.sync_key",
+                params![project_id.to_string(), package.sync_key, super::now()],
+            )?;
+        }
+        if package.package_version >= 2 {
+            let actual: i64 = transaction.query_row(
+                "SELECT COALESCE((SELECT chapter_count FROM split_revisions sp JOIN sources s ON s.id=sp.source_id WHERE s.project_id=?1 AND sp.revision=s.current_split_revision),0)",
+                [project_id.to_string()], |row| row.get(0)
+            )?;
+            if actual != package.chapter_count {
+                return Err(invalid_package("post-import chapter count mismatch"));
+            }
+            let actual_rewrites: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM rewrite_current rc JOIN sources s ON s.id=rc.source_id WHERE s.project_id=?1",
+                [project_id.to_string()], |row| row.get(0)
+            )?;
+            if actual_rewrites != package.rewritten_chapter_count {
+                return Err(invalid_package(
+                    "post-import rewritten chapter count mismatch",
+                ));
+            }
+            let actual_source_hash: Option<String> = transaction.query_row(
+                "SELECT sr.blob_hash FROM source_revisions sr JOIN sources s ON s.id=sr.source_id WHERE s.project_id=?1 AND sr.revision=s.current_revision",
+                [project_id.to_string()], |row| row.get(0)
+            ).optional()?;
+            if actual_source_hash != package.source_hash {
+                return Err(invalid_package("post-import source hash mismatch"));
+            }
         }
         transaction.commit()?;
         Ok(())
