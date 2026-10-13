@@ -713,11 +713,13 @@ function isRetryableSummaryFailure(failure: unknown): boolean {
     // handled by the transient markers below.
     "provider transport failed",
   ];
+  const transientMarkers = /timed? ?out|timeout|connection reset|network error|failed to fetch|temporarily unavailable|上游网关超时|提供商连接失败|请求连接中断|连接中断|响应体读取失败|连接建立失败/i;
   if (hardFailureMarkers.some((marker) => text.includes(marker))) {
-    if (!/(connection reset|network error|failed to fetch|timed? ?out|timeout|temporarily unavailable)/i.test(text)) return false;
+    if (!transientMarkers.test(text)) return false;
   }
   return /provider returned http\s+(?:400|408|409|425|429|5\d{2})\b/i.test(text)
-    || /timed? ?out|timeout|connection reset|network error|failed to fetch|temporarily unavailable/i.test(text);
+    || /http\s+5\d{2}\b/i.test(text)
+    || transientMarkers.test(text);
 }
 
 function summarySkipChapterIdsFromWorkspace(workspace: Record<string, unknown>): Set<string> {
@@ -4005,22 +4007,27 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const retryTitles = retryableFailures
           .filter((failure) => retryChapterIds.includes(failure.chapterId))
           .map((failure) => failure.chapterTitle);
+        // The first batch has already settled before this branch runs.  Do
+        // not publish the chapters waiting for their retry delay as active
+        // provider tasks: doing so makes the footer show `0章待处理` while
+        // the activity panel contains every failed chapter, even though no
+        // request is in flight.  Keep the project running so Pause remains
+        // available, but expose an empty active pool until the retry batch is
+        // actually submitted.
         emit("pipeline-progress", {
           projectId,
           stage,
           stageName: stage === 2 ? "内容总结" : "场景识别",
           operation: stage === 2 ? "summary" : "identification",
           status: "running",
-          chapterId: retryChapterIds[0] ?? "",
-          chapterTitle: `${stage === 2 ? "正在重试总结" : "正在重试识别"}：${retryTitles.join("、")}`,
-          activeChapterTitles: retryTitles,
-          activeTaskLogs: retryChapterIds.map((chapterId) => activeTaskLog(
-            stage,
-            chapterId,
-            retryableFailures.find((failure) => failure.chapterId === chapterId)?.chapterTitle ?? chapterId,
-          )),
+          chapterId: "",
+          chapterTitle: "",
+          activeChapterTitles: [],
+          activeTaskLogs: [],
+          retryWaiting: true,
+          retryChapterTitles: retryTitles,
         });
-        for (const chapterId of retryChapterIds) {
+        const retrySchedules = retryChapterIds.map((chapterId) => {
           const key = `${stage}:${chapterId}`;
           const attempt = (retryAttempts.get(key) ?? 0) + 1;
           retryAttempts.set(key, attempt);
@@ -4038,11 +4045,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             maxRetries: projectRetryCount,
             delayMs,
           });
-          if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-          if (summaryExecution.cancelRequested) {
-            executionMap.delete(projectId);
-            return stage;
-          }
+          return delayMs;
+        });
+        // Retry delays belong to independent chapter attempts. Waiting for
+        // them concurrently prevents N failed chapters from turning one
+        // configured delay into N sequential delays and leaves the retry pool
+        // idle for the whole accumulated interval.
+        await Promise.all(retrySchedules.map((delayMs) => (
+          delayMs > 0
+            ? new Promise<void>((resolve) => setTimeout(resolve, delayMs))
+            : Promise.resolve()
+        )));
+        if (summaryExecution.cancelRequested) {
+          executionMap.delete(projectId);
+          return stage;
         }
         // Retry the whole failed phase as one selected batch. The server's
         // stage worker applies the project's configured concurrency; issuing

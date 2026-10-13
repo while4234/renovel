@@ -890,3 +890,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Status-only verification: both chapters had `summary=succeeded`, `identification=succeeded`, `rewrite=current`, `quality=passed`, and `rewriteTextAvailable=true`; workbench checkpoint reached stage 5 and the export UI reported completion with 2 AI-rewritten chapters and 0 original chapters.
 - The two rewrite jobs were each split into three natural parts under the 6,000-character cap. No template text or generated正文 was viewed; only status, counters, hashes, and file metadata were checked.
 - Export test output: `C:\Users\RondleLiu\Downloads\renovel-large-chapters-test-rewritten.txt` (77,481 bytes). Source and output contents remain uninspected.
+
+## 2026-10-13 — Desktop long-chapter scene failure reproduction and transient recovery
+
+- Extracted the six Android-failing chapters into `C:\Users\RondleLiu\Downloads\renovel-scene-identification-failed-chapters.txt` and reproduced them in desktop semi-automatic mode with concurrency 1. All six summaries and scene-identification phases succeeded; the chapters produced 77 scenes in total.
+- Long chapters are split to the context budget and each part goes through identification plus review. With concurrency 1 this creates a long serial request chain, explaining the delay and gateway pressure, but the successful run shows length alone is not a deterministic failure cause.
+- Provider completion now retries one transient timeout, transport interruption, rate-limit, or gateway/5xx response; the UI recognizes localized Chinese gateway and connection errors as retryable. The server timeout recovery regression now asserts same-client recovery after the transient retry.
+- Validation: `npm.cmd --prefix apps/ui run test:unit` (121/121), `cargo test --workspace --no-fail-fast`, `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run build:desktop` all passed. Windows Release binary was rebuilt and launched for final status verification.
+- Implementation commit: `6dd31c4` (`fix: recover long chapter scene requests`).
+
+

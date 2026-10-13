@@ -1,50 +1,56 @@
 # Project Handoff
 
-Last updated: 2026-10-13 14:05 Asia/Shanghai
-Project root: D:\\workspace\\reNovel
+Last updated: 2026-10-13 20:50 Asia/Shanghai
+Project root: D:\workspace\reNovel
 Branch: main
 Status: done
 
 ## Current Goal
 
-让超大章节在摘要、场景识别和正文改写阶段按接近等比例的自然边界拆分，避免超过模型上下文限制，同时保留章节完整顺序并完成真实验收。
+复现安卓端 6 个场景识别失败章节，验证长文本与并发 1 的影响，修复可复现的瞬态失败路径，并在桌面端完成成功识别。
 
 ## Current Position
 
-实现已提交为 `e0c11cf`（`fix: split oversized model chapter requests`）。共享拆分器优先选择段落/换行和句末标点，只有自然单元本身超过上限时才使用字符边界；摘要、场景识别和改写都使用同一套拆分逻辑，改写分片带有章节部分标识，发布时仍按原章节字节范围合并。
+桌面端新建半自动工程 `e10f267e-9f61-4cd6-a336-0323a88b0263` 已完成摘要和场景识别，6/6 章节成功，识别出 77 个场景。工程配置为半自动、并发 1，仍停在场景确认边界（stage 3），符合半自动流程。
 
 ## Recent Actions
 
-- 用上传文档派生测试文件 `C:\\Users\\RondleLiu\\Downloads\\renovel-large-chapters-test.txt` 导入桌面端，实际识别出 `第一卷 第7话 化妆品` 与 `第三卷 第10话 夏日祭典` 两章。
-- 两章长度约 13k 字，改写阶段各拆为 3 个自然分片（6,000 字上限），没有因超长请求直接失败。
-- 创建并选择中性模板 `中性分块测试模板`；未查看默认模板正文、模型返回正文或导出正文。
-- 保持默认模型配置运行真实流程：摘要、场景识别、分片改写、合并导出全部完成。
+- 从原始 TXT 提取 6 个失败章节，生成合并测试文档并写入 manifest；输出文件保留 UTF-8 编码和 SHA-256。
+- 在桌面端用同一模型/模板创建测试工程，先完成摘要，再由用户继续到场景识别；最长章节约 31,863 个非空白字符。
+- 观察到长章按上下文预算分片；每个分片执行主识别和复核，串行并发 1 会显著放大请求总数和耗时，但没有因长度本身失败。
+- 并行代码分析确认 provider 层对 524、超时和连接中断缺少瞬态重试；UI 对中文错误文案的重试分类也不完整。
+- provider 层增加一次受取消控制的瞬态重试；UI 将中文网关/连接错误和 HTTP 5xx 纳入当前阶段重试；补充 Rust 和 UI 回归测试。
+- 修复后的桌面 Release 已重新构建并启动，运行中的工程状态通过 CDP 复核。
 
 ## Changed / Relevant Files
 
-- `crates/text/src/chunk.rs`: 共享自然边界、均衡分片实现。
-- `crates/application/src/summary.rs`: 摘要/识别上下文预算和分片调度。
-- `apps/server/src/lib.rs`: 改写分片、部分标签、原章节范围聚合与发布。
-- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`: 从 `e0c11cf` 构建的 arm64 APK。
+- `crates/providers/src/lib.rs`: completion 请求对 524、5xx、超时、连接中断和限流做一次瞬态重试；保留空响应重试语义。
+- `apps/server/src/lib.rs`: 更新 timeout recovery 回归测试，覆盖 provider 层重试后的同一 client 恢复。
+- `apps/ui/src/workbench-bridge.ts`: 将中文网关/连接错误和 HTTP 5xx 识别为可重试，并保持重试等待期间不占用活动槽位。
+- `apps/ui/test/workbench.test.mjs`: 中文瞬态错误分类回归。
+- `apps/ui/test/workbench-execution.test.mjs`: 半自动批量重试和等待槽位回归。
+- `.codex/scene-identification-long-chapters-final.json`: 仅包含工程配置、章节状态、场景计数和源文件元数据。
+- `C:\Users\RondleLiu\Downloads\renovel-scene-identification-failed-chapters.txt`: 6 章合并测试文档。
 
 ## Validation
 
-- `cargo test -p renovel-text -p runtime-core -p renovel-server` -> 通过（文本 35、runtime-core 91+集成、server 39）。
+- `npm.cmd --prefix apps/ui run test:unit` -> 121/121 通过。
+- `cargo test --workspace --no-fail-fast` -> 全部 workspace 测试通过；providers 13、server 39、storage 50、runtime-core 91 等均通过。
 - `cargo fmt --all -- --check`、`git diff --check` -> 通过。
-- UI typecheck 和针对改写/摘要阶段的回归测试 -> 通过；完整 `workbench-execution.test.mjs` 曾因无输出长时间挂起而停止，未宣称通过。
-- Windows release 构建通过；`target/release/renovel-native.exe` SHA-256 `54B2C4378EA238A77A7F03F4DA59DAF4677BD536A0E1B84A28258B22B3F8F8BA`。
-- Android arm64 release 构建通过，APK v2 签名校验通过；APK SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`。
-- 真实桌面验收项目 `d21efcde-d67d-4699-b595-85096c7b9585`：两章 `summary=succeeded`、`identification=succeeded`，两章 `rewrite=current` 且 `quality=passed`，工作台第 5 阶段完成并导出成功。
+- `npm.cmd run build:desktop` -> Windows Release 构建通过；`target/release/renovel-native.exe` SHA-256 `3489EF7F4146D5D9A5BF15661A62748CBAF5080A62F184A587E08237BAEBFC95`。
+- 真实桌面工程 -> 6/6 summary succeeded、6/6 identification succeeded，场景数 17/19/10/16/10/5；配置 concurrency=1、processingMode=semi_automatic。
 
 ## Blockers / Risks
 
-- none
+- 6 章串行识别耗时较长；长章会产生更多模型请求，这是吞吐代价，不是并发泄漏。
+- 当前测试工程停在 stage 3 的人工确认边界，未进入改写阶段；场景识别成功已完成本任务验收。
 
 ## Next Steps
 
-1. 用户若需要，可安装上述 Android APK 做同一文档的设备端复测。
+1. 用户若继续，可在 stage 3 审核场景后再启动改写。
+2. 后续若要降低等待时间，应单独评估分片大小、复核次数和并发策略。
 
 ## Notes For Next Session
 
-- 不要查看或打印模板正文、模型返回正文、导出正文；只读取状态、计数、哈希和文件元数据。
-- 工作树中可能存在既存 `.codex/` 诊断文件和无关 UI 本地改动，不要加入功能提交。
+- 不要读取或输出模板正文、模型返回正文或导出正文；本次验收只使用状态、计数、哈希和配置元数据。
+- 桌面应用启动时如需重建 Release，先停止占用 `target/release/renovel-native.exe` 的旧进程，再启动新版本并用 CDP 检查 `http://tauri.localhost/`。

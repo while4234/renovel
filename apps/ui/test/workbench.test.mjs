@@ -103,6 +103,16 @@ test("legacy identification stage waits for the explicit Continue action", async
   assert.match(progress, /pending\.value>0&&i\.value===0\?"继续处理未完成章节":"重试失败章节"/);
 });
 
+test("summary retry classifies localized gateway and transport failures as transient", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.ok(bridge.includes("http\\s+5\\d{2}\\b"));
+  assert.match(bridge, /上游网关超时/);
+  assert.match(bridge, /提供商连接失败/);
+  assert.match(bridge, /请求连接中断/);
+  assert.match(bridge, /响应体读取失败/);
+  assert.match(bridge, /连接建立失败/);
+});
+
 test("diff review exposes changed-only and labelled inline rows without using diff as authorization", async () => {
   const source = await read("apps/ui/src/workbench.tsx");
   const css = await read("apps/ui/src/styles.css");

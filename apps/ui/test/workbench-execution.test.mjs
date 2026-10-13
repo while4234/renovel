@@ -678,6 +678,103 @@ test("semi-automatic summary retries transient HTTP 400 failures as one configur
     && event.payload.currentStage === 2), "the settled retry returns to the summary review boundary");
 });
 
+test("semi-automatic retry waits do not publish failed chapters as active slots", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  const processBodies = [];
+  let processGeneration = 0;
+  let workerPolls = 0;
+  let runStatus = "running";
+  const run = () => ({
+    id: "run-retry-slot-release",
+    status: runStatus,
+    processStage: "summary",
+    sourceId: "source-retry-slot-release",
+    sourceRevision: 1,
+    splitRevision: 1,
+  });
+  const chapter = (id, title, status) => ({
+    id,
+    title,
+    order: id.endsWith("0") ? 0 : 1,
+    text: `${title}原文`,
+    summary: {
+      summaryStatus: status,
+      identificationStatus: "queued",
+      summaryJson: status === "succeeded" ? JSON.stringify({ plot: title }) : "",
+      identificationJson: "",
+      ...(status === "failed"
+        ? { errorKind: "provider_error", errorMessage: "provider returned HTTP 400" }
+        : {}),
+    },
+  });
+  const workspace = () => {
+    if (processGeneration > 0) {
+      workerPolls += 1;
+      if (workerPolls >= 2) {
+        runStatus = processGeneration === 1 ? "completed_with_issues" : "completed";
+      }
+    }
+    const status = processGeneration === 0
+      ? "queued"
+      : runStatus === "completed_with_issues"
+        ? "failed"
+        : runStatus === "completed"
+          ? "succeeded"
+          : "processing";
+    return {
+      project: { id: "project-retry-slot-release", name: "重试槽位工程", status: "running", currentStage: 2 },
+      snapshot: {
+        id: "snapshot-retry-slot-release",
+        mode: "semi_automatic",
+        processingMode: "semi_automatic",
+        configJson: JSON.stringify({ autoRetryCount: 1, summaryModelConfig: { retryDelaySeconds: 0.05 }, concurrency: 3 }),
+      },
+      source: { id: "source-retry-slot-release", revision: 1 },
+      split: { id: "split-retry-slot-release", revision: 1 },
+      summaryRun: run(),
+      chapters: [chapter("chapter-retry-slot-0", "失败章节一", status), chapter("chapter-retry-slot-1", "失败章节二", status)],
+    };
+  };
+  const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-retry-slot-release/settings") return { settings: settings() };
+    if (url.startsWith("/api/projects/project-retry-slot-release/workspace")) return workspace();
+    if (url === "/api/projects/project-retry-slot-release/summary-runs" && method === "GET") return { runs: [run()] };
+    if (url === "/api/summary-runs/run-retry-slot-release/process" && method === "POST") {
+      const body = init.body ? JSON.parse(init.body) : {};
+      processBodies.push(body);
+      processGeneration += 1;
+      workerPolls = 0;
+      runStatus = "running";
+      return { run: run() };
+    }
+    throw new Error(`unexpected retry slot request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+
+  const result = await bridge.invoke("start_pipeline", { request: { projectId: "project-retry-slot-release" } });
+  assert.equal(result.success, true);
+  assert.equal(processBodies.length, 2, "the failed stage is retried as one selected batch");
+  assert.deepEqual(processBodies[1].chapterIds, ["chapter-retry-slot-0", "chapter-retry-slot-1"]);
+  const firstRetryIndex = events.findIndex((event) => event.event === "pipeline-retry");
+  assert.ok(firstRetryIndex >= 0, "the retry event is published");
+  const waitingFrame = events
+    .slice(0, firstRetryIndex)
+    .findLast((event) => event.event === "pipeline-progress" && event.payload.retryWaiting === true);
+  assert.ok(waitingFrame, "the bridge publishes an explicit retry-wait frame");
+  assert.deepEqual(waitingFrame.payload.activeChapterTitles, [], "failed chapters release the visible active pool while waiting");
+  assert.deepEqual(waitingFrame.payload.activeTaskLogs, [], "retry delay does not create phantom active task logs");
+  assert.equal(waitingFrame.payload.status, "running", "Pause remains available during retry delay");
+});
+
 test("summary chapter retries expose the active chapter and clear it when settled", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   const events = [];

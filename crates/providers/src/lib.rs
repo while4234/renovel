@@ -28,6 +28,12 @@ const MIN_ANTHROPIC_THINKING_BUDGET: u32 = 1_024;
 const MAX_MODEL_PAGES: usize = 128;
 const MAX_EMPTY_COMPLETION_RETRIES: usize = 2;
 const EMPTY_COMPLETION_RETRY_DELAY: Duration = Duration::from_secs(1);
+// A gateway timeout or a broken upstream connection is transient in practice.
+// Retry the same completion once before surfacing the failure to the chapter
+// worker; hard failures (auth, policy, malformed requests, etc.) still return
+// immediately and remain eligible for the existing stage-level recovery.
+const MAX_TRANSIENT_COMPLETION_RETRIES: usize = 1;
+const TRANSIENT_COMPLETION_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// The three wire protocols supported by V1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,11 +665,28 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
             .map_err(|_| ProviderError::SecretStore)?
             .ok_or(ProviderError::MissingCredential)?;
         let url = self.completion_url()?;
+        let mut transient_attempt = 0;
         for attempt in 0..=MAX_EMPTY_COMPLETION_RETRIES {
-            let request_builder =
-                self.build_completion_request(url.clone(), &request, secret.expose())?;
-            let body =
-                execute_with_deadline(request_builder, self.config.timeout(), cancellation).await?;
+            let body = loop {
+                let request_builder =
+                    self.build_completion_request(url.clone(), &request, secret.expose())?;
+                match execute_with_deadline(request_builder, self.config.timeout(), cancellation)
+                    .await
+                {
+                    Ok(body) => break body,
+                    Err(error)
+                        if transient_attempt < MAX_TRANSIENT_COMPLETION_RETRIES
+                            && is_transient_completion_error(&error) =>
+                    {
+                        transient_attempt += 1;
+                        tokio::select! {
+                            _ = cancellation.cancelled() => return Err(ProviderError::Cancelled),
+                            _ = tokio::time::sleep(TRANSIENT_COMPLETION_RETRY_DELAY) => {}
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
             match parse_completion_response(self.config.protocol, &body) {
                 Ok(response) => return Ok(response),
                 Err(error)
@@ -1006,6 +1029,19 @@ async fn execute_with_deadline(
     await_with_deadline(response.bytes(), deadline, cancellation)
         .await
         .map(|body| body.to_vec())
+}
+
+fn is_transient_completion_error(error: &ProviderError) -> bool {
+    match error {
+        ProviderError::Timeout
+        | ProviderError::Transport
+        | ProviderError::TransportDetail { .. }
+        | ProviderError::RateLimited { .. } => true,
+        ProviderError::Server { status } => {
+            matches!(*status, 408 | 425 | 429 | 500..=599)
+        }
+        _ => false,
+    }
 }
 
 async fn await_with_deadline<F, T>(
@@ -1612,6 +1648,67 @@ mod tests {
         assert_eq!(response.text, "ok");
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn completion_retries_gateway_timeout_before_returning_success() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let route_attempts = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let attempt = route_attempts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let (status, body) = if attempt == 0 {
+                        (
+                            StatusCode::from_u16(524).expect("gateway timeout"),
+                            r#"{"error":"upstream timeout"}"#,
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            r#"{"id":"retry-success","model":"demo","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                        )
+                    };
+                    Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .expect("response")
+                }
+            }),
+        );
+        let (base, handle) = test_server(app).await;
+        let secrets = Arc::new(PlatformSecretStore::default());
+        secrets
+            .put("provider/test", SecretValue::new("secret-value"))
+            .await
+            .expect("secret");
+        let client = ProviderClient::new(config(Protocol::OpenAiChatCompletions, &base), secrets)
+            .expect("client");
+        let response = client
+            .complete(request(), &CancellationToken::new())
+            .await
+            .expect("transient gateway timeout should recover");
+        assert_eq!(response.text, "ok");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        handle.abort();
+    }
+
+    #[test]
+    fn transient_completion_errors_are_limited_to_gateway_and_transport_failures() {
+        assert!(is_transient_completion_error(&ProviderError::Server {
+            status: 524
+        }));
+        assert!(is_transient_completion_error(
+            &ProviderError::TransportDetail {
+                reason: "请求连接中断",
+            }
+        ));
+        assert!(!is_transient_completion_error(&ProviderError::Unauthorized));
+        assert!(!is_transient_completion_error(&ProviderError::Server {
+            status: 400
+        }));
     }
 
     #[tokio::test]

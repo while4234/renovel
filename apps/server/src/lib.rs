@@ -6244,14 +6244,16 @@ mod tests {
                 .text,
                 "recovered"
             );
-            assert!(matches!(
+            assert_eq!(
                 run_provider_sync(
                     Arc::clone(&client),
                     request.clone(),
                     CancellationToken::new()
-                ),
-                Err(ProviderError::Timeout)
-            ));
+                )
+                .expect("transient timeout is retried by the provider client")
+                .text,
+                "recovered"
+            );
             for _ in 0..3 {
                 let response = run_provider_sync(
                     Arc::clone(&client),
@@ -6265,7 +6267,7 @@ mod tests {
         let result = worker.await;
         provider_task.abort();
         result.expect("provider recovery worker");
-        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
     }
 
     #[test]
