@@ -109,13 +109,13 @@ await patchAsset("ProjectEditDialog-HBPVTwhR.js", [
   },
   {
     name: "settings lock seeds project running state",
-    alreadyPatched: 'const t=i.project.id,r=pipeline.isProjectRunning(t)||i.project.status===le.RUNNING&&pipeline.lastPipelineCancelled?.projectId!==t;pipeline.setProjectRunning(t,r),p.value=r',
+    alreadyPatched: 'be=async()=>{if(i.project){const t=i.project.id,r=pipeline.lastPipelineCancelled?.projectId!==t&&(pipeline.isProjectRunning(t)||i.project.status===le.RUNNING);pipeline.setProjectRunning(t,r),p.value=r}},syncRunningLock=',
     original: 'be=async()=>{i.project&&(pipeline.setProjectRunning(i.project.id,i.project.status===le.RUNNING),p.value=pipeline.isProjectRunning(i.project.id))}',
     replacement: 'be=async()=>{if(i.project){const t=i.project.id,r=pipeline.isProjectRunning(t)||i.project.status===le.RUNNING&&pipeline.lastPipelineCancelled?.projectId!==t;pipeline.setProjectRunning(t,r),p.value=r}}',
   },
   {
     name: "settings lock reacts to cancellation",
-    alreadyPatched: 'z(()=>pipeline.runningProjectIds,()=>{i.project&&(p.value=pipeline.isProjectRunning(i.project.id))},{deep:!0})',
+    alreadyPatched: 'z(()=>pipeline.runningProjectIds,syncRunningLock,{deep:!0})',
     original: 'z(()=>i.project?.status,s=>{i.project&&(p.value=s===le.RUNNING)})',
     replacement: 'z(()=>i.project?.status,()=>{i.project&&(p.value=pipeline.isProjectRunning(i.project.id))}),z(()=>pipeline.runningProjectIds,()=>{i.project&&(p.value=pipeline.isProjectRunning(i.project.id))},{deep:!0})',
   },

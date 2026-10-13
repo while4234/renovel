@@ -420,6 +420,11 @@ test("automatic processing exposes merged chapter-level task logs for every lane
   assert.match(pipeline, /setProjectActiveTaskLogs/);
   assert.match(progress, /data-renovel-active-task-logs/);
   assert.match(progress, /activeTaskLogsByProject/);
+  // The conditional log subtree must use the compiler's block helpers. A
+  // hand-built element here makes the pause transition misalign dynamic
+  // children and drops the settings button's click handler in WebView.
+  assert.match(progress, /activeTaskLogsByProject\?\.\[c\.projectId\]\?\.length\?\(p\(\),w\("div",\{key:0,class:"active-task-logs"/);
+  assert.match(patchScript, /compiledActiveTaskLogRender/);
   assert.match(patchScript, /active processing tasks/);
 });
 
@@ -539,6 +544,8 @@ test("configured retries cover allocation validation and keep automatic actions 
 test("pause clears visible execution state and lets settings unlock immediately", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const projectDialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js");
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const patchScript = await read("scripts/patch-legacy-progress.mjs");
   assert.match(bridge, /const projectCancellationFences = new Set<string>\(\)/);
   assert.match(bridge, /projectCancellationFences\.add\(projectId\)/);
   assert.match(bridge, /stoppedStatus === "paused"/);
@@ -546,7 +553,58 @@ test("pause clears visible execution state and lets settings unlock immediately"
   assert.match(bridge, /if \(!force && projectId && projectCancellationFences\.has\(projectId\)\) return/);
   assert.match(projectDialog, /pipeline=Re\(\)/);
   assert.match(projectDialog, /lastPipelineCancelled\?\.projectId!==t/);
+  assert.match(projectDialog, /syncRunningLock/);
+  assert.match(projectDialog, /lastPipelineCancelled,syncRunningLock/);
   assert.match(projectDialog, /runningProjectIds/);
+  assert.match(pipeline, /updateProjectStatus\?\.\(t,i\.PENDING,n\)/);
+  assert.match(pipeline, /updatePipelineCancelled\(\{projectId:t/);
+  assert.match(pipeline, /a\.status!==i\.RUNNING&&\(this\.setProjectActiveChapterTitles\(a\.projectId,\[\]\),this\.setProjectActiveTaskLogs\(a\.projectId,\[\]\)\)/);
+  assert.match(patchScript, /immediate pause state/);
+});
+
+test("pause publishes the pending project state before the durable stop settles", async () => {
+  const source = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const listeners = new Map();
+  const project = { id: "project-a", status: "running", currentStage: 3 };
+  const projectStore = {
+    projects: [project],
+    updateProjectStatus(id, status, currentStage) {
+      const target = this.projects.find((item) => item.id === id);
+      if (target) {
+        target.status = status;
+        if (currentStage !== undefined) target.currentStage = currentStage;
+      }
+    },
+    updateProjectInList() {},
+  };
+  const context = {
+    u: (_name, definition) => definition,
+    r: async (event, callback) => { listeners.set(event, callback); return () => undefined; },
+    l: async () => ({ success: true }),
+    n: { EXTRACT_BOOK: 1 },
+    p: { RUNNING: "running", PENDING: "pending" },
+    i: { RUNNING: "running", PENDING: "pending" },
+    o: () => projectStore,
+    Date,
+    Set,
+    Object,
+    Promise,
+    console,
+  };
+  const definition = runInNewContext(
+    `${source.replace(/^import.*?;import.*?;/, "").replace(/export\{g as usePipelineStore\};/, "")}\ng;`,
+    context,
+  );
+  const store = { ...definition.state(), ...definition.actions };
+  await store.cancel("project-a");
+  assert.equal(project.status, "pending");
+  assert.equal(project.currentStage, 3);
+  assert.equal(store.runningProjectIds.length, 0);
+  assert.equal(store.lastPipelineCancelled.projectId, "project-a");
+  assert.equal(store.activeChapterTitlesByProject["project-a"].length, 0);
+  assert.equal(store.activeTaskLogsByProject["project-a"].length, 0);
+  await store.start("project-a", "semi-auto", {});
+  assert.equal(store.lastPipelineCancelled, null);
 });
 
 test("native restart recovery clears stale durable execution markers before resume", async () => {

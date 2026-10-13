@@ -3485,7 +3485,13 @@ async fn project_workspace(
                             .collect::<Vec<_>>()
                         };
                         let current_json = current.as_ref().map(|revision| {
-                            let text = if compact_workspace {
+                            // The stage detail page is hydrated from the
+                            // summary-only workspace after a project is
+                            // reopened.  It still needs the current rewrite
+                            // body to render the original/rewritten compare;
+                            // only progress-only polling may omit the body.
+                            let compact_rewrite = query.progress_only;
+                            let text = if compact_rewrite {
                                 String::new()
                             } else {
                                 storage
@@ -3504,14 +3510,14 @@ async fn project_workspace(
                                 "qualityConfigChanged": revision.quality_config_changed,
                                 "qualityConfigChangeReason": revision.quality_config_change_reason,
                                 "createdAt": revision.created_at,
-                                "qualityEvaluation": if compact_workspace {
+                                "qualityEvaluation": if compact_rewrite {
                                     json!({"status": revision.quality_status})
                                 } else {
                                     rewrite_quality_payload(&snapshot, &node.text, revision, &text)
                                 },
                                 "text": text,
                             });
-                            if compact_workspace {
+                            if compact_rewrite {
                                 if let Some(object) = payload.as_object_mut() {
                                     object.remove("text");
                                     object.insert("textAvailable".to_owned(), json!(true));
@@ -6055,7 +6061,7 @@ mod tests {
         body::{Body, to_bytes},
         http::{Request, StatusCode},
     };
-    use renovel_domain::{ProjectCreationRequest, RewriteWindow};
+    use renovel_domain::{PatchSet, ProjectCreationRequest, RewriteWindow};
     use renovel_storage::Storage;
     use renovel_templates::Rewriting;
     use runtime_contracts::HostKind;
@@ -7297,6 +7303,33 @@ mod tests {
         storage
             .reconcile_summary_run(summary_run.id)
             .expect("summary run status");
+        let rewritten_text = "Chapter 1\nrewritten\n";
+        let rewritten_source_hash = source_revision.working_blob_hash.clone();
+        let rewritten_patch_set = PatchSet {
+            plan_id: "workspace-rewrite-plan".to_owned(),
+            chapter_id: "chapter-0".to_owned(),
+            source_hash: rewritten_source_hash.clone(),
+            original_hash: rewritten_source_hash.clone(),
+            result_hash: sha256_hex(rewritten_text.as_bytes()),
+            quality_status: "passed".to_owned(),
+            patches: Vec::new(),
+        };
+        storage
+            .append_rewrite_revision(
+                snapshot.project_id,
+                source.id,
+                source_revision.revision,
+                split_revision.revision,
+                "chapter-0",
+                &rewritten_source_hash,
+                "workspace-rewrite-plan",
+                "workspace-rewrite-input",
+                "workspace-rewrite-publication",
+                &rewritten_patch_set,
+                rewritten_text,
+                "passed",
+            )
+            .expect("rewrite revision");
         let response = router_with_storage(RuntimeService::new(HostKind::Web), storage.clone())
             .oneshot(
                 Request::builder()
@@ -7317,8 +7350,8 @@ mod tests {
         assert_eq!(payload["chapters"][0]["id"], "chapter-0");
         assert_eq!(payload["chapters"][1]["id"], "chapter-1");
         assert_eq!(
-            payload["chapters"][0]["currentRewrite"],
-            serde_json::Value::Null
+            payload["chapters"][0]["currentRewrite"]["text"],
+            rewritten_text
         );
         assert_eq!(
             payload["chapters"][0]["summary"]["summaryStatus"],
@@ -7377,6 +7410,14 @@ mod tests {
         );
         assert_eq!(compact_payload["chapters"][0]["text"], "");
         assert_eq!(
+            compact_payload["chapters"][0]["currentRewrite"]["text"],
+            rewritten_text
+        );
+        assert_eq!(
+            compact_payload["chapters"][0]["currentRewrite"].get("textAvailable"),
+            None
+        );
+        assert_eq!(
             compact_payload["chapters"][0]["wordCount"],
             count_graphemes_non_whitespace("Chapter 1\nold\n")
         );
@@ -7414,6 +7455,14 @@ mod tests {
         );
         assert_eq!(
             progress_payload["chapters"][0]["summary"]["identificationPayloadAvailable"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            progress_payload["chapters"][0]["currentRewrite"].get("text"),
+            None
+        );
+        assert_eq!(
+            progress_payload["chapters"][0]["currentRewrite"]["textAvailable"],
             serde_json::json!(true)
         );
 

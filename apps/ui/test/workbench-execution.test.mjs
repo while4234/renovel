@@ -55,7 +55,7 @@ function neutralChapter(id, status = "running", title = id) {
   };
 }
 
-function createSummaryBackend({ initialRunStatus = "running", conflict = false, terminalWithIssues = false } = {}) {
+function createSummaryBackend({ initialRunStatus = "running", conflict = false, terminalWithIssues = false, staleAggregateStatus = false } = {}) {
   const calls = [];
   const events = [];
   let runStatus = initialRunStatus;
@@ -79,11 +79,13 @@ function createSummaryBackend({ initialRunStatus = "running", conflict = false, 
     // Keep the first observation in-flight so the bridge must publish the
     // active chapter title before it sees the terminal worker state.
     if (workerStarted && workspaceCalls >= 4) {
-      runStatus = terminalWithIssues ? "completed_with_issues" : "completed";
+      if (!staleAggregateStatus || !terminalWithIssues) {
+        runStatus = terminalWithIssues ? "completed_with_issues" : "completed";
+      }
     }
     const chapterStatus = runStatus === "completed"
       ? "succeeded"
-      : runStatus === "completed_with_issues"
+      : runStatus === "completed_with_issues" || (terminalWithIssues && staleAggregateStatus && workspaceCalls >= 4)
         ? "failed"
         : "running";
     return {
@@ -178,6 +180,45 @@ test("a newly created running summary run dispatches its worker and reports the 
   assert.equal(recoveryCalls.length, 2, "start must fence stale state before and after the stop drain");
   assert.equal(recoveryCalls[0].url.endsWith("/execution/recover"), true);
   assert.equal(recoveryCalls[1].url.endsWith("/execution/recover?force=true&resetRetries=true"), true);
+});
+
+test("rewrite stage hydrates the published body from a summary-only workspace", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const requestJson = async (url) => {
+    if (url === "/api/projects/project-rewrite/settings") {
+      return { settings: settings() };
+    }
+    if (url.startsWith("/api/projects/project-rewrite/workspace")) {
+      return {
+        project: { id: "project-rewrite", name: "改写正文验收", status: "pending", currentStage: 4 },
+        snapshot: { configJson: "{}" },
+        chapters: [{
+          id: "chapter-0",
+          title: "第一章",
+          order: 0,
+          // summaryOnly intentionally keeps the source body compact. The
+          // current published rewrite body must remain available for the
+          // rewrite detail and statistics views.
+          text: "",
+          wordCount: 4,
+          currentRewrite: { status: "current", text: "改写后的正文", qualityStatus: "passed" },
+          summary: summary("succeeded"),
+        }],
+      };
+    }
+    throw new Error(`unexpected fake backend request: ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+  const result = await bridge.invoke("list_chapters", { projectId: "project-rewrite" });
+  const chapter = result.data?.chapters?.[0];
+  assert.equal(result.success, true);
+  assert.equal(chapter?.rewrittenContent, "改写后的正文");
+  assert.equal(chapter?.stageStatus?.[4]?.status, "completed");
 });
 
 test("semi-automatic processing waits at the visible stage boundary before identification", async () => {
@@ -318,7 +359,10 @@ test("stage-3 Start retries identification after an earlier identification error
           identificationAttempts += 1;
           processStage = "identification";
           identificationStatus = identificationAttempts === 1 ? "provider_error" : "succeeded";
-          runStatus = identificationAttempts === 1 ? "completed_with_issues" : "completed";
+          // Keep the aggregate row stale on the first failed identification
+          // to model the Android report: the chapter row is already failed,
+          // but the run endpoint has not reconciled yet.
+          runStatus = identificationAttempts === 1 ? "running" : "completed";
         }
         activePhase = "";
       }
@@ -392,11 +436,16 @@ test("stage-3 Start retries identification after an earlier identification error
   assert.ok(events.some((event) => event.event === "pipeline-error"
     && event.payload.stage === 3
     && event.payload.code === "IDENTIFICATION_INCOMPLETE"), "identification failures must publish a stage-3 error");
+  assert.ok(events.some((event) => event.event === "pipeline-progress"
+    && event.payload.status === "pending"
+    && event.payload.stage === 3
+    && event.payload.activeChapterTitles?.length === 0), "terminal identification failures must clear the stale active title");
 
   // Once the user is already on stage 3, the ordinary Start button is the
   // recovery path after a failed identification run. It must bypass the old
   // project-error guard and start the durable identification worker again
   // instead of leaving an empty stage.
+  runStatus = "completed_with_issues";
   const retryStart = await bridge.invoke("start_pipeline", {
     request: { projectId: "project-identification-gate" },
   });
@@ -524,6 +573,109 @@ test("a terminal summary batch with failed chapters clears the processing indica
   assert.ok(backend.events.some((event) => event.event === "pipeline-project-status"
     && event.payload.status === "pending"
     && event.payload.currentStage === 2));
+});
+
+test("terminal chapter failures clear processing even when the aggregate run status lags", async () => {
+  const { result, backend } = await runSummaryPipeline({ terminalWithIssues: true, staleAggregateStatus: true });
+  assert.equal(result.success, true);
+  assert.equal(result.data?.success ?? true, true);
+  const terminalProgress = backend.events.find((event) => event.event === "pipeline-progress" && event.payload.status === "pending");
+  assert.ok(terminalProgress, "terminal chapter rows must clear the processing indicator without waiting for run reconciliation");
+  assert.deepEqual(terminalProgress.payload.activeChapterTitles, []);
+  assert.equal(terminalProgress.payload.chapterId, "");
+  assert.ok(backend.events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "pending"
+    && event.payload.currentStage === 2));
+});
+
+test("semi-automatic summary retries transient HTTP 400 failures as one configured batch", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  const processBodies = [];
+  let runStatus = "running";
+  let chapterStatus = "queued";
+  let processGeneration = 0;
+  let workerPolls = 0;
+  const run = () => ({
+    id: "run-transient-summary",
+    status: runStatus,
+    processStage: "summary",
+    sourceId: "source-transient-summary",
+    sourceRevision: 1,
+    splitRevision: 1,
+  });
+  const workspace = () => {
+    if (processGeneration > 0) {
+      workerPolls += 1;
+      if (workerPolls >= 2) {
+        chapterStatus = processGeneration === 1 ? "failed" : "succeeded";
+        runStatus = processGeneration === 1 ? "completed_with_issues" : "completed";
+      }
+    }
+    const failed = chapterStatus === "failed";
+    return {
+      project: { id: "project-transient-summary", name: "瞬态重试工程", status: "pending", currentStage: 2 },
+      snapshot: {
+        id: "snapshot-transient-summary",
+        mode: "semi_automatic",
+        processingMode: "semi_automatic",
+        // A zero delay keeps this regression test fast while still exercising
+        // the configured auto retry count and selected batch request.
+        configJson: JSON.stringify({ autoRetryCount: 1, summaryModelConfig: { retryDelaySeconds: 0 }, concurrency: 2 }),
+      },
+      source: { id: "source-transient-summary", revision: 1 },
+      split: { id: "split-transient-summary", revision: 1 },
+      summaryRun: run(),
+      chapters: [{
+        id: "chapter-transient-summary",
+        title: "瞬态章节",
+        text: "网络波动重试章节",
+        summary: {
+          summaryStatus: failed ? "provider_error" : chapterStatus,
+          identificationStatus: "queued",
+          summaryJson: failed ? "" : JSON.stringify({ plot: "transient retry succeeded" }),
+          identificationJson: "",
+          ...(failed ? { errorKind: "provider_error", errorMessage: "provider returned HTTP 400" } : {}),
+        },
+      }],
+    };
+  };
+  const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-transient-summary/settings") return { settings: settings() };
+    if (url.startsWith("/api/projects/project-transient-summary/workspace")) return workspace();
+    if (url === "/api/projects/project-transient-summary/summary-runs" && method === "GET") return { runs: [run()] };
+    if (url === "/api/summary-runs/run-transient-summary/process" && method === "POST") {
+      const body = init.body ? JSON.parse(init.body) : {};
+      processBodies.push(body);
+      processGeneration += 1;
+      workerPolls = 0;
+      runStatus = "running";
+      if (processGeneration === 1) throw new Error("provider returned HTTP 400");
+      return { run: run() };
+    }
+    throw new Error(`unexpected transient retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+
+  const result = await bridge.invoke("start_pipeline", { request: { projectId: "project-transient-summary" } });
+  assert.equal(result.success, true);
+  assert.equal(processBodies.length, 2, "a transient failure is retried once at the summary stage");
+  assert.deepEqual(processBodies[0].stage, "summary");
+  assert.deepEqual(processBodies[1].stage, "summary");
+  assert.deepEqual(processBodies[1].chapterIds, ["chapter-transient-summary"], "the retry is submitted as a selected stage batch");
+  assert.ok(events.some((event) => event.event === "pipeline-retry" && event.payload.retryStage === "summary"));
+  assert.equal(events.some((event) => event.event === "pipeline-error"), false);
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "pending"
+    && event.payload.currentStage === 2), "the settled retry returns to the summary review boundary");
 });
 
 test("summary chapter retries expose the active chapter and clear it when settled", async () => {
@@ -1320,6 +1472,86 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   assert.deepEqual(plannedChapterIds, ["chapter-1"]);
   assert.deepEqual(publishedChapterIds, ["chapter-1"]);
   assert.equal(calls.some((call) => call.url.includes("chapterIds%5B%5D=chapter-0")), false);
+});
+
+test("automatic mode keeps its execution alive across a transient progress disconnect", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  const calls = [];
+  let progressReadFailures = 1;
+  const workspace = {
+    project: { id: "project-auto-disconnect", name: "慢中转站验收", status: "pending", currentStage: 2 },
+    snapshot: {
+      id: "snapshot-auto-disconnect",
+      mode: "automatic",
+      processingMode: "automatic",
+      templateId: "",
+      concurrency: 2,
+      configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+    },
+    source: { id: "source-auto-disconnect", revision: 1 },
+    split: { id: "split-auto-disconnect", revision: 1 },
+    summaryRun: {
+      id: "run-auto-disconnect",
+      status: "completed",
+      sourceId: "source-auto-disconnect",
+      sourceRevision: 1,
+      splitRevision: 1,
+    },
+    chapters: [{
+      id: "chapter-auto-disconnect",
+      title: "慢中转站章节",
+      order: 0,
+      text: "原文",
+      summary: {
+        summaryStatus: "succeeded",
+        identificationStatus: "succeeded",
+        summaryJson: JSON.stringify({ plot: "完成" }),
+        identificationJson: JSON.stringify({ scenes: [] }),
+      },
+    }],
+  };
+  const requestJson = async (url, init = {}) => {
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-auto-disconnect/settings") return { settings: settings() };
+    if (url.startsWith("/api/projects/project-auto-disconnect/workspace")) {
+      if (url.includes("progressOnly=true") && progressReadFailures > 0) {
+        progressReadFailures -= 1;
+        throw new Error("Failed to fetch");
+      }
+      return workspace;
+    }
+    if (url === "/api/projects/project-auto-disconnect/summary-runs" && method === "GET") return { runs: [workspace.summaryRun] };
+    if (url === "/api/projects/project-auto-disconnect/workbench-checkpoint" && method === "PUT") return { checkpoint: { stage: 5 } };
+    if (url.startsWith("/api/summary-runs/run-auto-disconnect/scene-candidates")) return { candidates: [] };
+    if (url === "/api/summary-runs/run-auto-disconnect/approved-scenes" && (method === "GET" || method === "POST")) {
+      return { set: { scenes: [], categoryRules: [] } };
+    }
+    throw new Error(`unexpected automatic disconnect request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+
+  const result = await bridge.invoke("start_pipeline", { request: { projectId: "project-auto-disconnect" } });
+
+  assert.equal(result.success, true);
+  assert.equal(progressReadFailures, 0, "the failed progress read must be retried");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "running"), "the project stays running during reconnect");
+  assert.ok(events.some((event) => event.event === "pipeline-stage-complete"
+    && event.payload.processingMode === "automatic"), "the automatic worker still reaches terminal stages");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "pending"
+    && event.payload.currentStage === 5), "Start is released only after durable completion");
+  assert.equal(events.some((event) => event.event === "pipeline-error"), false);
+  assert.ok(calls.some((call) => call.url.includes("progressOnly=true")));
 });
 
 test("project settings save waits for a stopped summary worker before retrying", async () => {

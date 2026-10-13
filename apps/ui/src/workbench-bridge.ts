@@ -644,6 +644,12 @@ type SummaryProgress = {
   identificationCompleted: number;
   summaryErrors: number;
   identificationErrors: number;
+  // The aggregate run status can lag one polling cycle behind the chapter
+  // read model. Keep an explicit phase-settled signal so a batch whose last
+  // chapters have already become terminal (including failures) cannot leave
+  // the legacy footer on a stale running frame.
+  summarySettled: boolean;
+  identificationSettled: boolean;
   summaryReady: boolean;
   identificationReady: boolean;
   nextStage: 2 | 3 | 4;
@@ -660,6 +666,59 @@ type SummaryProgress = {
 };
 
 type SummaryPhase = "all" | "summary" | "identification";
+
+/**
+ * Summary workers persist provider failures on the chapter row.  The legacy
+ * workbench used to retry every error (or, when the /process request itself
+ * rejected, none of them), which made transient gateway failures either waste
+ * the retry budget on hard model responses or leave the footer stuck on
+ * "processing".  Keep the retry policy close to the read-model contract:
+ * transport/timeouts and gateway statuses are safe to retry; a refusal,
+ * malformed response, authentication, or an unavailable model is not.
+ */
+function isRetryableSummaryFailure(failure: unknown): boolean {
+  const value = record(failure);
+  const text = [
+    value.errorCode,
+    value.error_kind,
+    value.status,
+    value.message,
+    failure instanceof Error ? failure.message : undefined,
+    typeof failure === "string" ? failure : undefined,
+  ].filter((part): part is string => typeof part === "string").join(" ").toLowerCase();
+  if (!text) return false;
+  const hardFailureMarkers = [
+    "refused",
+    "empty response",
+    "empty answer",
+    "incomplete response",
+    "context budget",
+    "schema error",
+    "json error",
+    "evidence review",
+    "source snapshot",
+    "source revision",
+    "split revision",
+    "model not found",
+    "model was not found",
+    "unauthorized",
+    "forbidden",
+    "missing credential",
+    "api key",
+    "policy",
+    "content_filter",
+    "content filter",
+    // The generic provider transport error means no response was received.
+    // A transport detail that explicitly names a reset/network failure is
+    // handled by the transient markers below.
+    "provider transport failed",
+  ];
+  if (hardFailureMarkers.some((marker) => text.includes(marker))) {
+    if (!/(connection reset|network error|failed to fetch|timed? ?out|timeout|temporarily unavailable)/i.test(text)) return false;
+  }
+  return /provider returned http\s+(?:400|408|409|425|429|5\d{2})\b/i.test(text)
+    || /timed? ?out|timeout|connection reset|network error|failed to fetch|temporarily unavailable/i.test(text);
+}
 
 function summarySkipChapterIdsFromWorkspace(workspace: Record<string, unknown>): Set<string> {
   const raw = workspace.summarySkipChapterIds ?? workspace.summary_skip_chapter_ids;
@@ -715,12 +774,20 @@ function inspectSummaryProgress(
   const chapterCount = chapters.length;
   const summaryReady = chapterCount > 0 && summaryCompleted === chapterCount;
   const identificationReady = summaryReady && identificationCompleted === chapterCount;
+  const summarySettled = chapterCount > 0 && summaryCompleted + summaryErrors === chapterCount;
+  // Identification cannot settle while a summary failure still prevents its
+  // prerequisite from running. Once summaries are terminal, identification
+  // errors are terminal outcomes just like successful identifications.
+  const identificationSettled = summarySettled
+    && identificationCompleted + identificationErrors === chapterCount;
   return {
     chapterCount,
     summaryCompleted,
     identificationCompleted,
     summaryErrors,
     identificationErrors,
+    summarySettled,
+    identificationSettled,
     summaryReady,
     identificationReady,
     nextStage: !summaryReady ? 2 : !identificationReady ? 3 : 4,
@@ -1119,7 +1186,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       || normalized.includes("load failed")
       || normalized.includes("connection reset")
       || normalized.includes("connection refused")
-      || normalized.includes("econn");
+      || normalized.includes("econn")
+      // The native provider adapter reports a lost upstream socket as a
+      // translated Chinese message. It is still a transport failure: the
+      // server worker may have been admitted before the WebView received the
+      // response, so the caller must keep observing the durable run.
+      || normalized.includes("请求连接中断")
+      || normalized.includes("连接建立失败")
+      || normalized.includes("连接中断")
+      || normalized.includes("provider transport failed")
+      || normalized.includes("timed out")
+      || normalized.includes("timeout");
   };
   const requestWithTransientRetry = async <T>(
     request: () => Promise<T>,
@@ -1138,6 +1215,26 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       }
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  };
+  const requestUntilConnectionRecovers = async <T>(
+    request: () => Promise<T>,
+    shouldStop: () => boolean = () => false,
+    timeoutMs = 15 * 60_000,
+  ): Promise<T> => {
+    const deadline = Date.now() + timeoutMs;
+    let delayMs = 1_000;
+    let lastError: unknown;
+    while (Date.now() <= deadline && !shouldStop()) {
+      try {
+        return await requestWithTransientRetry(request);
+      } catch (error) {
+        lastError = error;
+        if (!isTransientFetchError(error) || shouldStop()) throw error;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        delayMs = Math.min(10_000, Math.round(delayMs * 1.5));
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("连接恢复等待已超时");
   };
   const retryDelayForFailure = (
     configuredDelayMs: number,
@@ -1180,6 +1277,30 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     return false;
+  };
+  const inspectDurablePipelineState = async (
+    projectId: string,
+  ): Promise<"running" | "settled" | "unknown"> => {
+    try {
+      const workspace = await requestWithTransientRetry(
+        () => options.requestJson<Record<string, unknown>>(
+          `/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`,
+        ),
+      );
+      const project = record(workspace.project);
+      const run = record(workspace.summaryRun ?? workspace.summary_run);
+      const runStatus = stringValue(run.status).toLowerCase();
+      if (["queued", "running", "processing", "stopping"].includes(runStatus)
+        || stringValue(project.status).toLowerCase() === "running") {
+        return "running";
+      }
+      return "settled";
+    } catch {
+      // A failed status read cannot prove that the worker ended. Keep the
+      // visible project paused until a later refresh or an explicit Stop can
+      // establish the durable state.
+      return "unknown";
+    }
   };
   const waitForSummaryRunToSettle = async (
     runId: string,
@@ -1796,7 +1917,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
 
   const loadModelCatalog = async (): Promise<unknown[]> => {
-    const payload = await options.requestJson<{ models?: unknown[] }>("/api/models");
+    const payload = await requestWithTransientRetry(
+      () => options.requestJson<{ models?: unknown[] }>("/api/models"),
+    );
     const models = payload.models ?? [];
     syncLegacyReasoningCatalog(models);
     await hydrateNativeModelCredentials(models);
@@ -3489,16 +3612,38 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const errorValue = record(args);
         const projectId = stringValue(errorValue.projectId ?? record(errorValue.request).projectId);
         if (projectId) {
-          summaryExecutions.delete(projectId);
-          identificationExecutions.delete(projectId);
-          projectStatusOverrides.set(projectId, "pending");
-          projectStageOverrides.set(projectId, command === "start_rewrite_stage" ? 4 : (projectStageOverrides.get(projectId) ?? 2));
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
+          const transportFailure = isTransientFetchError(error);
+          const durableState = transportFailure
+            ? await inspectDurablePipelineState(projectId)
+            : "settled";
+          // Losing the WebView response is not proof that the server worker
+          // ended.  Keep the project in the paused/running UI state while the
+          // durable summary run is active (or while its state cannot yet be
+          // read), otherwise the user can press Start again and create a
+          // second provider batch over the first one.
+          if (transportFailure && (durableState === "running" || durableState === "unknown")) {
+            const stage = command === "start_rewrite_stage" ? 4 : (projectStageOverrides.get(projectId) ?? 2);
+            projectStatusOverrides.set(projectId, "running");
+            projectStageOverrides.set(projectId, stage);
+            emit("pipeline-project-status", { projectId, status: "running", currentStage: stage });
+          } else {
+            summaryExecutions.delete(projectId);
+            identificationExecutions.delete(projectId);
+            projectStatusOverrides.set(projectId, "pending");
+            projectStageOverrides.set(projectId, command === "start_rewrite_stage" ? 4 : (projectStageOverrides.get(projectId) ?? 2));
+            emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
+          }
         }
-        if (!projectErrorOverrides.has(projectId)) {
-          emit("pipeline-error", { projectId, message: error instanceof Error ? error.message : String(error), code: "PIPELINE_ERROR", retryable: true, timestamp: new Date().toISOString() });
-        } else {
-          emit("pipeline-error", projectErrorOverrides.get(projectId));
+        // A transport failure is surfaced by the command response while the
+        // durable run remains authoritative. Do not emit a terminal
+        // pipeline-error frame in that case: the legacy store would consume
+        // it as permission to replace Pause with Start.
+        if (!isTransientFetchError(error)) {
+          if (!projectErrorOverrides.has(projectId)) {
+            emit("pipeline-error", { projectId, message: error instanceof Error ? error.message : String(error), code: "PIPELINE_ERROR", retryable: true, timestamp: new Date().toISOString() });
+          } else {
+            emit("pipeline-error", projectErrorOverrides.get(projectId));
+          }
         }
       }
       return failure(error);
@@ -3558,6 +3703,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     retryAttempts = new Map<string, number>(),
     useCurrentModel = false,
     selectedChapterIds?: ReadonlySet<string>,
+    automaticFailureRetry = selectedChapterIds === undefined,
   ): Promise<2 | 3 | 4> => {
     projectErrorOverrides.delete(projectId);
     const summaryExecution: SummaryExecution = {
@@ -3669,7 +3815,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // A concurrent worker is authoritative; continue polling it.
             processError = undefined;
             processSettled = true;
-          } else if (isTransientFetchError(error)) {
+          } else if (isTransientFetchError(error) || isRetryableSummaryFailure(error)) {
             // The provider worker can outlive the WebView's HTTP connection.
             // Do not submit a second mutating request; the polling loop below
             // will observe the durable task/run state.
@@ -3789,9 +3935,25 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         : phase === "identification"
           ? latestProgress.identificationErrors > 0
           : latestProgress.summaryErrors > 0 || latestProgress.identificationErrors > 0;
-      const terminalPhaseSettled = terminalStatuses.has(latestStatus)
+      const phaseSettledByChapters = phase === "summary"
+        ? latestProgress.summarySettled
+        : phase === "identification"
+          ? latestProgress.identificationSettled
+          : latestProgress.identificationSettled;
+      // The list endpoint reconciles the aggregate run, but a provider
+      // failure can publish the final chapter row just before that aggregate
+      // status changes. Treat an all-terminal chapter read model as settled
+      // too; otherwise the last active title remains visible while the
+      // footer already reports 0 chapters waiting.
+      const terminalPhaseSettled = (terminalStatuses.has(latestStatus) || phaseSettledByChapters)
         && (phaseReady || phaseHasErrors);
-      if ((terminalPhaseSettled || phaseSettled) && processSettled) {
+      // Chapter rows are the authoritative progress source. A worker may have
+      // completed and persisted every chapter while the long-running `/process`
+      // HTTP response is still draining (or was lost by the WebView). Do not
+      // keep the footer on Pause merely because that transport promise has not
+      // settled; an all-terminal chapter phase is safe to reconcile now.
+      const chapterRowsSettled = phaseSettledByChapters && (phaseReady || phaseHasErrors);
+      if ((terminalPhaseSettled || phaseSettled || chapterRowsSettled) && (processSettled || chapterRowsSettled)) {
         processFinished = true;
         break;
       }
@@ -3823,11 +3985,33 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         failures: progressError?.failures ?? latestProgress.failureDetails,
         timestamp: new Date().toISOString(),
       };
-      const retryChapterIds = (progressError?.chapterIds ?? [])
+      const retryableFailures = (progressError?.failures ?? latestProgress.failureDetails)
+        .filter((failure) => failure.stage === stage && isRetryableSummaryFailure(failure));
+      const retryableChapterIds = new Set(retryableFailures.map((failure) => failure.chapterId).filter(Boolean));
+      const retryChapterIds = [...retryableChapterIds]
         .filter((chapterId) => (retryAttempts.get(`${stage}:${chapterId}`) ?? 0) < projectRetryCount);
-      if (!selectedChapterIds && latestStatus !== "cancelled" && retryChapterIds.length > 0) {
+      if (automaticFailureRetry && latestStatus !== "cancelled" && retryChapterIds.length > 0) {
         projectStatusOverrides.set(projectId, "running");
         emit("pipeline-project-status", { projectId, status: "running", currentStage: stage });
+        const retryStage: SummaryPhase = stage === 2 ? "summary" : "identification";
+        const retryTitles = retryableFailures
+          .filter((failure) => retryChapterIds.includes(failure.chapterId))
+          .map((failure) => failure.chapterTitle);
+        emit("pipeline-progress", {
+          projectId,
+          stage,
+          stageName: stage === 2 ? "内容总结" : "场景识别",
+          operation: stage === 2 ? "summary" : "identification",
+          status: "running",
+          chapterId: retryChapterIds[0] ?? "",
+          chapterTitle: `${stage === 2 ? "正在重试总结" : "正在重试识别"}：${retryTitles.join("、")}`,
+          activeChapterTitles: retryTitles,
+          activeTaskLogs: retryChapterIds.map((chapterId) => activeTaskLog(
+            stage,
+            chapterId,
+            retryableFailures.find((failure) => failure.chapterId === chapterId)?.chapterTitle ?? chapterId,
+          )),
+        });
         for (const chapterId of retryChapterIds) {
           const key = `${stage}:${chapterId}`;
           const attempt = (retryAttempts.get(key) ?? 0) + 1;
@@ -3851,18 +4035,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             executionMap.delete(projectId);
             return stage;
           }
-          const retryBody: Record<string, unknown> = {
-            useCurrentModel: true,
-            identificationOnly: stage === 3,
-          };
-          if (phase !== "all") retryBody.stage = stage === 2 ? "summary" : "identification";
-          await options.requestJson(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/chapters/${encodeURIComponent(chapterId)}/regenerate`, {
-            method: "POST",
-            body: JSON.stringify(retryBody),
-          });
         }
+        // Retry the whole failed phase as one selected batch. The server's
+        // stage worker applies the project's configured concurrency; issuing
+        // one regeneration request per chapter here serialized retries and
+        // caused Android to process failed chapters one by one.
         executionMap.delete(projectId);
-        return runSummary(projectId, phase, retryAttempts, useCurrentModel);
+        return runSummary(projectId, retryStage, retryAttempts, true, new Set(retryChapterIds), true);
       }
       // The legacy progress store only clears its running flag when it sees a
       // terminal progress/stage event.  A run with failed chapters is still a
@@ -4095,8 +4274,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const runAutomatic = async (projectId: string, useCurrentModel = false): Promise<5> => {
     if (automaticExecutions.has(projectId)) return 5;
     projectErrorOverrides.delete(projectId);
-    const workspace = await options.requestJson<Record<string, unknown>>(
-      `/api/projects/` + encodeURIComponent(projectId) + `/workspace?summaryOnly=true`,
+    const workspace = await requestUntilConnectionRecovers(
+      () => options.requestJson<Record<string, unknown>>(
+        `/api/projects/` + encodeURIComponent(projectId) + `/workspace?summaryOnly=true`,
+      ),
     );
     await loadModelCatalog();
     const snapshot = record(workspace.snapshot);
@@ -4120,8 +4301,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
     configuredConcurrency = Math.max(1, Math.min(64, configuredConcurrency));
 
-    const runs = await options.requestJson<{ runs?: unknown[] }>(
-      `/api/projects/` + encodeURIComponent(projectId) + `/summary-runs`,
+    const runs = await requestUntilConnectionRecovers(
+      () => options.requestJson<{ runs?: unknown[] }>(
+        `/api/projects/` + encodeURIComponent(projectId) + `/summary-runs`,
+      ),
     );
     let run = record((runs.runs ?? []).at(-1));
     const sourceRevision = numberValue(source.revision);
@@ -4413,13 +4596,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         // history for every chapter; polling that payload once per scheduler
         // turn made long books look like provider failures and amplified
         // WebView memory pressure.
-        const refreshed = await options.requestJson<Record<string, unknown>>(
-          `/api/projects/` + encodeURIComponent(projectId) + `/workspace?progressOnly=true`,
+        const refreshed = await requestUntilConnectionRecovers(
+          () => options.requestJson<Record<string, unknown>>(
+            `/api/projects/` + encodeURIComponent(projectId) + `/workspace?progressOnly=true`,
+          ),
+          () => execution.cancelRequested || summaryExecution.cancelRequested,
         );
         const chapters = (Array.isArray(refreshed.chapters) ? refreshed.chapters : [])
           .map(record)
           .sort(compareChapterOrder);
-        const skipped = await readSummarySkipChapterIds(options.requestJson, projectId);
+        const skipped = await requestUntilConnectionRecovers(
+          () => readSummarySkipChapterIds(options.requestJson, projectId),
+          () => execution.cancelRequested || summaryExecution.cancelRequested,
+        );
         const summaryTasks: Record<string, unknown>[] = [];
         const identificationTasks: Record<string, unknown>[] = [];
         const repairTasks: Record<string, unknown>[] = [];

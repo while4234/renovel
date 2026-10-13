@@ -6,6 +6,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "Progress-DLX7DR-T.js");
 const cssAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "Progress-BU3DqSiX.css");
 const pipelineAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "pipeline-CB9O-Iho.js");
+const projectDialogAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "ProjectEditDialog-HBPVTwhR.js");
 const source = await readFile(assetPath, "utf8");
 
 const patches = [
@@ -540,7 +541,46 @@ if (patched.includes(identifyFailureStatCache)) {
   }
 }
 
+// Keep the shared settings entry point as a native button. It is used by both
+// desktop and Android legacy WebViews and avoids relying on a generated
+// component wrapper while the workbench stage subtree is being swapped.
+const settingsButtonMarker = 'D(ce,{shape:"circle",type:"text",class:"header-action-btn",onClick:V[1]||(V[1]=me=>d.value=!0)},{default:X(()=>[D(A(Xt),{size:16})]),_:1})';
+// Keep the handler inline so it remains part of the current render result.
+const settingsButtonReplacement = 'e("button",{type:"button",class:"header-action-btn","aria-label":"项目设置",onClick:me=>d.value=!0},[D(A(Xt),{size:16})])';
+if (!patched.includes('aria-label":"项目设置"') && patched.includes(settingsButtonMarker)) {
+  patched = patched.replace(settingsButtonMarker, settingsButtonReplacement);
+  changed = true;
+}
+
+// The first active-task-log patch created ordinary VNodes directly from the
+// render function. That bypasses Vue's block tracking; when pause removes the
+// conditional node, patchBlockChildren can then misalign the following footer
+// subtree and drop its click listeners. Migrate that older shape to the same
+// openBlock/createElementBlock/renderList form emitted by the compiler.
+const legacyActiveTaskLogRender = 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?e("div",{class:"active-task-logs","data-renovel-active-task-logs":"processing",role:"status","aria-live":"polite"},t.activeTaskLogsByProject[c.projectId].map(R=>e("div",{class:"active-task-log",key:`${R.operation}:${R.chapterId}`},[e("span",{class:"active-task-log-label"},R.label||`${R.stageName}：${R.chapterTitle}`)]))):U("",!0)';
+const compiledActiveTaskLogRender = 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?(p(),w("div",{key:0,class:"active-task-logs","data-renovel-active-task-logs":"processing",role:"status","aria-live":"polite"},[(p(!0),w(ne,null,de(t.activeTaskLogsByProject[c.projectId],R=>(p(),w("div",{key:`${R.operation}:${R.chapterId}`,class:"active-task-log"},[e("span",{class:"active-task-log-label"},R.label||`${R.stageName}：${R.chapterTitle}`)]))),128))])):U("",!0)';
+if (!patched.includes(compiledActiveTaskLogRender) && patched.includes(legacyActiveTaskLogRender)) {
+  patched = patched.replace(legacyActiveTaskLogRender, compiledActiveTaskLogRender);
+  changed = true;
+}
+
 if (changed) await writeFile(assetPath, patched, "utf8");
+
+// Opening project settings immediately after Pause used to re-lock the dialog
+// from a stale RUNNING project DTO.  Keep the lock derived from the same
+// cancellation marker as the pipeline store, and re-evaluate it whenever the
+// running set or cancellation event changes.  This is shared by every stage
+// because the legacy workbench uses one ProjectEditDialog component.
+let projectDialog = await readFile(projectDialogAssetPath, "utf8");
+const dialogLockMarker = 'be=async()=>{if(i.project){const t=i.project.id,r=pipeline.isProjectRunning(t)||i.project.status===le.RUNNING&&pipeline.lastPipelineCancelled?.projectId!==t;pipeline.setProjectRunning(t,r),p.value=r}};z(()=>i.project?.status,()=>{i.project&&(p.value=pipeline.isProjectRunning(i.project.id))}),z(()=>pipeline.runningProjectIds,()=>{i.project&&(p.value=pipeline.isProjectRunning(i.project.id))},{deep:!0});';
+const dialogLockReplacement = 'be=async()=>{if(i.project){const t=i.project.id,r=pipeline.lastPipelineCancelled?.projectId!==t&&(pipeline.isProjectRunning(t)||i.project.status===le.RUNNING);pipeline.setProjectRunning(t,r),p.value=r}},syncRunningLock=()=>{if(i.project){const t=i.project.id;p.value=pipeline.lastPipelineCancelled?.projectId!==t&&(pipeline.isProjectRunning(t)||i.project.status===le.RUNNING)}};z(()=>i.project?.status,syncRunningLock),z(()=>pipeline.runningProjectIds,syncRunningLock,{deep:!0}),z(()=>pipeline.lastPipelineCancelled,syncRunningLock,{deep:!0});';
+if (!projectDialog.includes(dialogLockReplacement)) {
+  if (!projectDialog.includes(dialogLockMarker)) {
+    throw new Error("legacy ProjectEditDialog asset is not at the expected revision (pause settings lock)");
+  }
+  projectDialog = projectDialog.replace(dialogLockMarker, dialogLockReplacement);
+  await writeFile(projectDialogAssetPath, projectDialog, "utf8");
+}
 
 // Vite lazy-loads the legacy progress CSS after mobile.css. The parity rules
 // appended to this chunk therefore need an explicit portrait override: the
@@ -595,14 +635,75 @@ ${mobileTimelineMarker}
 // event; semi-automatic stage completion keeps its existing behavior.
 let pipeline = await readFile(pipelineAssetPath, "utf8");
 
+// Publish the local paused state before waiting for the durable stop request.
+// A settings click can arrive during that wait; keeping the DTO, cancellation
+// marker, and activity rows current prevents the dialog from resurrecting
+// RUNNING state while the provider transport drains.
+const immediateCancelMarker = 'async cancel(t){this.error=null,this.setProjectRunning(t,!1);try{const e=l("cancel_pipeline",{projectId:t});';
+const currentImmediateCancelMarker = 'async cancel(t){this.error=null;const a=o(),s=a.projects?.find(e=>e.id===t),n=s?.currentStage;this.updatePipelineCancelled({projectId:t,stage:n,timestamp:new Date().toISOString()});try{const e=l("cancel_pipeline",{projectId:t});';
+// Keep the local state transition synchronous so the footer switches to Start
+// as soon as Pause is clicked; the durable status event remains responsible
+// for the final backend state.
+const immediateCancelReplacement = 'async cancel(t){this.error=null;const a=o(),s=a.projects?.find(e=>e.id===t),n=s?.currentStage;this.updatePipelineCancelled({projectId:t,stage:n,timestamp:new Date().toISOString()});this.setProjectRunning(t,!1);this.setProjectActiveChapterTitles(t,[]);this.setProjectActiveTaskLogs(t,[]);o().updateProjectStatus?.(t,i.PENDING,n);try{const e=l("cancel_pipeline",{projectId:t});';
+if (!pipeline.includes(immediateCancelReplacement)) {
+  const marker = pipeline.includes(immediateCancelMarker)
+    ? immediateCancelMarker
+    : currentImmediateCancelMarker;
+  if (!pipeline.includes(marker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (immediate pause state)");
+  }
+  pipeline = pipeline.replace(marker, immediateCancelReplacement);
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
+// Keep the visible project DTO in sync with the local cancellation fence. The
+// durable stop may take longer than a WebView interaction, so settings and
+// the footer must unlock immediately while the backend drains its worker.
+const pendingCancelMarker = 'this.updatePipelineCancelled({projectId:t,stage:n,timestamp:new Date().toISOString()});';
+const pendingCancelReplacement = 'this.updatePipelineCancelled({projectId:t,stage:n,timestamp:new Date().toISOString()}),this.setProjectRunning(t,!1),this.setProjectActiveChapterTitles(t,[]),this.setProjectActiveTaskLogs(t,[]),o().updateProjectStatus?.(t,i.PENDING,n);';
+if (!pipeline.includes('o().updateProjectStatus?.(t,i.PENDING,n)')) {
+  if (!pipeline.includes(pendingCancelMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (pending pause state)");
+  }
+  pipeline = pipeline.replace(pendingCancelMarker, pendingCancelReplacement);
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
 // The legacy store uses the same `start` action for the bottom Start button
 // and the semi-automatic Continue button. Preserve the caller's explicit
 // continuation marker in the IPC request so the bridge can keep an ordinary
 // stage-2 restart at its review boundary.
 const pipelineStartRequestMarker = 'async start(t,e){this.error=null;this.setProjectRunning(t,!0);o().clearProjectError?.(t);o().updateProjectStatus(t,i.RUNNING);try{const a=await l("start_pipeline",{request:{projectId:t}})';
-const pipelineStartRequestReplacement = 'async start(t,e,s){this.error=null;this.setProjectRunning(t,!0);o().clearProjectError?.(t);o().updateProjectStatus(t,i.RUNNING);try{const a=await l("start_pipeline",{request:{projectId:t,...s}})';
+const pipelineStartRequestReplacement = 'async start(t,e,s){this.error=null;this.updatePipelineCancelled(null);this.setProjectRunning(t,!0);o().clearProjectError?.(t);o().updateProjectStatus(t,i.RUNNING);try{const a=await l("start_pipeline",{request:{projectId:t,...s}})';
 if (pipeline.includes(pipelineStartRequestMarker)) {
   pipeline = pipeline.replace(pipelineStartRequestMarker, pipelineStartRequestReplacement);
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
+const startCancellationResetMarker = 'async start(t,e,s){this.error=null;this.setProjectRunning(t,!0);';
+const startCancellationResetReplacement = 'async start(t,e,s){this.error=null;this.updatePipelineCancelled(null);this.setProjectRunning(t,!0);';
+if (!pipeline.includes(startCancellationResetReplacement)) {
+  if (!pipeline.includes(startCancellationResetMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (start cancellation reset)");
+  }
+  pipeline = pipeline.replace(startCancellationResetMarker, startCancellationResetReplacement);
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
+// A terminal project-status frame is also enough to clear the visible
+// activity rows. This closes the small window where a final chapter failure
+// is persisted before its pending progress frame reaches the WebView.
+const projectStatusCleanupMarker = 't.push(await r("pipeline-project-status",e=>{const a=e.payload;this.setProjectRunning(a.projectId,a.status===i.RUNNING);a.status===i.RUNNING&&o().clearProjectError?.(a.projectId);o().updateProjectStatus(a.projectId,a.status,a.currentStage)}))';
+const currentProjectStatusCleanupMarker = 't.push(await r("pipeline-project-status",e=>{const a=e.payload;this.setProjectRunning(a.projectId,a.status===i.RUNNING),a.status===i.RUNNING&&o().clearProjectError?.(a.projectId),o().updateProjectStatus(a.projectId,a.status,a.currentStage)}))';
+const projectStatusCleanupReplacement = 't.push(await r("pipeline-project-status",e=>{const a=e.payload;this.setProjectRunning(a.projectId,a.status===i.RUNNING),a.status===i.RUNNING&&o().clearProjectError?.(a.projectId),a.status!==i.RUNNING&&(this.setProjectActiveChapterTitles(a.projectId,[]),this.setProjectActiveTaskLogs(a.projectId,[])),o().updateProjectStatus(a.projectId,a.status,a.currentStage)}))';
+if (!pipeline.includes(projectStatusCleanupReplacement)) {
+  const marker = pipeline.includes(projectStatusCleanupMarker)
+    ? projectStatusCleanupMarker
+    : currentProjectStatusCleanupMarker;
+  if (!pipeline.includes(marker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (project status cleanup)");
+  }
+  pipeline = pipeline.replace(marker, projectStatusCleanupReplacement);
   await writeFile(pipelineAssetPath, pipeline, "utf8");
 }
 
@@ -650,6 +751,19 @@ if (!pipeline.includes('a?.data?.alreadyRunning||this.setProjectRunning')) {
     alreadyRunningStartMarker,
     'this.currentMode=e||null,a?.data?.alreadyRunning||this.setProjectRunning(t,!1)',
   );
+  await writeFile(pipelineAssetPath, pipeline, "utf8");
+}
+
+// A transport error can reject the bridge command after the server has
+// admitted the worker. Preserve Pause while the project DTO still says
+// running; only a durable pending/completed status is allowed to expose Start.
+const startTransportFailureMarker = 'catch(a){this.setProjectRunning(t,!1),o().updateProjectError?.(t,a instanceof Error?a.message:"启动流水线失败","PIPELINE_ERROR"),this.error=a instanceof Error?a.message:"启动流水线失败"}';
+const startTransportFailureReplacement = 'catch(a){const n=o().projects?.find(e=>e.id===t)?.status===i.RUNNING;this.setProjectRunning(t,n),o().updateProjectError?.(t,a instanceof Error?a.message:"启动流水线失败","PIPELINE_ERROR"),this.error=a instanceof Error?a.message:"启动流水线失败"}';
+if (!pipeline.includes(startTransportFailureReplacement)) {
+  if (!pipeline.includes(startTransportFailureMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (transport failure running state)");
+  }
+  pipeline = pipeline.replace(startTransportFailureMarker, startTransportFailureReplacement);
   await writeFile(pipelineAssetPath, pipeline, "utf8");
 }
 
