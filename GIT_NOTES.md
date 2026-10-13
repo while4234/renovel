@@ -5,8 +5,8 @@
 - TXT splitting now recognizes collection-prefixed episode headings such as `短篇集 Each Stories 第1话 荷包蛋`, `Another Side Story ... 第1话`, and the `话` suffix in the compatibility fallback and legacy wizard defaults. The uploaded source preview produced 140 chapters, 22 volumes, zero warnings; the extracted tail produced 58 collection chapters, zero warnings.
 - Extracted file: `C:\Users\RondleLiu\Downloads\全卷_第五卷尾声后_短篇与外传.txt` (1,046,878 bytes; starts at `短篇集 Each Stories 第1话 荷包蛋`).
 - Validation: Rust workspace tests passed; UI unit suite 112/112 passed; UI typecheck and production build passed; `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run release:check -- --strict` passed. Android arm64 release build passed fixed signer, manifest/network checks, and `apksigner` v2 verification.
-- Manual-test artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,757,770 bytes, SHA-256 `35B13439803D3C5FB98C026EF6DA722D686663EED7AA736F74DE0F11EA65CBF9`.
-- Implementation commit: `9522a84`.
+- Manual-test artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,757,654 bytes, SHA-256 `9272B430209E72A42FC3A2CDB85B568E28ECF64005FD60FE5880E624A29E084C`.
+- Implementation commits: `9522a84` (scheduler/duplicate protection) and `7ada88e` (terminal durable state wins over stale running DTO).
 
 ## 2026-10-13 — LAN sync preserves linked project IDs and transfers chapter data
 

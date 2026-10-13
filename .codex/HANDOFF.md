@@ -10,7 +10,7 @@ Branch: main
 
 ## Current position
 
-实现已完成，测试和构建通过。代码提交为 `9522a84`，验收记录为 `0d6d294`，已推送到 `origin/main`。自动模式现在对进度读取与工作区读取执行可取消的连接恢复重试；瞬时传输失败会查询持久化流水线状态，只有确认已终止或已完成才清理运行态，因此实际任务仍在服务端执行时继续显示“暂停”。自动调度等待重试时也保持运行态，终态流水线仍会清理运行态，避免此前章节全部完成/失败后按钮一直停留“暂停”。改写事件按操作+章节去重，重复 workspace 行只生成一次计划和发布，避免重新开始后出现重复改写。
+实现已完成，测试和构建通过。代码提交为 `9522a84`、`7ada88e`，验收记录为 `0d6d294`，已推送到 `origin/main`。自动模式现在对进度读取与工作区读取执行可取消的连接恢复重试；瞬时传输失败会查询持久化流水线状态，只有确认已终止或已完成才清理运行态，因此实际任务仍在服务端执行时继续显示“暂停”。自动调度等待重试时也保持运行态；终态 summary run 优先于滞后的 running 项目 DTO，避免 Pause 永久卡住；改写事件按操作+章节去重，重复 workspace 行只生成一次计划和发布，避免重新开始后出现重复改写。
 
 TXT 拆分器新增 `短篇集/短篇/番外/外传` 及 `Side Story/Another Side Story/Extra Story` 前缀后的 `第N话/章/回...` 识别，并跳过集合内部重新编号造成的误报。兼容回退识别和 legacy 向导默认规则也包含“话”。用户文本的独立尾部文件已生成到 `C:\Users\RondleLiu\Downloads\全卷_第五卷尾声后_短篇与外传.txt`。
 
@@ -27,7 +27,7 @@ TXT 拆分器新增 `短篇集/短篇/番外/外传` 及 `Side Story/Another Sid
 
 - Rust workspace tests passed; UI unit suite 112/112 passed; UI typecheck and production build passed.
 - `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run release:check -- --strict` passed.
-- Android arm64 release APK passed fixed signing, manifest/network policy, and `apksigner` v2 verification. Artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `35B13439803D3C5FB98C026EF6DA722D686663EED7AA736F74DE0F11EA65CBF9`.
+- Android arm64 release APK passed fixed signing, manifest/network policy, and `apksigner` v2 verification. Artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `9272B430209E72A42FC3A2CDB85B568E28ECF64005FD60FE5880E624A29E084C`.
 - Original TXT preview: 140 chapters, 22 volumes, 0 warnings. Extracted tail preview: 58 chapters, 0 warnings.
 
 ## Next steps
