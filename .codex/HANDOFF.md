@@ -6,36 +6,30 @@ Branch: main
 
 ## Current goal
 
-修复半自动模式在总结、场景识别、改写阶段的失败恢复、阶段边界和运行态同步，保持单章修复隔离、批量重试遵循项目并发配置，并确保暂停后所有阶段都能立即进入项目设置。
+修复自动模式在中转站连接中断期间错误显示“开始”，优化 TXT 对短篇集/外传的章节识别，并从用户上传的全卷文本提取第五卷尾声后的独立文本。
 
 ## Current position
 
-本轮实现已完成，功能提交为 `d08a2d1`，待推送。桥接层现在按阶段恢复失败章节：网络、超时和网关 HTTP 错误进入当前阶段重试，拒答、鉴权、模型不存在和结构性响应错误保持终态；多章重试通过单个选定批次交给服务端并发池，单章场景修复仍然隔离。半自动总结完成后停留在阶段 2，Continue 只进入阶段 3，识别阶段 Start 才发起识别请求。阶段完成、失败和暂停都会同步活动日志、待处理数量、Start/Pause 状态和失败统计。
+实现已完成，测试和构建通过，等待最终提交和推送。自动模式现在对进度读取与工作区读取执行可取消的连接恢复重试；瞬时传输失败会查询持久化流水线状态，只有确认已终止或已完成才清理运行态，因此实际任务仍在服务端执行时继续显示“暂停”。自动调度等待重试时也保持运行态，终态流水线仍会清理运行态，避免此前章节全部完成/失败后按钮一直停留“暂停”。改写事件按操作+章节去重，重复 workspace 行只生成一次计划和发布，避免重新开始后出现重复改写。
 
-暂停设置问题的根因是 legacy Progress bundle 中活动任务日志条件节点由手写普通 VNode 注入，暂停时条件节点被移除后破坏 Vue block 的动态子节点对齐，触发 `patchBlockChildren` 渲染异常，导致项目设置点击监听丢失；同时 ProjectEditDialog 会从尚未刷新的 RUNNING DTO 重新加锁。现已改为编译器风格的 block/renderList VNode，设置入口使用原生按钮，并让取消标记、运行集合和项目 DTO 同步清锁。该修复覆盖桌面和 Android 共用的 legacy bundle。
-
-改写工作区恢复时保留已发布正文，只有 progress-only 轮询压缩正文；因此重启后改写统计和章节对比正文仍然可见。
+TXT 拆分器新增 `短篇集/短篇/番外/外传` 及 `Side Story/Another Side Story/Extra Story` 前缀后的 `第N话/章/回...` 识别，并跳过集合内部重新编号造成的误报。兼容回退识别和 legacy 向导默认规则也包含“话”。用户文本的独立尾部文件已生成到 `C:\Users\RondleLiu\Downloads\全卷_第五卷尾声后_短篇与外传.txt`。
 
 ## Relevant files
 
-- `apps/ui/src/workbench-bridge.ts`: 阶段门控、可重试失败分类、选定章节批量重试、运行态同步和终态收敛。
-- `apps/server/src/lib.rs`: workspace hydration 保留已发布 rewrite body，并覆盖 progress-only 压缩语义的回归测试。
-- `scripts/patch-legacy-progress.mjs`: legacy/Android bundle 的暂停清理、阶段失败标签、活动任务日志、设置入口和 Vue block-safe 迁移补丁。
-- `scripts/patch-legacy-modes.mjs`: ProjectEditDialog 的取消锁同步补丁。
-- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`, `ProjectEditDialog-HBPVTwhR.js`, `pipeline-CB9O-Iho.js`: 已生成的桌面/Android 静态 bundle。
-- `apps/ui/test/workbench-execution.test.mjs`, `workbench.test.mjs`: 阶段边界、失败重试、并发批次、暂停清理、设置解锁和 block-safe 渲染回归覆盖。
+- `apps/ui/src/workbench-bridge.ts`: 自动模式连接恢复、持久化运行态判定、自动调度空档保护、章节/事件去重和兼容章节回退识别。
+- `scripts/patch-legacy-progress.mjs`: legacy 流水线运行态保护。
+- `scripts/patch-legacy-modes.mjs`, `apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js`: TXT 规则向导默认值和“话”示例。
+- `crates/text/src/split.rs`: 集合章节识别、编号告警抑制和回归测试。
+- `apps/ui/test/workbench-execution.test.mjs`, `apps/ui/test/workbench.test.mjs`: 连接中断和静态 bundle 回归覆盖。
+- `GIT_NOTES.md`: 验收、构建和制品记录。
 
 ## Validation
 
-- UI full unit suite: 111/111 passed.
-- UI typecheck and lint, `npm.cmd run test:contracts`, full workspace Cargo tests, and `git diff --check`: passed.
-- `cargo fmt --all -- --check` still reports the pre-existing formatting-only diff in `crates/text/src/split.rs`; that file is unrelated and remains unstaged.
-- Windows release build: passed. `target/release/renovel-native.exe`, SHA-256 `177CC2A3A031749E9317452C8C8D7E0C04F43A20DC6DAC2F79047B2FC60A49E0`.
-- Android arm64 release build and apksigner v2 verification: passed. APK SHA-256 `93841CDD5FE5D0EA279666D2DAF1A9A68DE8C4974B9618B8C86A4D55B81910C5`. User manually accepted Android Start/Pause behavior, so Android UI was not repeated in this turn.
-- Real Windows acceptance: after a stage was running, Pause changed the footer to Start and the gear opened the 项目配置 dialog immediately; no Vue renderer error remained. The user separately confirmed Android acceptance.
+- Rust workspace tests passed; UI unit suite 112/112 passed; UI typecheck and production build passed.
+- `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run release:check -- --strict` passed.
+- Android arm64 release APK passed fixed signing, manifest/network policy, and `apksigner` v2 verification. Artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `35B13439803D3C5FB98C026EF6DA722D686663EED7AA736F74DE0F11EA65CBF9`.
+- Original TXT preview: 140 chapters, 22 volumes, 0 warnings. Extracted tail preview: 58 chapters, 0 warnings.
 
-## Risks / next steps
+## Next steps
 
-- Only existing unused-function/linker warnings remain.
-- Stage only the feature files, `GIT_NOTES.md`, and this handoff; leave the unrelated `crates/text/src/split.rs` change and ignored `.codex/`, `assets/`, `novel/`, and local diagnostics untouched.
-- Push `d08a2d1` to `origin/main`, then record the final commit in the response.
+更新提交哈希到本文件与 `GIT_NOTES.md`，提交所有本轮有意修改并推送 `main` 到 `origin`。不要提交 `.codex` 诊断文件、临时脚本、`assets/`、`novel/` 等本地产物。

@@ -702,6 +702,23 @@ fn parse_builtin_label(title: &str, options: &SplitOptions) -> Option<ParsedLabe
             chapter_number: Some(chapter_number),
         });
     }
+    // Short-story collections and side-story books often put the collection
+    // name before the numbered heading, for example
+    // `短篇集 Each Stories 第1话 荷包蛋` or
+    // `Another Side Story 三岛柚叶 第1话 日常`.  The ordinary chapter rules
+    // intentionally require `第...` at the start, so these headings used to
+    // remain unclassified matter and the tail of the book disappeared from
+    // the chapter list.  Restrict the embedded form to collection prefixes;
+    // a random prose sentence containing `第N话` must remain body text.
+    if let Some((chapter_number, _)) = parse_collection_chapter(normalized) {
+        return Some(ParsedLabel {
+            kind: MarkKind::Chapter,
+            rule: "chinese-collection-chapter".to_owned(),
+            score: 96,
+            volume_number: None,
+            chapter_number: Some(chapter_number),
+        });
+    }
     // A book-level `《书名》第N集 ... 作者：...` line is a volume marker.  Keep
     // the existing episode-section rule above so `第一集 ... 第一节 ...`
     // remains a chapter heading in formats that use episode/section nesting.
@@ -1041,6 +1058,38 @@ fn parse_embedded_chinese_chapter(value: &str) -> Option<(u32, &str)> {
 fn parse_episode_section(value: &str) -> Option<(u32, &str)> {
     let (_, remainder) = parse_chinese_prefix(value, '集')?;
     parse_embedded_chinese_chapter(remainder)
+}
+
+fn parse_collection_chapter(value: &str) -> Option<(u32, &str)> {
+    let marker_index = value.find('第')?;
+    if marker_index == 0 {
+        return None;
+    }
+    let prefix = value[..marker_index].trim();
+    if !is_episode_collection_prefix(prefix) {
+        return None;
+    }
+    parse_embedded_chinese_chapter(&value[marker_index..])
+}
+
+fn is_episode_collection_prefix(value: &str) -> bool {
+    let normalized = normalize_full_width(value).trim().to_owned();
+    let lower = normalized.to_ascii_lowercase();
+    let starts_with_label = |label: &str| {
+        normalized.strip_prefix(label).is_some_and(|remainder| {
+            remainder.is_empty()
+                || remainder.chars().next().is_some_and(|character| {
+                    character.is_whitespace() || ":：·.．—–-".contains(character)
+                })
+        })
+    };
+    starts_with_label("短篇集")
+        || starts_with_label("短篇")
+        || starts_with_label("番外")
+        || starts_with_label("外传")
+        || lower.starts_with("side story")
+        || lower.starts_with("another side story")
+        || lower.starts_with("extra story")
 }
 
 fn parse_bare_chinese_prefix(value: &str, marker: char) -> Option<(u32, &str)> {
@@ -1547,7 +1596,13 @@ fn build_nodes(
         if !title_key.is_empty() && !seen_titles.insert(title_key) {
             warnings.push(format!("duplicate chapter title detected: {}", mark.title));
         }
+        // Collection chapters restart their local numbering for every
+        // collection (`Each Stories`, `Another Side Story ... 上/下`, ...).
+        // The collection title is the scope, so comparing those numbers with
+        // the surrounding volume would create false reset/duplicate warnings
+        // and force an otherwise unambiguous book into manual confirmation.
         if mark.kind == MarkKind::Chapter
+            && mark.rule != "chinese-collection-chapter"
             && let Some(number) = mark.chapter_number
         {
             let volume_key = current_volume.map(|(index, _)| index);
@@ -1885,6 +1940,41 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|node| node.rule == "chinese-parenthesized")
+        );
+    }
+
+    #[test]
+    fn recognizes_numbered_chapters_inside_story_collections() {
+        let text = "第五卷 尾声\n正文\n第五卷 后记\n作者说明\n第五卷 插图\n短篇集 Each Stories 第1话 荷包蛋\n短篇正文一\n短篇集 Each Stories 第2话 迟到\n短篇正文二\nAnother Side Story 三岛柚叶 第1话 日常\n外传正文\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        let chapter_titles = preview
+            .nodes
+            .iter()
+            .filter(|node| node.kind == DocumentNodeKind::Chapter)
+            .filter_map(|node| node.title.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(chapter_titles.len(), 4);
+        assert!(chapter_titles.contains(&"短篇集 Each Stories 第1话 荷包蛋"));
+        assert!(chapter_titles.contains(&"短篇集 Each Stories 第2话 迟到"));
+        assert!(chapter_titles.contains(&"Another Side Story 三岛柚叶 第1话 日常"));
+        assert!(
+            preview
+                .nodes
+                .iter()
+                .any(|node| node.rule == "chinese-collection-chapter")
+        );
+    }
+
+    #[test]
+    fn embedded_collection_markers_in_prose_are_not_chapters() {
+        let text = "第一章 开始\n短篇集里的角色提到第1话，但这仍然是正文。\n第二章 继续\n正文。\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 2);
+        assert!(
+            !preview
+                .nodes
+                .iter()
+                .any(|node| node.rule == "chinese-collection-chapter")
         );
     }
 

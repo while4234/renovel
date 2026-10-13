@@ -49,6 +49,41 @@ await patchAsset("Wizard-DMWAeO_F.js", [
   },
 ]);
 
+// Keep the generated TXT wizard defaults aligned with the Rust splitter. The
+// legacy dialog is shipped as a static bundle, so its simple suffix list and
+// custom example must mention `话` as well as `章/回/...`; otherwise a user
+// who edits the pattern manually still misses headings such as `第1话 荷包蛋`.
+await patchAsset("Wizard-DMWAeO_F.js", [
+  {
+    name: "txt split suffix includes episode marker",
+    original: 'chapterSuffix:"章回卷节集部"',
+    replacement: 'chapterSuffix:"章回话卷节集部"',
+  },
+  {
+    name: "txt split custom example includes episode marker",
+    original: '[章回部节集卷].*',
+    replacement: '[章回话部节集卷].*',
+  },
+  {
+    name: "txt split suffix option includes episode marker",
+    original: 'value:"章回卷节集部"',
+    replacement: 'value:"章回话卷节集部"',
+  },
+]);
+
+{
+  const fileName = "Wizard-DMWAeO_F.js";
+  const filePath = path.join(assets, fileName);
+  let source = await readFile(filePath, "utf8");
+  const oldPlaceholder = 'placeholder:"^\\\\s*[第卷][0123456789一二三四五六七八九十零〇百千两]*[章回部节集卷].*"';
+  const newPlaceholder = 'placeholder:"^\\\\s*[第卷][0123456789一二三四五六七八九十零〇百千两]*[章回话部节集卷].*"';
+  if (!source.includes(newPlaceholder)) {
+    if (!source.includes(oldPlaceholder)) throw new Error(`legacy asset is not at the expected revision (${fileName}: TXT custom placeholder)`);
+    source = source.replace(oldPlaceholder, newPlaceholder);
+    await writeFile(filePath, source, "utf8");
+  }
+}
+
 {
   const fileName = "Wizard-DMWAeO_F.js";
   const filePath = path.join(assets, fileName);

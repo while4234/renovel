@@ -1071,10 +1071,11 @@ function localChapterFallback(bytes: Uint8Array): Record<string, unknown>[] {
   // splitter remains authoritative for source revisions and confirmations.
   const number = "[0-9０-９一二三四五六七八九十百千万零〇两廿卅壹贰叁肆伍陆柒捌玖]+";
   const chapter = `第\\s*${number}\\s*(?:章|回|话|节|幕|集)`;
+  const collection = `(?:(?:短篇集|短篇|番外|外传)(?:\\s+[^\\r\\n]*?)?|(?:Another\\s+Side\\s+Story|Side\\s+Story|Extra\\s+Story)(?:\\s+[^\\r\\n]*?)?)${chapter}`;
   const special = "(?:序章|序幕|楔子|引子|尾声|终章|番外|外传)";
   const volume = `[卷部]\\s*${number}(?:\\s+[^\\r\\n]*?)?\\s+`;
   const english = "Chapter\\s+(?:\\d+|[IVXLCDM]+|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten)";
-  const heading = new RegExp(`^\\s*\\uFEFF?(?:(?:${volume})?(?:${chapter}|${special})|${english})(?:\\s|[：:—\\-_.、·]|$).*`, "i");
+  const heading = new RegExp(`^\\s*\\uFEFF?(?:(?:${volume})?(?:${chapter}|${special})|${collection}|${english})(?:\\s|[：:—\\-_.、·]|$).*`, "i");
   const matches: Array<{ line: number; title: string; offset: number }> = [];
   let offset = 0;
   lines.forEach((line, lineIndex) => {
@@ -4265,6 +4266,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (numberDelta !== 0) return numberDelta;
     return stringValue(left.id).localeCompare(stringValue(right.id));
   };
+  const uniqueChaptersById = (chapters: Record<string, unknown>[]): Record<string, unknown>[] => {
+    const seen = new Set<string>();
+    return chapters.filter((chapter) => {
+      const chapterId = stringValue(chapter.id);
+      if (!chapterId || seen.has(chapterId)) return false;
+      seen.add(chapterId);
+      return true;
+    });
+  };
 
   const isActiveTaskStage = (status: SummaryStageStatus): boolean => status === "running";
 
@@ -4575,11 +4585,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return activeTaskLog(stage, chapterId, titleById.get(chapterId) ?? chapterId);
         })
         .sort((left, right) => right.stage - left.stage || left.chapterId.localeCompare(right.chapterId));
-      execution.activeSummaryTaskLogs = logs;
+      // Stage-4 rewrite rows are published by the rewrite worker itself. Keep
+      // only summary/identification rows here; otherwise the automatic pool
+      // event and the rewrite event describe the same chapter twice.
+      execution.activeSummaryTaskLogs = logs.filter((entry) => entry.stage !== 4);
       const currentStage: 2 | 3 | 4 = logs[0]?.stage ?? 2;
       emit("pipeline-progress", {
         projectId, stage: currentStage, stageName: nameFor(currentStage), operation: operationFor(currentStage),
-        status: logs.length ? "running" : "pending",
+        // An empty pool is also a live scheduler state: it can be waiting for
+        // the next retry window or for a slow provider response to settle.
+        // Only the durable terminal project-status event may release Pause.
+        status: "running",
         chapterId: logs[0]?.chapterId ?? "",
         chapterTitle: logs.map((entry) => entry.label).join("、"),
         activeChapterTitles: logs.map((entry) => entry.chapterTitle),
@@ -4602,9 +4618,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           ),
           () => execution.cancelRequested || summaryExecution.cancelRequested,
         );
-        const chapters = (Array.isArray(refreshed.chapters) ? refreshed.chapters : [])
-          .map(record)
-          .sort(compareChapterOrder);
+        const chapters = uniqueChaptersById(
+          (Array.isArray(refreshed.chapters) ? refreshed.chapters : [])
+            .map(record)
+            .sort(compareChapterOrder),
+        );
         const skipped = await requestUntilConnectionRecovers(
           () => readSummarySkipChapterIds(options.requestJson, projectId),
           () => execution.cancelRequested || summaryExecution.cancelRequested,
@@ -4889,10 +4907,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       ensureActive();
       const categoryIds = new Set(categories.map((category) => stringValue(category.id)));
       const categoryEnabled = new Map(categories.map((category) => [stringValue(category.id), category.enabled !== false]));
-      const chapters = (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record)
-        .filter((chapter) => !skippedChapterIds.has(stringValue(chapter.id)))
-        .filter((chapter) => !execution.chapterIds || execution.chapterIds.has(stringValue(chapter.id)))
-        .sort(compareChapterOrder);
+      const chapters = uniqueChaptersById(
+        (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record)
+          .filter((chapter) => !skippedChapterIds.has(stringValue(chapter.id)))
+          .filter((chapter) => !execution.chapterIds || execution.chapterIds.has(stringValue(chapter.id)))
+          .sort(compareChapterOrder),
+      );
       const selectedChapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)));
       const chapterTitles = new Map(chapters.map((chapter) => [stringValue(chapter.id), stringValue(chapter.title, stringValue(chapter.id))]));
       if (chapters.length === 0) {
@@ -5040,10 +5060,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       };
       const emitProgress = (status = "running"): void => {
         const activeTitles = [...active.values()];
-        const activeTaskLogs: ActiveTaskLog[] = [
+        const activeTaskLogByKey = new Map<string, ActiveTaskLog>();
+        for (const task of [
           ...(automaticExecutions.get(projectId)?.activeSummaryTaskLogs ?? []),
           ...[...active.entries()].map(([chapterId, chapterTitle]) => activeTaskLog(4, chapterId, chapterTitle)),
-        ];
+        ]) {
+          // The automatic scheduler installs stage-4 slots before the worker
+          // reaches its first await. Deduplicate by operation and chapter so
+          // a restart or a fast progress event cannot show duplicate rows.
+          activeTaskLogByKey.set(`${task.operation}:${task.chapterId}`, task);
+        }
+        const activeTaskLogs = [...activeTaskLogByKey.values()];
         emit("pipeline-progress", {
           projectId,
           stage: 4,

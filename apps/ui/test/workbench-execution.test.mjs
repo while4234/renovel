@@ -1384,6 +1384,7 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   const { createWorkbenchBridge } = await loadBridgeModule();
   globalThis.window ??= { location: { origin: "http://renovel.test" } };
   const calls = [];
+  const events = [];
   const plannedChapterIds = [];
   const publishedChapterIds = [];
   const chapters = [
@@ -1395,6 +1396,14 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
     },
     {
       ...neutralChapter("chapter-1", "succeeded", "待处理章节"),
+      needsRewrite: true,
+      rewriteReason: { scenes: [{ id: "scene-1" }] },
+    },
+    // A stale workspace refresh can contain the same chapter row twice while
+    // a previous automatic batch is being reconciled. It must still produce
+    // one plan and one publication for the chapter.
+    {
+      ...neutralChapter("chapter-1", "succeeded", "待处理章节（重复行）"),
       needsRewrite: true,
       rewriteReason: { scenes: [{ id: "scene-1" }] },
     },
@@ -1463,7 +1472,7 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   const bridge = createWorkbenchBridge({
     requestJson,
     authFetch: async () => { throw new Error("authFetch is not part of this test"); },
-    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
   });
 
   const result = await bridge.invoke("start_pipeline", { request: { projectId: "project-neutral" } });
@@ -1472,6 +1481,12 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   assert.deepEqual(plannedChapterIds, ["chapter-1"]);
   assert.deepEqual(publishedChapterIds, ["chapter-1"]);
   assert.equal(calls.some((call) => call.url.includes("chapterIds%5B%5D=chapter-0")), false);
+  const rewriteProgress = events.filter((event) => event.event === "pipeline-progress" && event.payload.stage === 4);
+  assert.ok(rewriteProgress.length > 0, "automatic rewrite emits progress");
+  for (const event of rewriteProgress) {
+    const keys = (event.payload.activeTaskLogs ?? []).map((task) => `${task.operation}:${task.chapterId}`);
+    assert.equal(new Set(keys).size, keys.length, "active rewrite rows are unique per operation and chapter");
+  }
 });
 
 test("automatic mode keeps its execution alive across a transient progress disconnect", async () => {
