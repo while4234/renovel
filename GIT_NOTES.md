@@ -6,6 +6,7 @@
 - Extracted file: `C:\Users\RondleLiu\Downloads\全卷_第五卷尾声后_短篇与外传.txt` (1,046,878 bytes; starts at `短篇集 Each Stories 第1话 荷包蛋`).
 - Validation: Rust workspace tests passed; UI unit suite 112/112 passed; UI typecheck and production build passed; `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run release:check -- --strict` passed. Android arm64 release build passed fixed signer, manifest/network checks, and `apksigner` v2 verification.
 - Manual-test artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,757,770 bytes, SHA-256 `35B13439803D3C5FB98C026EF6DA722D686663EED7AA736F74DE0F11EA65CBF9`.
+- Implementation commit: `9522a84`.
 
 ## 2026-10-13 — LAN sync preserves linked project IDs and transfers chapter data
 
