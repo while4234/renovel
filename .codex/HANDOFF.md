@@ -1,54 +1,45 @@
 # Project Handoff
 
-Last updated: 2026-10-13 21:23 Asia/Shanghai
-Project root: D:\workspace\reNovel
+Last updated: 2026-10-13 21:40 Asia/Shanghai
+Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
-
-修复半自动内容总结/场景识别在失败章节重试期间错误占用并发活动槽位的问题，完成桌面与 Android 发布包，并推送修复。
+复现 Android 长章节场景识别失败，确认根因并修复半自动总结/场景识别的瞬态失败恢复，重新生成 Windows 与 Android 包并完成验收、提交和推送。
 
 ## Current Position
-
-修复已提交在 `d450a9f`（`fix: recover long chapter scene requests`），发布记录在 `a8da15a`。半自动批次完成后进入重试等待时，桥接层现在保持项目 running 以保留暂停能力，但清空活动章节/任务日志；各失败章节的等待计时并行执行，随后以一个选中章节批次重新交给服务端并发池。Provider 对网关超时、5xx、限流和连接中断增加一次取消可控的瞬态重试。
+修复已提交为 d450a9f（fix: recover long chapter scene requests）。半自动重试等待期间保持项目 running 但清空活动槽位，多个失败章节并行等待后作为一个批次重试；Provider 对超时、连接中断、限流和网关/5xx 增加一次可取消的瞬态重试。超长章节继续使用自然边界分片。
 
 ## Recent Actions
-
-- 为半自动多章节重试增加活动槽位回归测试；UI 全套 121/121 通过。
-- 更新 server timeout recovery 回归断言，覆盖 Provider 自动恢复后的同一 client 行为。
-- 构建 Windows desktop Release 与 Android arm64 Release；APK v2 签名校验通过。
-- 严格发布检查 `npm.cmd run release:check -- --strict` 通过；最终提交后会再次生成并核对发布清单。
+- 从用户原始 TXT 提取六个 Android 失败章节，建立桌面半自动工程，固定并发 1。
+- 成功验收 6/6 总结、6/6 场景识别，共 77 个场景；最大章节 31,863 字。
+- 重建 Windows desktop Release 与 Android arm64 Release；新 APK 安装到 API 37 模拟器并读取现有已完成工程，确认 1 章 summary/identification 均 succeeded、并发 1。
+- 按用户要求停止重复长时间复测，未将临时复测工程作为最终验收证据。
 
 ## Changed / Relevant Files
-
-- `apps/ui/src/workbench-bridge.ts`: 半自动重试等待不再发布 phantom active logs；重试 delay 并行等待；中文网关/连接错误和 HTTP 5xx 可重试。
-- `apps/ui/test/workbench-execution.test.mjs`: 半自动批量重试活动槽位回归。
-- `crates/providers/src/lib.rs`: Provider 瞬态错误一次自动重试。
-- `apps/server/src/lib.rs`: timeout recovery 测试与 Provider 重试契约同步。
-- `target/release/renovel-native.exe`: Windows desktop Release。
-- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`: Android arm64 Release。
+- apps/ui/src/workbench-bridge.ts: 半自动重试等待和可重试错误识别。
+- apps/ui/test/workbench-execution.test.mjs: 重试活动槽位回归测试。
+- crates/providers/src/lib.rs: Provider 瞬态请求重试。
+- apps/server/src/lib.rs: timeout recovery 回归契约。
+- target/release/renovel-native.exe: Windows Release。
+- apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk: Android arm64 Release。
 
 ## Validation
-
-- `cargo test --workspace --no-fail-fast` -> 通过。
-- `cargo fmt --all -- --check`, `git diff --check` -> 通过。
-- `npm.cmd run lint`, `npm.cmd --prefix apps/ui run typecheck` -> 通过。
-- `npm.cmd --prefix apps/ui run test:unit` -> 121/121 通过。
-- `npm.cmd run build:desktop` -> 通过；SHA-256 `96C06A8174F80B25F6960B1FD82AEE2921AB471E36B710B813CC1E5853838BF2`。
-- `npm.cmd run build:android:release` -> 通过；APK 30,766,798 bytes，SHA-256 `50340D78E93B1AAAA03A9B357F8F35784A112D5A2F1B88E9F6A4D24B577D1DD`；apksigner v2 verified。
-- `npm.cmd run release:check -- --strict` -> 通过。
+- cargo test --workspace --no-fail-fast -> passed.
+- cargo fmt --all -- --check, git diff --check, npm.cmd run lint, UI typecheck -> passed.
+- npm.cmd --prefix apps/ui run test:unit -> 121/121 passed.
+- npm.cmd run build:desktop -> passed; SHA-256 96C06A8174F80B25F6960B1FD82AEE2921AB471E36B710B813CC1E5853838BF2.
+- npm.cmd run build:android:release -> passed; APK 30,766,798 bytes, SHA-256 50340D78E93B1AAAA03A9B357F8F35784A112D5A2F1B88E9F6A4D24B577D1DD; apksigner v2 verified.
+- npm.cmd run release:check -- --strict -> passed.
+- Final successful semi-automatic evidence: .codex/scene-identification-long-chapters-final.json (status-only local evidence; source/model response bodies not committed).
 
 ## Blockers / Risks
-
-- none
+none
 
 ## Next Steps
-
-1. 推送 `main` 当前领先 `origin/main` 的提交。
-2. 用户可安装上述 APK 复测半自动并发 3 的失败重试阶段。
+1. Verify origin/main contains the pushed commits.
 
 ## Notes For Next Session
-
-- `.codex/` 下有大量既存本地验收诊断，不要加入功能提交。
-- 重建桌面 Release 前先停止占用 `target/release/renovel-native.exe` 的精确旧进程。
+- .codex/ contains local diagnostics and temporary scripts; do not stage them.
+- Stop the exact renovel-native.exe process before rebuilding the desktop package.
