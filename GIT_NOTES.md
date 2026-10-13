@@ -2,8 +2,8 @@
 
 - 根因：`apps/ui/src/workbench-bridge.ts` 在批次结束进入重试等待时，先把待重试章节发布成活动章节并显示旧任务日志；服务端此时并没有正在执行的请求，且每章等待串行累积，造成并发槽位看似逐步归零、随后出现“0 章待处理”的假象。
 - 修复：等待阶段保持项目可暂停的 running 状态，但清空活动章节和活动任务日志；所有失败章节的重试延迟并行等待，再以一个选中章节批次重新进入服务端动态并发池。补充中文网关/连接错误与 HTTP 5xx 的可重试分类，并为 Provider 瞬态超时、连接、限流和 5xx 增加一次重试。
-- 验证：`cargo test --workspace --no-fail-fast`、`npm.cmd run lint`、UI typecheck、UI unit 121/121、桌面构建、Android arm64 构建、`npm.cmd run release:check -- --strict` 均通过。Windows SHA-256 为 `80053B6CBCB415189287EB80F19BC08DD164B5C45200F647C3A2D32C484B6B9F`；Android APK SHA-256 为 `50340D78E93B1AAAA03A9B357F8F35784A112D5A2F1B88E9F6A4D24B577D1DD`。
-- 提交：实现 `d450a9f`，此前发布记录 `a8da15a`；本次 handoff/Git 记录会另行提交并随 `main` 推送。
+- 验证：`cargo test --workspace --no-fail-fast`、`npm.cmd run lint`、UI typecheck、UI unit 121/121、桌面构建、Android arm64 构建、`npm.cmd run release:check -- --strict` 均通过。Windows SHA-256 为 `96C06A8174F80B25F6960B1FD82AEE2921AB471E36B710B813CC1E5853838BF2`；Android APK SHA-256 为 `50340D78E93B1AAAA03A9B357F8F35784A112D5A2F1B88E9F6A4D24B577D1DD`。
+- 提交：实现 `d450a9f`，此前发布记录 `a8da15a`；本次 handoff/Git 记录已纳入提交并随 `main` 推送。
 
 ## 2026-10-13 — Full 299-chapter desktop-to-Android sync acceptance
 

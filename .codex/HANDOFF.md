@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-13 21:16 Asia/Shanghai
+Last updated: 2026-10-13 21:23 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
 Status: ready_for_review
@@ -18,7 +18,7 @@ Status: ready_for_review
 - 为半自动多章节重试增加活动槽位回归测试；UI 全套 121/121 通过。
 - 更新 server timeout recovery 回归断言，覆盖 Provider 自动恢复后的同一 client 行为。
 - 构建 Windows desktop Release 与 Android arm64 Release；APK v2 签名校验通过。
-- 严格发布检查 `npm.cmd run release:check -- --strict` 通过，发布清单 source commit 为 `a8da15ab779a6ac543bc13464c822627960d78b7`。
+- 严格发布检查 `npm.cmd run release:check -- --strict` 通过；最终提交后会再次生成并核对发布清单。
 
 ## Changed / Relevant Files
 
@@ -35,7 +35,7 @@ Status: ready_for_review
 - `cargo fmt --all -- --check`, `git diff --check` -> 通过。
 - `npm.cmd run lint`, `npm.cmd --prefix apps/ui run typecheck` -> 通过。
 - `npm.cmd --prefix apps/ui run test:unit` -> 121/121 通过。
-- `npm.cmd run build:desktop` -> 通过；SHA-256 `80053B6CBCB415189287EB80F19BC08DD164B5C45200F647C3A2D32C484B6B9F`。
+- `npm.cmd run build:desktop` -> 通过；SHA-256 `96C06A8174F80B25F6960B1FD82AEE2921AB471E36B710B813CC1E5853838BF2`。
 - `npm.cmd run build:android:release` -> 通过；APK 30,766,798 bytes，SHA-256 `50340D78E93B1AAAA03A9B357F8F35784A112D5A2F1B88E9F6A4D24B577D1DD`；apksigner v2 verified。
 - `npm.cmd run release:check -- --strict` -> 通过。
 
@@ -45,7 +45,7 @@ Status: ready_for_review
 
 ## Next Steps
 
-1. 推送 `main` 当前领先 `origin/main` 的三个提交。
+1. 推送 `main` 当前领先 `origin/main` 的提交。
 2. 用户可安装上述 APK 复测半自动并发 3 的失败重试阶段。
 
 ## Notes For Next Session
