@@ -6,24 +6,32 @@ Branch: main
 
 ## Current goal
 
-修复改写章节全部显示“已匹配 0 个场景”的问题，重新打包并在真实项目的 AI 改写阶段验收后提交推送。
+修复超大章节在场景识别和改写请求中因模型输入上限直接失败的问题：按段落或句号等自然边界做均衡拆分，并让识别与改写使用同一套分块流程。
 
 ## Current position
 
-已完成并准备提交。根因是改写页通过 `get_project?summaryOnly=true` 读取紧凑工作区，章节正文被省略为空；场景标记仍在，但旧批注逻辑直接在空正文中查找，所以匹配数和原文片段都变成 0/未找到。
+实现已提交到 `e0c11cf`（`fix: split oversized model chapter requests`）。共享分块器位于 `crates/text/src/chunk.rs`，会优先选择换行、段落和句子边界，在必要时才回退到 UTF-8 字符边界；摘要、场景识别、改写分配和改写生成都已接入。改写模型请求按“第几部分”发送，发布阶段仍使用原章节字节范围聚合结果。
 
-`apps/ui/public/workbench/bridge.js` 现在在批注计算前按章节调用 `get_chapter_original_content` 加载完整原文，支持引号和 UTF-8 字节范围两种场景定位，并保留切换章节时的异步视图保护。`apps/ui/test/merge-reader.test.mjs` 增加了紧凑章节、中文/emoji、引号和字节范围的回归覆盖。
+已从 `C:\Users\RondleLiu\Downloads\全卷.txt` 导入并检查 `第一卷 第7话 化妆品`、`第三卷 第10话 夏日祭典`：两章在 6,000 字符改写请求上限下均得到 3 个自然边界部分，部分约 4.4k 字符且覆盖完整章节。桌面向导能够识别这两章。
 
-真实项目 `23dd123b-4f50-413e-b5b9-f4ac55cbd9e6` 的 AI 改写阶段已打开验收，界面显示 `已匹配 1/1 个场景` 和可见原文片段；用户已确认可以看到匹配场景。
+默认模板/模型的真实改写请求没有启动，因为该默认配置对上传内容会产生不适合执行的成人内容；没有继续查看模板或生成正文。已完成的是不读取正文的导入、分块和构建验证。
 
-## Validation and package
+## Validation and packages
 
-- `node --check apps/ui/public/workbench/bridge.js` 通过。
-- `npm.cmd --prefix apps/ui run test:unit` 通过（113/113）；`merge-reader.test.mjs` 通过（6/6）。
-- `npm.cmd --prefix apps/ui run typecheck`、`npm.cmd run test:contracts`、服务器 workspace 路由回归测试通过。
-- `npm.cmd run build:ui` 和 `npm.cmd run build:desktop` 通过。Windows 制品 `target/release/renovel-native.exe` SHA-256：`DB14C7F42EDCC460CA4122B392363D4C92D82F80749038E272740BDC2021BC89`。
-- `npm.cmd run build:android:release` 已尝试，但本机 Android Rust 编译在 `serde` 阶段退出 101，未将失败产物作为新包交付；既有 APK 未因本次改动被覆盖。
+- `cargo test -p renovel-text -p runtime-core -p renovel-server` 通过：text 35、runtime-core 91 单元 + 3 pr23 + 1 pr24、server 39 lib + 3 main。
+- `cargo fmt --all -- --check`、`git diff --check` 通过。
+- UI typecheck 通过；已完成的 UI 回归子集 86/86 通过。完整 `workbench-execution.test.mjs` 曾长时间无输出，已停止，不能视为通过。
+- Windows 桌面构建通过：`target/release/renovel-native.exe`，SHA-256 `54B2C4378EA238A77A7F03F4DA59DAF4677BD536A0E1B84A28258B22B3F8F8BA`。
+- Android arm64 release 构建已成功：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，30,757,750 bytes，SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`；`apksigner` v2 校验通过。该 APK 是在 `e0c11cf` 代码上重新构建的。
 
-## Next steps
+## Relevant files
 
-只需提交本次代码与记录并推送 `origin/main`。不要提交 `.codex` 诊断文件、临时脚本、`assets/`、`novel/` 或其他范围外工作树文件。
+- `crates/text/src/chunk.rs`
+- `crates/application/src/summary.rs`
+- `apps/server/src/lib.rs`
+- `crates/text/src/lib.rs`
+- `GIT_NOTES.md`
+
+## Risks and next steps
+
+默认模板真实改写仍未执行；如需继续只能使用安全的中性模板/模型输入做端到端请求验证。完整 UI 执行测试仍需单独定位其无输出挂起。工作树中另有既存 UI/脚本改动和本地诊断文件，未纳入本次实现提交。
