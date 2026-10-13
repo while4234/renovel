@@ -38,8 +38,9 @@ Status: done
 none
 
 ## Next Steps
-1. Verify origin/main contains the pushed commits.
+1. origin/main contains the pushed commits; install the APK only if a later device re-test is requested.
 
 ## Notes For Next Session
 - .codex/ contains local diagnostics and temporary scripts; do not stage them.
 - Stop the exact renovel-native.exe process before rebuilding the desktop package.
+
