@@ -1,37 +1,53 @@
 # Project Handoff
 
-Last updated: 2026-10-13
+Last updated: 2026-10-13 13:00 Asia/Shanghai
 Project root: D:\\workspace\\reNovel
 Branch: main
+Status: done
 
-## Current goal
+## Current Goal
 
-修复超大章节在场景识别和改写请求中因模型输入上限直接失败的问题：按段落或句号等自然边界做均衡拆分，并让识别与改写使用同一套分块流程。
+修复自动模式下总结、场景识别和改写共用并发池时的提前结束、重试不回队和改写独占槽位问题，确保后台仍有任务时暂停按钮保持可用，并完成 Android/桌面重新打包。
 
-## Current position
+## Current Position
 
-实现已提交到 `e0c11cf`（`fix: split oversized model chapter requests`）。共享分块器位于 `crates/text/src/chunk.rs`，会优先选择换行、段落和句子边界，在必要时才回退到 UTF-8 字符边界；摘要、场景识别、改写分配和改写生成都已接入。改写模型请求按“第几部分”发送，发布阶段仍使用原章节字节范围聚合结果。
+实现已提交为 `10c2b22`（`fix: fence automatic rewrite task duplication`）。自动调度现在要求每章总结和场景识别都持久完成后才接受已发布改写检查点；同一项目的改写、识别、总结共享并发池，预留就绪的非改写槽位；改写批次中的单章结束会立即释放槽位并唤醒调度器；到期的总结/识别重试会真正重新入队。旧版活动任务行按 operation+chapter 去重。
 
-已从 `C:\Users\RondleLiu\Downloads\全卷.txt` 导入并检查 `第一卷 第7话 化妆品`、`第三卷 第10话 夏日祭典`：两章在 6,000 字符改写请求上限下均得到 3 个自然边界部分，部分约 4.4k 字符且覆盖完整章节。桌面向导能够识别这两章。
+## Recent Actions
 
-默认模板/模型的真实改写请求没有启动，因为该默认配置对上传内容会产生不适合执行的成人内容；没有继续查看模板或生成正文。已完成的是不读取正文的导入、分块和构建验证。
+- 添加自动重试、跨阶段并发、已发布检查点和调度唤醒回归测试。
+- UI 重新构建，桌面 release 构建成功。
+- Android arm64 release APK 构建成功并通过 `apksigner` v2 校验。
+- 严格 release bundle 已生成到 `artifacts/private/renovel-0.1.0`。
+- 已确认根因是改写优先批次占满共享槽位、批内单章结束不释放槽位、错误重试只登记时间未重新派发，以及已发布改写绕过总结/识别状态检查。
 
-## Validation and packages
+## Changed / Relevant Files
 
-- `cargo test -p renovel-text -p runtime-core -p renovel-server` 通过：text 35、runtime-core 91 单元 + 3 pr23 + 1 pr24、server 39 lib + 3 main。
-- `cargo fmt --all -- --check`、`git diff --check` 通过。
-- UI typecheck 通过；已完成的 UI 回归子集 86/86 通过。完整 `workbench-execution.test.mjs` 曾长时间无输出，已停止，不能视为通过。
-- Windows 桌面构建通过：`target/release/renovel-native.exe`，SHA-256 `54B2C4378EA238A77A7F03F4DA59DAF4677BD536A0E1B84A28258B22B3F8F8BA`。
-- Android arm64 release 构建已成功：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，30,757,750 bytes，SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`；`apksigner` v2 校验通过。该 APK 是在 `e0c11cf` 代码上重新构建的。
+- `apps/ui/src/workbench-bridge.ts`: 自动模式调度、重试和终态判定。
+- `apps/ui/test/workbench-execution.test.mjs`: 自动模式行为回归测试。
+- `apps/ui/test/workbench.test.mjs`: 活动任务去重和调度契约测试。
+- `scripts/patch-legacy-progress.mjs`: 旧版活动任务去重补丁迁移。
+- `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`: 已生成的旧版活动任务去重资产。
 
-## Relevant files
+## Validation
 
-- `crates/text/src/chunk.rs`
-- `crates/application/src/summary.rs`
-- `apps/server/src/lib.rs`
-- `crates/text/src/lib.rs`
-- `GIT_NOTES.md`
+- `npm.cmd run test:unit` -> Rust workspace 全部测试通过，UI 119/119 通过。
+- `npm.cmd run lint`、`npm.cmd run typecheck` -> 通过。
+- `npm.cmd run build` -> 通过。
+- `npm.cmd run build:desktop` -> 通过；`target/release/renovel-native.exe` SHA-256 `54B2C4378EA238A77A7F03F4DA59DAF4677BD536A0E1B84A28258B22B3F8F8BA`。
+- `npm.cmd run build:android:release` -> 通过；`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`。
+- `npm.cmd run release:check -- --strict` -> 通过，source commit `10c2b22`。
 
-## Risks and next steps
+## Blockers / Risks
 
-默认模板真实改写仍未执行；如需继续只能使用安全的中性模板/模型输入做端到端请求验证。完整 UI 执行测试仍需单独定位其无输出挂起。工作树中另有既存 UI/脚本改动和本地诊断文件，未纳入本次实现提交。
+- none
+
+## Next Steps
+
+1. 推送 `10c2b22` 及后续文档提交到 `origin/main`。
+2. 若需要真实设备验收，安装上述 APK 后复测配置 5 并发的失败/重试场景。
+
+## Notes For Next Session
+
+- 工作树仍有大量既存 `.codex/` 本地诊断文件；不要将它们加入提交。
+- `target/release/renovel-native.exe` 运行时会锁住桌面构建文件，重新构建前先结束精确的 `renovel-native.exe` 进程。

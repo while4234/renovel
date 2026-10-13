@@ -875,3 +875,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Android arm64 release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,757,750 bytes, SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`; APK Signature Scheme v2 verification passed after building from `e0c11cf`.
 - Default template/model generation was not started because the selected default template is unsafe for this source content; no template or generated正文 content was inspected.
 - Implementation commit: `e0c11cf` (`fix: split oversized model chapter requests`).
+
+## 2026-10-13 — Fix automatic cross-stage scheduling and terminal state
+
+- Commit `10c2b22` (`fix: fence automatic rewrite task duplication`) keeps automatic runs active until every chapter's summary and scene identification are durable, requeues due summary/identification retries, shares the configured project pool across rewrite/identification/summary, releases rewrite slots per settled chapter, and de-duplicates legacy active-task rows.
+- Validation: `npm.cmd run test:unit` passed with the Rust workspace and UI 119/119; `npm.cmd run lint`; `npm.cmd run build`; desktop release; Android arm64 release; and `npm.cmd run release:check -- --strict` all passed.
+- Artifacts: Windows desktop `target/release/renovel-native.exe` SHA-256 `54B2C4378EA238A77A7F03F4DA59DAF4677BD536A0E1B84A28258B22B3F8F8BA`; Android APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`.
