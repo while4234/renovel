@@ -6,30 +6,27 @@ Branch: main
 
 ## Current goal
 
-修复自动模式在中转站连接中断期间错误显示“开始”，优化 TXT 对短篇集/外传的章节识别，并从用户上传的全卷文本提取第五卷尾声后的独立文本。
+完成 LAN 同步章节数据修复，重新打包，并用安卓模拟器把桌面端“时间循环：我成了杀害青梅的凶手”完整同步到手机端，确认章节正文可读后提交推送。
 
 ## Current position
 
-实现已完成，测试和构建通过。代码提交为 `9522a84`、`7ada88e`，验收记录为 `0d6d294`，已推送到 `origin/main`。自动模式现在对进度读取与工作区读取执行可取消的连接恢复重试；瞬时传输失败会查询持久化流水线状态，只有确认已终止或已完成才清理运行态，因此实际任务仍在服务端执行时继续显示“暂停”。自动调度等待重试时也保持运行态；终态 summary run 优先于滞后的 running 项目 DTO，避免 Pause 永久卡住；改写事件按操作+章节去重，重复 workspace 行只生成一次计划和发布，避免重新开始后出现重复改写。
+目标已完成。根因是预览计划里的 `peerEntityId` 没有进入发送包：发送端仍用桌面项目 ID 作为包根 ID，安卓导入后新建了第二个项目，原先已配对的同名项目保持空章节。`apps/server/src/sync.rs` 现在在发送项目包前把项目根 ID改成匹配的对端项目 ID；`crates/storage/src/lib.rs` 增加了根 ID 重映射、源文和 split/chapter 数据回归覆盖。
 
-TXT 拆分器新增 `短篇集/短篇/番外/外传` 及 `Side Story/Another Side Story/Extra Story` 前缀后的 `第N话/章/回...` 识别，并跳过集合内部重新编号造成的误报。兼容回退识别和 legacy 向导默认规则也包含“话”。用户文本的独立尾部文件已生成到 `C:\Users\RondleLiu\Downloads\全卷_第五卷尾声后_短篇与外传.txt`。
+真实验收使用桌面项目 `23dd123b-4f50-413e-b5b9-f4ac55cbd9e6`（299 章）和安卓项目 `6316e4c1-e22e-44cf-8865-849a2deaae21`。预览命中同名项目并只执行这一项，传输 `0ffc3dbb-2bb1-44c8-894d-d000eb4d2b22` 返回 sent=1、received=1、errors=0。安卓端最终只有一个同名项目，299 章，源文 2,050,072 字节，split 299 章/304 节点；首章、中章、末章正文均非空，首章已在安卓阅读器界面打开验证。
 
 ## Relevant files
 
-- `apps/ui/src/workbench-bridge.ts`: 自动模式连接恢复、持久化运行态判定、自动调度空档保护、章节/事件去重和兼容章节回退识别。
-- `scripts/patch-legacy-progress.mjs`: legacy 流水线运行态保护。
-- `scripts/patch-legacy-modes.mjs`, `apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js`: TXT 规则向导默认值和“话”示例。
-- `crates/text/src/split.rs`: 集合章节识别、编号告警抑制和回归测试。
-- `apps/ui/test/workbench-execution.test.mjs`, `apps/ui/test/workbench.test.mjs`: 连接中断和静态 bundle 回归覆盖。
-- `GIT_NOTES.md`: 验收、构建和制品记录。
+- `apps/server/src/sync.rs`: 发送项目包时保留已匹配对端项目 ID。
+- `crates/storage/src/lib.rs`: 项目包根 ID 重映射和章节数据回归测试。
+- `GIT_NOTES.md`: 修复、构建和完整 299 章模拟器验收记录。
+- `.codex/sync-emulator-full-*.json`, `.codex/android-sync-full-*.png`: 本地忽略的验收证据。
 
-## Validation
+## Validation and package
 
-- Rust workspace tests passed; UI unit suite 112/112 passed; UI typecheck and production build passed.
-- `cargo fmt --all -- --check`, `git diff --check`, and `npm.cmd run release:check -- --strict` passed.
-- Android arm64 release APK passed fixed signing, manifest/network policy, and `apksigner` v2 verification. Artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `9272B430209E72A42FC3A2CDB85B568E28ECF64005FD60FE5880E624A29E084C`.
-- Original TXT preview: 140 chapters, 22 volumes, 0 warnings. Extracted tail preview: 58 chapters, 0 warnings.
+- Rust、storage/server sync、UI typecheck/unit、contracts、PR23、lint、syntax、sync simulation、`git diff --check` 已通过；之前的 `cargo fmt --all -- --check` 也通过（当前工作树另有与本任务无关的 UI bridge/test 修改）。
+- 严格发布清单 `artifacts/private/renovel-0.1.0/manifest.json` 的 sourceCommit 为 `356c63c25797364f4ccba76694028e16ad1008fc`，Windows 制品 SHA-256 为 `177CC2A3A031749E9317452C8C8D7E0C04F43A20DC6DAC2F79047B2FC60A49E0`，Android arm64 APK SHA-256 为 `9272B430209E72A42FC3A2CDB85B568E28ECF64005FD60FE5880E624A29E084C`，APK v2 校验已通过。
+- LAN 修复提交为 `ca5107c`；当前 `main`/`origin/main` 已包含该提交及后续提交。
 
 ## Next steps
 
-后续如需继续，只需从 `origin/main` 读取本交接记录。不要提交 `.codex` 诊断文件、临时脚本、`assets/`、`novel/` 等本地产物。
+无必需后续。不要提交 `.codex` 诊断文件、临时脚本、`assets/`、`novel/` 或本任务范围外的工作树修改。
