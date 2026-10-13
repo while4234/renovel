@@ -840,3 +840,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows release executable: `target/release/renovel-native.exe`, SHA-256 `177CC2A3A031749E9317452C8C8D7E0C04F43A20DC6DAC2F79047B2FC60A49E0`.
 - Android arm64 release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `93841CDD5FE5D0EA279666D2DAF1A9A68DE8C4974B9618B8C86A4D55B81910C5`; APK Signature Scheme v2 verification passed. User manually accepted Android Start/Pause behavior.
 - Real Windows acceptance reproduced a running stage, Pause, and immediate settings dialog opening without the prior Vue `patchBlockChildren` error. Current task leaves unrelated `crates/text/src/split.rs` and local diagnostics outside the feature commit.
+- Implementation commit: `d08a2d1` (`fix: stabilize pipeline recovery and paused settings`).
