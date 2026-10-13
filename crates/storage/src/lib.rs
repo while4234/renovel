@@ -8915,13 +8915,39 @@ mod tests {
         assert!(!tables.contains_key("templates"));
         assert!(!tables.contains_key("template_revisions"));
 
-        target.apply_sync_entity(&entity).expect("import project");
+        // Exercise the same-name association path used by LAN send: the
+        // package's original project ID must be remapped to an already
+        // existing peer project ID while all source-bound rows remain intact.
+        let existing_peer_project = target
+            .create_project("项目范围不携带全局配置")
+            .expect("existing peer project");
+        let mut linked_entity = entity.clone();
+        linked_entity.entity_id = existing_peer_project.id.to_string();
+        target
+            .apply_sync_entity(&linked_entity)
+            .expect("import project");
         assert_eq!(
             target
-                .get_project_snapshot(project_id)
+                .get_project_snapshot(existing_peer_project.id)
                 .expect("snapshot")
                 .model_id,
             model.id
+        );
+        let imported_source = target
+            .get_source_for_project(existing_peer_project.id)
+            .expect("imported source");
+        assert_eq!(
+            target
+                .read_source_revision_text(imported_source.id, 1)
+                .expect("imported source text"),
+            "项目原文"
+        );
+        assert_eq!(
+            target
+                .get_split_revision(imported_source.id, 1)
+                .expect("imported split")
+                .chapter_count,
+            1
         );
         assert_eq!(
             target

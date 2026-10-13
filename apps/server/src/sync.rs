@@ -424,6 +424,26 @@ impl SyncCoordinator {
                                 entity.entity_id.as_str(),
                             ))
                         })
+                        .map(|mut entity| {
+                            // A name-matched project already exists on the
+                            // peer under its own ID.  Send the package with
+                            // that peer ID so import_sync_project_package
+                            // replaces the linked project instead of creating
+                            // a second project while the original empty one
+                            // remains visible to the user.
+                            if entity.scope == SyncScope::Projects
+                                && entity.entity_kind == "project"
+                                && let Some(item) = actions.iter().find(|item| {
+                                    item.scope == entity.scope
+                                        && item.entity_kind == entity.entity_kind
+                                        && item.entity_id == entity.entity_id
+                                })
+                                && let Some(peer_entity_id) = item.peer_entity_id.as_deref()
+                            {
+                                entity.entity_id = peer_entity_id.to_owned();
+                            }
+                            entity
+                        })
                         .collect::<Vec<_>>();
                     self.send_apply(
                         &request.address,
@@ -2221,7 +2241,47 @@ mod tests {
                 .iter()
                 .any(|item| item.name == "Left")
         );
+        // Create the peer placeholder first so its logical version is older,
+        // matching the real partial-transfer recovery case.
+        let existing_peer_project = right_storage
+            .create_project("完整项目")
+            .expect("existing peer project");
+        right_storage
+            .list_sync_entities(&[SyncScope::Projects])
+            .expect("catalog existing peer project");
         let project = left_storage.create_project("完整项目").expect("project");
+        let source = left_storage
+            .create_source(project.id)
+            .expect("project source");
+        let source_revision = left_storage
+            .append_source_revision(source.id, 0, "第一章\n完整章节内容".as_bytes(), "UTF-8")
+            .expect("project source revision");
+        let split_json = serde_json::json!({
+            "nodes": [{
+                "kind": "chapter",
+                "title": "第一章",
+                "text": "第一章\n完整章节内容",
+                "byte_start": 0,
+                "byte_end": 26,
+                "chapter_index": 0,
+                "rule": "test",
+                "score": 100,
+            }],
+            "chapter_count": 1,
+            "volume_count": 0,
+        })
+        .to_string();
+        left_storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "sync-project-split",
+                "{}",
+                split_json.as_bytes(),
+                1,
+                1,
+            )
+            .expect("project split revision");
         let project_preview = left
             .preview(&SyncPreviewRequest {
                 address: "127.0.0.1".to_owned(),
@@ -2246,10 +2306,30 @@ mod tests {
         .expect("project transfer");
         assert_eq!(
             right_storage
-                .get_project(project.id)
+                .get_project(existing_peer_project.id)
                 .expect("synced project")
                 .name,
             "完整项目"
+        );
+        assert_eq!(
+            right_storage.list_projects().expect("peer projects").len(),
+            1
+        );
+        let received_source = right_storage
+            .get_source_for_project(existing_peer_project.id)
+            .expect("synced source");
+        assert_eq!(
+            right_storage
+                .read_source_revision_text(received_source.id, 1)
+                .expect("synced source text"),
+            "第一章\n完整章节内容"
+        );
+        assert_eq!(
+            right_storage
+                .get_split_revision(received_source.id, 1)
+                .expect("synced split")
+                .chapter_count,
+            1
         );
         let left_state = left.state().expect("left state");
         let left_port = left_state.port.expect("left port");
