@@ -246,6 +246,11 @@
 
   function updateState(next) {
     state = next || {};
+    var direction = String(document.querySelector("#renovel-sync-direction") && document.querySelector("#renovel-sync-direction").value || defaultDirection());
+    var currentGrant = (state.grants || []).find(function (grant) {
+      return grant.peerDeviceId === selectedPeerDeviceId && grant.direction === direction && Number(grant.expiresAt || 0) > Math.floor(Date.now() / 1000);
+    });
+    activeGrantId = currentGrant ? currentGrant.grantId : "";
     handleConnectionRequests(state);
     var status = document.querySelector("#renovel-sync-status");
     if (!status) return;
