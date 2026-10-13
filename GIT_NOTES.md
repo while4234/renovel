@@ -1,3 +1,11 @@
+## 2026-10-13 — LAN sync preserves linked project IDs and transfers chapter data
+
+- Root cause: a project preview carried `peerEntityId`, but the send path serialized the local project ID into the full project package. Android imported that package as a second project, leaving the already matched project empty while reporting a successful transfer.
+- Fix: `apps/server/src/sync.rs` rewrites the outgoing project record to the matched peer project ID before transport. `crates/storage/src/lib.rs` now verifies that package import remaps the project root and preserves source text plus split/chapter rows.
+- Android emulator acceptance used the rebuilt arm64 APK (`emulator-5554`, installed with adb). Preview contained `LAN-SYNC-CHAPTER-CHECK` with local ID `4b3522a0-6911-4b31-b6f2-8fce9700daad`, peer ID `dd4c0216-935f-44d9-9196-c30eb8851042`, and reason `本机版本更新`. Execute transfer `a0e5120c-132f-4ba6-b765-557958861760` reported sent 1, received 1, unchanged 0, errors 0. Android then had one matching project, one chapter, split revision 1 with one chapter, title `第1章 安卓同步正文验收`, and the expected desktop text `这是电脑端保存的章节正文，用来验证同步后章节不为空。`.
+- Validation: cargo format check; storage/server sync regressions; storage and server test suites; UI typecheck and unit tests; contracts, PR23, sync simulation, Rust lint, syntax check, and `git diff --check` all passed. Strict release packaging passed at implementation commit `ca5107c7d909ffd467b0310300089ff14fa2c47f`.
+- Release artifacts: Windows desktop `target/release/renovel-native.exe`, 24,451,584 bytes, SHA-256 `5D77BCD59CEAA6A31608E90B5C96A3E123452F4A58FCC39EE0E5FF6DFD0EED17`; Android arm64 APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 30,754,410 bytes, SHA-256 `93841CDD5FE5D0EA279666D2DAF1A9A68DE8C4974B9618B8C86A4D55B81910C5`, APK v2 verified.
+
 ## 2026-10-12 — LAN sync project selection and hard-delete semantics
 
 - LAN sync now persists an explicitly selected trusted peer, keeps the pairing code visible for immediate preview, and allows a fresh pairing code to restore a revoked peer. Preview/execute carry the peer ID when multiple trusted devices exist.
