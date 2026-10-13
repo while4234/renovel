@@ -1,3 +1,12 @@
+## 2026-10-14 — Workbench read-path performance optimization
+
+- Added one-query project catalog, metadata-only workspace index, and dedicated single-chapter reader endpoints; legacy endpoints remain available for older clients.
+- Added `spawn_blocking` around workspace/catalog/reader reads, four WAL read connections, batched current rewrite lookup, summary payload availability aggregation, and a bounded hash-bound split chapter index/blob cache.
+- Updated the TypeScript and legacy iframe bridges with short-lived read caching, in-flight request reuse, lazy chapter details, version-bound reader bodies, stale-response fencing, and coalesced progress refreshes.
+- Validation: `cargo test -p renovel-storage -p renovel-server` (51 storage + 43 server tests), UI typecheck, UI unit tests 121/121, Rust format check, Node syntax checks, and `git diff --check` passed.
+- Fixed 23-project/60-chapter p95 measurements and desktop/Android cold/warm acceptance remain follow-up validation items.
+- Commit: `perf: optimize workbench read paths` (current working tree commit).
+
 ## 2026-10-13 — 半自动失败章节重试释放并发槽位
 
 - 根因：`apps/ui/src/workbench-bridge.ts` 在批次结束进入重试等待时，先把待重试章节发布成活动章节并显示旧任务日志；服务端此时并没有正在执行的请求，且每章等待串行累积，造成并发槽位看似逐步归零、随后出现“0 章待处理”的假象。

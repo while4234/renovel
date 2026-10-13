@@ -915,6 +915,7 @@
   var mergeReaderChapterOrderState = { projectId: "", chapters: null, loading: null };
   var mergeReaderContentState = { projectId: "", chapterId: "", loading: null };
   var mergeReaderLoadSequence = 0;
+  var mergeReaderBodyInflight = new Map();
 
   function mergeReaderChapterTitle(chapter) {
     if (!chapter || typeof chapter !== "object") return "";
@@ -1171,23 +1172,28 @@
       }
       return Promise.resolve(false);
     }
+    var rewrite = chapter && (chapter.currentRewrite || chapter.current_rewrite || {});
+    var key = [projectId, chapterId, chapter && (chapter.sourceHash || chapter.source_hash) || "", rewrite.resultHash || rewrite.result_hash || ""].join("|");
     var requestSequence = ++mergeReaderLoadSequence;
     mergeReaderContentState.projectId = projectId;
     mergeReaderContentState.chapterId = chapterId;
     mergeReaderContentState.loading = chapterId;
-    return Promise.resolve(bridge().invoke("get_chapter_reader_content", { id: chapterId, projectId: projectId }))
-      .then(function (response) {
-        if (!response || !response.success || !response.data) return false;
-        // Rapid taps on virtualized rows can resolve out of order. The
-        // latest selection owns the reader so an older response cannot
-        // replace it on Android WebView.
-        if (requestSequence !== mergeReaderLoadSequence) return false;
-        return mergeReaderRenderContent(response.data, chapter);
-      })
-      .catch(function () { return false; })
-      .finally(function () {
-        if (mergeReaderContentState.chapterId === chapterId) mergeReaderContentState.loading = null;
-      });
+    stageMain.setAttribute("data-renovel-reader-loading", "true");
+    // The parent bridge owns the bounded, version-aware body cache. Keep
+    // only in-flight requests here so stale navigation metadata cannot pin a
+    // superseded rewrite in the iframe for the lifetime of the project.
+    var request = mergeReaderBodyInflight.get(key) || Promise.resolve(bridge().invoke("get_chapter_reader_content", { id: chapterId, projectId: projectId })).finally(function () { mergeReaderBodyInflight.delete(key); });
+    mergeReaderBodyInflight.set(key, request);
+    return request.then(function (response) {
+      if (!response || !response.success || !response.data) return false;
+      if (requestSequence !== mergeReaderLoadSequence || currentProjectId() !== projectId || !isMergeOutputView()) return false;
+      return mergeReaderRenderContent(response.data, chapter);
+    }).catch(function () { return false; }).finally(function () {
+      if (mergeReaderContentState.chapterId === chapterId) {
+        mergeReaderContentState.loading = null;
+        stageMain.removeAttribute("data-renovel-reader-loading");
+      }
+    });
   }
 
   function mergeReaderSelectChapter(index) {
@@ -1318,7 +1324,7 @@
     Array.prototype.slice.call(proseParent.querySelectorAll(".renovel-scene-annotations")).forEach(function (panel) {
       if (panel.parentNode === proseParent) panel.parentNode.removeChild(panel);
     });
-    bridge().invoke("get_project", { id: projectId }).then(function (response) {
+    bridge().invoke("get_project", { id: projectId }).then(async function (response) {
       if (isMergeOutputView()) {
         removeSceneDecorations(prose);
         return;
@@ -1326,6 +1332,13 @@
       var data = response && response.success ? response.data || {} : {};
       var chapters = Array.isArray(data.chapters) ? data.chapters : [];
       var chapter = chapters.find(function (item) { return plain(item && item.title) === title; });
+      var initialReason = chapter && chapter.rewriteReason;
+      var initialMarkers = initialReason && Array.isArray(initialReason.markers) ? initialReason.markers : [];
+      if (!initialMarkers.length && chapter && chapter.id) {
+        var detail = await bridge().invoke("get_chapter", { id: chapter.id, projectId: projectId });
+        if (detail && detail.success) chapter = detail.data;
+        if (isMergeOutputView() || currentProjectId() !== projectId || roleText(titleElement) !== title) return;
+      }
       var reason = chapter && chapter.rewriteReason;
       var markers = reason && Array.isArray(reason.markers) ? reason.markers : [];
       if (!markers.length) {

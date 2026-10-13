@@ -68,7 +68,7 @@ impl Storage {
         &self,
         project_id: EntityId,
     ) -> Result<Option<WorkbenchCheckpoint>, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         Ok(connection
             .query_row(
                 "SELECT c.project_id, c.source_id, c.source_revision,

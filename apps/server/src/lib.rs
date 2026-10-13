@@ -29,7 +29,9 @@ use renovel_templates::{
     ConflictStrategy, TemplateDocument, TemplateError, TemplateFormat, TemplateManager,
     parse_template,
 };
-use renovel_text::split::{DocumentNodeKind, SplitDocument, SplitOptions, SplitPreview};
+#[cfg(test)]
+use renovel_text::split::DocumentNodeKind;
+use renovel_text::split::{SplitOptions, SplitPreview};
 use renovel_text::{DEFAULT_MAX_INPUT_BYTES, EncodingKind, split_text_balanced};
 use runtime_contracts::{HealthResponse, RuntimePort, RuntimeResponse};
 use runtime_core::PipelineRunRequest;
@@ -211,6 +213,7 @@ fn base_router() -> Router<AppState> {
             axum::routing::delete(sync_revoke),
         )
         .route("/api/projects", get(list_projects))
+        .route("/api/projects/catalog", get(list_project_catalog))
         .route(
             "/api/projects/{project_id}",
             get(get_project).put(update_project).delete(delete_project),
@@ -241,6 +244,10 @@ fn base_router() -> Router<AppState> {
         .route(
             "/api/projects/{project_id}/workspace",
             get(project_workspace),
+        )
+        .route(
+            "/api/projects/{project_id}/chapters/{chapter_id}/reader",
+            get(read_chapter_reader),
         )
         .route(
             "/api/projects/{project_id}/workbench-checkpoint",
@@ -534,9 +541,19 @@ struct WorkspaceQuery {
     /// reads keep the decoded summary payload available for scene review.
     #[serde(default)]
     progress_only: bool,
+    /// Return the project index read model without chapter bodies or history.
+    #[serde(default)]
+    view: Option<String>,
     /// Restrict the read model to one chapter.  Chapter refreshes triggered by
     /// the legacy progress panel use this form after each terminal task event.
     chapter_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ReaderQuery {
+    #[serde(default)]
+    include_original: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1949,6 +1966,80 @@ async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
         Ok(projects) => (StatusCode::OK, Json(json!({"projects": projects}))),
         Err(error) => storage_error_response(error),
     }
+}
+
+/// Compact project read model used by the legacy iframe workbench.  This is
+/// deliberately separate from the compatibility `/api/projects` endpoint so
+/// older clients can keep their existing payload while new clients avoid the
+/// per-project workspace/settings fan-out.
+async fn list_project_catalog(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        )
+            .into_response();
+    };
+    let storage = Arc::clone(wizard.storage());
+    let result = tokio::task::spawn_blocking(move || storage.list_project_catalog()).await;
+    match result {
+        Ok(Ok(records)) => {
+            let projects = records
+                .into_iter()
+                .map(|record| {
+                    json!({
+                        "id": record.project.id,
+                        "name": record.project.name,
+                        "createdAt": record.project.created_at,
+                        "updatedAt": record.project.updated_at,
+                        "revision": record.project.revision,
+                        "chapterCount": record.chapter_count,
+                        "rewrittenChapterCount": record.rewritten_chapter_count,
+                        "summaryCompletedCount": record.summary_completed_count,
+                        "identificationCompletedCount": record.identification_completed_count,
+                        "runStatus": record.latest_run_status,
+                        "processStage": record.latest_process_stage,
+                        "hasRunningTask": record.has_running_task,
+                        "currentStage": record.checkpoint_stage.unwrap_or(if record.latest_process_stage.as_deref() == Some("identification") { 3 } else { 2 }),
+                    })
+                })
+                .collect::<Vec<_>>();
+            conditional_json(json!({"projects": projects}), &headers)
+        }
+        Ok(Err(error)) => storage_error_response(error).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("catalog worker failed: {error}")})),
+        )
+            .into_response(),
+    }
+}
+
+fn conditional_json(payload: serde_json::Value, headers: &HeaderMap) -> Response {
+    let bytes = serde_json::to_vec(&payload).expect("JSON value serialization");
+    let etag = format!("\"{}\"", sha256_hex(&bytes));
+    let matched = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|tag| tag.trim().trim_start_matches("W/") == etag || tag.trim() == "*")
+        });
+    let mut response = if matched {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+    };
+    response.headers_mut().insert(
+        header::ETAG,
+        HeaderValue::from_str(&etag).expect("hash ETag"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    response
 }
 
 async fn get_project(
@@ -3459,11 +3550,112 @@ async fn current_summary_chapter(
     }
 }
 
+async fn read_chapter_reader(
+    State(state): State<AppState>,
+    Path((project_id, chapter_id)): Path<(EntityId, String)>,
+    Query(query): Query<ReaderQuery>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        );
+    };
+    let storage = Arc::clone(wizard.storage());
+    let result = tokio::task::spawn_blocking(move || {
+        load_chapter_reader(&storage, project_id, &chapter_id, query.include_original)
+    })
+    .await;
+    match result {
+        Ok(Ok(payload)) => (StatusCode::OK, Json(payload)),
+        Ok(Err(error)) => storage_error_response(error),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("chapter reader worker failed: {error}")})),
+        ),
+    }
+}
+
+fn load_chapter_reader(
+    storage: &Storage,
+    project_id: EntityId,
+    chapter_id: &str,
+    include_original: bool,
+) -> Result<serde_json::Value, renovel_storage::StorageError> {
+    let project = storage.get_project(project_id)?;
+    let snapshot = storage.get_project_snapshot(project_id)?;
+    let source_revision =
+        storage.get_source_revision(snapshot.source_id, snapshot.source_revision)?;
+    let split_revision = storage.get_split_revision(snapshot.source_id, snapshot.split_revision)?;
+    let index = storage.split_chapter_index(&split_revision.node_blob_hash)?;
+    let chapter = index
+        .iter()
+        .find(|chapter| chapter.id == chapter_id)
+        .ok_or_else(|| renovel_storage::StorageError::NotFound {
+            entity: "chapter",
+            id: chapter_id.to_owned(),
+        })?;
+    let current = storage
+        .current_rewrite_revision(snapshot.source_id, snapshot.source_revision, chapter_id)?
+        .filter(|revision| revision.split_revision == snapshot.split_revision);
+    let result_text = match current.as_ref() {
+        Some(revision) => storage.read_rewrite_revision_text(revision.id)?,
+        None => String::new(),
+    };
+    let use_result = !result_text.trim().is_empty();
+    let original = if include_original || !use_result {
+        storage.read_split_chapter_text(chapter)?
+    } else {
+        String::new()
+    };
+    let original_hash = &chapter.source_hash;
+    let display_text = if use_result { &result_text } else { &original };
+    let result_hash = current
+        .as_ref()
+        .map(|revision| revision.result_hash.clone());
+    Ok(json!({
+        "project": project,
+        "chapterId": chapter_id,
+        "title": chapter.title,
+        "source": if include_original { json!({"text": original, "hash": original_hash}) } else { serde_json::Value::Null },
+        "sourceHash": original_hash,
+        "result": current.as_ref().map(|revision| json!({
+            "hash": revision.result_hash,
+            "revisionId": revision.id,
+            "qualityStatus": revision.quality_status,
+        })),
+        "displayText": display_text,
+        "sourceType": if use_result { "rewrite" } else { "original" },
+        "wordCount": count_graphemes_non_whitespace(display_text),
+        "resultHash": result_hash,
+        "sourceRevision": source_revision.revision,
+        "splitRevision": split_revision.revision,
+        "textAvailable": true,
+    }))
+}
+
 async fn project_workspace(
     State(state): State<AppState>,
     Path(project_id): Path<EntityId>,
     Query(query): Query<WorkspaceQuery>,
 ) -> impl IntoResponse {
+    let result =
+        tokio::task::spawn_blocking(move || build_project_workspace(&state, project_id, query))
+            .await;
+    match result {
+        Ok(response) => response,
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("workspace worker failed: {error}")})),
+        ),
+    }
+}
+
+fn build_project_workspace(
+    state: &AppState,
+    project_id: EntityId,
+    query: WorkspaceQuery,
+) -> (StatusCode, Json<serde_json::Value>) {
     let Some(wizard) = state.service.wizard() else {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -3499,20 +3691,9 @@ async fn project_workspace(
                         Ok(revision) => revision,
                         Err(error) => return storage_error_response(error),
                     };
-                let split_bytes = match storage
-                    .read_split_revision(snapshot.source_id, snapshot.split_revision)
-                {
-                    Ok(bytes) => bytes,
+                let index = match storage.split_chapter_index(&split_revision.node_blob_hash) {
+                    Ok(index) => index,
                     Err(error) => return storage_error_response(error),
-                };
-                let split: SplitDocument = match serde_json::from_slice(&split_bytes) {
-                    Ok(split) => split,
-                    Err(error) => {
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({"error": format!("split revision is invalid: {error}")})),
-                        );
-                    }
                 };
                 let summary_runs = storage.list_summary_runs(project_id).unwrap_or_default();
                 let summary_run = summary_runs.last().cloned();
@@ -3520,6 +3701,18 @@ async fn project_workspace(
                     .as_ref()
                     .and_then(|run| storage.list_summary_chapters(run.id).ok())
                     .unwrap_or_default();
+                let summary_availability = summary_run
+                    .as_ref()
+                    .and_then(|run| storage.summary_payload_availability(run.id).ok())
+                    .unwrap_or_default();
+                let skipped_chapters = storage
+                    .get_project_settings(project_id)
+                    .ok()
+                    .and_then(|settings| {
+                        serde_json::from_str::<serde_json::Value>(&settings.strategy_json).ok()
+                    })
+                    .and_then(|strategy| strategy.get("summarySkipChapterIds").cloned())
+                    .unwrap_or_else(|| json!([]));
                 let approved_scene_set = summary_run
                     .as_ref()
                     .and_then(|run| storage.current_approved_scene_set(run.id).ok().flatten());
@@ -3533,31 +3726,22 @@ async fn project_workspace(
                     .as_deref()
                     .map(str::trim)
                     .filter(|id| !id.is_empty());
-                let compact_workspace =
-                    (query.summary_only || query.progress_only) && requested_chapter_id.is_none();
-                let chapters = split
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, node)| node.kind == DocumentNodeKind::Chapter)
-                    .filter(|(index, node)| {
-                        requested_chapter_id.is_none_or(|requested| {
-                            format!("chapter-{}", node.chapter_index.unwrap_or(*index)) == requested
-                        })
-                    })
-                    .map(|(index, node)| {
-                        let chapter_id = format!(
-                            "chapter-{}",
-                            node.chapter_index.unwrap_or(index)
-                        );
-                        let current = storage
-                            .current_rewrite_revision(
-                                snapshot.source_id,
-                                snapshot.source_revision,
-                                &chapter_id,
-                            )
-                            .ok()
-                            .flatten();
+                let index_view = query.view.as_deref() == Some("index");
+                let compact_workspace = (query.summary_only || query.progress_only || index_view)
+                    && requested_chapter_id.is_none();
+                let current_rewrites = storage
+                    .list_current_rewrite_revisions(snapshot.source_id, snapshot.source_revision)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|revision| (revision.chapter_id.clone(), revision))
+                    .collect::<HashMap<_, _>>();
+                let chapters = index.iter()
+                    .filter(|chapter| requested_chapter_id.is_none_or(|id| chapter.id == id))
+                    .map(|node| {
+                        let chapter_id = node.id.clone();
+                        let original = if query.progress_only || index_view { String::new() } else { storage.read_split_chapter_text(node).unwrap_or_default() };
+                        let current = current_rewrites.get(&chapter_id)
+                            .filter(|revision| revision.split_revision == snapshot.split_revision);
                         let history = if compact_workspace {
                             Vec::new()
                         } else {
@@ -3601,7 +3785,7 @@ async fn project_workspace(
                             // reopened.  It still needs the current rewrite
                             // body to render the original/rewritten compare;
                             // only progress-only polling may omit the body.
-                            let compact_rewrite = query.progress_only;
+                            let compact_rewrite = query.progress_only || index_view;
                             let text = if compact_rewrite {
                                 String::new()
                             } else {
@@ -3624,7 +3808,7 @@ async fn project_workspace(
                                 "qualityEvaluation": if compact_rewrite {
                                     json!({"status": revision.quality_status})
                                 } else {
-                                    rewrite_quality_payload(&snapshot, &node.text, revision, &text)
+                                    rewrite_quality_payload(&snapshot, &original, revision, &text)
                                 },
                                 "text": text,
                             });
@@ -3639,11 +3823,14 @@ async fn project_workspace(
                         let summary = summary_chapters
                             .iter()
                             .find(|chapter| {
-                                chapter.chapter_id
-                                    == format!("chapter-{}", node.chapter_index.unwrap_or(index))
+                                chapter.chapter_id == chapter_id
                             })
                             .map(|chapter| {
-                                summary_chapter_payload(storage, chapter, query.progress_only)
+                                if index_view {
+                                    summary_chapter_index_payload(chapter, summary_availability.get(&chapter.id).copied().unwrap_or_default())
+                                } else {
+                                    summary_chapter_payload(storage, chapter, query.progress_only)
+                                }
                             });
                         let summary_revision = summary.as_ref().and_then(|value| {
                             value
@@ -3658,19 +3845,20 @@ async fn project_workspace(
                             .unwrap_or(serde_json::Value::Null);
                         json!({
                             "id": chapter_id,
-                            "order": node.chapter_index.unwrap_or(index),
+                            "order": node.order,
                             "title": node.title,
-                            "kind": node.kind,
+                            "kind": "chapter",
                             "text": if compact_workspace {
                                 "".to_owned()
                             } else {
-                                node.text.clone()
+                                original.clone()
                             },
-                            "wordCount": count_graphemes_non_whitespace(&node.text),
+                            "wordCount": node.word_count,
                             "byteStart": node.byte_start,
                             "byteEnd": node.byte_end,
-                            "sourceHash": sha256_hex(node.text.as_bytes()),
+                            "sourceHash": node.source_hash,
                             "rewriteTextAvailable": current.is_some(),
+                            "needsRewrite": summary.as_ref().and_then(|value| value.get("needsRewrite")).cloned().unwrap_or(serde_json::Value::Null),
                             "currentRewrite": current_json,
                             "rewriteHistory": revisions,
                             "summary": summary,
@@ -3685,7 +3873,9 @@ async fn project_workspace(
                     StatusCode::OK,
                     Json(json!({
                         "project": project,
-                        "snapshot": if query.progress_only {
+                        "snapshot": if index_view {
+                            index_snapshot(&snapshot)
+                        } else if query.progress_only {
                             let mut compact_snapshot =
                                 serde_json::to_value(&snapshot).unwrap_or_else(|_| json!({}));
                             if let Some(object) = compact_snapshot.as_object_mut() {
@@ -3709,7 +3899,7 @@ async fn project_workspace(
                             "nodeCount": split_revision.node_count,
                             "chapterCount": split_revision.chapter_count,
                         },
-                        "summaryRun": if query.progress_only {
+                        "summaryRun": if query.progress_only || index_view {
                             summary_run.as_ref().map(|run| {
                                 let mut value = serde_json::to_value(run).unwrap_or_else(|_| json!({}));
                                 if let Some(object) = value.as_object_mut() {
@@ -3722,16 +3912,17 @@ async fn project_workspace(
                                 .as_ref()
                                 .map(|run| serde_json::to_value(run).unwrap_or_else(|_| json!({})))
                         },
-                        "summaryChapters": if query.progress_only {
+                        "summaryChapters": if query.progress_only || index_view {
                             serde_json::Value::Array(Vec::new())
                         } else {
                             serde_json::to_value(summary_chapters).unwrap_or_else(|_| json!([]))
                         },
-                        "approvedSceneSet": if query.progress_only {
+                        "approvedSceneSet": if query.progress_only || index_view {
                             serde_json::Value::Null
                         } else {
                             serde_json::to_value(approved_scene_set).unwrap_or(serde_json::Value::Null)
                         },
+                        "summarySkipChapterIds": skipped_chapters,
                         "workbenchCheckpoint": workbench_checkpoint,
                         "chapters": chapters,
                         "workspace": {"stage": durable_summary_stage, "reopenable": true},
@@ -3741,6 +3932,29 @@ async fn project_workspace(
         }
         Err(error) => storage_error_response(error),
     }
+}
+
+fn index_snapshot(snapshot: &ProjectSnapshot) -> serde_json::Value {
+    let mut value = serde_json::to_value(snapshot).unwrap_or_else(|_| json!({}));
+    if let Some(object) = value.as_object_mut() {
+        object.remove("modelConfigJson");
+        let mut config: serde_json::Value =
+            serde_json::from_str(&snapshot.config_json).unwrap_or_else(|_| json!({}));
+        if let Some(config) = config.as_object_mut() {
+            for key in [
+                "templateDocument",
+                "summaryTemplateDocument",
+                "rewriteTemplateDocument",
+                "modelConfigJson",
+                "summaryModelConfigJson",
+                "rewriteModelConfigJson",
+            ] {
+                config.remove(key);
+            }
+        }
+        object.insert("configJson".to_owned(), json!(config.to_string()));
+    }
+    value
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -3915,6 +4129,32 @@ fn summary_chapter_payload(
     );
     object.insert("summaryRevision".to_owned(), json!(revision));
     payload
+}
+
+/// Metadata-only summary projection used by `workspace?view=index`.  It
+/// intentionally does not resolve the current summary revision or deserialize
+/// its potentially large summary/identification JSON.
+fn summary_chapter_index_payload(
+    task: &renovel_domain::SummaryChapterTask,
+    availability: (bool, bool, bool),
+) -> serde_json::Value {
+    json!({
+        "id": task.id,
+        "runId": task.run_id,
+        "chapterId": task.chapter_id,
+        "chapterOrder": task.chapter_order,
+        "sourceHash": task.source_hash,
+        "summaryStatus": task.summary_status,
+        "identificationStatus": task.identification_status,
+        "status": task.status,
+        "revision": task.revision,
+        "updatedAt": task.updated_at,
+        "summaryRevision": task.current_revision_id,
+        "textAvailable": task.current_revision_id.is_some(),
+        "summaryPayloadAvailable": availability.0,
+        "identificationPayloadAvailable": availability.1,
+        "needsRewrite": availability.2,
+    })
 }
 
 fn parse_json_value(text: &str) -> serde_json::Value {
@@ -7626,6 +7866,127 @@ mod tests {
             progress_payload["chapters"][0]["currentRewrite"]["textAvailable"],
             serde_json::json!(true)
         );
+
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), storage.clone());
+        let catalog = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/projects/catalog")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(catalog.status(), StatusCode::OK);
+        let etag = catalog.headers()[header::ETAG].clone();
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&to_bytes(catalog.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(catalog["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(catalog["projects"][0]["chapterCount"], 2);
+        assert_eq!(catalog["projects"][0]["rewrittenChapterCount"], 1);
+        assert_eq!(catalog["projects"][0]["summaryCompletedCount"], 1);
+        let unchanged = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/projects/catalog")
+                    .header(header::IF_NONE_MATCH, etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+        assert!(
+            to_bytes(unchanged.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let index = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/workspace?view=index",
+                        snapshot.project_id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(index.status(), StatusCode::OK);
+        let index: serde_json::Value =
+            serde_json::from_slice(&to_bytes(index.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(index["chapters"][0]["text"], "");
+        assert!(index["chapters"][0]["currentRewrite"].get("text").is_none());
+        assert_eq!(
+            index["chapters"][0]["currentRewrite"]["textAvailable"],
+            true
+        );
+        assert!(index["chapters"][0]["summary"].get("summaryJson").is_none());
+        assert_eq!(
+            index["chapters"][0]["summary"]["summaryPayloadAvailable"],
+            true
+        );
+        assert_eq!(index["chapters"][0]["rewriteHistory"], json!([]));
+        assert!(index["snapshot"].get("modelConfigJson").is_none());
+        for (chapter_id, query, expected, source_type) in [
+            ("chapter-0", "", rewritten_text, "rewrite"),
+            (
+                "chapter-0",
+                "?includeOriginal=true",
+                rewritten_text,
+                "rewrite",
+            ),
+            ("chapter-1", "", "Chapter 2\ntext", "original"),
+        ] {
+            let reader = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/api/projects/{}/chapters/{chapter_id}/reader{query}",
+                            snapshot.project_id
+                        ))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(reader.status(), StatusCode::OK);
+            let reader: serde_json::Value =
+                serde_json::from_slice(&to_bytes(reader.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            assert_eq!(reader["displayText"], expected);
+            assert_eq!(reader["sourceType"], source_type);
+            assert_eq!(
+                reader["wordCount"],
+                count_graphemes_non_whitespace(expected)
+            );
+            if query.is_empty() {
+                assert!(reader["source"].is_null());
+            } else {
+                assert_eq!(reader["source"]["text"], "Chapter 1\nold\n");
+            }
+        }
+        let missing = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/chapters/missing/reader",
+                        snapshot.project_id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
         let chapter_response = router_with_storage(RuntimeService::new(HostKind::Web), storage)
             .oneshot(

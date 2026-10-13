@@ -104,7 +104,7 @@ const patches = [
   },
   {
     name: "merge stage watcher refreshes selected chapter",
-    alreadyPatched: "o(j)||P(!0))},{immediate:!0}),Se",
+    alreadyPatched: "readerSequence",
     original: "o(j)||P(!0))}),Se(()=>{r.projectId&&(L(),m.initEventListeners()",
     replacement: "o(j)||P(!0))},{immediate:!0}),Se(()=>{r.projectId&&(L(),m.initEventListeners()",
   },
@@ -827,3 +827,5 @@ ${activeTaskCssMarker}
 `;
   await writeFile(cssAssetPath, css, "utf8");
 }
+
+await import("./patch-legacy-read-model.mjs");

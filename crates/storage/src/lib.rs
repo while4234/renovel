@@ -31,8 +31,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 const SCHEMA_VERSION: i64 = 20;
+mod chapter_index;
 mod sync_package;
 mod workbench;
+pub use chapter_index::SplitChapterIndex;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -1004,7 +1006,26 @@ impl BlobStore {
 
 pub struct Storage {
     connection: Mutex<Connection>,
+    readers: Vec<Mutex<Connection>>,
+    chapter_indexes:
+        Mutex<std::collections::VecDeque<(String, std::sync::Arc<Vec<SplitChapterIndex>>)>>,
     blobs: BlobStore,
+}
+
+/// The read model used by the workbench project catalog.  Keeping these
+/// counters in one storage query avoids the N+1 workspace/settings requests
+/// that the legacy bridge used to issue for every visible project.
+#[derive(Debug, Clone)]
+pub struct ProjectCatalogRecord {
+    pub project: Project,
+    pub chapter_count: i64,
+    pub rewritten_chapter_count: i64,
+    pub summary_completed_count: i64,
+    pub identification_completed_count: i64,
+    pub latest_run_status: Option<String>,
+    pub latest_process_stage: Option<String>,
+    pub has_running_task: bool,
+    pub checkpoint_stage: Option<i64>,
 }
 
 impl Storage {
@@ -1019,8 +1040,19 @@ impl Storage {
         let connection = Connection::open(&db_path)?;
         configure_connection(&connection)?;
         migrate(&connection)?;
+        recover_legacy_rewrite_pointers(&connection)?;
+        let mut readers = Vec::new();
+        for _ in 0..4 {
+            let reader =
+                Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            reader.busy_timeout(Duration::from_secs(5))?;
+            reader.execute_batch("PRAGMA query_only=ON; PRAGMA foreign_keys=ON;")?;
+            readers.push(Mutex::new(reader));
+        }
         Ok(Self {
             connection: Mutex::new(connection),
+            readers,
+            chapter_indexes: Mutex::new(Default::default()),
             blobs: BlobStore::new(blob_root.as_ref())?,
         })
     }
@@ -1031,6 +1063,8 @@ impl Storage {
         migrate(&connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
+            readers: Vec::new(),
+            chapter_indexes: Mutex::new(Default::default()),
             blobs: BlobStore::new(blob_root.as_ref())?,
         })
     }
@@ -1808,7 +1842,7 @@ impl Storage {
     }
 
     pub fn read_blob(&self, hash: &str) -> Result<Vec<u8>, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         let exists = connection
             .query_row("SELECT 1 FROM blobs WHERE hash = ?1", [hash], |row| {
                 row.get::<_, i64>(0)
@@ -1856,7 +1890,7 @@ impl Storage {
     }
 
     pub fn get_project(&self, project_id: EntityId) -> Result<Project, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         connection
             .query_row(
                 "SELECT id, name, created_at, updated_at, revision FROM projects WHERE id = ?1",
@@ -2072,7 +2106,7 @@ impl Storage {
         &self,
         project_id: EntityId,
     ) -> Result<ProjectSettings, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         connection
             .query_row(
                 "SELECT id, project_id, revision, base_json, ai_json, strategy_json, config_json, created_at, updated_at FROM project_settings WHERE project_id = ?1",
@@ -2457,11 +2491,81 @@ impl Storage {
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         let mut statement = connection.prepare(
             "SELECT id, name, created_at, updated_at, revision FROM projects WHERE id NOT IN (SELECT project_id FROM wizard_sources) ORDER BY updated_at DESC, id",
         )?;
         let rows = statement.query_map([], project_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Return the compact read model needed to paint the project catalog.
+    /// All progress counters are computed in one SQLite statement so opening
+    /// the workbench does not fan out into one workspace query per project.
+    pub fn list_project_catalog(&self) -> Result<Vec<ProjectCatalogRecord>, StorageError> {
+        let connection = self.read_lock()?;
+        let mut statement = connection.prepare(
+            r#"WITH visible AS (
+                SELECT p.id, p.name, p.created_at, p.updated_at, p.revision,
+                       s.id AS source_id, s.current_revision, s.current_split_revision
+                FROM projects p
+                LEFT JOIN sources s ON s.project_id = p.id
+                WHERE p.id NOT IN (SELECT project_id FROM wizard_sources)
+            ), latest_runs AS (
+                SELECT id, project_id, status, process_stage,
+                       ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY updated_at DESC, id DESC) AS rn
+                FROM summary_runs r WHERE EXISTS (SELECT 1 FROM visible v WHERE v.id=r.project_id AND v.source_id=r.source_id AND v.current_revision=r.source_revision AND v.current_split_revision=r.split_revision)
+            ), summary_counts AS (
+                SELECT sc.run_id,
+                       SUM(CASE WHEN sc.summary_status IN ('succeeded', 'completed') THEN 1 ELSE 0 END) AS summary_done,
+                       SUM(CASE WHEN sc.identification_status IN ('succeeded', 'completed') THEN 1 ELSE 0 END) AS identification_done
+                FROM summary_chapters sc JOIN latest_runs lr ON lr.id=sc.run_id AND lr.rn=1
+                GROUP BY sc.run_id
+            ), rewrite_counts AS (
+                SELECT r.source_id, r.source_revision, COUNT(*) AS rewritten
+                FROM rewrite_current c
+                JOIN rewrite_revisions r ON r.id = c.revision_id AND r.status = 'current'
+                JOIN visible v ON v.source_id=r.source_id AND v.current_revision=r.source_revision AND v.current_split_revision=r.split_revision
+                GROUP BY r.source_id, r.source_revision
+            )
+            SELECT v.id, v.name, v.created_at, v.updated_at, v.revision,
+                   COALESCE(sr.chapter_count, 0),
+                   COALESCE(rc.rewritten, 0),
+                   COALESCE(sc.summary_done, 0),
+                   COALESCE(sc.identification_done, 0),
+                   lr.status, lr.process_stage,
+                   CASE WHEN lr.status IN ('queued', 'running', 'stopping') OR EXISTS (SELECT 1 FROM pipeline_project_locks pl WHERE pl.project_id=v.id) OR EXISTS (SELECT 1 FROM project_operation_locks ol WHERE ol.project_id=v.id) THEN 1 ELSE 0 END,
+                   wc.stage
+            FROM visible v
+            LEFT JOIN split_revisions sr
+              ON sr.source_id = v.source_id AND sr.revision = v.current_split_revision
+            LEFT JOIN rewrite_counts rc
+              ON rc.source_id = v.source_id AND rc.source_revision = v.current_revision
+            LEFT JOIN latest_runs lr ON lr.project_id = v.id AND lr.rn = 1
+            LEFT JOIN summary_counts sc ON sc.run_id = lr.id
+            LEFT JOIN workbench_checkpoints wc ON wc.project_id = v.id AND wc.source_id = v.source_id AND wc.source_revision = v.current_revision AND wc.split_revision = v.current_split_revision
+            ORDER BY v.updated_at DESC, v.id"#,
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(ProjectCatalogRecord {
+                project: Project {
+                    id: parse_id_value(row.get::<_, String>(0)?)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                    revision: row.get(4)?,
+                },
+                chapter_count: row.get(5)?,
+                rewritten_chapter_count: row.get(6)?,
+                summary_completed_count: row.get(7)?,
+                identification_completed_count: row.get(8)?,
+                latest_run_status: row.get(9)?,
+                latest_process_stage: row.get(10)?,
+                has_running_task: row.get::<_, i64>(11)? != 0,
+                checkpoint_stage: row.get(12)?,
+            })
+        })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
@@ -2600,7 +2704,7 @@ impl Storage {
     }
 
     pub fn get_source(&self, source_id: EntityId) -> Result<Source, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         connection
             .query_row(
                 "SELECT id, project_id, current_revision, current_split_revision FROM sources WHERE id = ?1",
@@ -2634,7 +2738,7 @@ impl Storage {
         source_id: EntityId,
         revision: i64,
     ) -> Result<SourceRevision, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         connection
             .query_row(
                 "SELECT id, source_id, project_id, revision, blob_hash, byte_len, working_blob_hash, working_byte_len, encoding, created_at FROM source_revisions WHERE source_id = ?1 AND revision = ?2",
@@ -2836,12 +2940,32 @@ impl Storage {
         source_revision: i64,
         chapter_id: &str,
     ) -> Result<Vec<RewriteRevision>, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         let mut statement = connection.prepare(
             "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at FROM rewrite_revisions WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3 ORDER BY created_at, id",
         )?;
         let rows = statement.query_map(
             params![source_id.to_string(), source_revision, chapter_id],
+            rewrite_revision_from_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Read all current rewrite pointers for a source revision in one query.
+    /// The workspace builder can then look up chapters in memory rather than
+    /// taking the storage mutex once per chapter.
+    pub fn list_current_rewrite_revisions(
+        &self,
+        source_id: EntityId,
+        source_revision: i64,
+    ) -> Result<Vec<RewriteRevision>, StorageError> {
+        let connection = self.read_lock()?;
+        let mut statement = connection.prepare(
+            "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, '' AS patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND r.status = 'current' ORDER BY r.chapter_id",
+        )?;
+        let rows = statement.query_map(
+            params![source_id.to_string(), source_revision],
             rewrite_revision_from_row,
         )?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -2854,62 +2978,22 @@ impl Storage {
         source_revision: i64,
         chapter_id: &str,
     ) -> Result<Option<RewriteRevision>, StorageError> {
-        let connection = self.lock()?;
-        let current = connection
+        let connection = self.read_lock()?;
+        connection
             .query_row(
                 "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3 AND r.status = 'current'",
                 params![source_id.to_string(), source_revision, chapter_id],
                 rewrite_revision_from_row,
             )
-            .optional()?;
-        if current.is_some() {
-            return Ok(current);
-        }
-
-        // Releases before the settings invalidation fix removed the current
-        // pointer after marking the selected revision historical. Recover only
-        // when the requested source/split is still the source's current pair
-        // and a matching rewrite-output invalidation proves why the pointer is
-        // absent. The rowid tie-breaker follows SQLite insertion order when
-        // several revisions were created in the same second; UUID ordering is
-        // intentionally not used for recovery.
-        let transaction =
-            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
-        let candidate = transaction
-            .query_row(
-                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at FROM rewrite_revisions r JOIN sources s ON s.id = r.source_id AND s.project_id = r.project_id WHERE r.source_id = ?1 AND r.source_revision = ?2 AND r.split_revision = s.current_split_revision AND s.current_revision = r.source_revision AND r.chapter_id = ?3 AND r.status = 'historical' AND EXISTS (SELECT 1 FROM derived_invalidations i WHERE i.project_id = r.project_id AND i.kind = 'rewrite_output' AND (i.chapter_id IS NULL OR i.chapter_id = r.chapter_id) AND i.created_at >= r.created_at) ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1",
-                params![source_id.to_string(), source_revision, chapter_id],
-                rewrite_revision_from_row,
-            )
-            .optional()?;
-        let Some(candidate) = candidate else {
-            transaction.commit()?;
-            return Ok(None);
-        };
-        let changed = transaction.execute(
-            "UPDATE rewrite_revisions SET status = 'current' WHERE id = ?1 AND status = 'historical'",
-            [candidate.id.to_string()],
-        )?;
-        if changed != 1 {
-            transaction.commit()?;
-            return Ok(None);
-        }
-        transaction.execute(
-            "INSERT INTO rewrite_current(source_id, source_revision, chapter_id, revision_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source_id, source_revision, chapter_id) DO UPDATE SET revision_id = excluded.revision_id",
-            params![source_id.to_string(), source_revision, chapter_id, candidate.id.to_string()],
-        )?;
-        transaction.commit()?;
-        Ok(Some(RewriteRevision {
-            status: "current".to_owned(),
-            ..candidate
-        }))
+            .optional()
+            .map_err(StorageError::from)
     }
 
     pub fn read_rewrite_revision_text(
         &self,
         revision_id: EntityId,
     ) -> Result<String, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         let hash = connection
             .query_row(
                 "SELECT result_blob_hash FROM rewrite_revisions WHERE id = ?1",
@@ -3253,7 +3337,7 @@ impl Storage {
     }
 
     pub fn list_summary_runs(&self, project_id: EntityId) -> Result<Vec<SummaryRun>, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         let mut statement = connection.prepare(
             "SELECT id, project_id, source_id, source_revision, split_revision, source_hash, snapshot_hash, snapshot_json, process_stage, status, idempotency_key, stop_requested, created_at, updated_at, revision FROM summary_runs WHERE project_id = ?1 ORDER BY created_at, id",
         )?;
@@ -3266,13 +3350,28 @@ impl Storage {
         &self,
         run_id: EntityId,
     ) -> Result<Vec<SummaryChapterTask>, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         let mut statement = connection.prepare(
             "SELECT id, run_id, chapter_id, chapter_order, source_hash, snapshot_hash, summary_status, identification_status, status, current_revision_id, error_kind, error_message, revision, created_at, updated_at FROM summary_chapters WHERE run_id = ?1 ORDER BY chapter_order, id",
         )?;
         let rows = statement.query_map([run_id.to_string()], summary_chapter_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
+    }
+
+    pub fn summary_payload_availability(
+        &self,
+        run_id: EntityId,
+    ) -> Result<std::collections::HashMap<EntityId, (bool, bool, bool)>, StorageError> {
+        let connection = self.read_lock()?;
+        let mut statement = connection.prepare("SELECT c.id, r.summary_json IS NOT NULL, r.identification_json IS NOT NULL, CASE WHEN json_valid(r.identification_json) THEN COALESCE(json_array_length(r.identification_json, '$.scenes'), 0) > 0 ELSE 0 END FROM summary_chapters c LEFT JOIN summary_revisions r ON r.id = c.current_revision_id WHERE c.run_id = ?1")?;
+        let rows = statement.query_map([run_id.to_string()], |row| {
+            Ok((
+                parse_id_value(row.get(0)?)?,
+                (row.get(1)?, row.get(2)?, row.get(3)?),
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn get_summary_chapter(
@@ -3529,7 +3628,7 @@ impl Storage {
         &self,
         task_id: EntityId,
     ) -> Result<Option<SummaryRevision>, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         connection
             .query_row(
                 "SELECT r.id, r.task_id, r.run_id, r.chapter_id, r.source_hash, r.snapshot_hash, r.summary_status, r.identification_status, r.status, r.summary_json, r.identification_json, r.error_kind, r.error_message, r.created_at FROM summary_chapters c JOIN summary_revisions r ON r.id = c.current_revision_id WHERE c.id = ?1",
@@ -3772,7 +3871,7 @@ impl Storage {
         &self,
         summary_run_id: EntityId,
     ) -> Result<Option<ApprovedSceneSet>, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         connection
             .query_row(
                 "SELECT id, project_id, source_id, source_revision, split_revision, summary_run_id, source_hash, revision, status, scenes_json, summary_revision_ids_json, created_at FROM approved_scene_sets WHERE summary_run_id = ?1 AND status = 'current' ORDER BY revision DESC, id DESC LIMIT 1",
@@ -4061,7 +4160,7 @@ impl Storage {
         source_id: EntityId,
         revision: i64,
     ) -> Result<SplitRevision, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         connection
             .query_row(
                 "SELECT id, source_id, source_revision, revision, input_hash, node_blob_hash, node_count, chapter_count, config_json, created_at FROM split_revisions WHERE source_id = ?1 AND revision = ?2",
@@ -5418,7 +5517,7 @@ impl Storage {
         &self,
         project_id: EntityId,
     ) -> Result<ProjectSnapshot, StorageError> {
-        let connection = self.lock()?;
+        let connection = self.read_lock()?;
         connection.query_row(
             "SELECT id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at FROM project_snapshots WHERE project_id = ?1",
             [project_id.to_string()],
@@ -7398,11 +7497,59 @@ impl Storage {
         self.export_sync_project_package(project_id, include_models, include_templates)
     }
 
+    /// WAL readers do not queue behind the application's write mutex.
+    fn read_lock(&self) -> Result<MutexGuard<'_, Connection>, StorageError> {
+        if self.readers.is_empty() {
+            return self.lock();
+        }
+        for reader in &self.readers {
+            if let Ok(connection) = reader.try_lock() {
+                return Ok(connection);
+            }
+        }
+        self.readers[0]
+            .lock()
+            .map_err(|_| StorageError::Io(io::Error::other("reader mutex poisoned")))
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, StorageError> {
         self.connection
             .lock()
             .map_err(|_| StorageError::Io(io::Error::other("storage mutex poisoned")))
     }
+}
+
+/// Repair the proven legacy settings-invalidation shape once at startup.
+/// Ordinary reads must never open a write transaction to repair history.
+fn recover_legacy_rewrite_pointers(connection: &Connection) -> Result<(), StorageError> {
+    let has_rewrite_table: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rewrite_revisions'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if has_rewrite_table.is_none() {
+        return Ok(());
+    }
+    let transaction =
+        rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    transaction.execute_batch(
+        "CREATE TEMP TABLE legacy_rewrite_recovery AS
+         SELECT source_id, source_revision, chapter_id, id FROM (
+           SELECT r.id, r.source_id, r.source_revision, r.chapter_id,
+             ROW_NUMBER() OVER (PARTITION BY r.source_id, r.source_revision, r.chapter_id ORDER BY r.created_at DESC, r.rowid DESC) AS rank
+           FROM rewrite_revisions r JOIN sources s ON s.id=r.source_id AND s.project_id=r.project_id
+           WHERE r.status='historical' AND s.current_revision=r.source_revision AND s.current_split_revision=r.split_revision
+             AND NOT EXISTS (SELECT 1 FROM rewrite_current c JOIN rewrite_revisions existing ON existing.id=c.revision_id WHERE c.source_id=r.source_id AND c.source_revision=r.source_revision AND c.chapter_id=r.chapter_id AND existing.status='current')
+             AND EXISTS (SELECT 1 FROM derived_invalidations i WHERE i.project_id=r.project_id AND i.kind='rewrite_output' AND (i.chapter_id IS NULL OR i.chapter_id=r.chapter_id) AND i.created_at>=r.created_at)
+         ) WHERE rank=1;
+         INSERT OR REPLACE INTO rewrite_current(source_id, source_revision, chapter_id, revision_id) SELECT source_id, source_revision, chapter_id, id FROM legacy_rewrite_recovery;
+         UPDATE rewrite_revisions SET status='current' WHERE id IN (SELECT id FROM legacy_rewrite_recovery);
+         DROP TABLE legacy_rewrite_recovery;"
+    )?;
+    transaction.commit()?;
+    Ok(())
 }
 
 fn configure_connection(connection: &Connection) -> Result<(), StorageError> {
@@ -11091,7 +11238,7 @@ mod tests {
 
         // Reproduce the destructive behavior from versions before the fix:
         // settings invalidation marked the selected rows historical and
-        // removed their current pointers. The read path should repair only
+        // removed their current pointers. Startup should repair only
         // this proven legacy shape.
         {
             let connection = storage.lock().expect("storage lock");

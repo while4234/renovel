@@ -1,47 +1,48 @@
 # Project Handoff
 
-Last updated: 2026-10-13 22:15 Asia/Shanghai
+Last updated: 2026-10-14 01:02 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: committed, ready_for_review
 
 ## Current Goal
-实现安卓/电脑局域网同步 v2：持久化可信设备端点和监听端口，手机确认连接并发放短期授权，按稳定项目身份导入完整项目包，避免空项目和同名覆盖。
+降低旧版 iframe 工作台在 23 个项目、多个并发任务和长篇小说场景中的首屏、项目打开和合并阅读器切章延迟，保持桌面端与 Android 兼容。
 
 ## Current Position
-本次同步实现已完成并提交：`6d29a30`；刷新后恢复授权修复为 `2111e9b`；文档记录提交为 `3f657c4`。协议升级为 `sync.v2`；schema 20 保存设备端点、稳定端口和 `sync_project_keys`。桌面端可信设备只显示“连接/撤销”，连接请求由 Android 确认后生成内存授权；项目包 v2 做源文、拆分、章节、改写统计及 blob 完整性校验，并在单事务中回滚失败导入。
+已完成目录聚合、索引工作区、单章阅读、SQLite 读连接与拆分章节索引缓存；旧接口仍保留。合并阅读器现在对正文请求做版本绑定缓存、in-flight 去重和旧响应保护。
 
 ## Recent Actions
-- 完成 `apps/server/src/sync.rs` 的稳定监听、mDNS 端点恢复、连接请求/授权、双向授权校验和逐项目报告。
-- 完成 storage schema 20、项目包 v2 强一致性导入/导出及同名/空壳冲突保护。
-- 完成同步中心 UI/bridge 的“连接”路径、手机确认轮询和项目统计展示。
-- 新增 `scripts/prepare-sync-emulator-fixture.py`，可确定性生成 3 个以上、每个 120–240 章且含正文/总结/识别/改写结果的模拟器夹具。
+- 新增 `/api/projects/catalog`，一次 SQL 返回章节、改写、总结/识别和运行状态计数，并支持 ETag。
+- 新增 `workspace?view=index` 与 `/chapters/{chapter_id}/reader`；工作区/阅读器同步读取放到 `spawn_blocking`。
+- `Storage` 增加 4 个 WAL 只读连接、批量当前改写读取、摘要可用性聚合和按 split Blob 哈希的章节索引/正文缓存。
+- `apps/ui/src/workbench-bridge.ts` 使用短期缓存、请求去重、索引懒加载和旧服务器兼容回退；正文读取改走 reader 接口。
+- `apps/ui/public/workbench/bridge.js` 保留上一章正文、复用 in-flight 请求并丢弃过期章节响应；`patch-legacy-progress.mjs` 追加可重复的旧版 Vue 读模型补丁。
 
 ## Changed / Relevant Files
-- `apps/server/src/sync.rs`, `apps/server/src/lib.rs`: sync.v2 transport, persistent listener, connection grants and routes.
-- `crates/storage/src/lib.rs`, `crates/storage/src/sync_package.rs`: schema 20, endpoint/project identity, package v2 validation.
-- `crates/sync/src/lib.rs`: identity-safe manifest matching and per-project report types.
-- `apps/ui/public/workbench/sync-center.js`, `apps/ui/src/workbench-bridge.ts`: trusted-device connect flow and grant-aware preview/execute.
-- `scripts/prepare-sync-emulator-fixture.py`: deterministic Android database/blob fixture generator.
-- `docs/adr/0008-lan-sync.md`, `docs/platform/android-lan-sync.md`: protocol and Android behavior documentation.
+- `apps/server/src/lib.rs`: catalog/index/reader 路由、工作区 blocking 读取和兼容投影。
+- `crates/storage/src/lib.rs`, `crates/storage/src/chapter_index.rs`, `crates/storage/src/workbench.rs`: 目录聚合、只读连接、章节索引与缓存。
+- `apps/ui/src/workbench-bridge.ts`, `apps/ui/src/workbench-read-cache.ts`: bridge 读缓存与延迟加载。
+- `apps/ui/public/workbench/bridge.js`, `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`, `scripts/patch-legacy-progress.mjs`: 合并阅读器与可重复的旧版 bundle 补丁。
 
 ## Validation
-- `cargo fmt --all`, `cargo check -p renovel-server -p renovel-storage -p renovel-sync` passed.
-- `cargo test --workspace --no-fail-fast` passed.
-- `npm.cmd --prefix apps/ui run test:unit` passed: 121 tests.
-- `git diff --check` passed.
-- Fixture generation produced 5 projects and content-addressed blobs successfully.
+- `cargo test -p renovel-storage -p renovel-server` -> storage 51、server 43 tests passed。
+- `npm.cmd --prefix apps/ui run typecheck` -> passed。
+- `npm.cmd --prefix apps/ui run test:unit` -> 121/121 passed。
+- `cargo fmt --all`, `node --check ...Progress-DLX7DR-T.js`, `git diff --check` -> passed。
 
 ## Blockers / Risks
-- Fresh physical emulator acceptance of the new persistent connection/phone-confirmation UI was not rerun in this turn; existing real TCP/Noise and Android sync evidence remains in ignored `.codex` artifacts.
-- Do not stage the large pre-existing `.codex/` diagnostics, `assets/`, `novel/`, or unrelated untracked files.
+- 尚未在真实 23 项目/6 并发数据集上采集 p95 和响应字节基线；需要后续压测确认目标时延。
+- 本次不要暂存既有同步任务改动及 `.codex/`、`assets/`、`novel/` 诊断/数据文件。
 
 ## Next Steps
-1. 如需发布包，重建桌面端和 Android 包，并按用户验收清单运行模拟器实测。
-2. 如需继续验收，使用夹具脚本生成数据后执行电脑到 Android、Android 到电脑双向同步。
+1. 用固定 23×60 章节夹具压测 catalog、index 和 reader 的请求数、锁等待、响应大小。
+2. 在桌面端与 Android WebView 进行冷启动、暖缓存、6 任务运行中验收。
+3. 如需发布，构建 UI/桌面/Android 包并检查生成的旧版 bundle 补丁。
+
+## Commit
+
+`perf: optimize workbench read paths` (current working tree commit)
 
 ## Notes For Next Session
-- Keep local diagnostics and generated databases outside Git.
-- The deterministic fixture script can regenerate the Android sync dataset without model services.
-
-
+- 章节索引是可删除的派生缓存，source/split/rewrite 哈希仍是正文一致性的边界。
+- 旧服务器没有 catalog 时 bridge 会回退到旧 `/api/projects` 路径。

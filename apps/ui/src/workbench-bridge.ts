@@ -1,3 +1,4 @@
+import { createWorkbenchReadCache } from "./workbench-read-cache";
 import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, type DesktopBundleModel, type DesktopBundleTemplate } from "./desktop-bundle";
 import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
@@ -909,7 +910,7 @@ function legacyChapter(
   const qualityShortfall = qualityStatus === "too_short";
   const needsRewrite = !summarySkipped && (hasSummary
     ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
-    : false);
+    : (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : false));
   const categoryById = new Map(categories.map((category) => [stringValue(category.id), category]));
   const scenes = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes : [];
   const markers = scenes.map((scene) => {
@@ -1099,8 +1100,11 @@ type BridgeOptions = {
 };
 
 export function createWorkbenchBridge(options: BridgeOptions) {
+  const readCache = createWorkbenchReadCache(options.requestJson);
+  options = { ...options, requestJson: readCache.read };
   const files = new Map<string, VirtualFile>();
   const pendingFiles = new Map<string, Promise<VirtualFile>>();
+  let projectCatalogLoading: Promise<Record<string, unknown>[]> | null = null;
   const sources = new Map<string, StoredSource>();
   const templates = new Map<string, LegacyTemplate>();
   const state: { draftId: string; defaultModelId?: string; selectedTemplateId?: string; selectedSummaryTemplateId?: string; selectedRewriteTemplateId?: string; projectSources: Map<string, StoredSource> } = {
@@ -1131,6 +1135,22 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (currentProjectId && candidates?.has(currentProjectId)) return currentProjectId;
     if (candidates?.size === 1) return [...candidates][0];
     return "";
+  };
+  const chapterDetails = new Map<string, { version: string; chapter: Record<string, unknown> }>();
+  const projectChapter = (projectId: string, workspace: Record<string, unknown>, raw: Record<string, unknown>, categories: Record<string, unknown>[], skipped: ReadonlySet<string>, full = false) => {
+    const rewrite = record(raw.currentRewrite);
+    const summary = record(raw.summary);
+    const version = JSON.stringify([record(workspace.source).hash, record(workspace.split).revision, raw.sourceHash, rewrite.id, rewrite.resultHash, rewrite.qualityStatus, rewrite.qualityConfigChanged, summary.id, summary.revision, summary.summaryStatus, summary.identificationStatus, skipped.has(stringValue(raw.id))]);
+    const key = `${projectId}:${stringValue(raw.id)}`;
+    const chapter = applyRewriteOutcome(projectId, legacyChapter(raw, categories, skipped));
+    const saved = chapterDetails.get(key);
+    if (!full && saved?.version === version) return { ...saved.chapter, stageStatus: chapter.stageStatus };
+    if (full) {
+      chapterDetails.delete(key);
+      while (chapterDetails.size >= 64) chapterDetails.delete(chapterDetails.keys().next().value!);
+      chapterDetails.set(key, { version, chapter });
+    }
+    return chapter;
   };
   const projectStageOverrides = new Map<string, number>();
   const projectStatusOverrides = new Map<string, string>();
@@ -2483,55 +2503,65 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result({ template });
         }
         case "list_projects": {
-          const payload = await options.requestJson<{ projects?: unknown[] }>("/api/projects");
-          const projects = await Promise.all((payload.projects ?? []).map(async (rawProject) => {
-            const project = record(rawProject);
-            const projectId = stringValue(project.id);
-            if (!projectId) return withProjectOverrides(legacyProject(project));
-            try {
-              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
-              const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-              const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
-              for (const chapter of chapters) {
-                const chapterId = stringValue(chapter.id);
-                rememberChapterProject(chapterId, projectId);
-              }
-              applyInferredProjectProgress(project, workspace, skippedChapterIds);
-              return withProjectOverrides(legacyProject(
-                project,
-                record(workspace.snapshot),
-                {
-                  title: stringValue(project.name),
-                  totalChapters: chapters.length,
-                   totalWords: chapters.reduce((sum, chapter) => sum + numberValue(chapter.wordCount ?? chapter.word_count, countGraphemesNonWhitespace(stringValue(chapter.text))), 0),
-                },
-              ));
-            } catch {
-              return withProjectOverrides(legacyProject(project));
-            }
-          }));
-          return result({ projects });
+          if (!projectCatalogLoading) {
+            projectCatalogLoading = options.requestJson<{ projects?: unknown[] }>("/api/projects/catalog")
+              .then((payload) => {
+                const projects = (payload.projects ?? []).map((rawProject) => {
+                  const project = record(rawProject);
+                  const projectId = stringValue(project.id);
+                  const normalized = legacyProject(project, undefined, {
+                    title: stringValue(project.name),
+                    totalChapters: numberValue(project.chapterCount ?? project.chapter_count),
+                    totalWords: numberValue(project.totalWords ?? project.total_words),
+                  });
+                  return withProjectOverrides({
+                    ...normalized,
+                    status: Boolean(project.hasRunningTask) ? "running" : project.runStatus === "paused" ? "paused" : "pending",
+                    currentStage: numberValue(project.currentStage ?? project.current_stage, 2),
+                    rewrittenChapterCount: numberValue(project.rewrittenChapterCount ?? project.rewritten_chapter_count),
+                    summaryCompletedCount: numberValue(project.summaryCompletedCount ?? project.summary_completed_count),
+                    identificationCompletedCount: numberValue(project.identificationCompletedCount ?? project.identification_completed_count),
+                    hasRunningTask: Boolean(project.hasRunningTask ?? project.has_running_task),
+                  });
+                });
+                return projects;
+              })
+              .catch(async () => {
+                // Keep old desktop/Android servers usable while they are
+                // upgraded. The fallback is intentionally one workspace
+                // request per project and is never used by the new endpoint.
+                const payload = await options.requestJson<{ projects?: unknown[] }>("/api/projects");
+                return Promise.all((payload.projects ?? []).map(async (rawProject) => {
+                  const project = record(rawProject);
+                  try {
+                    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(stringValue(project.id))}/workspace?summaryOnly=true`);
+                    const skipped = summarySkipChapterIdsFromWorkspace(workspace);
+                    applyInferredProjectProgress(project, workspace, skipped);
+                    const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+                    return withProjectOverrides(legacyProject(project, record(workspace.snapshot), { title: stringValue(project.name), totalChapters: chapters.length }));
+                  } catch {
+                    return withProjectOverrides(legacyProject(project));
+                  }
+                }));
+              })
+              .finally(() => { projectCatalogLoading = null; });
+          }
+          return result({ projects: await projectCatalogLoading });
         }
         case "get_project": {
           const projectId = stringValue(value.id);
           currentProjectId = projectId;
-          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
-          const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-          const snapshot = record(payload.snapshot);
-          const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot, undefined, "summary");
-          const rewriteTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot, undefined, "rewrite");
-          let categories: Record<string, unknown>[] = [];
-          const identification = record(projectTemplateDocument.identification);
-          categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
-          const chapters = Array.isArray(payload.chapters) ? payload.chapters.map((chapter) => applyRewriteOutcome(projectId, legacyChapter(record(chapter), categories, skippedChapterIds))) : [];
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
+          const skippedChapterIds = summarySkipChapterIdsFromWorkspace(payload);
+          const chapters = Array.isArray(payload.chapters) ? payload.chapters.map((chapter) => projectChapter(projectId, payload, record(chapter), [], skippedChapterIds)) : [];
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
             rememberChapterProject(chapterId, projectId);
           }
           applyInferredProjectProgress(record(payload.project), payload, skippedChapterIds);
+          const snapshot = record(payload.snapshot);
           const project = withProjectOverrides({
             ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(record(chapter).wordCount ?? record(chapter).word_count, countGraphemesNonWhitespace(stringValue(record(chapter).text))), 0) }),
-            customPrompts: customPromptsFromDocument(rewriteTemplateDocument),
           });
           return result({ project, chapters });
         }
@@ -2560,13 +2590,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "list_chapters": {
           const projectId = stringValue(value.projectId);
           currentProjectId = projectId;
-          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
-          const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-          let categories: Record<string, unknown>[] = [];
-          const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, record(payload.snapshot), undefined, "summary");
-          const identification = record(projectTemplateDocument.identification);
-          categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
-          const chapters = (Array.isArray(payload.chapters) ? payload.chapters : []).map((chapter) => applyRewriteOutcome(projectId, legacyChapter(record(chapter), categories, skippedChapterIds)));
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
+          const skippedChapterIds = summarySkipChapterIdsFromWorkspace(payload);
+          const chapters = (Array.isArray(payload.chapters) ? payload.chapters : []).map((chapter) => projectChapter(projectId, payload, record(chapter), [], skippedChapterIds));
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
             rememberChapterProject(chapterId, projectId);
@@ -2624,43 +2650,34 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const identification = record(projectTemplateDocument.identification);
           categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
           const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
-          return result(applyRewriteOutcome(projectId, legacyChapter(rawChapter, categories, skippedChapterIds)));
+          return result(projectChapter(projectId, payload, rawChapter, categories, skippedChapterIds, true));
         }
         case "get_chapter_original_content": {
           const chapterId = stringValue(value.id ?? value.chapterId);
           if (!chapterId) throw new Error("章节 ID 不能为空");
-          // Reuse the same project-aware lookup as the incremental chapter
-          // refresh.  The workbench chapter panel calls this command whenever
-          // a chapter is selected, even though the workspace list already
-          // contains the original text.
-          const loaded = await invoke("get_chapter", { id: chapterId, projectId: value.projectId });
-          if (!loaded || typeof loaded !== "object" || !("success" in loaded)) throw new Error("读取章节响应无效");
-          if (!loaded.success) return loaded;
-          const chapter = record(loaded.data);
-          const content = stringValue(chapter.originalContent ?? chapter.content);
+          const reader = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(resolveChapterProject(chapterId, stringValue(value.projectId)))}/chapters/${encodeURIComponent(chapterId)}/reader?includeOriginal=true`);
+          const content = stringValue(record(reader.source).text ?? reader.displayText);
           return result({ id: chapterId, chapterId, content, wordCount: countGraphemesNonWhitespace(content), qualityMetricVersion });
         }
         case "get_chapter_reader_content": {
           const chapterId = stringValue(value.id ?? value.chapterId);
           if (!chapterId) throw new Error("章节 ID 不能为空");
-          const loaded = await invoke("get_chapter", { id: chapterId, projectId: value.projectId });
-          if (!loaded || typeof loaded !== "object" || !("success" in loaded)) throw new Error("读取章节响应无效");
-          if (!loaded.success) return loaded;
-          const chapter = record(loaded.data);
-          const originalContent = stringValue(chapter.originalContent ?? chapter.content);
-          const rewrittenContent = stringValue(chapter.rewrittenContent ?? chapter.rewritten_content);
-          const rewriteStatus = record(record(chapter.stageStatus)[4]).status;
-          const useRewrite = rewriteStatus === "completed" && Boolean(rewrittenContent.trim());
-          const content = useRewrite ? rewrittenContent : originalContent;
+          const reader = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(resolveChapterProject(chapterId, stringValue(value.projectId)))}/chapters/${encodeURIComponent(chapterId)}/reader`);
+          const content = stringValue(reader.displayText ?? reader.content);
+          const source = stringValue(reader.sourceType ?? reader.source, "original");
+          const rewriteStatus = source === "rewrite" ? "completed" : "pending";
+          const useRewrite = rewriteStatus === "completed" && Boolean(content.trim());
           return result({
             id: chapterId,
             chapterId,
-            title: stringValue(chapter.title, chapterId),
+            title: stringValue(reader.title, chapterId),
             content,
             source: useRewrite ? "rewrite" : "original",
-            originalContent,
-            rewrittenContent: rewrittenContent || null,
-            wordCount: countGraphemesNonWhitespace(content),
+            originalContent: stringValue(record(reader.source).text),
+            rewrittenContent: source === "rewrite" ? content : null,
+            sourceHash: stringValue(reader.sourceHash),
+            resultHash: stringValue(reader.resultHash),
+            wordCount: numberValue(reader.wordCount, countGraphemesNonWhitespace(content)),
             qualityMetricVersion,
           });
         }
@@ -5437,6 +5454,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const detail = record(payload);
     const projectId = stringValue(detail.projectId);
     if (!force && projectId && projectCancellationFences.has(projectId)) return;
+    if (projectId && event !== "pipeline-progress") readCache.invalidate(projectId);
     const execution = automaticExecutions.get(projectId);
     const automaticActive = Boolean(execution && !execution.cancelRequested);
     frame?.contentWindow?.postMessage({
