@@ -882,3 +882,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: `npm.cmd run test:unit` passed with the Rust workspace and UI 119/119; `npm.cmd run lint`; `npm.cmd run build`; desktop release; Android arm64 release; and `npm.cmd run release:check -- --strict` all passed.
 - Artifacts: Windows desktop `target/release/renovel-native.exe` SHA-256 `FBBC580C9349EB6523AD3774A90F07DBD560B569DCC48A6C27E2DCEB498896F9`; Android APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`.
 - Documentation and release validation follow-up: `d4b1d18` (`docs: record automatic scheduler validation`), pushed to `origin/main`.
+
+## 2026-10-13 — Real oversized-chapter default-model acceptance
+
+- After `e0c11cf`, created and selected the neutral test template `中性分块测试模板`; default model configuration remained unchanged.
+- Desktop project `d21efcde-d67d-4699-b595-85096c7b9585` imported the two supplied oversized chapters `第一卷 第7话 化妆品` and `第三卷 第10话 夏日祭典` from the derived test source. Each chapter was processed through summary, scene identification, natural-part rewrite, and merge/export.
+- Status-only verification: both chapters had `summary=succeeded`, `identification=succeeded`, `rewrite=current`, `quality=passed`, and `rewriteTextAvailable=true`; workbench checkpoint reached stage 5 and the export UI reported completion with 2 AI-rewritten chapters and 0 original chapters.
+- The two rewrite jobs were each split into three natural parts under the 6,000-character cap. No template text or generated正文 was viewed; only status, counters, hashes, and file metadata were checked.
+- Export test output: `C:\Users\RondleLiu\Downloads\renovel-large-chapters-test-rewritten.txt` (77,481 bytes). Source and output contents remain uninspected.
