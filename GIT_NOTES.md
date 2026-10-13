@@ -915,3 +915,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows and Android release artifacts were rebuilt and validated; the user requested stopping the duplicate long-running re-test after the earlier successful six-chapter semi-automatic evidence.
 - Next action is to push the current main branch and verify origin/main.
 
+
+## 2026-10-13 — Persistent v2 LAN sync approvals and project integrity
+
+- Implemented `sync.v2` with schema 20 endpoint persistence (`last_host`, `last_port`, timestamps), stable local listen-port reuse with bounded fallback, mDNS endpoint recovery, and native startup listener retention.
+- Added trusted-device `连接` flow: connection requests travel over the authenticated Noise channel, the receiving Android/desktop UI confirms, and a 10-minute in-memory grant authorizes preview/execute by direction and scope. Revocation still requires pairing again.
+- Added stable `sync_project_keys`, identity-safe manifest matching, project package v2 metadata and transactional integrity checks, per-project sync reports, and deterministic `scripts/prepare-sync-emulator-fixture.py` (5 projects, 120–240 chapters, summaries, scene data, rewrites, collision and empty-shell cases).
+- Updated sync center UI, bridge commands, ADR and Android LAN documentation. Existing v1 package input remains readable only where the existing compatibility path permits it; transport protocol requires `sync.v2`.
+- Validation: `cargo test --workspace --no-fail-fast`, targeted cargo checks, UI unit tests (121), `cargo fmt --all`, `git diff --check`, and fixture generation all passed.
+- Commit: `6d29a30` (`feat: add persistent v2 LAN sync approvals`). Fresh physical emulator acceptance of the new phone-confirmation UI was not rerun in this turn; existing real TCP/Noise Android evidence remains in ignored `.codex` artifacts.
