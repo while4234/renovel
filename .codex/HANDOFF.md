@@ -3,13 +3,13 @@
 Last updated: 2026-10-13 22:15 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 实现安卓/电脑局域网同步 v2：持久化可信设备端点和监听端口，手机确认连接并发放短期授权，按稳定项目身份导入完整项目包，避免空项目和同名覆盖。
 
 ## Current Position
-本次同步实现已完成，尚未提交。协议升级为 `sync.v2`；schema 20 保存设备端点、稳定端口和 `sync_project_keys`。桌面端可信设备只显示“连接/撤销”，连接请求由 Android 确认后生成内存授权；项目包 v2 做源文、拆分、章节、改写统计及 blob 完整性校验，并在单事务中回滚失败导入。
+本次同步实现已完成并提交：`6d29a30`；文档记录提交为 `3f657c4`。协议升级为 `sync.v2`；schema 20 保存设备端点、稳定端口和 `sync_project_keys`。桌面端可信设备只显示“连接/撤销”，连接请求由 Android 确认后生成内存授权；项目包 v2 做源文、拆分、章节、改写统计及 blob 完整性校验，并在单事务中回滚失败导入。
 
 ## Recent Actions
 - 完成 `apps/server/src/sync.rs` 的稳定监听、mDNS 端点恢复、连接请求/授权、双向授权校验和逐项目报告。
@@ -37,9 +37,10 @@ Status: ready_for_review
 - Do not stage the large pre-existing `.codex/` diagnostics, `assets/`, `novel/`, or unrelated untracked files.
 
 ## Next Steps
-1. Review the sync v2 diff, commit the intentional files, and update `GIT_NOTES.md` with the new commit.
-2. If release packaging is required, rebuild desktop and Android artifacts and run the emulator acceptance checklist from the user request.
+1. 如需发布包，重建桌面端和 Android 包，并按用户验收清单运行模拟器实测。
+2. 如需继续验收，使用夹具脚本生成数据后执行电脑到 Android、Android 到电脑双向同步。
 
 ## Notes For Next Session
 - Keep local diagnostics and generated databases outside Git.
 - The deterministic fixture script can regenerate the Android sync dataset without model services.
+
