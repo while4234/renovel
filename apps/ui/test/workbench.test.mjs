@@ -549,6 +549,7 @@ test("pause clears visible execution state and lets settings unlock immediately"
   const wizard = await read("apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js");
   assert.match(bridge, /requestUntilConnectionRecovers/);
   assert.match(bridge, /inspectDurablePipelineState/);
+  assert.match(bridge, /summaryTerminalStatuses\.has\(runStatus\)/);
   assert.match(patchScript, /transport failure running state/);
   assert.match(pipeline, /projects\?\.find\(e=>e\.id===t\)\?\.status===i\.RUNNING/);
   assert.match(wizard, /chapterSuffix:"章回话卷节集部"/);

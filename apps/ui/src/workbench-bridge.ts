@@ -1291,10 +1291,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const project = record(workspace.project);
       const run = record(workspace.summaryRun ?? workspace.summary_run);
       const runStatus = stringValue(run.status).toLowerCase();
-      if (["queued", "running", "processing", "stopping"].includes(runStatus)
-        || stringValue(project.status).toLowerCase() === "running") {
+      if (["queued", "running", "processing", "stopping"].includes(runStatus)) {
         return "running";
       }
+      // A stale project DTO can still say `running` for one refresh after the
+      // summary run has published its terminal row. Prefer the run's durable
+      // terminal status so a lost response does not leave Pause stuck forever.
+      if (runStatus && (summaryTerminalStatuses.has(runStatus) || runStatus === "paused" || runStatus === "interrupted")) {
+        return "settled";
+      }
+      if (stringValue(project.status).toLowerCase() === "running") return "running";
       return "settled";
     } catch {
       // A failed status read cannot prove that the worker ended. Keep the
