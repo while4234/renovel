@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (file) => readFile(path.join(root, file), "utf8");
@@ -58,6 +59,88 @@ test("merge output is an annotation-free reader surface", async () => {
   assert.match(annotations, /(?:data-renovel-reading-view|isMergeOutputView)/);
   assert.match(annotations, /(?:merge|reading)/i);
   assert.match(annotations, /(?:return|removeChild|remove\s*\()/);
+});
+
+test("scene annotations hydrate compact chapters before matching source markers", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const annotations = annotationHookSource(bridge);
+
+  // get_project intentionally uses the compact workspace, whose chapter text
+  // is empty. The annotation layer must load the selected chapter body before
+  // computing the matched count and the visible source snippet.
+  assert.match(annotations, /get_chapter_original_content/);
+  assert.match(annotations, /chapterId/);
+  assert.match(annotations, /sceneMarkerText\(item, original\)/);
+  assert.match(bridge, /function utf8RangeText/);
+  assert.match(bridge, /source\.startQuote/);
+  assert.match(bridge, /marker\.startByte \?\?/);
+});
+
+test("compact chapter annotations display quotes and match UTF-8 ranges after hydration", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const source = "第1章 地图🙂\n林舟整理地图。\n周宁在门外等候。";
+  const firstQuote = "林舟整理地图。";
+  const secondQuote = "周宁在门外等候。";
+  const secondStart = new TextEncoder().encode(source.slice(0, source.indexOf(secondQuote))).length;
+  const markers = [
+    { categoryName: "地图", source: { startQuote: firstQuote }, highlightText: "" },
+    { categoryName: "等候", startByte: secondStart, endByte: secondStart + new TextEncoder().encode(secondQuote).length, highlightText: "" },
+  ];
+  const calls = [];
+  const classNames = new WeakMap();
+  const element = (text = "") => {
+    const attributes = new Map();
+    const node = {
+      textContent: text, children: [],
+      appendChild(child) { this.children.push(child); },
+      insertBefore(child) { this.children.unshift(child); },
+      querySelector() { return null; },
+      setAttribute(name, value) { attributes.set(name, value); },
+      getAttribute(name) { return attributes.get(name) ?? null; },
+      removeAttribute(name) { attributes.delete(name); },
+    };
+    classNames.set(node, new Set());
+    node.classList = { add: (name) => classNames.get(node).add(name) };
+    return node;
+  };
+  const parent = element();
+  parent.querySelectorAll = () => [];
+  const paragraphs = source.split("\n").map((text) => element(text));
+  const prose = element();
+  prose.parentNode = parent;
+  prose.querySelectorAll = () => paragraphs;
+  const title = element("第1章 地图🙂");
+  const document = {
+    querySelector: (selector) => selector === ".prose-content" ? prose : title,
+    createElement: () => element(),
+  };
+  const context = {
+    document, TextEncoder, TextDecoder,
+    currentProjectId: () => "real-project",
+    isMergeOutputView: () => false,
+    installSceneAnnotationStyles: () => {},
+    markSceneAnnotationFlow: () => parent,
+    bridge: () => ({ invoke: async (command, args) => {
+      calls.push({ command, args });
+      return command === "get_project"
+        ? { success: true, data: { chapters: [{ id: "chapter-0", title: title.textContent, originalContent: "", content: "", rewriteReason: { markers } }] } }
+        : { success: true, data: { content: source } };
+    } }),
+  };
+  const helpers = bridge.slice(bridge.indexOf("function plain("), bridge.indexOf("function markSceneAnnotationFlow("));
+  runInNewContext(`${helpers}\n${annotationHookSource(bridge)}\naddSceneAnnotations();`, context);
+  // The bridge resolves metadata, then the immutable chapter body.
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(calls.map((call) => call.command), ["get_project", "get_chapter_original_content"]);
+  assert.equal(calls[1].args.id, "chapter-0");
+  assert.equal(calls[1].args.projectId, "real-project");
+  const panel = parent.children[0];
+  assert.equal(panel.children[0].children[0].textContent, "已匹配 2/2 个场景");
+  assert.equal(panel.children[1].children[1].textContent, firstQuote);
+  assert.equal(panel.children[2].children[1].textContent, secondQuote);
+  assert.equal(classNames.get(paragraphs[1]).has("renovel-scene-match"), true);
+  assert.equal(classNames.get(paragraphs[2]).has("renovel-scene-match"), true);
 });
 
 test("merge output provides previous and next chapter controls", async () => {

@@ -821,6 +821,42 @@
     return typeof value === "string" && value ? value : (fallback || "");
   }
 
+  // The compact workspace used by the legacy project refresh intentionally
+  // omits chapter text. Scene markers still carry source-bound byte ranges,
+  // so the annotation layer can rebuild the visible quote after it loads the
+  // selected chapter's original text.
+  function utf8RangeText(text, startValue, endValue) {
+    var start = Number(startValue);
+    var end = Number(endValue);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return "";
+    try {
+      var bytes = new TextEncoder().encode(String(text || ""));
+      if (end > bytes.length) return "";
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes.slice(start, end));
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function sceneMarkerText(item, original) {
+    var marker = item || {};
+    var source = marker.source || {};
+    var quoted = plain(
+      marker.highlightText
+        || marker.highlight && marker.highlight.text
+        || marker.startQuote
+        || marker.start_quote
+        || source.startQuote
+        || source.start_quote
+    );
+    if (quoted) return quoted;
+    return utf8RangeText(
+      original,
+      marker.startByte ?? marker.start_byte ?? source.startByte ?? source.start_byte,
+      marker.endByte ?? marker.end_byte ?? source.endByte ?? source.end_byte,
+    );
+  }
+
   // The legacy stage renderer keeps its content wrapper scoped to the
   // generated bundle.  Mark the wrapper that owns the runtime annotation so
   // mobile.css can restore a normal block flow without changing desktop
@@ -1297,78 +1333,96 @@
         prose.setAttribute("data-renovel-scene-key", key);
         return;
       }
-      var original = plain(chapter.originalContent || chapter.content);
-      var paragraphs = Array.prototype.slice.call(prose.querySelectorAll("p"));
-      var paragraphRanges = [];
-      var cursor = 0;
-      paragraphs.forEach(function (paragraph) {
-        var value = String(paragraph.textContent || "");
-        var start = original.indexOf(value, cursor);
-        if (start < 0) start = cursor;
-        var end = start + value.length;
-        paragraphRanges.push({ element: paragraph, start: start, end: end });
-        cursor = end;
-      });
-      var matched = [];
-      markers.forEach(function (marker) {
-        var item = marker || {};
-        var highlight = plain(item.highlightText || item.highlight && item.highlight.text);
-        var quote = plain(item.startQuote || item.source && item.source.startQuote);
-        var needle = highlight || quote;
-        var start = needle ? original.indexOf(needle) : -1;
-        var end = start >= 0 ? start + needle.length : -1;
-        if (start >= 0) {
-          paragraphRanges.forEach(function (range) {
-            if (range.start < end && start < range.end) {
-              range.element.classList.add("renovel-scene-match");
-              var label = range.element.querySelector(".renovel-scene-label");
-              if (!label) {
-                label = document.createElement("span");
-                label.className = "renovel-scene-label";
-                range.element.insertBefore(label, range.element.firstChild);
-              }
-              var names = label.getAttribute("data-scene-names") ? label.getAttribute("data-scene-names").split("、") : [];
-              var name = plain(item.categoryName, "场景识别");
-              if (names.indexOf(name) < 0) names.push(name);
-              label.setAttribute("data-scene-names", names.join("、"));
-              label.textContent = names.join("、");
-            }
-          });
-          matched.push({ marker: item, text: needle });
+      var chapterId = plain(chapter.id || chapter.chapterId || chapter.chapter_id);
+      var originalRequest = chapterId
+        ? Promise.resolve(bridge().invoke("get_chapter_original_content", { id: chapterId, projectId: projectId })).catch(function () { return null; })
+        : Promise.resolve(null);
+      return originalRequest.then(function (originalResponse) {
+        if (isMergeOutputView()) {
+          removeSceneDecorations(prose);
+          return;
         }
+        // The selected chapter can change while its original body is loading.
+        // Leave the new view to its own request instead of caching the old
+        // chapter's annotations on a reused prose node.
+        if (document.querySelector(".prose-content") !== prose
+          || currentProjectId() !== projectId
+          || String(titleElement.textContent || "").trim() !== title) {
+          prose.removeAttribute("data-renovel-scene-loading");
+          return;
+        }
+        var originalData = originalResponse && originalResponse.success ? originalResponse.data || {} : {};
+        var original = plain(originalData.content || originalData.originalContent || chapter.originalContent || chapter.content);
+        var paragraphs = Array.prototype.slice.call(prose.querySelectorAll("p"));
+        var paragraphRanges = [];
+        var cursor = 0;
+        paragraphs.forEach(function (paragraph) {
+          var value = String(paragraph.textContent || "");
+          var start = original.indexOf(value, cursor);
+          if (start < 0) start = cursor;
+          var end = start + value.length;
+          paragraphRanges.push({ element: paragraph, start: start, end: end });
+          cursor = end;
+        });
+        var matched = [];
+        markers.forEach(function (marker) {
+          var item = marker || {};
+          var needle = sceneMarkerText(item, original);
+          var start = needle ? original.indexOf(needle) : -1;
+          var end = start >= 0 ? start + needle.length : -1;
+          if (start >= 0) {
+            paragraphRanges.forEach(function (range) {
+              if (range.start < end && start < range.end) {
+                range.element.classList.add("renovel-scene-match");
+                var label = range.element.querySelector(".renovel-scene-label");
+                if (!label) {
+                  label = document.createElement("span");
+                  label.className = "renovel-scene-label";
+                  range.element.insertBefore(label, range.element.firstChild);
+                }
+                var names = label.getAttribute("data-scene-names") ? label.getAttribute("data-scene-names").split("、") : [];
+                var name = plain(item.categoryName, "场景识别");
+                if (names.indexOf(name) < 0) names.push(name);
+                label.setAttribute("data-scene-names", names.join("、"));
+                label.textContent = names.join("、");
+              }
+            });
+            matched.push({ marker: item, text: needle });
+          }
+        });
+        if (isMergeOutputView()) {
+          removeSceneDecorations(prose);
+          return;
+        }
+        var panel = document.createElement("div");
+        panel.className = "renovel-scene-annotations";
+        var heading = document.createElement("div");
+        heading.className = "renovel-scene-annotations-title";
+        heading.textContent = "场景识别批注";
+        var count = document.createElement("span");
+        count.textContent = "已匹配 " + matched.length + "/" + markers.length + " 个场景";
+        heading.appendChild(count);
+        panel.appendChild(heading);
+        markers.forEach(function (marker) {
+          var item = marker || {};
+          var row = document.createElement("div");
+          row.className = "renovel-scene-annotation-item";
+          var tag = document.createElement("span");
+          tag.className = "renovel-scene-annotation-tag";
+          tag.textContent = plain(item.categoryName, "场景识别");
+          var text = document.createElement("span");
+          text.className = "renovel-scene-annotation-text";
+          var snippet = sceneMarkerText(item, original) || "未找到可显示的原文片段";
+          text.textContent = snippet + (item.reviewRequired ? "（待修复定位）" : "");
+          row.appendChild(tag);
+          row.appendChild(text);
+          panel.appendChild(row);
+        });
+        proseParent.insertBefore(panel, prose);
+        panel.setAttribute("data-renovel-scene-panel", "flow");
+        prose.removeAttribute("data-renovel-scene-loading");
+        prose.setAttribute("data-renovel-scene-key", key);
       });
-      if (isMergeOutputView()) {
-        removeSceneDecorations(prose);
-        return;
-      }
-      var panel = document.createElement("div");
-      panel.className = "renovel-scene-annotations";
-      var heading = document.createElement("div");
-      heading.className = "renovel-scene-annotations-title";
-      heading.textContent = "场景识别批注";
-      var count = document.createElement("span");
-      count.textContent = "已匹配 " + matched.length + "/" + markers.length + " 个场景";
-      heading.appendChild(count);
-      panel.appendChild(heading);
-      markers.forEach(function (marker) {
-        var item = marker || {};
-        var row = document.createElement("div");
-        row.className = "renovel-scene-annotation-item";
-        var tag = document.createElement("span");
-        tag.className = "renovel-scene-annotation-tag";
-        tag.textContent = plain(item.categoryName, "场景识别");
-        var text = document.createElement("span");
-        text.className = "renovel-scene-annotation-text";
-        var snippet = plain(item.highlightText || item.highlight && item.highlight.text || item.startQuote, "未找到可显示的原文片段");
-        text.textContent = snippet + (item.reviewRequired ? "（待修复定位）" : "");
-        row.appendChild(tag);
-        row.appendChild(text);
-        panel.appendChild(row);
-      });
-      proseParent.insertBefore(panel, prose);
-      panel.setAttribute("data-renovel-scene-panel", "flow");
-      prose.removeAttribute("data-renovel-scene-loading");
-      prose.setAttribute("data-renovel-scene-key", key);
     }).catch(function () {
       prose.removeAttribute("data-renovel-scene-loading");
     });

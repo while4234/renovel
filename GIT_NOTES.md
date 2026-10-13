@@ -858,3 +858,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Android arm64 release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `93841CDD5FE5D0EA279666D2DAF1A9A68DE8C4974B9618B8C86A4D55B81910C5`; APK Signature Scheme v2 verification passed. User manually accepted Android Start/Pause behavior.
 - Real Windows acceptance reproduced a running stage, Pause, and immediate settings dialog opening without the prior Vue `patchBlockChildren` error. Current task leaves unrelated `crates/text/src/split.rs` and local diagnostics outside the feature commit.
 - Implementation commit: `d08a2d1` (`fix: stabilize pipeline recovery and paused settings`).
+## 2026-10-13 — Fix compact-workspace scene matching in rewrite reader
+
+- Root cause: the rewrite reader loaded `get_project?summaryOnly=true`, which intentionally omits chapter text. Scene markers remained available, but the legacy annotation code searched for their quotes in an empty string, producing `已匹配 0 个场景` and blank source snippets.
+- Fix: `apps/ui/public/workbench/bridge.js` now hydrates the selected chapter through `get_chapter_original_content` before matching annotations, resolves quote and UTF-8 byte-range markers, and guards against stale async chapter views. `apps/ui/test/merge-reader.test.mjs` covers compact chapters with Chinese text, emoji, quotes, and byte ranges.
+- Acceptance: rebuilt Windows desktop package launched the real project `23dd123b-4f50-413e-b5b9-f4ac55cbd9e6` in AI rewrite and displayed `已匹配 1/1 个场景` with the original snippet visible. The user confirmed the matching scene is visible.
+- Validation: bridge syntax, UI unit tests 113/113 (scene regression 6/6), UI typecheck, contracts, server workspace regression, UI build, and desktop release build passed. Windows release SHA-256: `DB14C7F42EDCC460CA4122B392363D4C92D82F80749038E272740BDC2021BC89`.
+- Android release build was attempted but stopped at the local Rust `serde` compilation step with exit 101; no failed APK was delivered as a replacement.
+
+\n
