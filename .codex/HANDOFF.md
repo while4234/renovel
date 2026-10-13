@@ -24,7 +24,7 @@ Branch: main
 ## Validation and package
 
 - Rust、storage/server sync、UI typecheck/unit、contracts、PR23、lint、syntax、sync simulation、`git diff --check` 已通过；之前的 `cargo fmt --all -- --check` 也通过（当前工作树另有与本任务无关的 UI bridge/test 修改）。
-- 严格发布清单 `artifacts/private/renovel-0.1.0/manifest.json` 的 sourceCommit 为 `356c63c25797364f4ccba76694028e16ad1008fc`，Windows 制品 SHA-256 为 `177CC2A3A031749E9317452C8C8D7E0C04F43A20DC6DAC2F79047B2FC60A49E0`，Android arm64 APK SHA-256 为 `9272B430209E72A42FC3A2CDB85B568E28ECF64005FD60FE5880E624A29E084C`，APK v2 校验已通过。
+- 严格发布清单 `artifacts/private/renovel-0.1.0/manifest.json` 的 sourceCommit 为 `5f4071f6863b71c2571105d1b7678474eab54e4d`，Windows 制品 SHA-256 为 `177CC2A3A031749E9317452C8C8D7E0C04F43A20DC6DAC2F79047B2FC60A49E0`，Android arm64 APK SHA-256 为 `9272B430209E72A42FC3A2CDB85B568E28ECF64005FD60FE5880E624A29E084C`，APK v2 校验已通过。
 - LAN 修复提交为 `ca5107c`；当前 `main`/`origin/main` 已包含该提交及后续提交。
 
 ## Next steps
