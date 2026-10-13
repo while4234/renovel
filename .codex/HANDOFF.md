@@ -1,56 +1,54 @@
 # Project Handoff
 
-Last updated: 2026-10-13 20:50 Asia/Shanghai
+Last updated: 2026-10-13 21:16 Asia/Shanghai
 Project root: D:\workspace\reNovel
 Branch: main
-Status: done
+Status: ready_for_review
 
 ## Current Goal
 
-复现安卓端 6 个场景识别失败章节，验证长文本与并发 1 的影响，修复可复现的瞬态失败路径，并在桌面端完成成功识别。
+修复半自动内容总结/场景识别在失败章节重试期间错误占用并发活动槽位的问题，完成桌面与 Android 发布包，并推送修复。
 
 ## Current Position
 
-桌面端新建半自动工程 `e10f267e-9f61-4cd6-a336-0323a88b0263` 已完成摘要和场景识别，6/6 章节成功，识别出 77 个场景。工程配置为半自动、并发 1，仍停在场景确认边界（stage 3），符合半自动流程。
+修复已提交在 `d450a9f`（`fix: recover long chapter scene requests`），发布记录在 `a8da15a`。半自动批次完成后进入重试等待时，桥接层现在保持项目 running 以保留暂停能力，但清空活动章节/任务日志；各失败章节的等待计时并行执行，随后以一个选中章节批次重新交给服务端并发池。Provider 对网关超时、5xx、限流和连接中断增加一次取消可控的瞬态重试。
 
 ## Recent Actions
 
-- 从原始 TXT 提取 6 个失败章节，生成合并测试文档并写入 manifest；输出文件保留 UTF-8 编码和 SHA-256。
-- 在桌面端用同一模型/模板创建测试工程，先完成摘要，再由用户继续到场景识别；最长章节约 31,863 个非空白字符。
-- 观察到长章按上下文预算分片；每个分片执行主识别和复核，串行并发 1 会显著放大请求总数和耗时，但没有因长度本身失败。
-- 并行代码分析确认 provider 层对 524、超时和连接中断缺少瞬态重试；UI 对中文错误文案的重试分类也不完整。
-- provider 层增加一次受取消控制的瞬态重试；UI 将中文网关/连接错误和 HTTP 5xx 纳入当前阶段重试；补充 Rust 和 UI 回归测试。
-- 修复后的桌面 Release 已重新构建并启动，运行中的工程状态通过 CDP 复核。
+- 为半自动多章节重试增加活动槽位回归测试；UI 全套 121/121 通过。
+- 更新 server timeout recovery 回归断言，覆盖 Provider 自动恢复后的同一 client 行为。
+- 构建 Windows desktop Release 与 Android arm64 Release；APK v2 签名校验通过。
+- 严格发布检查 `npm.cmd run release:check -- --strict` 通过，发布清单 source commit 为 `a8da15ab779a6ac543bc13464c822627960d78b7`。
 
 ## Changed / Relevant Files
 
-- `crates/providers/src/lib.rs`: completion 请求对 524、5xx、超时、连接中断和限流做一次瞬态重试；保留空响应重试语义。
-- `apps/server/src/lib.rs`: 更新 timeout recovery 回归测试，覆盖 provider 层重试后的同一 client 恢复。
-- `apps/ui/src/workbench-bridge.ts`: 将中文网关/连接错误和 HTTP 5xx 识别为可重试，并保持重试等待期间不占用活动槽位。
-- `apps/ui/test/workbench.test.mjs`: 中文瞬态错误分类回归。
-- `apps/ui/test/workbench-execution.test.mjs`: 半自动批量重试和等待槽位回归。
-- `.codex/scene-identification-long-chapters-final.json`: 仅包含工程配置、章节状态、场景计数和源文件元数据。
-- `C:\Users\RondleLiu\Downloads\renovel-scene-identification-failed-chapters.txt`: 6 章合并测试文档。
+- `apps/ui/src/workbench-bridge.ts`: 半自动重试等待不再发布 phantom active logs；重试 delay 并行等待；中文网关/连接错误和 HTTP 5xx 可重试。
+- `apps/ui/test/workbench-execution.test.mjs`: 半自动批量重试活动槽位回归。
+- `crates/providers/src/lib.rs`: Provider 瞬态错误一次自动重试。
+- `apps/server/src/lib.rs`: timeout recovery 测试与 Provider 重试契约同步。
+- `target/release/renovel-native.exe`: Windows desktop Release。
+- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`: Android arm64 Release。
 
 ## Validation
 
+- `cargo test --workspace --no-fail-fast` -> 通过。
+- `cargo fmt --all -- --check`, `git diff --check` -> 通过。
+- `npm.cmd run lint`, `npm.cmd --prefix apps/ui run typecheck` -> 通过。
 - `npm.cmd --prefix apps/ui run test:unit` -> 121/121 通过。
-- `cargo test --workspace --no-fail-fast` -> 全部 workspace 测试通过；providers 13、server 39、storage 50、runtime-core 91 等均通过。
-- `cargo fmt --all -- --check`、`git diff --check` -> 通过。
-- `npm.cmd run build:desktop` -> Windows Release 构建通过；`target/release/renovel-native.exe` SHA-256 `3489EF7F4146D5D9A5BF15661A62748CBAF5080A62F184A587E08237BAEBFC95`。
-- 真实桌面工程 -> 6/6 summary succeeded、6/6 identification succeeded，场景数 17/19/10/16/10/5；配置 concurrency=1、processingMode=semi_automatic。
+- `npm.cmd run build:desktop` -> 通过；SHA-256 `80053B6CBCB415189287EB80F19BC08DD164B5C45200F647C3A2D32C484B6B9F`。
+- `npm.cmd run build:android:release` -> 通过；APK 30,766,798 bytes，SHA-256 `50340D78E93B1AAAA03A9B357F8F35784A112D5A2F1B88E9F6A4D24B577D1DD`；apksigner v2 verified。
+- `npm.cmd run release:check -- --strict` -> 通过。
 
 ## Blockers / Risks
 
-- 6 章串行识别耗时较长；长章会产生更多模型请求，这是吞吐代价，不是并发泄漏。
-- 当前测试工程停在 stage 3 的人工确认边界，未进入改写阶段；场景识别成功已完成本任务验收。
+- none
 
 ## Next Steps
 
-1. 用户若继续，可在 stage 3 审核场景后再启动改写。
-2. 后续若要降低等待时间，应单独评估分片大小、复核次数和并发策略。
+1. 推送 `main` 当前领先 `origin/main` 的三个提交。
+2. 用户可安装上述 APK 复测半自动并发 3 的失败重试阶段。
 
 ## Notes For Next Session
 
-- 不要读取或输出模板正文、模型返回正文或导出正文；本次验收只使用状态、计数、哈希和配置元数据。
-- 桌面应用启动时如需重建 Release，先停止占用 `target/release/renovel-native.exe` 的旧进程，再启动新版本并用 CDP 检查 `http://tauri.localhost/`。
+- `.codex/` 下有大量既存本地验收诊断，不要加入功能提交。
+- 重建桌面 Release 前先停止占用 `target/release/renovel-native.exe` 的精确旧进程。
