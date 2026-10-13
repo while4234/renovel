@@ -774,7 +774,7 @@ if (!pipeline.includes(startTransportFailureReplacement)) {
 const activeTaskPatches = [
   ["activeChapterTitles:[],activeChapterTitlesByProject:{},lastStageStart:", "activeChapterTitles:[],activeChapterTitlesByProject:{},activeTaskLogsByProject:{},lastStageStart:"],
   ["activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],recentLogs:", "activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],activeTaskLogsForProject:t=>e=>t.activeTaskLogsByProject[e]||[],recentLogs:"],
-  ["setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setCurrentProject(t)", "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs(t,e){if(!t)return;const s=Array.isArray(e)?e.filter(Boolean):[];this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}},setCurrentProject(t)"],
+  ["setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setCurrentProject(t)", "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs(t,e){if(!t)return;const s=[],n=new Set;for(const a of Array.isArray(e)?e:[]){if(!a)continue;const i=`${a.operation||a.stageName||\"task\"}:${a.chapterId||a.chapterTitle||a.label||\"\"}`;n.has(i)||(n.add(i),s.push(a))}this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}},setCurrentProject(t)"],
   ["this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning", "this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning"],
   ["this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);", "this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectActiveTaskLogs(e.payload.projectId,e.payload.activeTaskLogs);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);"],
   ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineComplete", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineComplete"],
@@ -783,6 +783,15 @@ const activeTaskPatches = [
   ["delete e[t];this.activeChapterTitlesByProject=e;this.runningProjectIds=", "delete e[t];this.activeChapterTitlesByProject=e;const s={...this.activeTaskLogsByProject};delete s[t];this.activeTaskLogsByProject=s;this.runningProjectIds="],
 ];
 let activeTasksChanged = false;
+// The checked-in legacy bundle may already contain the first active-task
+// setter while still accepting duplicate rows. Migrate that intermediate
+// shape before applying the rest of the active-task patches.
+const simpleActiveTaskSetter = 'setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs(t,e){if(!t)return;const s=Array.isArray(e)?e.filter(Boolean):[];this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}},setCurrentProject(t)';
+const deduplicatingActiveTaskSetter = activeTaskPatches[2][1];
+if (!pipeline.includes(deduplicatingActiveTaskSetter) && pipeline.includes(simpleActiveTaskSetter)) {
+  pipeline = pipeline.replace(simpleActiveTaskSetter, deduplicatingActiveTaskSetter);
+  activeTasksChanged = true;
+}
 for (const [original, replacement] of activeTaskPatches) {
   if (pipeline.includes(replacement)) continue;
   if (!pipeline.includes(original)) throw new Error("legacy pipeline asset is not at the expected revision (active task logs)");

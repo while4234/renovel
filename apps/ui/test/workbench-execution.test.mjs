@@ -1489,6 +1489,96 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   }
 });
 
+test("automatic scheduler fences a published chapter while workspace lags", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const calls = [];
+  const events = [];
+  const plannedChapterIds = [];
+  const chapter = {
+    ...neutralChapter("chapter-stale", "succeeded", "发布后延迟章节"),
+    needsRewrite: true,
+    rewriteReason: { scenes: [{ id: "scene-stale" }] },
+  };
+  // The server's progress-only snapshot intentionally lags one poll behind
+  // publication. The client must use its settled outcome as the write fence.
+  const workspace = {
+    project: { id: "project-stale", name: "发布延迟验收", status: "pending", currentStage: 4 },
+    snapshot: {
+      id: "snapshot-stale",
+      mode: "automatic",
+      processingMode: "automatic",
+      templateId: "",
+      targetCharacters: 500,
+      concurrency: 1,
+      configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+    },
+    source: { id: "source-stale", revision: 1, hash: "source-hash" },
+    split: { id: "split-stale", revision: 1 },
+    summaryRun: { id: "run-stale", status: "completed", sourceId: "source-stale", sourceRevision: 1, splitRevision: 1 },
+    chapters: [chapter],
+  };
+  const candidate = {
+    id: "scene-stale",
+    chapterId: "chapter-stale",
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" },
+  };
+  const approvedSet = {
+    scenes: [candidate],
+    categoryRules: [{ id: "literary_scene", name: "叙事场景", rule: "按原文证据范围进行安全改写", enabled: true }],
+  };
+  const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    calls.push({ url, init });
+    const method = init.method ?? "GET";
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-stale/settings") return { settings: settings() };
+    if (url.startsWith("/api/projects/project-stale/workspace")) return workspace;
+    if (url === "/api/projects/project-stale/summary-runs") return { runs: [workspace.summaryRun] };
+    if (url.startsWith("/api/summary-runs/run-stale/scene-candidates")) return { candidates: [candidate] };
+    if (url === "/api/summary-runs/run-stale/approved-scenes" && method === "POST") return { set: approvedSet };
+    if (url === "/api/summary-runs/run-stale/approved-scenes" && method === "GET") return { set: approvedSet };
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      const body = JSON.parse(init.body);
+      plannedChapterIds.push(body.chapters[0].chapterId);
+      if (plannedChapterIds.length > 1) throw new Error("duplicate rewrite plan submitted");
+      return {
+        plan: {
+          planId: "plan-stale",
+          targetDelta: 500,
+          totalTargetDelta: 500,
+          skipped: false,
+          windows: [{ windowId: "window-stale", targetDelta: 500, startByte: 0, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }],
+        },
+      };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      return { replacements: [{ windowId: "window-stale", replacement: "发布后的扩写正文" }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      // Keep `workspace` stale to model a progress-only read racing the
+      // durable publication response.
+      return { result: { quality: [{ chapterId: "chapter-stale", evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    throw new Error(`unexpected stale-workspace request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+
+  const result = await bridge.invoke("start_pipeline", { request: { projectId: "project-stale" } });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(plannedChapterIds, ["chapter-stale"], "a stale progress snapshot must not enqueue a published chapter twice");
+  assert.equal(events.some((event) => event.event === "pipeline-error"), false);
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "pending"
+    && event.payload.currentStage === 5));
+});
+
 test("automatic mode keeps its execution alive across a transient progress disconnect", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   globalThis.window ??= { location: { origin: "http://renovel.test" } };
@@ -1567,6 +1657,310 @@ test("automatic mode keeps its execution alive across a transient progress disco
     && event.payload.currentStage === 5), "Start is released only after durable completion");
   assert.equal(events.some((event) => event.event === "pipeline-error"), false);
   assert.ok(calls.some((call) => call.url.includes("progressOnly=true")));
+});
+
+test("automatic summary retries requeue the failed chapter after the delay", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  let summaryStatus = "provider_error";
+  let processCalls = 0;
+  const run = {
+    id: "run-auto-retry",
+    status: "completed_with_issues",
+    sourceId: "source-auto-retry",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const workspace = () => ({
+    project: { id: "project-auto-retry", name: "自动重试回归", status: "pending", currentStage: 2 },
+    snapshot: {
+      id: "snapshot-auto-retry",
+      mode: "automatic",
+      processingMode: "automatic",
+      concurrency: 1,
+      configJson: JSON.stringify({
+        mode: "automatic",
+        processingMode: "automatic",
+        autoRetryCount: 1,
+        summaryModelConfig: { retryDelaySeconds: 0 },
+      }),
+    },
+    source: { id: "source-auto-retry", revision: 1 },
+    split: { id: "split-auto-retry", revision: 1 },
+    summaryRun: { ...run, status: summaryStatus === "provider_error" ? "completed_with_issues" : "completed" },
+    chapters: [{
+      id: "chapter-auto-retry",
+      title: "自动重试章节",
+      order: 0,
+      text: "自动重试原文",
+      summary: {
+        summaryStatus,
+        identificationStatus: summaryStatus === "succeeded" ? "succeeded" : "queued",
+        summaryJson: summaryStatus === "succeeded" ? JSON.stringify({ plot: "已重试" }) : "",
+        identificationJson: summaryStatus === "succeeded" ? JSON.stringify({ scenes: [] }) : "",
+        ...(summaryStatus === "provider_error" ? { errorKind: "provider_error", errorMessage: "服务商暂时不可用" } : {}),
+      },
+    }],
+  });
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-auto-retry/settings") return { settings: settings() };
+    if (url === "/api/projects/project-auto-retry/settings/impact" && method === "POST") return { preview: { lock: null } };
+    if (url.startsWith("/api/projects/project-auto-retry/workspace")) return workspace();
+    if (url === "/api/projects/project-auto-retry/summary-runs" && method === "GET") return { runs: [run] };
+    if (url === "/api/summary-runs/run-auto-retry/process" && method === "POST") {
+      processCalls += 1;
+      assert.equal(JSON.parse(init.body).stage, "summary");
+      summaryStatus = "succeeded";
+      return { run: { ...run, status: "completed" } };
+    }
+    if (url.startsWith("/api/summary-runs/run-auto-retry/scene-candidates")) return { candidates: [] };
+    if (url === "/api/summary-runs/run-auto-retry/approved-scenes" && (method === "GET" || method === "POST")) {
+      return { set: { scenes: [], categoryRules: [] } };
+    }
+    if (url === "/api/projects/project-auto-retry/workbench-checkpoint" && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected automatic retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+
+  const result = await bridge.invoke("start_pipeline", { request: { projectId: "project-auto-retry" } });
+
+  assert.equal(result.success, true);
+  assert.equal(processCalls, 1, "the retry window must requeue the failed summary task");
+  assert.ok(events.some((event) => event.event === "pipeline-retry" && event.payload.retryStage === "summary"));
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "pending"
+    && event.payload.currentStage === 5));
+});
+
+test("automatic scheduler shares slots between rewrite, identification and summary", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  const processWaiters = [];
+  let resolvePlan;
+  let rewritePublished = false;
+  let durableRunStatus = "completed_with_issues";
+  const candidate = {
+    id: "scene-auto-pool",
+    chapterId: "chapter-rewrite",
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文" },
+  };
+  const chapters = {
+    "chapter-rewrite": {
+      id: "chapter-rewrite", title: "改写章节", order: 0, text: "改写原文",
+      summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
+      needsRewrite: true, rewriteReason: { scenes: [{ id: candidate.id }] },
+    },
+    "chapter-identification": {
+      id: "chapter-identification", title: "识别章节", order: 1, text: "识别原文",
+      summary: { summaryStatus: "succeeded", identificationStatus: "queued", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: "" },
+    },
+    "chapter-summary": {
+      id: "chapter-summary", title: "总结章节", order: 2, text: "总结原文",
+      summary: { summaryStatus: "queued", identificationStatus: "succeeded", summaryJson: "", identificationJson: JSON.stringify({ scenes: [] }) },
+    },
+  };
+  const workspace = () => ({
+    project: { id: "project-auto-pool", name: "自动并发池回归", status: "pending", currentStage: 2 },
+    snapshot: { id: "snapshot-auto-pool", mode: "automatic", processingMode: "automatic", concurrency: 3, targetCharacters: 500, configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }) },
+    source: { id: "source-auto-pool", revision: 1, hash: "source-hash" },
+    split: { id: "split-auto-pool", revision: 1 },
+    summaryRun: { id: "run-auto-pool", status: durableRunStatus, sourceId: "source-auto-pool", sourceRevision: 1, splitRevision: 1 },
+    chapters: Object.values(chapters).map((chapter) => ({
+      ...chapter,
+      ...(chapter.id === "chapter-rewrite" && rewritePublished ? { currentRewrite: { status: "current", text: "改写后的正文", qualityStatus: "passed" } } : {}),
+    })),
+  });
+  const settingsPayload = () => ({
+    ...settings(),
+    strategyJson: JSON.stringify({ templateDocument: { name: "自动并发模板", identification: { categories: [] } } }),
+  });
+  const releaseProcesses = () => {
+    durableRunStatus = "completed";
+    for (const waiter of processWaiters.splice(0)) {
+      const body = waiter.body;
+      if (body.stage === "identification") {
+        chapters["chapter-identification"].summary.identificationStatus = "succeeded";
+        chapters["chapter-identification"].summary.identificationJson = JSON.stringify({ scenes: [] });
+      }
+      if (body.stage === "summary") {
+        chapters["chapter-summary"].summary.summaryStatus = "succeeded";
+        chapters["chapter-summary"].summary.summaryJson = JSON.stringify({ plot: "已总结" });
+      }
+      waiter.resolve({ run: { id: "run-auto-pool", status: durableRunStatus } });
+    }
+  };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-auto-pool/settings") return { settings: settingsPayload() };
+    if (url === "/api/projects/project-auto-pool/settings/impact" && method === "POST") return { preview: { lock: null } };
+    if (url.startsWith("/api/projects/project-auto-pool/workspace")) return workspace();
+    if (url === "/api/projects/project-auto-pool/summary-runs" && method === "GET") return { runs: [workspace().summaryRun] };
+    if (url === "/api/summary-runs/run-auto-pool/process" && method === "POST") {
+      durableRunStatus = "running";
+      const body = JSON.parse(init.body ?? "{}");
+      return new Promise((resolve) => processWaiters.push({ body, resolve }));
+    }
+    if (url.startsWith("/api/summary-runs/run-auto-pool/scene-candidates")) {
+      return url.includes("chapter-rewrite") ? { candidates: [candidate] } : { candidates: [] };
+    }
+    if (url === "/api/summary-runs/run-auto-pool/approved-scenes" && (method === "GET" || method === "POST")) return { set: { scenes: [candidate], categoryRules: [] } };
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      return new Promise((resolve) => {
+        resolvePlan = () => resolve({ plan: { planId: "plan-auto-pool", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: [{ windowId: "window-auto-pool", targetDelta: 500, startByte: 0, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }] } });
+      });
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") return { replacements: [{ windowId: "window-auto-pool", replacement: "改写后的正文" }] };
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      rewritePublished = true;
+      return { result: { quality: [{ chapterId: "chapter-rewrite", evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === "/api/projects/project-auto-pool/workbench-checkpoint" && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected automatic pool request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const execution = bridge.invoke("start_pipeline", { request: { projectId: "project-auto-pool" } });
+  try {
+    for (let attempt = 0; attempt < 100 && (!resolvePlan || processWaiters.length < 2); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(processWaiters.length, 2, "summary and identification should both occupy pool slots");
+    assert.ok(resolvePlan, "one rewrite chapter should occupy the remaining pool slot");
+    const mixedFrame = events.find((event) => event.event === "pipeline-progress"
+      && event.payload.status === "running"
+      && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).size === 3);
+    assert.ok(mixedFrame, "the active pool must expose all three lanes together");
+    releaseProcesses();
+    resolvePlan();
+    const result = await execution;
+    assert.equal(result.success, true);
+  } finally {
+    releaseProcesses();
+    resolvePlan?.();
+    await execution.catch(() => undefined);
+  }
+});
+
+test("automatic mode waits for summary lanes before accepting a published rewrite checkpoint", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const events = [];
+  const processWaiters = [];
+  const processBodies = [];
+  let summaryStatus = "queued";
+  let identificationStatus = "queued";
+  let durableRunStatus = "completed_with_issues";
+  const run = {
+    id: "run-auto-checkpoint",
+    status: durableRunStatus,
+    sourceId: "source-auto-checkpoint",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const workspace = () => ({
+    project: { id: "project-auto-checkpoint", name: "已发布检查点回归", status: "pending", currentStage: 2 },
+    snapshot: {
+      id: "snapshot-auto-checkpoint",
+      mode: "automatic",
+      processingMode: "automatic",
+      concurrency: 1,
+      configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+    },
+    source: { id: "source-auto-checkpoint", revision: 1 },
+    split: { id: "split-auto-checkpoint", revision: 1 },
+    summaryRun: { ...run, status: durableRunStatus },
+    chapters: [{
+      id: "chapter-auto-checkpoint",
+      title: "已发布章节",
+      order: 0,
+      text: "原文",
+      currentRewrite: { status: "current", text: "已发布正文", qualityStatus: "passed" },
+      summary: {
+        summaryStatus,
+        identificationStatus,
+        summaryJson: summaryStatus === "succeeded" ? JSON.stringify({ plot: "已总结" }) : "",
+        identificationJson: identificationStatus === "succeeded" ? JSON.stringify({ scenes: [] }) : "",
+      },
+    }],
+  });
+  const settingsPayload = () => ({
+    ...settings(),
+    strategyJson: JSON.stringify({ templateDocument: { name: "检查点模板", identification: { categories: [] } } }),
+  });
+  const finishNext = () => {
+    const waiter = processWaiters.shift();
+    assert.ok(waiter, "a summary lane must be waiting before it is released");
+    if (waiter.body.stage === "summary") {
+      summaryStatus = "succeeded";
+    } else {
+      identificationStatus = "succeeded";
+      durableRunStatus = "completed";
+    }
+    waiter.resolve({ run: { ...run, status: durableRunStatus } });
+  };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === "/api/projects/project-auto-checkpoint/settings") return { settings: settingsPayload() };
+    if (url === "/api/projects/project-auto-checkpoint/settings/impact" && method === "POST") return { preview: { lock: null } };
+    if (url.startsWith("/api/projects/project-auto-checkpoint/workspace")) return workspace();
+    if (url === "/api/projects/project-auto-checkpoint/summary-runs" && method === "GET") return { runs: [workspace().summaryRun] };
+    if (url === "/api/summary-runs/run-auto-checkpoint/process" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      processBodies.push(body);
+      return new Promise((resolve) => processWaiters.push({ body, resolve }));
+    }
+    if (url.startsWith("/api/summary-runs/run-auto-checkpoint/scene-candidates")) return { candidates: [] };
+    if (url === "/api/summary-runs/run-auto-checkpoint/approved-scenes" && (method === "GET" || method === "POST")) {
+      return { set: { scenes: [], categoryRules: [] } };
+    }
+    if (url === "/api/projects/project-auto-checkpoint/workbench-checkpoint" && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected checkpoint request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const execution = bridge.invoke("start_pipeline", { request: { projectId: "project-auto-checkpoint" } });
+  try {
+    for (let attempt = 0; attempt < 100 && processWaiters.length < 1; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(processBodies[0]?.stage, "summary");
+    assert.equal(events.some((event) => event.event === "pipeline-project-status" && event.payload.currentStage === 5), false);
+    finishNext();
+    for (let attempt = 0; attempt < 100 && processWaiters.length < 1; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(processBodies[1]?.stage, "identification");
+    assert.equal(events.some((event) => event.event === "pipeline-project-status" && event.payload.currentStage === 5), false);
+    finishNext();
+    const result = await execution;
+    assert.equal(result.success, true);
+    assert.ok(events.some((event) => event.event === "pipeline-project-status"
+      && event.payload.status === "pending"
+      && event.payload.currentStage === 5));
+  } finally {
+    while (processWaiters.length) processWaiters.shift().resolve({ run: { ...run, status: "completed" } });
+    await execution.catch(() => undefined);
+  }
 });
 
 test("project settings save waits for a stopped summary worker before retrying", async () => {

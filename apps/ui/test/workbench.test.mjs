@@ -460,6 +460,41 @@ test("active task logs stay project-scoped and are cleared when that project sto
   assert.equal(store.activeTaskLogsByProject["project-b"].length, 1);
 });
 
+test("active task store deduplicates repeated chapter rows by operation", async () => {
+  const source = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const listeners = new Map();
+  const context = {
+    u: (_name, definition) => definition,
+    r: async (event, callback) => { listeners.set(event, callback); return () => undefined; },
+    l: async () => ({ success: true }),
+    n: { EXTRACT_BOOK: 1 },
+    p: { RUNNING: "running", PENDING: "pending" },
+    i: { RUNNING: "running" },
+    o: () => ({ updateProjectStatus: () => undefined }),
+    Date,
+    Set,
+    console,
+  };
+  const definition = runInNewContext(
+    `${source.replace(/^import.*?;import.*?;/, "").replace(/export\{g as usePipelineStore\};/, "")}\ng;`,
+    context,
+  );
+  const store = { ...definition.state(), ...definition.actions };
+  await store.initEventListeners();
+  const summaryTask = { stage: 2, operation: "summary", chapterId: "chapter-1", chapterTitle: "第一章", label: "内容总结：第一章" };
+  const rewriteTask = { stage: 4, operation: "rewrite", chapterId: "chapter-1", chapterTitle: "第一章", label: "AI改写：第一章" };
+  listeners.get("pipeline-progress")({ payload: {
+    projectId: "project-a",
+    status: "running",
+    activeTaskLogs: [summaryTask, { ...summaryTask }, rewriteTask, { ...rewriteTask }],
+  } });
+  assert.deepEqual(
+    Array.from(store.activeTaskLogsByProject["project-a"], (task) => `${task.operation}:${task.chapterId}`),
+    ["summary:chapter-1", "rewrite:chapter-1"],
+    "the same chapter may run in different lanes, but each lane is rendered once",
+  );
+});
+
 test("technical retry excludes too-short rewrite results", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
@@ -640,10 +675,13 @@ test("project start resets retry state and automatic work keeps priority order",
   assert.match(summary, /summary_ready && !identification_ready/);
 });
 
-test("automatic concurrency refreshes after pause and stays project-scoped", async () => {
+test("automatic concurrency refreshes after pause and shares the project pool across lanes", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const summary = await read("crates/application/src/summary.rs");
-  assert.match(bridge, /Strict project-local priority: rewrite, identification, summary/);
+  assert.match(bridge, /reserve a slot for every ready/);
+  assert.match(bridge, /const rewriteBatchActive = rewriteExecutions\.has\(projectId\)/);
+  assert.match(bridge, /onChapterSettled/);
+  assert.match(bridge, /execution\.retryReadyAt\.has\(key\)/);
   assert.match(bridge, /configuredConcurrency - execution\.activeTasks\.size/);
   assert.match(bridge, /chapterIds: \[chapterId\]/);
   assert.match(bridge, /readProjectSettings\(options\.requestJson, projectId\)/);
