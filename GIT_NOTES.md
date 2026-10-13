@@ -908,3 +908,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 
 
+
+## 2026-10-13 — Final release handoff
+
+- Final handoff state is recorded in commit 5b7c80a; the long-chapter recovery implementation is d450a9f.
+- Windows and Android release artifacts were rebuilt and validated; the user requested stopping the duplicate long-running re-test after the earlier successful six-chapter semi-automatic evidence.
+- Next action is to push the current main branch and verify origin/main.
