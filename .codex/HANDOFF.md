@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-13 13:00 Asia/Shanghai
+Last updated: 2026-10-13 13:05 Asia/Shanghai
 Project root: D:\\workspace\\reNovel
 Branch: main
 Status: done
@@ -11,7 +11,7 @@ Status: done
 
 ## Current Position
 
-实现已提交为 `10c2b22`（`fix: fence automatic rewrite task duplication`）。自动调度现在要求每章总结和场景识别都持久完成后才接受已发布改写检查点；同一项目的改写、识别、总结共享并发池，预留就绪的非改写槽位；改写批次中的单章结束会立即释放槽位并唤醒调度器；到期的总结/识别重试会真正重新入队。旧版活动任务行按 operation+chapter 去重。
+实现已提交为 `10c2b22`（`fix: fence automatic rewrite task duplication`），文档与验收记录已随 `d4b1d18` 推送到 `origin/main`。自动调度现在要求每章总结和场景识别都持久完成后才接受已发布改写检查点；同一项目的改写、识别、总结共享并发池，预留就绪的非改写槽位；改写批次中的单章结束会立即释放槽位并唤醒调度器；到期的总结/识别重试会真正重新入队。旧版活动任务行按 operation+chapter 去重。
 
 ## Recent Actions
 
@@ -34,9 +34,9 @@ Status: done
 - `npm.cmd run test:unit` -> Rust workspace 全部测试通过，UI 119/119 通过。
 - `npm.cmd run lint`、`npm.cmd run typecheck` -> 通过。
 - `npm.cmd run build` -> 通过。
-- `npm.cmd run build:desktop` -> 通过；`target/release/renovel-native.exe` SHA-256 `54B2C4378EA238A77A7F03F4DA59DAF4677BD536A0E1B84A28258B22B3F8F8BA`。
+- `npm.cmd run build:desktop` -> 通过；`target/release/renovel-native.exe` SHA-256 `FBBC580C9349EB6523AD3774A90F07DBD560B569DCC48A6C27E2DCEB498896F9`。
 - `npm.cmd run build:android:release` -> 通过；`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `4634778C1E1E9A5947D46CE1C530F7516D5CFA47D96B05294821D9F221B18A79`。
-- `npm.cmd run release:check -- --strict` -> 通过，source commit `10c2b22`。
+- `npm.cmd run release:check -- --strict` -> 通过，最终 source commit `d4b1d18871ac6bdcd0687ce3b419a90b930d5e84`；Windows/Android 产物分别为上面的 `FBBC...` 与 `463477...` hash。
 
 ## Blockers / Risks
 
@@ -44,8 +44,7 @@ Status: done
 
 ## Next Steps
 
-1. 推送 `10c2b22` 及后续文档提交到 `origin/main`。
-2. 若需要真实设备验收，安装上述 APK 后复测配置 5 并发的失败/重试场景。
+1. 如需真实设备验收，安装上述 APK 后复测配置 5 并发的失败/重试场景。
 
 ## Notes For Next Session
 
