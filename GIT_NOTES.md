@@ -1,3 +1,10 @@
+## 2026-10-14 — Desktop and Android release packaging
+
+- Built the latest workbench optimization commit `94d9c90` into the Windows desktop EXE/MSI/NSIS packages and the Android arm64 release APK.
+- Desktop EXE SHA-256: `E761ACCC06B5D7D7FEB5BF4500D2B43C1DEBAABADBACF72644952CA20AC5F157`; Android APK SHA-256: `E4E536A17ABDA1619DEB4D241415C8981BE6BF6B680D2608F39DD5B58CC1BC91`.
+- Android `apksigner` v2 verification, fixed project signer, release Manifest network policy, and `npm.cmd run release:check -- --strict` passed.
+- Generated packages remain in ignored build/artifact directories; source changes are recorded in the current packaging commit.
+
 ## 2026-10-14 — Workbench read-path performance optimization
 
 - Added one-query project catalog, metadata-only workspace index, and dedicated single-chapter reader endpoints; legacy endpoints remain available for older clients.
