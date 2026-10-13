@@ -546,6 +546,13 @@ test("pause clears visible execution state and lets settings unlock immediately"
   const projectDialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js");
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const patchScript = await read("scripts/patch-legacy-progress.mjs");
+  const wizard = await read("apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js");
+  assert.match(bridge, /requestUntilConnectionRecovers/);
+  assert.match(bridge, /inspectDurablePipelineState/);
+  assert.match(patchScript, /transport failure running state/);
+  assert.match(pipeline, /projects\?\.find\(e=>e\.id===t\)\?\.status===i\.RUNNING/);
+  assert.match(wizard, /chapterSuffix:"章回话卷节集部"/);
+  assert.match(wizard, /章回话部节集卷/);
   assert.match(bridge, /const projectCancellationFences = new Set<string>\(\)/);
   assert.match(bridge, /projectCancellationFences\.add\(projectId\)/);
   assert.match(bridge, /stoppedStatus === "paused"/);
