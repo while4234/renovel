@@ -1358,6 +1358,7 @@
  * column flex flow, and give the active pane the touch scroll surface.
  */
 @media (max-width: 768px) {
+  html:has(.custom-modal-overlay),
   body:has(.custom-modal-overlay) {
     overflow: hidden !important;
     overflow-y: hidden !important;

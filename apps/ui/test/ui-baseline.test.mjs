@@ -269,6 +269,7 @@ test("Android project settings prompt dialog owns vertical touch scrolling", asy
 
   assert.match(dialog, /\.custom-modal-container[^}]*overflow:hidden/);
   assert.match(dialog, /\.ped-body[^}]*height:0/);
+  assert.match(mobileCss, /html:has\(\.custom-modal-overlay\)[\s\S]*overflow-y:\s*hidden\s*!important/);
   assert.match(mobileCss, /body:has\(\.custom-modal-overlay\)[\s\S]*overflow-y:\s*hidden\s*!important/);
   assert.match(mobileCss, /\.custom-modal-container[\s\S]*height:\s*100%\s*!important/);
   assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*display:\s*flex\s*!important/);
