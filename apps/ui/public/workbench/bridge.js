@@ -21,6 +21,7 @@
   // are only used to enrich the existing create/update payloads.
   var roleModelCache = null;
   var roleModelLoad = null;
+  var roleModelGeneration = 0;
   var roleTemplateCache = null;
   var roleTemplateLoad = null;
   // The legacy wizard unmounts the model step when the user moves to the
@@ -116,12 +117,24 @@
   function roleModelList() {
     if (roleModelCache) return Promise.resolve(roleModelCache);
     if (roleModelLoad) return roleModelLoad;
-    roleModelLoad = Promise.resolve(bridge().invoke("list_ai_models", {})).then(function (response) {
+    var generation = roleModelGeneration;
+    var loading = Promise.resolve(bridge().invoke("list_ai_models", {})).then(function (response) {
       var models = response && response.success && response.data && Array.isArray(response.data.models) ? response.data.models : [];
-      roleModelCache = models;
+      // A model may be saved while this request is in flight. Never let that
+      // old response repopulate the catalog after a mutation invalidated it.
+      if (generation === roleModelGeneration) roleModelCache = models;
       return models;
-    }).catch(function () { return []; }).finally(function () { roleModelLoad = null; });
-    return roleModelLoad;
+    }).catch(function () { return []; }).finally(function () {
+      if (generation === roleModelGeneration && roleModelLoad === loading) roleModelLoad = null;
+    });
+    roleModelLoad = loading;
+    return loading;
+  }
+
+  function invalidateRoleModelCatalog() {
+    roleModelGeneration += 1;
+    roleModelCache = null;
+    roleModelLoad = null;
   }
 
   function roleTemplateList() {
@@ -628,7 +641,16 @@
     if (command === "plugin:fs|write_text_file") {
       return Promise.resolve(bridge().fsWrite(args, options));
     }
-    return Promise.resolve(bridge().invoke(command, rolePayload(command, args || {}), options));
+    var modelCatalogMutation = command === "create_ai_model"
+      || command === "update_ai_model"
+      || command === "delete_ai_model";
+    if (modelCatalogMutation) invalidateRoleModelCatalog();
+    return Promise.resolve(bridge().invoke(command, rolePayload(command, args || {}), options)).then(function (response) {
+      // Keep all model selectors on the next catalog snapshot after a save,
+      // including selectors mounted by the project settings dialog.
+      if (modelCatalogMutation && response && response.success) invalidateRoleModelCatalog();
+      return response;
+    });
   }
 
   function openIframeFile(options) {

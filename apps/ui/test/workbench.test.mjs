@@ -573,6 +573,19 @@ test("legacy model management exposes one provider retry interval field", async 
   assert.equal((modelManagement.match(/retry-delay-field/g) ?? []).length, 1);
 });
 
+test("legacy model selectors refresh immediately after catalog mutations", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const workbenchBridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /var roleModelGeneration = 0/);
+  assert.match(bridge, /if \(generation === roleModelGeneration\) roleModelCache = models/);
+  assert.match(bridge, /function invalidateRoleModelCatalog\(\)/);
+  assert.match(bridge, /command === "create_ai_model"/);
+  assert.match(bridge, /command === "update_ai_model"/);
+  assert.match(bridge, /command === "delete_ai_model"/);
+  assert.match(bridge, /if \(modelCatalogMutation && response && response\.success\) invalidateRoleModelCatalog\(\)/);
+  assert.match(workbenchBridge, /options\.requestJson<\{ models\?: unknown\[\] \}>\("\/api\/models", \{ cache: "no-store" \}\)/);
+});
+
 test("configured retries cover allocation validation and keep automatic actions running", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");

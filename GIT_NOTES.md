@@ -977,3 +977,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI typecheck passed; UI unit suite 123/123 passed; Rust workspace tests and format check passed; contract checks passed; desktop installer build passed; Android arm64 native Release compilation plus isolated Gradle packaging passed; APK v2 signature and embedded native-library byte equality passed; `npm run release:check -- --strict` passed.
 - Latest pushed source: `d8aaddd548167450f800aa05d7ce84bcedf6cf66` (`origin/main`). Windows EXE SHA-256 `96EFF0BBDFF64F84A11A988DAE08CA9C3F7304A471E7E2E1EB63E935F19FB622`; MSI `4588425F30A7428BF82A0EEAD617A475CA80701750354BEA56FFA77C30A46CDC`; NSIS `A4EB5262913FEE477F7BC709397E146FDD0002BB3A6E89044E2593C63CDC9E0B`; Android APK `B797DDC7CCDD45E344AABAC1D62E60E08B5E2657E87F747A1847D15456791C4D`. APK v2 signer SHA-256 `9BD96C4A9F3540C540E7049B98F6D49DBE4644EC97F1FFC241F299074B819FB7`.
 
+
+## 2026-10-14 — Android model catalog refresh
+
+- Invalidated legacy iframe model selector cache after model create/update/delete, with a generation fence so an older in-flight catalog response cannot overwrite the new snapshot.
+- Legacy model catalog reads now request `/api/models` with `cache: no-store` to avoid stale Android WebView GET responses; regression coverage is in `apps/ui/test/workbench.test.mjs`.
+- Validation: `node --test apps/ui/test/workbench.test.mjs` (45/45 passed).
+- Commit: `0dd80fa` (`fix: refresh Android model catalog after save`). Parent scheduler changes remain unstaged.
+
