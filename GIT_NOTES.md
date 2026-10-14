@@ -1008,3 +1008,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Fixed automatic scheduling so rewrite work receives the full ready queue, reserves queued slots, starts the next chapter as soon as a slot settles, keeps retry rows visible, and emits automatic rewrite completion only at the shared terminal boundary. This prevents false Start/Continue states while summary or identification work is still active.
 - Validation: UI unit suite 126/126, Rust workspace tests, contract checks, TypeScript check, and desktop UI build passed. A real desktop GCLI test returned provider HTTP 502 during summary and rewrite calls; retry rows remained visible with `automaticActive=true`, and the project reached `completed_with_issues` only after retries were exhausted.
 - Release build and Android packaging are being rerun from this state before push.
+## 2026-10-15 — Split system prompts into prefix and suffix
+
+- Added `systemPromptAfter` to the template document. Legacy V1 envelopes read and export it as `breakthroughTemplateAfter`; missing values remain empty for existing templates.
+- Server context assembly keeps the existing system prompt at the provider-system prefix and appends the optional suffix after the complete user context for rewrite and summary flows.
+- Desktop and legacy PromptManagement UI now expose separate prefix and suffix editors. Save, reload, import, and export preserve the suffix.
+- Validation: UI typecheck; UI unit tests 129/129; templates tests 12/12; targeted server suffix-order test; UI build; Windows EXE/MSI/NSIS packaging; Android arm64 release packaging and APK v2 signature verification.
+- Android APK SHA-256: `168521DCE4B8B21921B0C7E17CAD3E9A75F8575FAD570987210CB86FF068FBD9`.
+- Implementation commit: `69edddc`.

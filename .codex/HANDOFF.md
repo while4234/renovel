@@ -1,50 +1,45 @@
 # Project Handoff
 
-Last updated: 2026-10-14 16:45 Asia/Shanghai
+Last updated: 2026-10-15 00:20 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: ready to push
 
 ## Current Goal
-修复自动模式暂停后重新开始的并发状态竞态，确保旧执行不会覆盖新执行的运行状态、细分任务日志和暂停按钮；确认 Windows 与 Android 打包使用最新代码并完成提交推送。
+将系统破甲提示词拆分为前置提示词和后置提示词：前置放在所有上下文开头，后置放在所有上下文尾部；旧模板兼容为空后置，并支持电脑端与 Android 端编辑、保存、重新打开、导出和导入。
 
 ## Current Position
-修复已在 `origin/main`。根因是暂停后旧的异步 `start_pipeline`/阶段命令仍可能在 provider 返回后发布 `pending` 或阶段事件，重新开始后这些迟到事件覆盖新运行，导致 UI 显示 Start、隐藏 Pause 且清空细分任务。现在每次 Start/Stop 都推进项目执行 epoch，所有总结、识别、改写事件携带来源 epoch；过期事件和过期命令完成结果都会被丢弃。重试退避期间保留“等待重试”细分行，避免运行状态与空任务列表矛盾。
-
-## Recent Actions
-- 在 `scripts/android-build.mjs` 增加 APK ZIP 内 `lib/arm64-v8a/librenovel_native.so` 完整性校验，拒绝 0 字节/不匹配的包。
-- 补充 Android release 配置静态测试；UI Android 配置测试 4/4 通过。
-- 隔离 Gradle 工程打包成功，并将有效 APK 复制到正式输出目录。
-- Restart Manager 确认原输出 APK 曾被 QQ PID 36968 锁定；用户已关闭 QQ，当前无 Gradle/Java 残留进程。
-- 正式目录任务随后仍偶发 `Unable to establish loopback connection`，但目录中的 APK 已是前述隔离构建的有效包。
-- UI 回归套件 123/123 通过，包含暂停恢复代次隔离和自动重试任务可见性断言。
-- Windows EXE/MSI/NSIS 与 Android arm64 APK 已从当前提交重新构建或由隔离 Gradle 工程生成，并完成 hash、APK v2 签名及嵌入原生库一致性校验。
+实现已完成并提交在 `69edddc` (`feat: split system prompts into prefix and suffix`)。数据层新增 `systemPromptAfter`，旧 V1 模板兼容 `breakthroughTemplateAfter`，缺失时默认为空；V1 导出会携带后置字段。服务端在改写与总结上下文拼接后置提示词，前置提示词继续位于 provider system 字段。现代编辑器和兼容旧版 PromptManagement 资源均显示两个编辑框，并支持保存、重开和导出。
 
 ## Changed / Relevant Files
-- `scripts/android-build.mjs`: Android APK 原生库完整性校验。
-- `apps/ui/test/android-release-config.test.mjs`: 发布校验回归断言。
-- `apps/native/src-tauri/android/release/AndroidManifest.xml`: Release loopback 网络策略来源。
-- `apps/native/src-tauri/android/release/res/xml/renovel_network_security_config.xml`: 本地 API 网络安全配置。
-- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`: 最终 arm64 APK。
+- `crates/templates/src/lib.rs`: 模板模型、兼容迁移、导出和回归测试。
+- `apps/server/src/lib.rs`: 上下文尾部拼接及服务端回归测试。
+- `apps/ui/src/template-editor.tsx`, `apps/ui/src/App.tsx`, `apps/ui/src/workbench-bridge.ts`: 电脑端状态、编辑、持久化与兼容读取。
+- `apps/ui/public/workbench/assets/PromptManagement-D12WuRb_.js`: 兼容旧版界面支持前置/后置编辑。
+- `scripts/patch-legacy-prompts.mjs`: 构建时幂等修补旧版资源。
 
 ## Validation
-- `node --test apps/ui/test/android-release-config.test.mjs` -> 4/4 passed。
-- `git diff --check`, `node --check scripts/android-build.mjs` -> passed。
-- `cargo fmt --all -- --check` -> passed（此前完整修复验证已通过）。
-- APK: 31,336,154 bytes; embedded native library 29,082,016 bytes; SHA-256 `B797DDC7CCDD45E344AABAC1D62E60E08B5E2657E87F747A1847D15456791C4D`。
-- `apksigner verify --verbose --print-certs` -> v2 true; signer SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`。
-- APK manifest -> `usesCleartextTraffic=false`, `networkSecurityConfig` present。
-- 正式 Gradle 任务仍有环境级失败：先是 QQ 文件句柄造成输出清理失败，QQ 关闭后直接重试出现 loopback connection 错误；隔离工程打包成功。
+- UI typecheck passed。
+- UI unit suite: 129/129 passed。
+- `renovel-templates` tests: 12 passed。
+- 服务端 `prompt_tail_is_appended_after_all_user_context`: passed。
+- UI production build passed。
+- Windows desktop installer build passed，产出 EXE、MSI、NSIS。
+- Android arm64 release build passed，APK v2 signature verification passed；APK SHA-256: `168521DCE4B8B21921B0C7E17CAD3E9A75F8575FAD570987210CB86FF068FBD9`。
+
+## Artifacts
+- `target/release/renovel-native.exe`
+- `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi`
+- `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe`
+- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`
 
 ## Blockers / Risks
-- 当前没有已知代码阻塞。没有连接 arm64 实体手机，无法在本轮执行真实手机安装升级验收；包签名、包名、原生库和网络策略已核对。
+- 未连接 Android 实体设备，因此本轮完成了构建、签名和包级验收，没有执行实体机安装操作。
 - `.codex/`、`assets/`、`novel/` 等运行时/诊断文件保持未跟踪，不应提交。
 
 ## Next Steps
-1. 当前代码已提交并推送到 `origin/main`，工作树无已跟踪文件改动。
-2. 将最新 Windows 与 Android 产物交给用户安装验收。
+1. 提交本交接记录和 Git 发布记录。
+2. 推送 `main` 到 `origin` 并核对远端提交。
 
 ## Notes For Next Session
-- 旧包指之前完整约 30MB 正式 APK，不是 2MB 无效包；比较升级问题时以包名/签名/原生库/网络策略为准。
-- 若正式 Gradle 再次锁住输出，先用 Restart Manager 查询具体持有者；不要默认归因于另一个 Codex 窗口。
-
+模板字段名称：现代 JSON 为 `systemPromptAfter`；V1 兼容导出为 `breakthroughTemplateAfter`。旧模板缺失后置字段时必须保持空字符串。
