@@ -3,7 +3,7 @@
 Last updated: 2026-10-15 02:05 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: shared automatic provider pool implemented; final builds and runtime acceptance complete; commit and push pending
+Status: shared automatic provider pool implemented; final builds and runtime acceptance complete; pushed and verified on origin/main
 
 ## Current Goal
 让自动模式和半自动模式按配置并发池下发改写任务：一个多场景改写按场景占用模型槽位，字数分配先于场景并发改写，优先级为改写 > 场景识别 > 总结；完成桌面端和 Android release 打包、真实验收并推送。
@@ -44,3 +44,4 @@ Status: shared automatic provider pool implemented; final builds and runtime acc
 1. Update `GIT_NOTES.md` with the shared-pool change and final artifacts.
 2. Commit the three source/test files plus this handoff and notes.
 3. Push `main` to `origin` and verify the remote head.
+
