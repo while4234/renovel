@@ -43,4 +43,3 @@ Status: ready to push
 
 ## Notes For Next Session
 模板字段名称：现代 JSON 为 `systemPromptAfter`；V1 兼容导出为 `breakthroughTemplateAfter`。旧模板缺失后置字段时必须保持空字符串。
-
