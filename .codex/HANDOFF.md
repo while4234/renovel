@@ -38,10 +38,11 @@ Status: shared automatic provider pool implemented; final builds and runtime acc
 
 ## Blockers / Risks
 - Scene result cache is process-local; a full app restart loses partial model responses and requires a fresh chapter attempt.
-- `.codex/`, `assets/`, `novel/`, and other runtime diagnostics are untracked and must not be staged.
+- `apps/ui/src/template-editor.tsx`, `scripts/patch-legacy-prompts.mjs`, and the generated PromptManagement asset contain unrelated tracked working-tree changes discovered during the final UI build; they were preserved unstaged and excluded from the shared-pool commits.\n- `.codex/`, `assets/`, `novel/`, and other runtime diagnostics are untracked and must not be staged.
 
 ## Next Steps
 1. Update `GIT_NOTES.md` with the shared-pool change and final artifacts.
 2. Commit the three source/test files plus this handoff and notes.
 3. Push `main` to `origin` and verify the remote head.
+
 
