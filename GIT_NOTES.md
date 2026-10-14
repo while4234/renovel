@@ -1014,5 +1014,6 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Server context assembly keeps the existing system prompt at the provider-system prefix and appends the optional suffix after the complete user context for rewrite and summary flows.
 - Desktop and legacy PromptManagement UI now expose separate prefix and suffix editors. Save, reload, import, and export preserve the suffix.
 - Validation: UI typecheck; UI unit tests 129/129; templates tests 12/12; targeted server suffix-order test; UI build; Windows EXE/MSI/NSIS packaging; Android arm64 release packaging and APK v2 signature verification.
-- Android APK SHA-256: `168521DCE4B8B21921B0C7E17CAD3E9A75F8575FAD570987210CB86FF068FBD9`.
+- Android APK SHA-256: `73A5741793F2710D74D57A5230EACA856942170EF6EB8C83F59F0346A82E2BE1`.
 - Implementation commit: `69edddc`.
+

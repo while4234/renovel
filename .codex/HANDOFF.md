@@ -25,7 +25,7 @@ Status: ready to push
 - 服务端 `prompt_tail_is_appended_after_all_user_context`: passed。
 - UI production build passed。
 - Windows desktop installer build passed，产出 EXE、MSI、NSIS。
-- Android arm64 release build passed，APK v2 signature verification passed；APK SHA-256: `168521DCE4B8B21921B0C7E17CAD3E9A75F8575FAD570987210CB86FF068FBD9`。
+- Android arm64 release build passed，APK v2 signature verification passed；APK SHA-256: `73A5741793F2710D74D57A5230EACA856942170EF6EB8C83F59F0346A82E2BE1`。
 
 ## Artifacts
 - `target/release/renovel-native.exe`
@@ -43,3 +43,4 @@ Status: ready to push
 
 ## Notes For Next Session
 模板字段名称：现代 JSON 为 `systemPromptAfter`；V1 兼容导出为 `breakthroughTemplateAfter`。旧模板缺失后置字段时必须保持空字符串。
+
