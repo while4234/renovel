@@ -1,3 +1,12 @@
+## 2026-10-14 — Automatic scheduler priority fix
+
+- Root cause: the automatic shared pool reserved slots for lower-priority summary/scene lanes and rotated the non-rewrite queues, so queued summaries or scene tasks could start while rewrites were waiting.
+- Fix: rewrite batches consume every available slot first; lower lanes run only when no rewrite backlog remains, with fixed repair/scene-identification/summary order. A rewrite batch that frees one chapter still holds priority over lower lanes until its remaining backlog can be scheduled.
+- Validation: UI typecheck; UI unit tests 121/121; Rust workspace tests; Rust format; contract checks; desktop MSI/NSIS build; Android arm64 release build; APK Signature Scheme v2; strict release check.
+- Artifacts: Windows EXE SHA-256 A3EDD4AE76AF2E1D0F4EBFE9D86A4BE043F1C8583D6D6FAF186E5373396DC099; MSI SHA-256 FBB243B682E9DEF838FDD5483FCBD2447E037408AE5DDABB95A2C19E30E5B6A9; NSIS SHA-256 A960CC660699D958657467D43CEC85604C07766FB954D4EE7545F14A0F542B1D; Android APK SHA-256 2670980F351ADA881CCA10A871CEB1C92E5F0B266E6FB5D04460715B516143C8.
+- Changed files: apps/ui/src/workbench-bridge.ts and apps/ui/test/workbench.test.mjs.
+- Commit: 9a16803 (fix: prioritize automatic rewrite tasks).
+
 ## 2026-10-14 — Desktop and Android release packaging
 
 - Built the latest workbench optimization commit `94d9c90` into the Windows desktop EXE/MSI/NSIS packages and the Android arm64 release APK.
@@ -940,3 +949,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Updated sync center UI, bridge commands, ADR and Android LAN documentation. Existing v1 package input remains readable only where the existing compatibility path permits it; transport protocol requires `sync.v2`.
 - Validation: `cargo test --workspace --no-fail-fast`, targeted cargo checks, UI unit tests (121), `cargo fmt --all`, `git diff --check`, and fixture generation all passed.
 - Commit: `6d29a30` (`feat: add persistent v2 LAN sync approvals`). Fresh physical emulator acceptance of the new phone-confirmation UI was not rerun in this turn; existing real TCP/Noise Android evidence remains in ignored `.codex` artifacts.
+
+

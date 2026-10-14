@@ -4263,7 +4263,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // intentionally stored on the execution object so separate projects can
     // change concurrency without sharing a global pool.
     activeTasks: Map<string, Promise<unknown>>;
-    schedulerCursor: number;
     rewritePromise?: Promise<void>;
   };
 
@@ -4425,7 +4424,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       activeSummaryTaskLogs: [],
       retryReadyAt: new Map(),
       activeTasks: new Map(),
-      schedulerCursor: 0,
     };
     automaticExecutions.set(projectId, execution);
     const summaryExecution: SummaryExecution = {
@@ -4818,19 +4816,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
 
         let slots = Math.max(0, configuredConcurrency - execution.activeTasks.size);
-        // Keep one shared project pool, but reserve a slot for every ready
-        // non-rewrite lane when possible. The previous strict rewrite-first
-        // policy filled all slots with one batch, so summary/identification
-        // waited for its slowest rewrite chapter and appeared to stop.
+        // Keep one shared project pool and consume every available slot from
+        // the highest-priority ready lane first. A rewrite backlog must be
+        // allowed to fill the pool; reserving slots for lower-priority lanes
+        // makes summary and identification jump ahead of queued rewrites.
         const rewriteBatchActive = rewriteExecutions.has(projectId);
         if (slots > 0 && rewriteTasks.length && !rewriteBatchActive) {
-          const nonRewriteTaskCount = repairTasks.length + identificationTasks.length + summaryTasks.length;
-          const reservedNonRewriteSlots = Math.min(nonRewriteTaskCount, Math.max(0, slots - 1));
-          const batchSize = Math.min(
-            rewriteTasks.length,
-            Math.max(1, slots - reservedNonRewriteSlots),
-          );
+          const batchSize = Math.min(rewriteTasks.length, slots);
           const batch = rewriteTasks.slice(0, batchSize);
+          rewriteTasks.splice(0, batchSize);
           const keys = batch.map((chapter) => keyFor(4, stringValue(chapter.id)));
           for (const key of keys) execution.retryReadyAt.delete(key);
           const promise = runRewriteBatch(batch, (chapterId) => {
@@ -4842,30 +4836,30 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           slots -= batch.length;
         }
 
+        // A running rewrite batch may release an individual chapter before
+        // its sibling chapters settle. Keep the newly free slot reserved for
+        // the remaining rewrite backlog until that batch can be replaced;
+        // otherwise a summary request could jump ahead while rewrite work is
+        // still waiting.
         const nonRewriteQueues = [
           { stage: 3 as const, chapters: repairTasks, start: startIdentificationRepair },
           { stage: 3 as const, chapters: identificationTasks, start: (chapter: Record<string, unknown>) => startSummaryTask(chapter, 3) },
           { stage: 2 as const, chapters: summaryTasks, start: (chapter: Record<string, unknown>) => startSummaryTask(chapter, 2) },
         ];
-        let lane = execution.schedulerCursor;
-        while (slots > 0) {
+        while (slots > 0 && rewriteTasks.length === 0) {
           let scheduled = false;
-          for (let offset = 0; offset < nonRewriteQueues.length; offset += 1) {
-            const queueIndex = (lane + offset) % nonRewriteQueues.length;
-            const queue = nonRewriteQueues[queueIndex];
+          for (const queue of nonRewriteQueues) {
             const chapter = queue.chapters.shift();
             if (!chapter) continue;
             const chapterId = stringValue(chapter.id);
             queue.start(chapter);
             if (!execution.activeTasks.has(keyFor(queue.stage, chapterId))) continue;
             slots -= 1;
-            lane = (queueIndex + 1) % nonRewriteQueues.length;
             scheduled = true;
             break;
           }
           if (!scheduled) break;
         }
-        execution.schedulerCursor = lane;
         emitActiveTaskProgress(chapters);
 
         const terminal = chapters.every((chapter) => {
