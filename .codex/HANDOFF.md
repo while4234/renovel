@@ -3,7 +3,7 @@
 Last updated: 2026-10-15 01:10 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: committed locally; push pending
+Status: pushed and verified on origin/main
 
 ## Current Goal
 多场景章节改写按场景并行调用模型；失败时只重试失败场景；完成桌面端和 Android release 打包、真实验收并提交推送。
@@ -43,5 +43,6 @@ Status: committed locally; push pending
 1. Update `GIT_NOTES.md` with this feature and validation.
 2. Commit only the five feature files plus `GIT_NOTES.md` and this handoff.
 3. Push `main` to `origin` and verify the remote head.
+
 
 
