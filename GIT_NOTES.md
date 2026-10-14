@@ -1024,3 +1024,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI typecheck; UI unit tests 129/129; templates tests 12/12; targeted server suffix-order test; UI build; Windows EXE/MSI/NSIS packaging; Android arm64 release packaging and APK v2 signature verification.
 - Android APK SHA-256: `73A5741793F2710D74D57A5230EACA856942170EF6EB8C83F59F0346A82E2BE1`.
 - Implementation commit: `69edddc`.
+
+## 2026-10-15 — Parallel scene rewrite and selective retry
+
+- Multi-window chapters now issue one model generation per scene/window in parallel for both automatic and semi-automatic modes, bounded by the configured provider concurrency pool.
+- Successful scene responses remain process-local and source/config-bound across technical chapter retries; a failed scene is the only scene regenerated. Explicit regeneration invalidates the attempt, and publication remains one atomic chapter patch.
+- Allocation errors fall back to deterministic per-window requests. The Android build wrapper also fills empty NDK compiler variables from the project-local toolchain.
+- Validation: UI typecheck, UI unit suite 132/132, execution suite 39/39, contract checks, UI build, Windows MSI/NSIS build, Android arm64 release build and apksigner v2 verification, desktop and Android runtime health checks.
+- Commit: feature commit in current `main` history; record the final hash after the documentation update.
+
+

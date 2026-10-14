@@ -64,10 +64,12 @@ function localEnvironment() {
     const toolSuffix = process.platform === "win32" ? ".cmd" : "";
     const clang = path.join(ndkBin, `aarch64-linux-android24-clang${toolSuffix}`);
     const clangxx = path.join(ndkBin, `aarch64-linux-android24-clang++${toolSuffix}`);
-    env.CC_aarch64_linux_android ??= clang;
-    env.CXX_aarch64_linux_android ??= clangxx;
-    env.AR_aarch64_linux_android ??= path.join(ndkBin, `llvm-ar${process.platform === "win32" ? ".exe" : ""}`);
-    env.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER ??= clang;
+    // Empty environment variables are common in CI shells and must not mask
+    // the project-local NDK toolchain discovered above.
+    if (!env.CC_aarch64_linux_android) env.CC_aarch64_linux_android = clang;
+    if (!env.CXX_aarch64_linux_android) env.CXX_aarch64_linux_android = clangxx;
+    if (!env.AR_aarch64_linux_android) env.AR_aarch64_linux_android = path.join(ndkBin, `llvm-ar${process.platform === "win32" ? ".exe" : ""}`);
+    if (!env.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER) env.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = clang;
   }
   return env;
 }

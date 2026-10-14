@@ -22,20 +22,25 @@ test("long text workbench keeps the five source-bound stages and both retry lane
   assert.doesNotMatch(source, /set(?:Interval|Timeout)\(/);
 });
 
-test("rewrite generation allocates multi-window chapters before grouped publication", async () => {
+test("rewrite generation allocates multi-window chapters before parallel scene publication", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const workbench = await read("apps/ui/src/workbench.tsx");
 
-  for (const source of [bridge, workbench]) {
-    assert.match(source, /\/api\/rewrite\/allocate/);
-    assert.match(source, /groupWindows/);
-    assert.match(source, /totalTargetDelta: groupTarget/);
-    assert.match(source, /windows: groupWindows/);
-  }
-  assert.match(bridge, /generatedResponses\.flatMap/);
+  assert.match(bridge, /\/api\/rewrite\/allocate/);
+  assert.match(workbench, /\/api\/rewrite\/allocate/);
+  assert.match(bridge, /const sceneGroups[^=]*= allocationGroups\.flatMap/);
+  assert.match(bridge, /const generationTasks = sceneGroups\.map\(async/);
+  assert.match(bridge, /Promise\.allSettled\(generationTasks\)/);
+  assert.match(bridge, /rewriteSceneResults/);
+  assert.match(bridge, /status: "reused"/);
+  assert.match(bridge, /场景改写失败/);
+  assert.match(bridge, /const withModelSlot = async/);
+  assert.match(bridge, /availableModelSlots = concurrency/);
+  assert.match(bridge, /attempt\.binding/);
+  assert.match(bridge, /command === "regenerate_rewrite"/);
   assert.match(bridge, /plan: childPlan/);
   assert.match(bridge, /duplicateWindowCount/);
-  assert.match(bridge, /groupPlanId/);
+  assert.match(bridge, /scenePlanId/);
   assert.match(bridge, /allocation fallback/);
   assert.match(bridge, /defaultRewriteAllocation\(childPlan, job\.windows\)/);
 });
@@ -591,11 +596,17 @@ test("legacy model selectors refresh immediately after catalog mutations", async
   assert.match(workbenchBridge, /options\.requestJson<\{ models\?: unknown\[\] \}>\("\/api\/models", \{ cache: "no-store" \}\)/);
 });
 
-test("configured retries cover allocation validation and keep automatic actions running", async () => {
+test("multi-window rewrite runs scenes in parallel and retains successful scene results", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   assert.match(bridge, /allocationGroups = await retryAutomatic\("allocation"/);
+  assert.match(bridge, /const sceneGroups[^=]*= allocationGroups\.flatMap/);
+  assert.match(bridge, /const generationTasks = sceneGroups\.map\(async/);
+  assert.match(bridge, /Promise\.allSettled\(generationTasks\)/);
+  assert.match(bridge, /rewriteSceneResults/);
+  assert.match(bridge, /status: "reused"/);
+  assert.match(bridge, /场景改写失败/);
   assert.match(bridge, /模型响应校验失败/);
   assert.match(bridge, /const delayMs = stage === "allocation"/);
   assert.match(bridge, /if \(isAbort\(error\) \|\| !isRetryableAutomaticError\(error\)/);

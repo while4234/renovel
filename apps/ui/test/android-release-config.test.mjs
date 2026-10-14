@@ -33,6 +33,14 @@ test("Android signer is fixed to the project-local legacy key by default", async
   assert.match(patcher, /renovel-debug\.keystore/);
 });
 
+test("Android build wrapper replaces empty cross-compiler variables", async () => {
+  const wrapper = await read("scripts/android-build.mjs");
+  assert.match(wrapper, /if \(!env\.CC_aarch64_linux_android\)/);
+  assert.match(wrapper, /if \(!env\.CXX_aarch64_linux_android\)/);
+  assert.match(wrapper, /if \(!env\.AR_aarch64_linux_android\)/);
+  assert.match(wrapper, /if \(!env\.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER\)/);
+});
+
 test("Release restores its network policy on regenerated Android projects", async () => {
   const temporaryRoot = path.join(root, ".codex", "tmp");
   await mkdir(temporaryRoot, { recursive: true });

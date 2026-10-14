@@ -1488,6 +1488,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (resetRetries) {
       automaticFailureCounts.delete(projectId);
       rewriteChapterOutcomes.delete(projectId);
+      rewriteSceneResults.delete(projectId);
       rewriteRecoveryStages.delete(projectId);
       rewriteBatchTerminal.delete(projectId);
     }
@@ -1521,6 +1522,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // workbench UI keep the red failure dot and retry affordance after its
   // normal workspace refresh.
   const rewriteChapterOutcomes = new Map<string, Map<string, Record<string, unknown>>>();
+  // Keep validated provider responses per scene until the chapter can be
+  // published atomically. A retry then regenerates only failed scenes; the
+  // source binding prevents stale output crossing a source or split revision.
+  type RewriteChapterAttempt = {
+    binding: string;
+    allocationGroups?: RewriteAllocationGroup[];
+    replacements: Map<string, string>;
+  };
+  const rewriteSceneResults = new Map<string, Map<string, RewriteChapterAttempt>>();
   // A rewrite batch is terminal after every scheduled job has settled, even
   // when one or more jobs failed or produced a too-short result.  Keep this
   // separate from the per-chapter outcome map: the former answers whether the
@@ -1565,6 +1575,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       )));
     }
     rewriteChapterOutcomes.delete(projectId);
+    rewriteSceneResults.delete(projectId);
     const automaticExecution = automaticExecutions.get(projectId);
     if (automaticExecution) automaticExecution.cancelRequested = true;
 
@@ -3512,6 +3523,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
           }
           if (rewriteExecutions.has(projectId)) return result(true);
+          if (command === "regenerate_rewrite") {
+            // Explicit regeneration, including quality repair, starts a new
+            // attempt. Technical retries alone may reuse partial successes.
+            const attempts = rewriteSceneResults.get(projectId);
+            if (requestedIds.size) requestedIds.forEach((chapterId) => attempts?.delete(chapterId));
+            else rewriteSceneResults.delete(projectId);
+          }
           // The legacy "重试失败章节" action is the technical-failure lane.
           // A too-short candidate is a valid model response with a quality
           // result, so it must remain exclusive to "重试字数不达标章节".
@@ -5463,6 +5481,22 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         return true;
       }
       const concurrency = Math.max(1, Math.min(64, execution.maxConcurrency ?? numberValue(snapshot.concurrency, 3)));
+      // All chapters share this provider pool: scene fan-out must not multiply
+      // the configured rewrite concurrency by the number of chapter windows.
+      let availableModelSlots = concurrency;
+      const modelSlotWaiters: Array<() => void> = [];
+      const withModelSlot = async <T>(operation: () => Promise<T>): Promise<T> => {
+        if (availableModelSlots > 0) availableModelSlots -= 1;
+        else await new Promise<void>((resolve) => modelSlotWaiters.push(resolve));
+        try {
+          ensureActive();
+          return await operation();
+        } finally {
+          const next = modelSlotWaiters.shift();
+          if (next) next();
+          else availableModelSlots += 1;
+        }
+      };
       let cursor = 0;
       let completedCount = 0;
       const active = new Map<string, string>();
@@ -5564,19 +5598,29 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           emitProgress();
           try {
+            const chapterAttempts = rewriteSceneResults.get(projectId) ?? new Map<string, RewriteChapterAttempt>();
+            rewriteSceneResults.set(projectId, chapterAttempts);
+            // Include generation configuration and chapter context, not just
+            // source coordinates. Settings changes must invalidate old output.
+            const binding = JSON.stringify({ source, split, snapshot, plan: job.plan, chapter: chapterPayload(job.chapter) });
+            let attempt = chapterAttempts.get(job.chapterId);
+            if (!attempt || attempt.binding !== binding) {
+              attempt = { binding, replacements: new Map() };
+              chapterAttempts.set(job.chapterId, attempt);
+            }
             // Multi-window chapters get one short planning call first.  It may
             // merge only overlapping/directly adjacent continuous windows and
             // must allocate the full chapter budget.  The deterministic child
             // plan remains the publication contract; provider output never
             // receives authority over coordinates or source text.
-            let allocationGroups = defaultRewriteAllocation(childPlan, job.windows);
-            if (job.windows.length > 1) {
+            let allocationGroups = attempt.allocationGroups ?? defaultRewriteAllocation(childPlan, job.windows);
+            if (!attempt.allocationGroups && job.windows.length > 1) {
               const allocationPlanId = `${childPlanId}:allocation`;
               execution.planIds.add(allocationPlanId);
               try {
                 try {
                   allocationGroups = await retryAutomatic("allocation", async () => {
-                    const allocation = await request<Record<string, unknown>>("/api/rewrite/allocate", {
+                    const allocation = await withModelSlot(() => request<Record<string, unknown>>("/api/rewrite/allocate", {
                       method: "POST",
                       body: JSON.stringify({
                         projectId,
@@ -5586,17 +5630,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                         plan: childPlan,
                         chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
                       }),
-                    });
+                    }));
                     return parseRewriteAllocation(childPlan, job.windows, allocation);
                   });
                 } catch (error) {
-                  if (execution.automatic) throw error;
-                  // Allocation is an advisory grouping step.  A malformed
-                  // provider response (for example, a repeated windowId)
-                  // must not discard the source-bound rewrite plan.  Fall
-                  // back to one deterministic group per window; the final
-                  // generation and publication validators still enforce the
-                  // immutable coordinates and exact replacement contract.
+                  // Allocation is an advisory grouping step. A provider
+                  // failure must not discard the source-bound rewrite plan in
+                  // either mode; fall back to one deterministic group per
+                  // window and let the scene requests report their own errors.
                   ensureActive();
                   allocationGroups = defaultRewriteAllocation(childPlan, job.windows);
                   console.warn("rewrite allocation fallback", error);
@@ -5605,58 +5646,113 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 execution.planIds.delete(allocationPlanId);
               }
             }
-            const generatedResponses: Record<string, unknown>[] = [];
-            const windowsById = new Map(job.windows.map((window) => [stringValue(window.windowId), window]));
-            for (const [groupIndex, group] of allocationGroups.entries()) {
+            attempt.allocationGroups = allocationGroups;
+            const windowsById = new Map<string, Record<string, unknown>>(
+              job.windows.map((window) => [stringValue(window.windowId), window as Record<string, unknown>]),
+            );
+            const sceneGroups: Array<{ groupIndex: number; window: Record<string, unknown> }> = allocationGroups.flatMap((group, groupIndex) => group.windowIds.map((windowId) => {
+              const window = windowsById.get(windowId);
+              if (!window) throw new Error(`场景字数规划引用了未知窗口：${windowId}`);
+              const budget = group.budgets.find((item) => item.windowId === windowId);
+              return { groupIndex, window: { ...window, targetDelta: budget?.targetDelta ?? numberValue(window.targetDelta, 0) } as Record<string, unknown> };
+            }));
+            // Keep successful scene responses across the chapter-level retry.
+            // The publish endpoint remains atomic, so a partial batch never
+            // creates a visible chapter revision.
+            const sceneResults = attempt.replacements;
+            const generationTasks = sceneGroups.map(async ({ groupIndex, window }, sceneIndex) => {
               ensureActive();
-              const budgetById = new Map(group.budgets.map((budget) => [budget.windowId, budget.targetDelta]));
-              const groupWindows: Record<string, unknown>[] = group.windowIds.map((windowId) => {
-                const window = windowsById.get(windowId);
-                if (!window) throw new Error(`场景字数规划引用了未知窗口：${windowId}`);
-                return { ...window, targetDelta: budgetById.get(windowId) ?? numberValue(window.targetDelta, 0) };
-              });
-              const groupTarget = group.budgets.reduce((sum, budget) => sum + budget.targetDelta, 0);
-              const groupPlanId = `${childPlanId}:group:${groupIndex}`;
-              const groupPlan: Record<string, unknown> = {
+              const windowId = stringValue(window.windowId);
+              const cached = sceneResults.get(windowId);
+              if (cached) {
+                executionEmit("pipeline-scene-status", {
+                  projectId,
+                  chapterId: job.chapterId,
+                  windowId,
+                  sceneIndex,
+                  groupIndex,
+                  status: "reused",
+                });
+                return cached;
+              }
+              const scenePlanId = `${childPlanId}:scene:${sceneIndex}`;
+              const scenePlan: Record<string, unknown> = {
                 ...childPlan,
-                planId: groupPlanId,
-                targetDelta: groupTarget,
-                totalTargetDelta: groupTarget,
-                windows: groupWindows,
+                planId: scenePlanId,
+                targetDelta: numberValue(window.targetDelta),
+                totalTargetDelta: numberValue(window.targetDelta),
+                windows: [window],
               };
-              execution.planIds.add(groupPlanId);
+              execution.planIds.add(scenePlanId);
+              executionEmit("pipeline-scene-status", {
+                projectId,
+                chapterId: job.chapterId,
+                windowId,
+                sceneIndex,
+                groupIndex,
+                status: "running",
+              });
               try {
-                generatedResponses.push(await retryAutomatic("rewrite", async () => {
-                  const generated = await request<Record<string, unknown>>("/api/rewrite/generate", {
+                const result = await retryAutomatic("rewrite", async () => {
+                  const generated = await withModelSlot(() => request<Record<string, unknown>>("/api/rewrite/generate", {
                     method: "POST",
                     body: JSON.stringify({
                       projectId,
                       sourceId: source.id,
                       sourceRevision: numberValue(source.revision),
                       splitRevision: numberValue(split.revision),
-                      plan: groupPlan,
+                      plan: scenePlan,
                       chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
                     }),
-                  });
+                  }));
                   const replacements = (Array.isArray(generated.replacements) ? generated.replacements : []).map(record);
-                  const expectedIds = new Set(groupWindows.map((window) => stringValue(window.windowId)));
-                  const returnedIds = new Set(replacements.map((replacement) => stringValue(replacement.windowId)).filter(Boolean));
-                  const missingCount = [...expectedIds].filter((windowId) => !returnedIds.has(windowId)).length;
-                  const emptyCount = replacements.filter((replacement) => !stringValue(replacement.replacement).trim()).length;
-                  const duplicateCount = replacements.length - returnedIds.size;
-                  if (replacements.length !== expectedIds.size || missingCount > 0 || emptyCount > 0 || duplicateCount > 0) {
-                    throw new Error(`模型响应校验失败：应返回${expectedIds.size}个场景片段，实际${replacements.length}个，缺失${missingCount}个，重复${duplicateCount}个，空响应${emptyCount}个`);
+                  const replacement = replacements[0];
+                  if (replacements.length !== 1
+                    || stringValue(replacement?.windowId) !== windowId
+                    || !stringValue(replacement?.replacement).trim()) {
+                    throw new Error(`模型响应校验失败：场景 ${windowId} 应返回一个非空片段，实际返回 ${replacements.length} 个`);
                   }
-                  return generated;
-                }));
+                  return stringValue(replacement.replacement);
+                });
+                ensureActive();
+                sceneResults.set(windowId, result);
+                executionEmit("pipeline-scene-status", {
+                  projectId,
+                  chapterId: job.chapterId,
+                  windowId,
+                  sceneIndex,
+                  groupIndex,
+                  status: "completed",
+                });
+                return result;
+              } catch (error) {
+                executionEmit("pipeline-scene-status", {
+                  projectId,
+                  chapterId: job.chapterId,
+                  windowId,
+                  sceneIndex,
+                  groupIndex,
+                  status: "error",
+                  message: error instanceof Error ? error.message : String(error),
+                });
+                throw error;
               } finally {
-                execution.planIds.delete(groupPlanId);
+                execution.planIds.delete(scenePlanId);
               }
-            }
+            });
+            const settled = await Promise.allSettled(generationTasks);
             ensureActive();
-            const replacements = generatedResponses.flatMap((generated) => (
-              Array.isArray(generated.replacements) ? generated.replacements : []
-            ).map(record));
+            const rejected = settled.filter((item): item is PromiseRejectedResult => item.status === "rejected");
+            if (rejected.length > 0) {
+              const detail = rejected.map((item) => item.reason instanceof Error ? item.reason.message : String(item.reason)).join("；");
+              throw new Error(`场景改写失败 ${rejected.length}/${sceneGroups.length}：${detail}`);
+            }
+            const replacements = sceneGroups.map(({ window }) => {
+              const windowId = stringValue(window.windowId);
+              const result = sceneResults.get(windowId);
+              if (!result) throw new Error(`场景改写结果缺失：${stringValue(window.windowId)}`);
+              return { windowId, replacement: result };
+            });
             const expectedWindowIds = new Set(job.windows.map((window) => stringValue(window.windowId)));
             const returnedWindowIds = new Set(replacements.map((replacement) => stringValue(replacement.windowId)).filter(Boolean));
             const missingWindowCount = [...expectedWindowIds].filter((windowId) => !returnedWindowIds.has(windowId)).length;
@@ -5682,6 +5778,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 qualityRepairRound: 0,
               }),
             })));
+            chapterAttempts.delete(job.chapterId);
             const publication = record(published.result);
             const quality = (Array.isArray(publication.quality) ? publication.quality : [])
               .map(record)

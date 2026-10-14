@@ -2640,3 +2640,116 @@ test("project role changes persist independently and preserve project prompt cop
   assert.equal(final.data.rewriteTemplateRevision, 3);
   assert.equal(JSON.parse(saved.strategyJson).summaryTemplateDocument.systemPrompt, "Summary rule");
 });
+
+test("multi-scene chapters generate each scene in parallel and publish one chapter patch", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const projectId = "project-multi-scene";
+  const runId = "run-multi-scene";
+  const events = [];
+  const generationCalls = [];
+  let activeGenerations = 0;
+  let maxActiveGenerations = 0;
+  const candidate = (id) => ({ id, chapterId: "chapter-multi-scene", reviewRequired: false, source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" } });
+  const candidates = [candidate("scene-a"), candidate("scene-b")];
+  const summaryRun = { id: runId, status: "completed", sourceId: "source-multi-scene", sourceRevision: 1, splitRevision: 1 };
+  const workspace = {
+    project: { id: projectId, name: "多场景并行验收", status: "pending", currentStage: 4 },
+    snapshot: { id: "snapshot-multi-scene", mode: "semi_automatic", processingMode: "semi_automatic", targetCharacters: 500, configJson: JSON.stringify({ autoRetryCount: 0 }) },
+    source: { id: "source-multi-scene", revision: 1, hash: "source-hash" },
+    split: { id: "split-multi-scene", revision: 1 }, summaryRun,
+    chapters: [{ id: "chapter-multi-scene", title: "多场景章节", order: 0, text: "原文", needsRewrite: true, summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}, {}] }) }, rewriteReason: { scenes: candidates.map((item) => ({ id: item.id })) } }],
+  };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settings() };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace;
+    if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [summaryRun] };
+    if (url === `/api/summary-runs/${runId}/scene-candidates`) return { candidates };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: { scenes: candidates, categoryRules: [] } };
+    if (url === "/api/rewrite/plan" && method === "POST") return { plan: { planId: "plan-multi-scene", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: [{ windowId: "window-a", targetDelta: 250, startByte: 0, endByte: 5, expectedOriginalHash: "source-hash", originalText: "原文" }, { windowId: "window-b", targetDelta: 250, startByte: 5, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }] } };
+    if (url === "/api/rewrite/allocate" && method === "POST") return { groups: [{ windowIds: ["window-a", "window-b"], budgets: [{ windowId: "window-a", targetDelta: 250 }, { windowId: "window-b", targetDelta: 250 }] }] };
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body);
+      const windowId = body.plan.windows[0].windowId;
+      generationCalls.push(windowId);
+      activeGenerations += 1;
+      maxActiveGenerations = Math.max(maxActiveGenerations, activeGenerations);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      activeGenerations -= 1;
+      return { replacements: [{ windowId, replacement: `改写-${windowId}` }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.plan.windows.length, 2);
+      assert.deepEqual(JSON.parse(body.responseJson).replacements.map((item) => item.windowId), ["window-a", "window-b"]);
+      return { result: { quality: [{ chapterId: "chapter-multi-scene", evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected multi-scene request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }) });
+  const result = await bridge.invoke("start_rewrite_stage", { projectId });
+  assert.equal(result.success, true);
+  assert.deepEqual(generationCalls.sort(), ["window-a", "window-b"]);
+  assert.equal(maxActiveGenerations, 2);
+  assert.ok(events.some((event) => event.event === "pipeline-scene-status" && event.payload.status === "completed"));
+});
+
+test("a failed scene retry reuses successful scenes without regenerating the chapter", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const projectId = "project-scene-retry";
+  const runId = "run-scene-retry";
+  const generationCounts = new Map();
+  let publishCount = 0;
+  let failWindowB = true;
+  const candidate = (id) => ({ id, chapterId: "chapter-scene-retry", reviewRequired: false, source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" } });
+  const candidates = [candidate("scene-a"), candidate("scene-b")];
+  const summaryRun = { id: runId, status: "completed", sourceId: "source-scene-retry", sourceRevision: 1, splitRevision: 1 };
+  const workspace = {
+    project: { id: projectId, name: "场景失败重试验收", status: "pending", currentStage: 4 },
+    snapshot: { id: "snapshot-scene-retry", mode: "semi_automatic", processingMode: "semi_automatic", targetCharacters: 500, configJson: JSON.stringify({ autoRetryCount: 0 }) },
+    source: { id: "source-scene-retry", revision: 1, hash: "source-hash" },
+    split: { id: "split-scene-retry", revision: 1 }, summaryRun,
+    chapters: [{ id: "chapter-scene-retry", title: "场景失败章节", order: 0, text: "原文", needsRewrite: true, summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}, {}] }) }, rewriteReason: { scenes: candidates.map((item) => ({ id: item.id })) } }],
+  };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settings() };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace;
+    if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [summaryRun] };
+    if (url === `/api/summary-runs/${runId}/scene-candidates`) return { candidates };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: { scenes: candidates, categoryRules: [] } };
+    if (url === "/api/rewrite/plan" && method === "POST") return { plan: { planId: "plan-scene-retry", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: [{ windowId: "window-a", targetDelta: 250, startByte: 0, endByte: 5, expectedOriginalHash: "source-hash", originalText: "原文" }, { windowId: "window-b", targetDelta: 250, startByte: 5, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }] } };
+    if (url === "/api/rewrite/allocate" && method === "POST") return { groups: [{ windowIds: ["window-a", "window-b"], budgets: [{ windowId: "window-a", targetDelta: 250 }, { windowId: "window-b", targetDelta: 250 }] }] };
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body);
+      const windowId = body.plan.windows[0].windowId;
+      generationCounts.set(windowId, (generationCounts.get(windowId) ?? 0) + 1);
+      if (windowId === "window-b" && failWindowB) { failWindowB = false; throw new Error("502 Bad Gateway"); }
+      return { replacements: [{ windowId, replacement: `改写-${windowId}` }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      publishCount += 1;
+      return { result: { quality: [{ chapterId: "chapter-scene-retry", evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected scene retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage: () => undefined } }) });
+  const first = await bridge.invoke("start_rewrite_stage", { projectId });
+  assert.equal(first.success, true);
+  assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 1 });
+  assert.equal(publishCount, 0);
+  const retry = await bridge.invoke("retry_failed", { projectId, chapterIds: ["chapter-scene-retry"] });
+  assert.equal(retry.success, true);
+  assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 2 });
+  assert.equal(publishCount, 1);
+  const regenerated = await bridge.invoke("regenerate_rewrite", { projectId, chapterIds: ["chapter-scene-retry"] });
+  assert.equal(regenerated.success, true);
+  assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 2, "window-b": 3 });
+  assert.equal(publishCount, 2);
+});
