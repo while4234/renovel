@@ -170,7 +170,7 @@ await patchAsset("ModelManagement-CGJkAAxC.js", [
     name: "model catalog refresh event",
     alreadyPatched: 'const request=parent&&typeof parent.invoke==="function"?parent.invoke(...args):M(...args);return Promise.resolve(request).then(response=>{const command=args[0];if(command==="create_ai_model"||command==="update_ai_model"||command==="delete_ai_model")window.dispatchEvent(new Event("renovel-model-catalog-changed"));return response})}',
     original: 'const invokeLegacy=(...args)=>{const parent=window.parent&&window.parent.__RENOVEL_WORKBENCH__;return parent&&typeof parent.invoke==="function"?parent.invoke(...args):M(...args)}',
-    replacement: 'const invokeLegacy=(...args)=>{const parent=window.parent&&window.parent.__RENOVEL_WORKBENCH__;const request=parent&&typeof parent.invoke==="function"?parent.invoke(...args):M(...args);return Promise.resolve(request).then(response=>{const command=args[0];if(command==="create_ai_model"||command==="update_ai_model"||command==="delete_ai_model")window.dispatchEvent(new Event("renovel-model-catalog-changed"));return response})',
+    replacement: 'const invokeLegacy=(...args)=>{const parent=window.parent&&window.parent.__RENOVEL_WORKBENCH__;const request=parent&&typeof parent.invoke==="function"?parent.invoke(...args):M(...args);return Promise.resolve(request).then(response=>{const command=args[0];if(command==="create_ai_model"||command==="update_ai_model"||command==="delete_ai_model")window.dispatchEvent(new Event("renovel-model-catalog-changed"));return response})}',
   },
   {
     name: "model retry delay state",

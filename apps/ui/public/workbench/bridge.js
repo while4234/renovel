@@ -121,8 +121,13 @@
     var loading = Promise.resolve(bridge().invoke("list_ai_models", {})).then(function (response) {
       var models = response && response.success && response.data && Array.isArray(response.data.models) ? response.data.models : [];
       // A model may be saved while this request is in flight. Never let that
-      // old response repopulate the catalog after a mutation invalidated it.
+      // old response repopulate the catalog after a mutation invalidated it,
+      // or leak the old list to a selector that was waiting on this request.
       if (generation === roleModelGeneration) roleModelCache = models;
+      if (generation !== roleModelGeneration) {
+        if (roleModelLoad === loading) roleModelLoad = null;
+        return roleModelList();
+      }
       return models;
     }).catch(function () { return []; }).finally(function () {
       if (generation === roleModelGeneration && roleModelLoad === loading) roleModelLoad = null;
@@ -135,6 +140,24 @@
     roleModelGeneration += 1;
     roleModelCache = null;
     roleModelLoad = null;
+    // Model management and project settings can already be mounted when a
+    // model is created. Refill those selects immediately from the new catalog
+    // instead of waiting for the next route or dialog mount.
+    roleModelList().then(function (models) {
+      var selects = document.querySelectorAll("select.renovel-summary-model, select.renovel-rewrite-model");
+      Array.prototype.forEach.call(selects, function (select) {
+        var selected = String(select.value || "");
+        while (select.options && select.options.length) select.remove(0);
+        models.forEach(function (model) {
+          var option = document.createElement("option");
+          option.value = String(model.id || "");
+          option.textContent = String(model.name || model.model || model.id || "");
+          select.appendChild(option);
+        });
+        if (selected) select.value = selected;
+        if (!select.value && models[0]) select.value = String(models[0].id || "");
+      });
+    }).catch(function () {});
   }
 
   window.addEventListener("renovel-model-catalog-changed", invalidateRoleModelCatalog);
