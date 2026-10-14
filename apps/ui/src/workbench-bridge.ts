@@ -40,6 +40,7 @@ type LegacyTemplate = {
   isDefault: boolean;
   identifyTemplate: string;
   breakthroughTemplate: string;
+  breakthroughTemplateAfter: string;
   rewriteTemplate: string;
   summaryTemplate: string;
   currentRevision: number;
@@ -280,6 +281,7 @@ function baseTemplate(name: string, templateId = id()): Record<string, unknown> 
     name,
     revision: 1,
     systemPrompt: SAFE_SYSTEM_PROMPT,
+    systemPromptAfter: "",
     summaryPrompt: "请用事实性、可核对的 JSON 总结章节中的人物、事件和情节，不要补写原文没有的信息。",
     identification: {
       categories: [{
@@ -305,6 +307,7 @@ function legacyTemplate(document: Record<string, unknown>, metadata?: Record<str
     isDefault: Boolean(metadata?.isDefault ?? metadata?.is_default),
     identifyTemplate: jsonString({ categories }, { categories: [] }),
     breakthroughTemplate: stringValue(document.systemPrompt, ""),
+    breakthroughTemplateAfter: stringValue(document.systemPromptAfter, ""),
     rewriteTemplate: jsonString({ commonPrompt: stringValue(rewriting.commonPrompt, ""), categoryPrompts }, { commonPrompt: "", categoryPrompts: {} }),
     summaryTemplate: stringValue(document.summaryPrompt, ""),
     currentRevision: numberValue(document.revision, numberValue(metadata?.currentRevision ?? metadata?.current_revision, 1)),
@@ -320,6 +323,7 @@ function legacyTemplateFallback(metadata: Record<string, unknown>): LegacyTempla
     isDefault: Boolean(metadata.isDefault ?? metadata.is_default),
     identifyTemplate: "",
     breakthroughTemplate: "",
+    breakthroughTemplateAfter: "",
     rewriteTemplate: "",
     summaryTemplate: "",
     currentRevision: numberValue(metadata.currentRevision ?? metadata.current_revision, 1),
@@ -336,6 +340,7 @@ function templateDocument(template: LegacyTemplate, data?: Record<string, unknow
     name: stringValue(data?.name, template.name),
     revision: template.currentRevision,
     systemPrompt: stringValue(data?.breakthroughTemplate ?? data?.breakthroughPrompt, template.breakthroughTemplate),
+    systemPromptAfter: stringValue(data?.breakthroughTemplateAfter ?? data?.breakthroughPromptAfter ?? data?.systemPromptAfter, template.breakthroughTemplateAfter),
     summaryPrompt: stringValue(data?.summaryTemplate ?? data?.summaryPrompt, template.summaryTemplate),
     identification: { categories: Array.isArray(identify.categories) ? identify.categories : [] },
     rewriting: {
@@ -350,6 +355,7 @@ function customPromptsFromDocument(document: Record<string, unknown>): Record<st
   return {
     identifyPrompt: template.identifyTemplate,
     breakthroughPrompt: template.breakthroughTemplate,
+    breakthroughPromptAfter: template.breakthroughTemplateAfter,
     rewritePrompt: template.rewriteTemplate,
   };
 }
@@ -2304,7 +2310,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
 
   const createTemplateFromData = async (name: string, data?: Record<string, unknown>): Promise<LegacyTemplate> => {
-    const document = templateDocument({ id: id(), name, isDefault: false, identifyTemplate: "", breakthroughTemplate: SAFE_SYSTEM_PROMPT, rewriteTemplate: "", summaryTemplate: "", currentRevision: 1 }, data);
+    const document = templateDocument({ id: id(), name, isDefault: false, identifyTemplate: "", breakthroughTemplate: SAFE_SYSTEM_PROMPT, breakthroughTemplateAfter: "", rewriteTemplate: "", summaryTemplate: "", currentRevision: 1 }, data);
     const payload = await options.requestJson<{ template?: unknown }>("/api/templates", { method: "POST", body: JSON.stringify({ name, document, conflictStrategy: "rename" }) });
     const metadata = record(payload.template);
     const templateId = stringValue(metadata.id, stringValue(document.id));

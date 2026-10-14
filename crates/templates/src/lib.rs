@@ -28,6 +28,10 @@ pub struct TemplateDocument {
     pub revision: i64,
     #[serde(rename = "systemPrompt")]
     pub system_prompt: String,
+    /// Optional instructions appended after the complete model context.
+    /// Legacy templates omit this field and therefore default to an empty string.
+    #[serde(default, rename = "systemPromptAfter")]
+    pub system_prompt_after: String,
     #[serde(rename = "summaryPrompt")]
     pub summary_prompt: String,
     pub identification: Identification,
@@ -165,6 +169,8 @@ struct LegacyEnvelope {
     identify_template: String,
     #[serde(rename = "breakthroughTemplate")]
     breakthrough_template: String,
+    #[serde(default, rename = "breakthroughTemplateAfter")]
+    breakthrough_template_after: String,
     #[serde(flatten)]
     extensions: BTreeMap<String, Value>,
 }
@@ -276,6 +282,7 @@ fn parse_v1(value: Value) -> Result<TemplateDocument, TemplateError> {
         name: legacy.name,
         revision: 1,
         system_prompt: legacy.breakthrough_template,
+        system_prompt_after: legacy.breakthrough_template_after,
         summary_prompt: legacy.summary_template.unwrap_or_default(),
         identification: Identification {
             categories,
@@ -370,6 +377,7 @@ fn validate_document(document: &TemplateDocument) -> Result<(), TemplateError> {
     }
     for (field, value) in [
         ("systemPrompt", &document.system_prompt),
+        ("systemPromptAfter", &document.system_prompt_after),
         ("summaryPrompt", &document.summary_prompt),
         ("rewriting.commonPrompt", &document.rewriting.common_prompt),
     ] {
@@ -476,6 +484,7 @@ pub fn export_v1(document: &TemplateDocument) -> Result<TemplateExport, Template
         "rewriteTemplate": rewrite_json,
         "identifyTemplate": identify_json,
         "breakthroughTemplate": document.system_prompt,
+        "breakthroughTemplateAfter": document.system_prompt_after,
     });
     let bytes = serde_json::to_vec_pretty(&value)
         .map_err(|error| TemplateError::Serialize(error.to_string()))?;
@@ -796,6 +805,7 @@ mod tests {
             name: name.to_owned(),
             revision: 1,
             system_prompt: "system".to_owned(),
+            system_prompt_after: String::new(),
             summary_prompt: "summary".to_owned(),
             identification: Identification {
                 categories: vec![Category {
@@ -845,6 +855,7 @@ mod tests {
         let parsed = parse_template(&fixture("legacy-safe-template.json")).expect("v1 fixture");
         assert_eq!(parsed.source_format, TemplateFormat::V1);
         assert!(!parsed.document.summary_prompt.is_empty());
+        assert!(parsed.document.system_prompt_after.is_empty());
         assert_eq!(parsed.document.identification.categories.len(), 13);
         let exported = export_v1(&parsed.document).expect("v1 export");
         let reparsed = parse_template(&exported.bytes).expect("v1 reimport");
@@ -852,6 +863,20 @@ mod tests {
             reparsed.document.summary_prompt,
             parsed.document.summary_prompt
         );
+    }
+
+    #[test]
+    fn v2_preserves_system_prompt_after_and_v1_exports_it_for_legacy_clients() {
+        let mut document = sample_document("with suffix");
+        document.system_prompt_after = "tail instructions".to_owned();
+
+        let v2 = export_v2(&document).expect("v2 export");
+        let parsed_v2 = parse_template(&v2.bytes).expect("v2 reimport");
+        assert_eq!(parsed_v2.document.system_prompt_after, "tail instructions");
+
+        let v1 = export_v1(&document).expect("v1 export");
+        let parsed_v1 = parse_template(&v1.bytes).expect("v1 reimport");
+        assert_eq!(parsed_v1.document.system_prompt_after, "tail instructions");
     }
 
     #[test]

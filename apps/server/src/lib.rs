@@ -1229,7 +1229,10 @@ async fn allocate_rewrite(
     let mut groups = Vec::new();
     for part in parts {
         let system_prompt = rewrite_allocation_system_prompt(&template, &part.plan);
-        let prompt = rewrite_allocation_prompt(&part.plan, &part.chapters);
+        let prompt = append_system_prompt_after(
+            rewrite_allocation_prompt(&part.plan, &part.chapters),
+            &template.system_prompt_after,
+        );
         let provider_request = ProviderRequest {
             model: model_name.clone(),
             system: Some(system_prompt),
@@ -1382,7 +1385,10 @@ async fn generate_rewrite(
     let mut replacements = Vec::new();
     for part in parts {
         let system_prompt = rewrite_system_prompt(&template, &part.plan);
-        let prompt = rewrite_prompt(&part.plan, &part.chapters);
+        let prompt = append_system_prompt_after(
+            rewrite_prompt(&part.plan, &part.chapters),
+            &template.system_prompt_after,
+        );
         let provider_request = ProviderRequest {
             model: model_name.clone(),
             system: Some(system_prompt),
@@ -1490,6 +1496,17 @@ fn rewrite_allocation_system_prompt(template: &TemplateDocument, plan: &RewriteP
     }
     sections.push(RENOVEL_ALLOCATION_OUTPUT_OVERRIDE.to_owned());
     sections.join("\n\n")
+}
+
+fn append_system_prompt_after(context: String, system_prompt_after: &str) -> String {
+    let system_prompt_after = system_prompt_after.trim();
+    if system_prompt_after.is_empty() {
+        return context;
+    }
+    if context.trim().is_empty() {
+        return system_prompt_after.to_owned();
+    }
+    format!("{context}\n\n{system_prompt_after}")
 }
 
 fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> String {
@@ -3304,13 +3321,16 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
     };
     (
         template.system_prompt.clone(),
-        format!(
-            "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{identification_protocol}{repair}{summary_context}{candidate_context}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
-            input.chapter_id,
-            input.chunk_index + 1,
-            input.chunk_count,
-            source,
-            identification_protocol = identification_protocol,
+        append_system_prompt_after(
+            format!(
+                "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{identification_protocol}{repair}{summary_context}{candidate_context}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
+                input.chapter_id,
+                input.chunk_index + 1,
+                input.chunk_count,
+                source,
+                identification_protocol = identification_protocol,
+            ),
+            &template.system_prompt_after,
         ),
     )
 }
@@ -5844,6 +5864,10 @@ fn template_metadata(
         .map(str::to_owned);
     let field_status = [
         ("systemPrompt", !document.system_prompt.trim().is_empty()),
+        (
+            "systemPromptAfter",
+            !document.system_prompt_after.trim().is_empty(),
+        ),
         ("summaryPrompt", !document.summary_prompt.trim().is_empty()),
         ("identification.categories", !document.identification.categories.is_empty()),
         ("rewriting.commonPrompt", !document.rewriting.common_prompt.trim().is_empty()),
@@ -6554,6 +6578,7 @@ mod tests {
             name: "Prompt test".to_owned(),
             revision: 1,
             system_prompt: "SYSTEM".to_owned(),
+            system_prompt_after: "AFTER".to_owned(),
             summary_prompt: String::new(),
             identification: Default::default(),
             rewriting: Rewriting {
@@ -6727,6 +6752,29 @@ mod tests {
         assert!(system.starts_with("## 通用定点扩写执行协议"));
         assert!(system.contains("窗口外正文由程序逐字保留"));
         assert!(system.ends_with(RENOVEL_REWRITE_OUTPUT_OVERRIDE));
+    }
+
+    #[test]
+    fn prompt_tail_is_appended_after_all_user_context() {
+        let template = prompt_test_template();
+        let input = SummaryModelInput {
+            task: SummaryTaskKind::Summary,
+            chapter_id: "chapter-tail".to_owned(),
+            chunk_index: 0,
+            chunk_count: 1,
+            source_hash: "source-hash".to_owned(),
+            source_text: "章节正文".to_owned(),
+            numbered_source_text: String::new(),
+            summary_json: None,
+            candidate_json: None,
+            validation_error: None,
+            snapshot_json: "{}".to_owned(),
+        };
+
+        let (system, user) = summary_prompt(&template, &input);
+        assert!(system.starts_with("SYSTEM"));
+        assert!(user.ends_with("AFTER"));
+        assert!(user.find("章节正文").expect("source") < user.find("AFTER").expect("tail"));
     }
 
     #[test]

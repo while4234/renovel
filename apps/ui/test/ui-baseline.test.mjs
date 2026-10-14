@@ -341,6 +341,9 @@ test("template editor exposes the concrete rule tabs and save fields", async () 
   const editor = await read("apps/ui/src/template-editor.tsx");
   assert.match(editor, /role="tablist"/);
   assert.match(editor, /系统破甲/);
+  assert.match(editor, /systemPromptAfter/);
+  assert.match(editor, /前置系统提示词/);
+  assert.match(editor, /后置系统提示词/);
   assert.match(editor, /场景识别/);
   assert.match(editor, /改写规则/);
   assert.match(editor, /触发条件/);
@@ -361,6 +364,15 @@ test("project prompt edits stay in the project settings copy", async () => {
   assert.doesNotMatch(createBlock, /createTemplateFromData/);
   assert.match(bridge, /strategy\.templateDocument/);
   assert.match(bridge, /case "update_project"/);
+});
+
+test("legacy prompt management preserves and edits the trailing system prompt", async () => {
+  const asset = await read("apps/ui/public/workbench/assets/PromptManagement-D12WuRb_.js");
+  const patcher = await read("scripts/patch-legacy-prompts.mjs");
+  assert.match(asset, /breakthroughTemplateAfter/);
+  assert.match(asset, /breakthroughAfter/);
+  assert.match(asset, /上下文尾部/);
+  assert.match(patcher, /breakthroughTemplateAfter/);
 });
 
 test("project workflow exposes reviewable split metadata without rendering source text", async () => {

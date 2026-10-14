@@ -231,6 +231,9 @@ function normalizeTemplateDocument(raw: unknown, fallback: Template): TemplateDo
     name: readString(source, "name") || fallback.name,
     revision: readNumber(source, "revision") || fallback.currentRevision,
     systemPrompt: typeof source.systemPrompt === "string" ? source.systemPrompt : "",
+    systemPromptAfter: typeof source.systemPromptAfter === "string"
+      ? source.systemPromptAfter
+      : typeof source.system_prompt_after === "string" ? source.system_prompt_after : "",
     summaryPrompt: typeof source.summaryPrompt === "string" ? source.summaryPrompt : "",
     identification: { ...identification, categories },
     rewriting: { ...rewriting, commonPrompt: typeof rewriting.commonPrompt === "string" ? rewriting.commonPrompt : "", categoryPrompts },
