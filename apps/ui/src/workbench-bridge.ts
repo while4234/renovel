@@ -1225,6 +1225,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     onWorkAvailable?: () => void;
     waitForWork?: () => Promise<void>;
     acceptingWork?: boolean;
+    modelRequest?: <T>(priority: 2 | 3 | 4, operation: () => Promise<T>) => Promise<T>;
   };
   // The workbench bundle invokes commands concurrently (the stop
   // button is a second invoke while start_rewrite_stage is still awaiting the
@@ -4481,6 +4482,55 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const automaticExecutions = new Map<string, AutomaticExecution>();
   const automaticFailureCounts = new Map<string, number>();
 
+  // Provider requests share one priority-ordered pool. A chapter remains
+  // the scheduler's admission unit, while each scene request consumes one
+  // actual model slot. Higher-priority rewrite work is selected before scene
+  // identification and summary work whenever a slot is released.
+  const createPriorityModelRequest = (capacity: number) => {
+    type Waiter = {
+      priority: 2 | 3 | 4;
+      sequence: number;
+      resolve: (release: () => void) => void;
+    };
+    let available = Math.max(1, Math.min(64, capacity));
+    let sequence = 0;
+    const waiters: Waiter[] = [];
+    const release = (): void => {
+      let nextIndex = -1;
+      for (let index = 0; index < waiters.length; index += 1) {
+        const candidate = waiters[index];
+        const selected = nextIndex < 0 ? undefined : waiters[nextIndex];
+        if (!selected || candidate.priority > selected.priority
+          || (candidate.priority === selected.priority && candidate.sequence < selected.sequence)) {
+          nextIndex = index;
+        }
+      }
+      if (nextIndex >= 0) {
+        const next = waiters.splice(nextIndex, 1)[0];
+        next.resolve(release);
+      } else {
+        available += 1;
+      }
+    };
+    const acquire = (priority: 2 | 3 | 4): Promise<() => void> => {
+      if (available > 0) {
+        available -= 1;
+        return Promise.resolve(release);
+      }
+      return new Promise((resolve) => {
+        waiters.push({ priority, sequence: sequence += 1, resolve });
+      });
+    };
+    return async <T>(priority: 2 | 3 | 4, operation: () => Promise<T>): Promise<T> => {
+      const releaseSlot = await acquire(priority);
+      try {
+        return await operation();
+      } finally {
+        releaseSlot();
+      }
+    };
+  };
+
   const runAutomatic = async (
     projectId: string,
     useCurrentModel = false,
@@ -4576,6 +4626,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       retryReadyAt: new Map(),
       activeTasks: new Map(),
     };
+    const modelRequest = createPriorityModelRequest(configuredConcurrency);
     automaticExecutions.set(projectId, execution);
     const executionEmit = (event: string, payload: unknown, force = false): void => {
       emit(event, payload, force, execution.epoch);
@@ -4734,7 +4785,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         projectId, chapterId, stage, stageName: nameFor(stage), operation: operationFor(stage),
         status: "running", chapterTitle,
       });
-      const promise = options.requestJson(
+      const promise = modelRequest(stage, () => options.requestJson(
         `/api/summary-runs/` + encodeURIComponent(runId) + `/process`,
         {
           method: "POST",
@@ -4745,7 +4796,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             ...(useCurrentModel ? { useCurrentModel: true } : {}),
           }),
         },
-      ).catch(async (error) => {
+      )).catch(async (error) => {
         if (execution.cancelRequested) return;
         const status = await waitForSummaryTaskAfterSubmitFailure(stage, chapterId);
         if (!execution.cancelRequested && (status === "error" || status === "unknown")) {
@@ -4767,7 +4818,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification",
         status: "running", chapterTitle, repair: true,
       });
-      const promise = options.requestJson(
+      const promise = modelRequest(3, () => options.requestJson(
         `/api/summary-runs/` + encodeURIComponent(runId) + `/chapters/` +
           encodeURIComponent(chapterId) + `/regenerate`,
         {
@@ -4775,7 +4826,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ useCurrentModel: true, identificationOnly: true }),
         },
-      ).catch((error) => {
+      )).catch((error) => {
         if (!execution.cancelRequested) scheduleRetry(3, chapterId, error);
       }).finally(() => {
         if (execution.activeTasks.get(key) === promise) execution.activeTasks.delete(key);
@@ -4826,6 +4877,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       waitForSlot?: () => Promise<void>,
       onWorkAvailable?: () => void,
       waitForWork?: () => Promise<void>,
+      modelRequest?: <T>(priority: 2 | 3 | 4, operation: () => Promise<T>) => Promise<T>,
     ): Promise<void> => {
       const chapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)).filter(Boolean));
       if (!chapterIds.size || execution.cancelRequested) return;
@@ -4843,6 +4895,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           onWorkAvailable,
           waitForWork,
           acceptingWork: true,
+          modelRequest,
         });
       } catch (error) {
         for (const chapterId of chapterIds) scheduleRetry(4, chapterId, error);
@@ -5077,6 +5130,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             waitForRewriteSlot,
             notifyRewriteWork,
             waitForRewriteWork,
+            modelRequest,
           );
           for (const key of initialKeys) execution.activeTasks.set(key, promise);
           for (const key of keys) {
@@ -5416,6 +5470,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const jobs: Array<{ chapterId: string; title: string; chapter: Record<string, unknown>; plan: Record<string, unknown>; windows: Record<string, unknown>[] }> = [];
       const pendingChapters = execution.pendingChapters ?? new Map<string, Record<string, unknown>>();
       execution.pendingChapters = pendingChapters;
+      const concurrency = Math.max(1, Math.min(64, execution.maxConcurrency ?? numberValue(snapshot.concurrency, 3)));
+      const modelRequest = execution.modelRequest ?? createPriorityModelRequest(concurrency);
       // Planning is deliberately per chapter.  `targetCharacters` is the
       // chapter net-growth budget (for example 1,000), so a single global
       // plan would incorrectly divide that budget between all chapters.
@@ -5445,7 +5501,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         if (!chapterScenes.length) return undefined;
         const chapterApprovedSet = { ...approvedSet, scenes: chapterScenes };
-        const planEnvelope = await request<{ plan?: unknown }>("/api/rewrite/plan", {
+        const planEnvelope = await modelRequest(4, () => request<{ plan?: unknown }>("/api/rewrite/plan", {
           method: "POST",
           body: JSON.stringify({
             sourceRevision: numberValue(source.revision),
@@ -5460,7 +5516,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             maxInputTokens: 12000,
             maxOutputTokens: 12000,
           }),
-        });
+        }));
         const plan = record(planEnvelope.plan);
         const windows = (Array.isArray(plan.windows) ? plan.windows : []).map(record);
         if (Boolean(plan.skipped) || windows.length === 0) return undefined;
@@ -5480,23 +5536,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         return true;
       }
-      const concurrency = Math.max(1, Math.min(64, execution.maxConcurrency ?? numberValue(snapshot.concurrency, 3)));
-      // All chapters share this provider pool: scene fan-out must not multiply
-      // the configured rewrite concurrency by the number of chapter windows.
-      let availableModelSlots = concurrency;
-      const modelSlotWaiters: Array<() => void> = [];
-      const withModelSlot = async <T>(operation: () => Promise<T>): Promise<T> => {
-        if (availableModelSlots > 0) availableModelSlots -= 1;
-        else await new Promise<void>((resolve) => modelSlotWaiters.push(resolve));
-        try {
-          ensureActive();
-          return await operation();
-        } finally {
-          const next = modelSlotWaiters.shift();
-          if (next) next();
-          else availableModelSlots += 1;
-        }
-      };
       let cursor = 0;
       let completedCount = 0;
       const active = new Map<string, string>();
@@ -5620,7 +5659,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               try {
                 try {
                   allocationGroups = await retryAutomatic("allocation", async () => {
-                    const allocation = await withModelSlot(() => request<Record<string, unknown>>("/api/rewrite/allocate", {
+                    const allocation = await modelRequest(4, () => request<Record<string, unknown>>("/api/rewrite/allocate", {
                       method: "POST",
                       body: JSON.stringify({
                         projectId,
@@ -5694,7 +5733,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               });
               try {
                 const result = await retryAutomatic("rewrite", async () => {
-                  const generated = await withModelSlot(() => request<Record<string, unknown>>("/api/rewrite/generate", {
+                  const generated = await modelRequest(4, () => request<Record<string, unknown>>("/api/rewrite/generate", {
                     method: "POST",
                     body: JSON.stringify({
                       projectId,
@@ -5847,7 +5886,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const executeRewrite = async (
     projectId: string,
     chapterIds?: Set<string>,
-    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency" | "retryDelayMs" | "onChapterStarted" | "onChapterSettled" | "onSlotAvailable" | "waitForSlot" | "pendingChapters" | "onWorkAvailable" | "waitForWork" | "acceptingWork"> = {},
+    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency" | "retryDelayMs" | "onChapterStarted" | "onChapterSettled" | "onSlotAvailable" | "waitForSlot" | "pendingChapters" | "onWorkAvailable" | "waitForWork" | "acceptingWork" | "modelRequest"> = {},
   ): Promise<boolean> => {
     const existing = rewriteExecutions.get(projectId);
     if (existing) return false;

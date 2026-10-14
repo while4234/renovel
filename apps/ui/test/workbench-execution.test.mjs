@@ -1957,6 +1957,14 @@ test("automatic scheduler shares slots between rewrite, identification and summa
   const events = [];
   const processWaiters = [];
   let resolvePlan;
+  let generationStarted = false;
+  let providerActive = 0;
+  let maxProviderActive = 0;
+  const trackProvider = (promise) => {
+    providerActive += 1;
+    maxProviderActive = Math.max(maxProviderActive, providerActive);
+    return Promise.resolve(promise).finally(() => { providerActive -= 1; });
+  };
   let rewritePublished = false;
   let durableRunStatus = "completed_with_issues";
   const candidate = {
@@ -2021,16 +2029,19 @@ test("automatic scheduler shares slots between rewrite, identification and summa
     if (url === "/api/summary-runs/run-auto-pool/process" && method === "POST") {
       durableRunStatus = "running";
       const body = JSON.parse(init.body ?? "{}");
-      return new Promise((resolve) => processWaiters.push({ body, resolve }));
+      return trackProvider(new Promise((resolve) => processWaiters.push({ body, resolve })));
     }
     if (url.startsWith("/api/summary-runs/run-auto-pool/scene-candidates")) return url.includes("chapter-rewrite") ? { candidates: [candidate] } : { candidates: [] };
     if (url === "/api/summary-runs/run-auto-pool/approved-scenes" && (method === "GET" || method === "POST")) return { set: { scenes: [candidate], categoryRules: [] } };
     if (url === "/api/rewrite/plan" && method === "POST") {
-      return new Promise((resolve) => {
+      return trackProvider(new Promise((resolve) => {
         resolvePlan = () => resolve({ plan: { planId: "plan-auto-pool", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: [{ windowId: "window-auto-pool", targetDelta: 500, startByte: 0, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }] } });
-      });
+      }));
     }
-    if (url === "/api/rewrite/generate" && method === "POST") return { replacements: [{ windowId: "window-auto-pool", replacement: "改写后的正文" }] };
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      generationStarted = true;
+      return trackProvider(Promise.resolve({ replacements: [{ windowId: "window-auto-pool", replacement: "改写后的正文" }] }));
+    }
     if (url === "/api/rewrite/publish" && method === "POST") {
       rewritePublished = true;
       return { result: { quality: [{ chapterId: "chapter-rewrite", evaluation: { status: "passed", actualDelta: 500 } }] } };
@@ -2055,6 +2066,8 @@ test("automatic scheduler shares slots between rewrite, identification and summa
       && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).size === 3);
     assert.ok(mixedFrame, "the active pool must expose all three lanes together");
     resolvePlan();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(generationStarted, true, "a rewrite scene consumes the slot released by word allocation");
     for (let attempt = 0; attempt < 100 && !events.some((event) => event.event === "pipeline-chapter-status"
       && event.payload.stage === 4 && event.payload.status === "completed"); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2069,7 +2082,8 @@ test("automatic scheduler shares slots between rewrite, identification and summa
         && event.payload.status === "running"
         && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("summary")
         && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("identification"));
-    assert.ok(summaryStillActive, "summary and identification remain visible after rewrite completion");
+    assert.ok(summaryStillActive, "summary and identification remain visible while their shared slots are active");
+    assert.equal(maxProviderActive, 3, "all automatic lanes share the configured provider pool");
     releaseProcesses();
     const result = await execution;
     assert.equal(result.success, true);

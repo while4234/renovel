@@ -34,8 +34,12 @@ test("rewrite generation allocates multi-window chapters before parallel scene p
   assert.match(bridge, /rewriteSceneResults/);
   assert.match(bridge, /status: "reused"/);
   assert.match(bridge, /场景改写失败/);
-  assert.match(bridge, /const withModelSlot = async/);
-  assert.match(bridge, /availableModelSlots = concurrency/);
+  assert.match(bridge, /const createPriorityModelRequest =/);
+  assert.match(bridge, /const modelRequest = execution\.modelRequest \?\? createPriorityModelRequest/);
+  assert.match(bridge, /modelRequest\(stage,/);
+  assert.match(bridge, /modelRequest\(4,/);
+  assert.match(bridge, /candidate\.priority > selected\.priority/);
+  assert.match(bridge, /rewriteTasks\.length === 0/);
   assert.match(bridge, /attempt\.binding/);
   assert.match(bridge, /command === "regenerate_rewrite"/);
   assert.match(bridge, /plan: childPlan/);
