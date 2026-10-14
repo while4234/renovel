@@ -1043,4 +1043,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Each scene request occupies one shared model slot, so multi-scene chapters fan out within the configured capacity while lower-priority requests wait behind queued rewrite work. Semi-automatic rewrite uses the same pool locally.
 - Validation: UI typecheck/build, UI unit suite 132/132, execution suite 39/39, workbench static suite 45/45, contract checks, Windows MSI/NSIS packaging, Android arm64 release packaging and v2 signature verification, desktop and Android runtime health checks.
 - Final artifact hashes are recorded in `.codex/HANDOFF.md`.
-- Commit: pending.
+- Commit: `09cbabd` (`fix: share automatic rewrite provider slots`).
+
