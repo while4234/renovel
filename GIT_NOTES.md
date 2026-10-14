@@ -1055,3 +1055,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 - Handoff push marker commit: e1bbab (docs: mark shared pool release pushed).
 - Unrelated tracked working-tree changes were preserved after final build; handoff marker commit: c41ff0b.
+
+## 2026-10-15 — System prompt position selectors
+
+- Added a single position selector to the modern template editor, legacy PromptManagement page, and legacy project settings dialog. Switching between `前置系统提示词` and `后置系统提示词（上下文尾部）` swaps the visible editor while preserving both values.
+- Existing templates keep their prefix prompt and receive an empty suffix by default. Project custom prompts and V1 template import/export persist `systemPromptAfter` / `breakthroughTemplateAfter`, including an explicit empty suffix.
+- Validation: UI typecheck; UI unit 133/133; baseline 30/30; Rust templates 12/12; targeted suffix-order test; UI build; Windows EXE/MSI/NSIS packaging; Android arm64 release packaging and APK v2 verification. Desktop restart and Android emulator selector/save/reload/export acceptance passed.
+- Android APK SHA-256: `1B1ECD5F4AC679F2EB8C749CC4EB7FDB1A32199C68239C6142C5B79A2192683C`.
+- Implementation commit: `6276ba0` (`feat: add system prompt position selectors`).

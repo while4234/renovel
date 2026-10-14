@@ -1,40 +1,39 @@
 # Project Handoff
 
-Last updated: 2026-10-15 02:30 +08:00
+Last updated: 2026-10-15 11:40 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: automatic-mode rewrite/navigation and event-log fixes implemented and validated
+Status: system prompt prefix/suffix selector implemented, packaged, and runtime-accepted
 
 ## Current Goal
-修复自动模式暂停/重启后的阶段导航，并让 AI 改写的单章重新改写共享自动模式并发池，使用最高用户优先级；将同一章节的多次改写模型调用合并成一个章节级事件。
+让系统破甲提示词在模板管理和项目提示词策略中支持前置/后置两个位置；旧模板保持前置值，后置值为空；编辑、保存、重载和导出都保留两个字段。
 
 ## Current Position
-- `apps/ui/src/workbench-bridge.ts` keeps explicit `regenerate_rewrite` requests inside a live automatic execution. The selected chapter clears its stale attempt, enters `manualRewriteQueue`, uses priority 5 in the project-local model pool, and is planned before ordinary rewrite backlog. Planning/word allocation still happens before scene generation; multi-scene calls retain parallel execution.
-- Automatic execution wake-up and terminal checks preserve queued manual requests. Paused or restarted projects use the selected chapter IDs through the existing single-stage regeneration path without starting the whole automatic pipeline.
-- `compactActiveTaskLogs` normalizes progress events by operation/chapter, so allocation, scene generation, and publication for one rewrite render as one `AI改写：章节` row.
-- `scripts/patch-legacy-progress.mjs` and the generated Progress bundle keep identification and rewrite stage navigation available for paused automatic projects; the rewrite action is enabled from the selected rewrite stage.
+- 模板编辑器和生成的 PromptManagement 资产使用同一个位置选择器；选择后只显示对应文本框，保存写回 `systemPrompt` 或 `systemPromptAfter`。
+- 生成的项目配置对话框使用相同选择器，并将后置值写入项目自定义提示词；加载顺序保证显式空后置值不会被模板默认值覆盖。
+- V1 兼容字段继续使用 `breakthroughTemplate`，后置值使用 `breakthroughTemplateAfter`；缺失字段按空字符串处理。
+- 功能提交为 `6276ba0 feat: add system prompt position selectors`。
 
 ## Changed Files
-- `apps/ui/src/workbench-bridge.ts`
-- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`
-- `scripts/patch-legacy-progress.mjs`
-- `apps/ui/test/workbench.test.mjs`
-- `apps/ui/test/workbench-execution.test.mjs`
+- `apps/ui/src/template-editor.tsx`
+- `apps/ui/test/ui-baseline.test.mjs`
+- `apps/ui/public/workbench/assets/PromptManagement-D12WuRb_.js`
+- `apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js`
+- `apps/ui/public/workbench/assets/ProjectEditDialog-D1P7b8u7.css`
+- `scripts/patch-legacy-prompts.mjs`
+- `scripts/patch-legacy-modes.mjs`
 
 ## Validation
-- `npm.cmd --prefix apps/ui run typecheck`: passed.
-- `npm.cmd --prefix apps/ui run test:unit`: 135/135 passed.
-- `node --test apps/ui/test/workbench.test.mjs`: 46/46 passed.
-- `node --test apps/ui/test/workbench-execution.test.mjs`: 40/40 passed.
-- `npm.cmd --prefix apps/ui run build`: passed.
-- `git diff --check`, patch-script syntax checks: passed.
-
-## Commit
-- `0561196 fix: prioritize automatic single chapter rewrites`
+- UI typecheck passed; UI unit suite passed 133/133; UI baseline passed 30/30.
+- Rust template tests passed 12/12; targeted server suffix-order test passed.
+- UI build passed; Windows EXE/MSI/NSIS packaging passed.
+- Android arm64 release APK built and `apksigner verify --verbose --print-certs` passed. APK SHA-256: `1B1ECD5F4AC679F2EB8C749CC4EB7FDB1A32199C68239C6142C5B79A2192683C`.
+- Desktop Computer Use acceptance: selected the suffix, entered a value, saved, restarted the desktop app, and verified the suffix remained.
+- Android emulator acceptance: installed the APK on `emulator-5554`, opened prompt management, selected the suffix, entered `ANDROID_SUFFIX_ACCEPTANCE`, received “保存成功”, reloaded the page, and verified the suffix through the UI bridge and exported JSON. The emulator runs headless, so Windows Computer Use could not enumerate a visible emulator window; adb screenshots/input and WebView CDP were used for the simulator UI.
 
 ## Blockers / Risks
-- Existing unrelated tracked working-tree changes in the project settings/prompt assets and template editor remain untouched and unstaged. Existing `.codex/`, `assets/`, `novel/`, and diagnostic files remain untracked and were not staged.
-- A full app restart cannot retain in-memory partial scene responses; the selected chapter is re-planned from durable source/scene state.
+- The Android emulator is headless and has no targetable Windows window. The app and API were reachable through the emulator WebView and the acceptance path completed.
 
 ## Next Steps
-- If the user reports a runtime-specific regression, reproduce against the automatic scheduler event stream and inspect the chapter-level priority/operation keys first.
+- Push `main` and verify the remote commit.
+- Release artifacts are in `target/release` and `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64`.
