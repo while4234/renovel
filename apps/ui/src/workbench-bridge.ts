@@ -1196,6 +1196,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     retryDelayMs?: number;
     onChapterStarted?: (chapterId: string) => void;
     onChapterSettled?: (chapterId: string) => void;
+    onSlotAvailable?: () => void;
+    waitForSlot?: () => Promise<void>;
+    pendingChapters?: Map<string, Record<string, unknown>>;
+    onWorkAvailable?: () => void;
+    waitForWork?: () => Promise<void>;
+    acceptingWork?: boolean;
   };
   // The workbench bundle invokes commands concurrently (the stop
   // button is a second invoke while start_rewrite_stage is still awaiting the
@@ -4594,12 +4600,34 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // a slot; otherwise Promise.race would wait for the slowest chapter and
     // the newly available slot could stay idle.
     let schedulerWake: (() => void) | undefined;
+    const rewriteSlotWaiters = new Set<() => void>();
+    const rewriteWorkWaiters = new Set<() => void>();
+    const waitForRewriteSlot = (): Promise<void> => new Promise((resolve) => {
+      rewriteSlotWaiters.add(resolve);
+    });
+    const waitForRewriteWork = (): Promise<void> => new Promise((resolve) => {
+      rewriteWorkWaiters.add(resolve);
+    });
+    const notifyRewriteSlot = (): void => {
+      for (const resolve of rewriteSlotWaiters) resolve();
+      rewriteSlotWaiters.clear();
+    };
+    const notifyRewriteWork = (): void => {
+      for (const resolve of rewriteWorkWaiters) resolve();
+      rewriteWorkWaiters.clear();
+    };
+    let schedulerWakePending = false;
     const wakeScheduler = (): void => {
       const resolve = schedulerWake;
       schedulerWake = undefined;
-      resolve?.();
+      if (resolve) resolve();
+      else schedulerWakePending = true;
     };
     const waitForActiveTask = async (): Promise<void> => {
+      if (schedulerWakePending) {
+        schedulerWakePending = false;
+        return;
+      }
       const activePromises = [...execution.activeTasks.values()];
       let resolveWake: (() => void) | undefined;
       let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -4753,6 +4781,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       maxConcurrency: number,
       onChapterStarted?: (chapterId: string) => void,
       onChapterSettled?: (chapterId: string) => void,
+      onSlotAvailable?: () => void,
+      waitForSlot?: () => Promise<void>,
+      onWorkAvailable?: () => void,
+      waitForWork?: () => Promise<void>,
     ): Promise<void> => {
       const chapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)).filter(Boolean));
       if (!chapterIds.size || execution.cancelRequested) return;
@@ -4764,6 +4796,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           retryDelayMs: execution.rewriteRetryDelayMs,
           onChapterStarted,
           onChapterSettled,
+          onSlotAvailable,
+          waitForSlot,
+          pendingChapters: new Map(),
+          onWorkAvailable,
+          waitForWork,
+          acceptingWork: true,
         });
       } catch (error) {
         for (const chapterId of chapterIds) scheduleRetry(4, chapterId, error);
@@ -4788,16 +4826,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return activeTaskLog(stage, chapterId, titleById.get(chapterId) ?? chapterId);
         })
         .sort((left, right) => right.stage - left.stage || left.chapterId.localeCompare(right.chapterId));
-      for (const key of execution.queuedRewrite) {
-        const separator = key.indexOf(":");
-        const chapterId = key.slice(separator + 1);
-        if (!chapterId || logs.some((entry) => entry.stage === 4 && entry.chapterId === chapterId)) continue;
-        const chapterTitle = titleById.get(chapterId) ?? chapterId;
-        logs.push({
-          ...activeTaskLog(4, chapterId, chapterTitle),
-          label: `排队改写：${chapterTitle}`,
-        });
-      }
       // A failed provider call releases its active slot while the retry
       // backoff is pending. Keep that chapter visible in the detail list so a
       // running footer cannot claim work is active while showing no tasks.
@@ -4950,17 +4978,35 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           rewriteTasks.push(chapter);
         }
 
-        // A queued rewrite chapter already owns a future slot even though its
-        // worker has not reached the provider call yet. Count those reserved
-        // entries while calculating the shared pool so summary/identification
-        // cannot steal capacity between chapter completions.
+        // Queued rewrite chapters have workers waiting behind the shared pool
+        // gate. Reserve their capacity while choosing work for the other
+        // lanes, but let the rewrite workers consume that reservation as soon
+        // as any active task settles.
         let slots = Math.max(0, configuredConcurrency - execution.activeTasks.size - execution.queuedRewrite.size);
         // Keep one shared project pool and consume every available slot from
         // the highest-priority ready lane first. A rewrite backlog must be
         // allowed to fill the pool; reserving slots for lower-priority lanes
         // makes summary and identification jump ahead of queued rewrites.
-        const rewriteBatchActive = rewriteExecutions.has(projectId);
-        if (slots > 0 && rewriteTasks.length && !rewriteBatchActive) {
+        let rewriteExecution = rewriteExecutions.get(projectId);
+        if (rewriteExecution && rewriteTasks.length) {
+          // The workspace poll may discover a chapter after the rewrite
+          // worker started planning its original slice. Put it into the same
+          // chapter queue so the worker can use the next released slot.
+          rewriteExecution.chapterIds ??= new Set();
+          rewriteExecution.pendingChapters ??= new Map();
+          for (const chapter of rewriteTasks.splice(0, rewriteTasks.length)) {
+            const chapterId = stringValue(chapter.id);
+            const key = keyFor(4, chapterId);
+            if (!chapterId || rewriteExecution.pendingChapters.has(chapterId)
+              || rewriteExecution.chapterIds.has(chapterId)) continue;
+            rewriteExecution.chapterIds.add(chapterId);
+            rewriteExecution.pendingChapters.set(chapterId, chapter);
+            execution.queuedRewrite.add(key);
+          }
+          rewriteExecution.acceptingWork = true;
+          notifyRewriteWork();
+        }
+        if (slots > 0 && rewriteTasks.length && !rewriteExecution) {
           // Give the rewrite worker the full ready backlog. It starts only
           // `slots` jobs at once and pulls the next chapter as each job
           // settles, keeping every configured slot occupied throughout a
@@ -4973,7 +5019,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           let promise: Promise<void>;
           promise = runRewriteBatch(
             batch,
-            slots,
+            configuredConcurrency,
             (chapterId) => {
               const key = keyFor(4, chapterId);
               execution.queuedRewrite.delete(key);
@@ -4983,13 +5029,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             (chapterId) => {
               execution.activeTasks.delete(keyFor(4, chapterId));
               execution.queuedRewrite.delete(keyFor(4, chapterId));
+              notifyRewriteSlot();
               wakeScheduler();
             },
+            notifyRewriteSlot,
+            waitForRewriteSlot,
+            notifyRewriteWork,
+            waitForRewriteWork,
           );
           for (const key of initialKeys) execution.activeTasks.set(key, promise);
           for (const key of keys) {
             if (!initialKeys.has(key)) execution.queuedRewrite.add(key);
           }
+          rewriteExecution = rewriteExecutions.get(projectId);
           promise.finally(() => {
             removeActive(keys, promise);
             for (const key of keys) execution.queuedRewrite.delete(key);
@@ -5019,6 +5071,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             break;
           }
           if (!scheduled) break;
+        }
+        if (rewriteExecution) {
+          const hasActiveSummary = [...execution.activeTasks.keys()].some((key) => !key.startsWith("4:"));
+          const hasActiveRewrite = [...execution.activeTasks.keys()].some((key) => key.startsWith("4:"));
+          const hasPendingSummary = summaryTasks.length > 0 || identificationTasks.length > 0 || repairTasks.length > 0;
+          if (!hasActiveSummary && !hasPendingSummary && !hasActiveRewrite
+            && !rewriteExecution.pendingChapters?.size && !rewriteTasks.length) rewriteExecution.acceptingWork = false;
+          notifyRewriteWork();
         }
         emitActiveTaskProgress(chapters);
 
@@ -5104,7 +5164,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const cancelled = (): boolean => execution.cancelRequested || signal.aborted;
     const isAbort = (error: unknown): boolean => cancelled() || (error instanceof DOMException && error.name === "AbortError") || record(error).name === "AbortError";
     const ensureActive = (): void => { if (cancelled()) throw new DOMException("改写已停止", "AbortError"); };
-    let retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount, 3)));
+    // Automatic mode retries a failed chapter through the shared scheduler.
+    // Keep provider calls single-attempt here so a 502 does not consume both
+    // an inner rewrite retry budget and an outer chapter retry budget.
+    let retryLimit = execution.automatic ? 0 : Math.max(0, Math.min(10, numberValue(execution.autoRetryCount, 3)));
     let allocationRetryDelayMs = 5_000;
     const isRetryableAutomaticError = (error: unknown): boolean => {
       const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
@@ -5172,7 +5235,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const workspace = await request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
       const snapshot = record(workspace.snapshot);
       const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
-      retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount ?? snapshotConfig.autoRetryCount, 3)));
+      retryLimit = execution.automatic
+        ? 0
+        : Math.max(0, Math.min(10, numberValue(execution.autoRetryCount ?? snapshotConfig.autoRetryCount, 3)));
       allocationRetryDelayMs = execution.retryDelayMs
         ?? retryDelayMsFromConfig(parseJson(snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig));
       const rewriteRetryDelayMs = execution.retryDelayMs
@@ -5308,17 +5373,36 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const rewriteRunNonce = id();
       const approvedScenes = (Array.isArray(approvedSet.scenes) ? approvedSet.scenes : []).map(record);
       const jobs: Array<{ chapterId: string; title: string; chapter: Record<string, unknown>; plan: Record<string, unknown>; windows: Record<string, unknown>[] }> = [];
+      const pendingChapters = execution.pendingChapters ?? new Map<string, Record<string, unknown>>();
+      execution.pendingChapters = pendingChapters;
       // Planning is deliberately per chapter.  `targetCharacters` is the
       // chapter net-growth budget (for example 1,000), so a single global
       // plan would incorrectly divide that budget between all chapters.
-      for (const chapter of chapters) {
+      const planChapter = async (chapter: Record<string, unknown>): Promise<typeof jobs[number] | undefined> => {
         ensureActive();
         const chapterId = stringValue(chapter.id);
         const rewriteIsResumable = chapterHasResumableRewrite(chapter);
-        if (!chapterId || (rewriteIsResumable && (execution.automatic || !execution.chapterIds?.has(chapterId)))) continue;
-        if (execution.chapterIds && !execution.chapterIds.has(chapterId)) continue;
-        const chapterScenes = approvedScenes.filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId);
-        if (!chapterScenes.length) continue;
+        if (!chapterId || (rewriteIsResumable && (execution.automatic || !execution.chapterIds?.has(chapterId)))) return undefined;
+        if (execution.chapterIds && !execution.chapterIds.has(chapterId)) return undefined;
+        let chapterScenes = approvedScenes.filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId);
+        // Chapters discovered after the initial automatic snapshot can arrive
+        // after the approved-scene GET. Their scheduler candidate is already
+        // approved by the automatic lane; refresh that one chapter so the
+        // dynamic worker can plan it without restarting other chapters.
+        if (!chapterScenes.length && execution.automatic) {
+          try {
+            const dynamicCandidates = await request<{ candidates?: unknown[] }>(
+              `/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/scene-candidates?chapterIds%5B%5D=${encodeURIComponent(chapterId)}`,
+            );
+            chapterScenes = (dynamicCandidates.candidates ?? []).map(record)
+              .filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId)
+              .filter((scene) => !Boolean(scene.reviewRequired ?? scene.review_required));
+            approvedScenes.push(...chapterScenes);
+          } catch {
+            chapterScenes = [];
+          }
+        }
+        if (!chapterScenes.length) return undefined;
         const chapterApprovedSet = { ...approvedSet, scenes: chapterScenes };
         const planEnvelope = await request<{ plan?: unknown }>("/api/rewrite/plan", {
           method: "POST",
@@ -5338,10 +5422,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         });
         const plan = record(planEnvelope.plan);
         const windows = (Array.isArray(plan.windows) ? plan.windows : []).map(record);
-        if (Boolean(plan.skipped) || windows.length === 0) continue;
-        jobs.push({ chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows });
+        if (Boolean(plan.skipped) || windows.length === 0) return undefined;
+        return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows };
+      };
+      for (const chapter of chapters) {
+        const job = await planChapter(chapter);
+        if (job) jobs.push(job);
       }
-      const total = jobs.length;
+      let total = jobs.length;
       if (total === 0) {
         rewriteBatchTerminal.set(projectId, true);
         // See the empty-plan branch above: automatic stage completion belongs
@@ -5379,11 +5467,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         for (const task of [
           ...(automaticExecutions.get(projectId)?.activeSummaryTaskLogs ?? []),
           ...[...active.entries()].map(([chapterId, chapterTitle]) => activeTaskLog(4, chapterId, chapterTitle)),
-          ...[...(automaticExecutions.get(projectId)?.queuedRewrite ?? [])].map((key) => {
-            const chapterId = key.slice(key.indexOf(":") + 1);
-            const chapterTitle = chapterTitles.get(chapterId) ?? chapterId;
-            return { ...activeTaskLog(4, chapterId, chapterTitle), label: `排队改写：${chapterTitle}` };
-          }),
         ]) {
           // The automatic scheduler installs stage-4 slots before the worker
           // reaches its first await. Deduplicate by operation and chapter so
@@ -5405,11 +5488,43 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           totalChapterCount: total,
         });
       };
+      const nextJob = async (): Promise<typeof jobs[number] | undefined> => {
+        while (true) {
+          ensureActive();
+          const existing = jobs[cursor++];
+          if (existing) return existing;
+          const pending = pendingChapters.entries().next().value as [string, Record<string, unknown>] | undefined;
+          if (!pending) {
+            if (!execution.acceptingWork || !execution.waitForWork) return undefined;
+            await execution.waitForWork();
+            continue;
+          }
+          pendingChapters.delete(pending[0]);
+          const planned = await planChapter(pending[1]);
+          if (!planned) {
+            automaticExecutions.get(projectId)?.queuedRewrite.delete(`4:${pending[0]}`);
+            continue;
+          }
+          jobs.push(planned);
+          total += 1;
+          return planned;
+        }
+      };
+      const acquireChapterSlot = async (chapterId: string): Promise<void> => {
+        const key = `4:${chapterId}`;
+        const activeTasks = automaticExecutions.get(projectId)?.activeTasks;
+        while (!activeTasks?.has(key) && (activeTasks?.size ?? 0) >= concurrency) {
+          if (execution.waitForSlot) await execution.waitForSlot();
+          else await new Promise((resolve) => setTimeout(resolve, 10));
+          ensureActive();
+        }
+      };
       const runJob = async (): Promise<void> => {
         while (true) {
           ensureActive();
-          const job = jobs[cursor++];
+          const job = await nextJob();
           if (!job) return;
+          await acquireChapterSlot(job.chapterId);
           const childPlanId = `${stringValue(job.plan.planId)}:${rewriteRunNonce}:${job.chapterId}`;
           const childPlan: Record<string, unknown> = {
             ...job.plan,
@@ -5579,7 +5694,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
         }
       };
-      await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => runJob()));
+      // Start the full worker pool. Initial rewrite chapters may occupy only
+      // one shared slot while summary/identification owns the rest; waiting
+      // workers become eligible as those lanes settle and consume queued or
+      // dynamically discovered chapters.
+      await Promise.all(Array.from({ length: concurrency }, () => runJob()));
       ensureActive();
       if (failures.length > 0) {
         executionEmit("pipeline-error", { projectId, stage: 4, message: `改写完成 ${completedCount}/${total} 章：${failures.map((failure) => `${failure.title}（${failure.error}）`).join("；")}`, code: "REWRITE_INCOMPLETE" });
@@ -5608,7 +5727,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const executeRewrite = async (
     projectId: string,
     chapterIds?: Set<string>,
-    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency" | "retryDelayMs" | "onChapterStarted" | "onChapterSettled"> = {},
+    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency" | "retryDelayMs" | "onChapterStarted" | "onChapterSettled" | "onSlotAvailable" | "waitForSlot" | "pendingChapters" | "onWorkAvailable" | "waitForWork" | "acceptingWork"> = {},
   ): Promise<boolean> => {
     const existing = rewriteExecutions.get(projectId);
     if (existing) return false;

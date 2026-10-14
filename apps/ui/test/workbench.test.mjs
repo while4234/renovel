@@ -710,7 +710,7 @@ test("automatic concurrency refreshes after pause and shares the project pool ac
   assert.match(bridge, /const initialBatch = batch\.slice\(0, slots\)/);
   assert.match(bridge, /execution\.queuedRewrite\.add\(key\)/);
   assert.match(bridge, /while \(slots > 0 && rewriteTasks\.length === 0\)/);
-  assert.match(bridge, /const rewriteBatchActive = rewriteExecutions\.has\(projectId\)/);
+  assert.match(bridge, /let rewriteExecution = rewriteExecutions\.get\(projectId\)/);
   assert.match(bridge, /onChapterStarted/);
   assert.match(bridge, /onChapterSettled/);
   assert.match(bridge, /execution\.retryReadyAt\.has\(key\)/);

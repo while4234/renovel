@@ -1973,6 +1973,7 @@ test("automatic rewrite refills a released slot from its queued chapters", async
   const runId = "run-auto-refill";
   const events = [];
   const published = new Set();
+  let dynamicChapterVisible = false;
   let releaseSlowGeneration;
   const candidates = [0, 1, 2].map((index) => ({
     id: `scene-auto-refill-${index}`,
@@ -2008,7 +2009,7 @@ test("automatic rewrite refills a released slot from its queued chapters", async
     source: { id: "source-auto-refill", revision: 1, hash: "source-hash" },
     split: { id: "split-auto-refill", revision: 1 },
     summaryRun: { id: runId, status: "completed", sourceId: "source-auto-refill", sourceRevision: 1, splitRevision: 1 },
-    chapters: chapters.map((chapter) => ({
+    chapters: chapters.filter((_, index) => index < 2 || dynamicChapterVisible).map((chapter) => ({
       ...chapter,
       ...(published.has(chapter.id) ? { currentRewrite: { status: "current", text: "改写后的正文", qualityStatus: "passed" } } : {}),
     })),
@@ -2052,6 +2053,7 @@ test("automatic rewrite refills a released slot from its queued chapters", async
     if (url === "/api/rewrite/publish" && method === "POST") {
       const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
       published.add(chapterId);
+      if (chapterId === "chapter-refill-0") dynamicChapterVisible = true;
       return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
     }
     if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
@@ -2064,7 +2066,7 @@ test("automatic rewrite refills a released slot from its queued chapters", async
   });
   const execution = bridge.invoke("start_pipeline", { request: { projectId } });
   try {
-    for (let attempt = 0; attempt < 100 && !events.some((event) => event.event === "pipeline-chapter-status"
+    for (let attempt = 0; attempt < 500 && !events.some((event) => event.event === "pipeline-chapter-status"
       && event.payload.chapterId === "chapter-refill-2" && event.payload.status === "running"); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
