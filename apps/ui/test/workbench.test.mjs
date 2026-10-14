@@ -576,6 +576,8 @@ test("legacy model management exposes one provider retry interval field", async 
 test("legacy model selectors refresh immediately after catalog mutations", async () => {
   const bridge = await read("apps/ui/public/workbench/bridge.js");
   const workbenchBridge = await read("apps/ui/src/workbench-bridge.ts");
+  const modelManagement = await read("apps/ui/public/workbench/assets/ModelManagement-CGJkAAxC.js");
+  const patchScript = await read("scripts/patch-legacy-modes.mjs");
   assert.match(bridge, /var roleModelGeneration = 0/);
   assert.match(bridge, /if \(generation === roleModelGeneration\) roleModelCache = models/);
   assert.match(bridge, /function invalidateRoleModelCatalog\(\)/);
@@ -583,6 +585,9 @@ test("legacy model selectors refresh immediately after catalog mutations", async
   assert.match(bridge, /command === "update_ai_model"/);
   assert.match(bridge, /command === "delete_ai_model"/);
   assert.match(bridge, /if \(modelCatalogMutation && response && response\.success\) invalidateRoleModelCatalog\(\)/);
+  assert.match(bridge, /renovel-model-catalog-changed/);
+  assert.match(modelManagement, /window\.dispatchEvent\(new Event\("renovel-model-catalog-changed"\)\)/);
+  assert.match(patchScript, /model catalog refresh event/);
   assert.match(workbenchBridge, /options\.requestJson<\{ models\?: unknown\[\] \}>\("\/api\/models", \{ cache: "no-store" \}\)/);
 });
 

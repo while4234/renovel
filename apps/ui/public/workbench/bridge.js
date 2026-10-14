@@ -137,6 +137,8 @@
     roleModelLoad = null;
   }
 
+  window.addEventListener("renovel-model-catalog-changed", invalidateRoleModelCatalog);
+
   function roleTemplateList() {
     if (roleTemplateCache) return Promise.resolve(roleTemplateCache);
     if (roleTemplateLoad) return roleTemplateLoad;

@@ -992,3 +992,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Added a UI regression assertion covering the generated dialog constraints and mobile scroll owner.
 - Validation: `node --test test/ui-baseline.test.mjs --test-name-pattern="Android project settings prompt dialog owns vertical touch scrolling"` (28/28 passed); `git diff --check` passed.
 - Full `npm.cmd --prefix apps/ui run test:unit` invocation exposed one unrelated existing assertion failure in `test/workbench.test.mjs:702` (`const batchSize = Math.min(rewriteTasks.length, slots)`).
+
+## 2026-10-14 — Legacy model page cache notification
+
+- ModelManagement now emits a local catalog-changed event after create/update/delete, covering its direct parent bridge calls that bypass the iframe invoke shim; bridge cache invalidation listens for the event.
+- The idempotent change is preserved in `scripts/patch-legacy-modes.mjs` and covered by the workbench static regression.
+- Validation: `node --check` for bridge and ModelManagement; `node --test apps/ui/test/workbench.test.mjs` has one pre-existing concurrent scheduler assertion failure (`batchSize` expectation) while the model refresh test passes.
+- Commit: `48a583e` (`fix: notify legacy model catalog changes`), following `8216bcd`; parent scheduler files remain unstaged.
+
