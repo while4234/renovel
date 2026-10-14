@@ -522,18 +522,35 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
   const effectiveTemplateId = stringValue(frozenSnapshot.templateId ?? frozenSnapshot.template_id);
   const effectiveTemplateRevision = numberValue(frozenSnapshot.templateRevision ?? frozenSnapshot.template_revision, 0);
   const snapshotConfig = parseJson(frozenSnapshot.configJson ?? frozenSnapshot.config_json);
-  const effectiveRewriteTemplateId = stringValue(snapshotConfig.rewriteTemplateId, effectiveTemplateId);
-  const effectiveSummaryTemplateId = stringValue(snapshotConfig.summaryTemplateId, effectiveRewriteTemplateId);
-  const effectiveRewriteTemplateRevision = numberValue(snapshotConfig.rewriteTemplateRevision, effectiveTemplateRevision);
-  const effectiveSummaryTemplateRevision = numberValue(snapshotConfig.summaryTemplateRevision, effectiveRewriteTemplateRevision);
-  const targetCharacters = numberValue(frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters, 1000);
-  const concurrency = numberValue(frozenSnapshot.concurrency, 1);
+  // The catalog endpoint intentionally returns a compact row. Older projects
+  // may not have an immutable snapshot, so use the effective settings carried
+  // by that row instead of silently treating every project as semi-automatic
+  // with a single worker.
+  const projectConfig = parseJson(project.configJson ?? project.config_json);
+  const effectiveConfig = Object.keys(snapshotConfig).length ? snapshotConfig : projectConfig;
+  const effectiveRewriteTemplateId = stringValue(effectiveConfig.rewriteTemplateId, effectiveTemplateId);
+  const effectiveSummaryTemplateId = stringValue(effectiveConfig.summaryTemplateId, effectiveRewriteTemplateId);
+  const effectiveRewriteTemplateRevision = numberValue(effectiveConfig.rewriteTemplateRevision, effectiveTemplateRevision);
+  const effectiveSummaryTemplateRevision = numberValue(effectiveConfig.summaryTemplateRevision, effectiveRewriteTemplateRevision);
+  const targetCharacters = numberValue(
+    frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters,
+    numberValue(project.targetCharacters ?? project.target_characters, 1000),
+  );
+  const concurrency = numberValue(
+    frozenSnapshot.concurrency,
+    numberValue(project.concurrency ?? project.maxConcurrency ?? project.max_concurrency, 1),
+  );
   const processingMode = normalizeProcessingMode(
     frozenSnapshot.mode
       ?? frozenSnapshot.processingMode
       ?? frozenSnapshot.processing_mode
-      ?? snapshotConfig.processingMode
-      ?? snapshotConfig.mode,
+      ?? effectiveConfig.processingMode
+      ?? effectiveConfig.processing_mode
+      ?? effectiveConfig.mode
+      ?? project.processingMode
+      ?? project.processing_mode
+      ?? project.mode
+      ?? project.defaultMode,
   );
   const defaultMode = processingMode === "automatic" ? "auto" : "semi-auto";
   return {
@@ -555,7 +572,7 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
     currentStage: 2,
     defaultMode,
     processingMode,
-    autoRetryCount: Math.max(0, Math.min(10, numberValue(snapshotConfig.autoRetryCount, 3))),
+    autoRetryCount: Math.max(0, Math.min(10, numberValue(frozenSnapshot.autoRetryCount, numberValue(project.autoRetryCount ?? project.auto_retry_count, numberValue(effectiveConfig.autoRetryCount, 3))))),
     // The workbench UI reads these legacy names directly. Keep the
     // frozen project values visible so its quality badge and progress panel
     // use the same target that the rewrite bridge sends to the server.

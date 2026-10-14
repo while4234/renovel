@@ -2001,6 +2001,10 @@ async fn list_project_catalog(State(state): State<AppState>, headers: HeaderMap)
                         "processStage": record.latest_process_stage,
                         "hasRunningTask": record.has_running_task,
                         "currentStage": record.checkpoint_stage.unwrap_or(if record.latest_process_stage.as_deref() == Some("identification") { 3 } else { 2 }),
+                        "processingMode": record.processing_mode,
+                        "concurrency": record.concurrency,
+                        "targetCharacters": record.target_characters,
+                        "autoRetryCount": record.auto_retry_count,
                     })
                 })
                 .collect::<Vec<_>>();
@@ -7888,6 +7892,8 @@ mod tests {
         assert_eq!(catalog["projects"][0]["chapterCount"], 2);
         assert_eq!(catalog["projects"][0]["rewrittenChapterCount"], 1);
         assert_eq!(catalog["projects"][0]["summaryCompletedCount"], 1);
+        assert_eq!(catalog["projects"][0]["processingMode"], "automatic");
+        assert_eq!(catalog["projects"][0]["concurrency"], 2);
         let unchanged = app
             .clone()
             .oneshot(

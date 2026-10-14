@@ -1026,6 +1026,13 @@ pub struct ProjectCatalogRecord {
     pub latest_process_stage: Option<String>,
     pub has_running_task: bool,
     pub checkpoint_stage: Option<i64>,
+    /// Effective execution settings needed by the legacy workbench catalog.
+    /// These are read in the same query so opening the project list does not
+    /// fall back to one settings request per project.
+    pub processing_mode: Option<String>,
+    pub concurrency: Option<i64>,
+    pub target_characters: Option<i64>,
+    pub auto_retry_count: Option<i64>,
 }
 
 impl Storage {
@@ -2508,9 +2515,16 @@ impl Storage {
         let mut statement = connection.prepare(
             r#"WITH visible AS (
                 SELECT p.id, p.name, p.created_at, p.updated_at, p.revision,
-                       s.id AS source_id, s.current_revision, s.current_split_revision
+                       s.id AS source_id, s.current_revision, s.current_split_revision,
+                       ps.mode AS snapshot_mode,
+                       ps.concurrency AS snapshot_concurrency,
+                       ps.target_characters AS snapshot_target_characters,
+                       ps.config_json AS snapshot_config_json,
+                       settings.strategy_json AS settings_strategy_json
                 FROM projects p
                 LEFT JOIN sources s ON s.project_id = p.id
+                LEFT JOIN project_snapshots ps ON ps.project_id = p.id
+                LEFT JOIN project_settings settings ON settings.project_id = p.id
                 WHERE p.id NOT IN (SELECT project_id FROM wizard_sources)
             ), latest_runs AS (
                 SELECT id, project_id, status, process_stage,
@@ -2536,7 +2550,10 @@ impl Storage {
                    COALESCE(sc.identification_done, 0),
                    lr.status, lr.process_stage,
                    CASE WHEN lr.status IN ('queued', 'running', 'stopping') OR EXISTS (SELECT 1 FROM pipeline_project_locks pl WHERE pl.project_id=v.id) OR EXISTS (SELECT 1 FROM project_operation_locks ol WHERE ol.project_id=v.id) THEN 1 ELSE 0 END,
-                   wc.stage
+                   wc.stage,
+                   v.snapshot_mode, v.snapshot_concurrency,
+                   v.snapshot_target_characters, v.snapshot_config_json,
+                   v.settings_strategy_json
             FROM visible v
             LEFT JOIN split_revisions sr
               ON sr.source_id = v.source_id AND sr.revision = v.current_split_revision
@@ -2548,6 +2565,41 @@ impl Storage {
             ORDER BY v.updated_at DESC, v.id"#,
         )?;
         let rows = statement.query_map([], |row| {
+            let snapshot_mode = row.get::<_, Option<String>>(13)?;
+            let snapshot_concurrency = row.get::<_, Option<i64>>(14)?;
+            let snapshot_target_characters = row.get::<_, Option<i64>>(15)?;
+            let snapshot_config_json = row.get::<_, Option<String>>(16)?;
+            let settings_strategy_json = row.get::<_, Option<String>>(17)?;
+            let strategy = settings_strategy_json
+                .as_deref()
+                .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let strategy_value = |keys: &[&str]| {
+                keys.iter().find_map(|key| strategy.get(*key).cloned())
+            };
+            let snapshot_config = snapshot_config_json
+                .as_deref()
+                .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let processing_mode = snapshot_mode.or_else(|| {
+                strategy_value(&["processingMode", "processing_mode", "mode"])
+                    .and_then(|value| value.as_str().map(str::to_owned))
+            });
+            let concurrency = snapshot_concurrency.or_else(|| {
+                strategy_value(&["concurrency", "maxConcurrency", "max_concurrency"])
+                    .and_then(|value| value.as_i64())
+            });
+            let target_characters = snapshot_target_characters.or_else(|| {
+                strategy_value(&["targetCharacters", "target_characters"])
+                    .and_then(|value| value.as_i64())
+            });
+            let auto_retry_count = strategy_value(&["autoRetryCount", "auto_retry_count"])
+                .and_then(|value| value.as_i64())
+                .or_else(|| {
+                    snapshot_config
+                        .get("autoRetryCount")
+                        .and_then(|value| value.as_i64())
+                });
             Ok(ProjectCatalogRecord {
                 project: Project {
                     id: parse_id_value(row.get::<_, String>(0)?)?,
@@ -2564,6 +2616,10 @@ impl Storage {
                 latest_process_stage: row.get(10)?,
                 has_running_task: row.get::<_, i64>(11)? != 0,
                 checkpoint_stage: row.get(12)?,
+                processing_mode,
+                concurrency,
+                target_characters,
+                auto_retry_count,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()

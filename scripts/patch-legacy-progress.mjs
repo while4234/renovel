@@ -6,6 +6,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "Progress-DLX7DR-T.js");
 const cssAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "Progress-BU3DqSiX.css");
 const pipelineAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "pipeline-CB9O-Iho.js");
+const projectAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "project-CxYZdS6r.js");
 const projectDialogAssetPath = path.join(root, "apps", "ui", "public", "workbench", "assets", "ProjectEditDialog-HBPVTwhR.js");
 const source = await readFile(assetPath, "utf8");
 
@@ -799,6 +800,18 @@ for (const [original, replacement] of activeTaskPatches) {
   activeTasksChanged = true;
 }
 if (activeTasksChanged) await writeFile(pipelineAssetPath, pipeline, "utf8");
+
+// A retryable automatic error is still an active project. Preserve the
+// running status when the project store records its error so the footer keeps
+// showing Pause and the active event log instead of exposing Start.
+let project = await readFile(projectAssetPath, "utf8");
+const projectErrorMarker = 'updateProjectError(r,t,e,a){const s={message:t,...e?{code:e}:{},...a!==void 0?{stage:a}:{}};const c=this.projects.findIndex(i=>i.id===r);c!==-1&&(this.projects[c]={...this.projects[c],status:n.PENDING,errorInfo:s}),this.currentProject?.id===r&&(this.currentProject={...this.currentProject,status:n.PENDING,errorInfo:s})}';
+const projectErrorReplacement = 'updateProjectError(r,t,e,a){const s={message:t,...e?{code:e}:{},...a!==void 0?{stage:a}:{}};const c=this.projects.findIndex(i=>i.id===r),i=c!==-1&&this.projects[c]?.status===n.RUNNING;c!==-1&&(this.projects[c]={...this.projects[c],status:i?n.RUNNING:n.PENDING,errorInfo:s}),this.currentProject?.id===r&&(this.currentProject={...this.currentProject,status:this.currentProject.status===n.RUNNING?n.RUNNING:n.PENDING,errorInfo:s})}';
+if (!project.includes(projectErrorReplacement)) {
+  if (!project.includes(projectErrorMarker)) throw new Error("legacy project asset is not at the expected revision (automatic error status)");
+  project = project.replace(projectErrorMarker, projectErrorReplacement);
+  await writeFile(projectAssetPath, project, "utf8");
+}
 
 const activeTaskCssMarker = "/* RENovel active processing tasks */";
 if (!css.includes(activeTaskCssMarker)) {

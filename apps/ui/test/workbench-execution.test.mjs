@@ -1240,6 +1240,39 @@ test("merge checkpoint is persisted and restored during project hydration", asyn
   assert.equal(result.data.projects[0].currentStage, 5);
 });
 
+test("project catalog hydrates automatic mode and configured concurrency without a snapshot", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const requestJson = async (url) => {
+    if (url === "/api/projects/catalog") {
+      return {
+        projects: [{
+          id: "project-catalog-automatic",
+          name: "自动目录工程",
+          processingMode: "automatic",
+          concurrency: 5,
+          targetCharacters: 1200,
+          autoRetryCount: 2,
+          hasRunningTask: false,
+        }],
+      };
+    }
+    throw new Error(`unexpected catalog request: ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+  const result = await bridge.invoke("list_projects");
+  assert.equal(result.success, true);
+  const project = result.data.projects[0];
+  assert.equal(project.processingMode, "automatic");
+  assert.equal(project.defaultMode, "auto");
+  assert.equal(project.concurrency, 5);
+  assert.equal(project.expandWordCount, 1200);
+  assert.equal(project.autoRetryCount, 2);
+});
+
 function createNavigationBackend(summarySkipChapterIds) {
   const calls = [];
   const events = [];
@@ -1835,6 +1868,87 @@ test("automatic summary retries requeue the failed chapter after the delay", asy
   assert.ok(events.some((event) => event.event === "pipeline-project-status"
     && event.payload.status === "pending"
     && event.payload.currentStage === 5));
+});
+
+test("automatic rewrite failure stays active until the terminal status", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-auto-rewrite-failure";
+  const runId = "run-auto-rewrite-failure";
+  const events = [];
+  const candidate = {
+    id: "scene-auto-rewrite-failure",
+    chapterId: "chapter-auto-rewrite-failure",
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文" },
+  };
+  const chapter = {
+    id: candidate.chapterId,
+    title: "失败改写章节",
+    order: 0,
+    text: "失败改写原文",
+    summary: {
+      summaryStatus: "succeeded",
+      identificationStatus: "succeeded",
+      summaryJson: JSON.stringify({ plot: "已总结" }),
+      identificationJson: JSON.stringify({ scenes: [{}] }),
+    },
+    needsRewrite: true,
+    rewriteReason: { scenes: [{ id: candidate.id }] },
+  };
+  const snapshot = {
+    id: "snapshot-auto-rewrite-failure",
+    mode: "automatic",
+    processingMode: "automatic",
+    concurrency: 1,
+    targetCharacters: 500,
+    configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+  };
+  const workspace = () => ({
+    project: { id: projectId, name: "自动改写失败回归", status: "pending", currentStage: 4 },
+    snapshot,
+    source: { id: "source-auto-rewrite-failure", revision: 1, hash: "source-hash" },
+    split: { id: "split-auto-rewrite-failure", revision: 1 },
+    summaryRun: { id: runId, status: "completed", sourceId: "source-auto-rewrite-failure", sourceRevision: 1, splitRevision: 1 },
+    chapters: [chapter],
+  });
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settings() };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [workspace().summaryRun] };
+    if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) return { candidates: [candidate] };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: { scenes: [candidate], categoryRules: [] } };
+    if (url === "/api/rewrite/plan" && method === "POST") return {
+      plan: {
+        planId: "plan-auto-rewrite-failure",
+        targetDelta: 500,
+        totalTargetDelta: 500,
+        skipped: false,
+        windows: [{ windowId: "window-auto-rewrite-failure", targetDelta: 500, startByte: 0, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }],
+      },
+    };
+    if (url === "/api/rewrite/generate" && method === "POST") throw new Error("502 Bad Gateway");
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected automatic rewrite failure request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const result = await bridge.invoke("start_pipeline", { request: { projectId } });
+  assert.equal(result.success, true);
+  const errorIndex = events.findIndex((event) => event.event === "pipeline-error" && event.payload.stage === 4);
+  assert.ok(errorIndex >= 0, "rewrite failure is reported as a stage-4 error");
+  assert.equal(events[errorIndex].payload.automaticActive, true, "automatic failure keeps the execution marker");
+  const stageCompleteIndex = events.findIndex((event) => event.event === "pipeline-stage-complete" && event.payload.stage === 4);
+  assert.ok(stageCompleteIndex > errorIndex, "stage 4 completes only after the failed automatic task settles");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.status === "completed_with_issues"
+    && event.payload.currentStage === 5), "automatic failure reaches one terminal status instead of exposing Start at summary");
 });
 
 test("automatic scheduler shares slots between rewrite, identification and summary", async () => {
