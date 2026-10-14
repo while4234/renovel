@@ -1909,9 +1909,7 @@ test("automatic scheduler shares slots between rewrite, identification and summa
       const body = JSON.parse(init.body ?? "{}");
       return new Promise((resolve) => processWaiters.push({ body, resolve }));
     }
-    if (url.startsWith("/api/summary-runs/run-auto-pool/scene-candidates")) {
-      return url.includes("chapter-rewrite") ? { candidates: [candidate] } : { candidates: [] };
-    }
+    if (url.startsWith("/api/summary-runs/run-auto-pool/scene-candidates")) return url.includes("chapter-rewrite") ? { candidates: [candidate] } : { candidates: [] };
     if (url === "/api/summary-runs/run-auto-pool/approved-scenes" && (method === "GET" || method === "POST")) return { set: { scenes: [candidate], categoryRules: [] } };
     if (url === "/api/rewrite/plan" && method === "POST") {
       return new Promise((resolve) => {
@@ -1942,13 +1940,149 @@ test("automatic scheduler shares slots between rewrite, identification and summa
       && event.payload.status === "running"
       && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).size === 3);
     assert.ok(mixedFrame, "the active pool must expose all three lanes together");
-    releaseProcesses();
     resolvePlan();
+    for (let attempt = 0; attempt < 100 && !events.some((event) => event.event === "pipeline-chapter-status"
+      && event.payload.stage === 4 && event.payload.status === "completed"); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const rewriteCompletedIndex = events.findIndex((event) => event.event === "pipeline-chapter-status"
+      && event.payload.stage === 4 && event.payload.status === "completed");
+    assert.ok(rewriteCompletedIndex >= 0, "the rewrite slice settles before the summary lanes");
+    assert.equal(events.slice(0, rewriteCompletedIndex + 1).some((event) => event.event === "pipeline-stage-complete"
+      && event.payload.stage === 4), false, "an intermediate automatic rewrite slice must not clear the shared activity log");
+    const summaryStillActive = events.slice(rewriteCompletedIndex)
+      .find((event) => event.event === "pipeline-progress"
+        && event.payload.status === "running"
+        && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("summary")
+        && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("identification"));
+    assert.ok(summaryStillActive, "summary and identification remain visible after rewrite completion");
+    releaseProcesses();
     const result = await execution;
     assert.equal(result.success, true);
   } finally {
     releaseProcesses();
     resolvePlan?.();
+    await execution.catch(() => undefined);
+  }
+});
+
+test("automatic rewrite refills a released slot from its queued chapters", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-auto-refill";
+  const runId = "run-auto-refill";
+  const events = [];
+  const published = new Set();
+  let releaseSlowGeneration;
+  const candidates = [0, 1, 2].map((index) => ({
+    id: `scene-auto-refill-${index}`,
+    chapterId: `chapter-refill-${index}`,
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文" },
+  }));
+  const chapters = candidates.map((candidate, index) => ({
+    id: candidate.chapterId,
+    title: `改写章节${index}`,
+    order: index,
+    text: `原文${index}`,
+    summary: {
+      summaryStatus: "succeeded",
+      identificationStatus: "succeeded",
+      summaryJson: JSON.stringify({ plot: "已总结" }),
+      identificationJson: JSON.stringify({ scenes: [{}] }),
+    },
+    needsRewrite: true,
+    rewriteReason: { scenes: [{ id: candidate.id }] },
+  }));
+  const snapshot = {
+    id: "snapshot-auto-refill",
+    mode: "automatic",
+    processingMode: "automatic",
+    concurrency: 2,
+    targetCharacters: 500,
+    configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+  };
+  const workspace = () => ({
+    project: { id: projectId, name: "自动补位回归", status: "pending", currentStage: 4 },
+    snapshot,
+    source: { id: "source-auto-refill", revision: 1, hash: "source-hash" },
+    split: { id: "split-auto-refill", revision: 1 },
+    summaryRun: { id: runId, status: "completed", sourceId: "source-auto-refill", sourceRevision: 1, splitRevision: 1 },
+    chapters: chapters.map((chapter) => ({
+      ...chapter,
+      ...(published.has(chapter.id) ? { currentRewrite: { status: "current", text: "改写后的正文", qualityStatus: "passed" } } : {}),
+    })),
+  });
+  const approvedSet = { scenes: candidates, categoryRules: [] };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settings() };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [workspace().summaryRun] };
+    if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) {
+      const chapterId = decodeURIComponent(url.split("chapterIds%5B%5D=")[1] ?? "");
+      return { candidates: candidates.filter((candidate) => candidate.chapterId === chapterId) };
+    }
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: approvedSet };
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      return {
+        plan: {
+          planId: `plan-${chapterId}`,
+          targetDelta: 500,
+          totalTargetDelta: 500,
+          skipped: false,
+          windows: [{ windowId: `window-${chapterId}`, targetDelta: 500, startByte: 0, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }],
+        },
+      };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      const chapterId = body.chapters?.[0]?.chapterId;
+      const response = { replacements: [{ windowId: body.plan?.windows?.[0]?.windowId, replacement: "改写后的正文" }] };
+      if (chapterId === "chapter-refill-1") {
+        return new Promise((resolve) => {
+          releaseSlowGeneration = () => resolve(response);
+        });
+      }
+      return response;
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      published.add(chapterId);
+      return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected automatic refill request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const execution = bridge.invoke("start_pipeline", { request: { projectId } });
+  try {
+    for (let attempt = 0; attempt < 100 && !events.some((event) => event.event === "pipeline-chapter-status"
+      && event.payload.chapterId === "chapter-refill-2" && event.payload.status === "running"); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const firstCompleted = events.findIndex((event) => event.event === "pipeline-chapter-status"
+      && event.payload.chapterId === "chapter-refill-0" && event.payload.status === "completed");
+    const thirdStarted = events.findIndex((event) => event.event === "pipeline-chapter-status"
+      && event.payload.chapterId === "chapter-refill-2" && event.payload.status === "running");
+    assert.ok(firstCompleted >= 0, "the first rewrite should settle while the second remains slow");
+    assert.ok(thirdStarted > firstCompleted, "the queued rewrite must start after the first slot settles");
+    assert.ok(events.some((event) => event.event === "pipeline-progress"
+      && event.payload.status === "running"
+      && (event.payload.activeTaskLogs ?? []).some((task) => task.chapterId === "chapter-refill-2")),
+    "the replacement rewrite remains visible in active task logs");
+    releaseSlowGeneration?.();
+    const result = await execution;
+    assert.equal(result.success, true);
+  } finally {
+    releaseSlowGeneration?.();
     await execution.catch(() => undefined);
   }
 });

@@ -707,12 +707,14 @@ test("project start resets retry state and automatic work keeps priority order",
 test("automatic concurrency refreshes after pause and shares the project pool across lanes", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const summary = await read("crates/application/src/summary.rs");
-  assert.match(bridge, /const batchSize = Math\.min\(rewriteTasks\.length, slots\)/);
+  assert.match(bridge, /const initialBatch = batch\.slice\(0, slots\)/);
+  assert.match(bridge, /execution\.queuedRewrite\.add\(key\)/);
   assert.match(bridge, /while \(slots > 0 && rewriteTasks\.length === 0\)/);
   assert.match(bridge, /const rewriteBatchActive = rewriteExecutions\.has\(projectId\)/);
+  assert.match(bridge, /onChapterStarted/);
   assert.match(bridge, /onChapterSettled/);
   assert.match(bridge, /execution\.retryReadyAt\.has\(key\)/);
-  assert.match(bridge, /configuredConcurrency - execution\.activeTasks\.size/);
+  assert.match(bridge, /configuredConcurrency - execution\.activeTasks\.size - execution\.queuedRewrite\.size/);
   assert.match(bridge, /chapterIds: \[chapterId\]/);
   assert.match(bridge, /readProjectSettings\(options\.requestJson, projectId\)/);
   assert.match(bridge, /strategy\.concurrency \?\? strategy\.maxConcurrency/);

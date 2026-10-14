@@ -1000,3 +1000,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: `node --check` for bridge and ModelManagement; `node --test apps/ui/test/workbench.test.mjs` has one pre-existing concurrent scheduler assertion failure (`batchSize` expectation) while the model refresh test passes.
 - Commit: `48a583e` (`fix: notify legacy model catalog changes`), following `8216bcd`; parent scheduler files remain unstaged.
 
+
+## 2026-10-14 — Android UX, model refresh, and automatic 502 slot retention
+
+- Fixed Android project settings prompt scrolling by bounding the legacy dialog to the viewport, using a flex column body, assigning the prompt pane as the single vertical touch scroller, and locking the background while the modal is open.
+- Fixed model catalog refresh after create/update/delete by invalidating both bridge and legacy-page caches, fencing stale in-flight responses, notifying direct parent bridge calls, and using no-store catalog reads.
+- Fixed automatic scheduling so rewrite work receives the full ready queue, reserves queued slots, starts the next chapter as soon as a slot settles, keeps retry rows visible, and emits automatic rewrite completion only at the shared terminal boundary. This prevents false Start/Continue states while summary or identification work is still active.
+- Validation: UI unit suite 126/126, Rust workspace tests, contract checks, TypeScript check, and desktop UI build passed. A real desktop GCLI test returned provider HTTP 502 during summary and rewrite calls; retry rows remained visible with `automaticActive=true`, and the project reached `completed_with_issues` only after retries were exhausted.
+- Release build and Android packaging are being rerun from this state before push.
