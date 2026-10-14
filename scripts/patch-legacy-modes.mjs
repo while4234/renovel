@@ -162,6 +162,69 @@ await patchAsset("ProjectEditDialog-HBPVTwhR.js", [
   },
 ]);
 
+// The generated project settings dialog has no source component in this
+// repository. Keep its system-prompt selector aligned with PromptManagement
+// while preserving both prompt values in the project copy.
+{
+  const fileName = "ProjectEditDialog-HBPVTwhR.js";
+  const filePath = path.join(assets, fileName);
+  let source = await readFile(filePath, "utf8");
+  if (!source.includes("systemPromptPart")) {
+    const stateAnchor = 'd=F({identify:"",breakthrough:"",rewrite:""}),c=F({commonPrompt:"",categoryPrompts:{}})';
+    const stateReplacement = 'd=F({identify:"",breakthrough:"",breakthroughAfter:"",rewrite:""}),systemPromptPart=_("before"),c=F({commonPrompt:"",categoryPrompts:{}})';
+    if (!source.includes(stateAnchor)) throw new Error(`legacy asset is not at the expected revision (${fileName}: system prompt state)`);
+    source = source.replace(stateAnchor, stateReplacement);
+
+    source = source.replaceAll(
+      'd.identify="",v.value=[],d.breakthrough="",d.rewrite=""',
+      'd.identify="",v.value=[],d.breakthrough="",d.breakthroughAfter="",systemPromptPart.value="before",d.rewrite=""',
+    );
+    const customLoad = 's&&(s.identifyPrompt&&(d.identify=s.identifyPrompt,v.value=se(s.identifyPrompt)),s.breakthroughPrompt&&(d.breakthrough=s.breakthroughPrompt),s.rewritePrompt)';
+    const customLoadReplacement = 's&&(s.identifyPrompt&&(d.identify=s.identifyPrompt,v.value=se(s.identifyPrompt)),s.breakthroughPrompt&&(d.breakthrough=s.breakthroughPrompt),s.breakthroughPromptAfter!==void 0&&(d.breakthroughAfter=s.breakthroughPromptAfter||""),s.rewritePrompt)';
+    if (!source.includes(customLoad)) throw new Error(`legacy asset is not at the expected revision (${fileName}: system prompt load)`);
+    source = source.replace(customLoad, customLoadReplacement);
+
+    const templateLoad = 'd.breakthrough||(d.breakthrough=t.breakthroughTemplate||"")';
+    const templateLoadReplacement = 'd.breakthrough||(d.breakthrough=t.breakthroughTemplate||""),d.breakthroughAfter||(d.breakthroughAfter=t.breakthroughTemplateAfter||"")';
+    if (!source.includes(templateLoad)) throw new Error(`legacy asset is not at the expected revision (${fileName}: template prompt load)`);
+    source = source.replace(templateLoad, templateLoadReplacement);
+
+    const beforeCustomLoad = 'const s=await me();if(i.project.modelId){';
+    if (!source.includes(beforeCustomLoad)) throw new Error(`legacy asset is not at the expected revision (${fileName}: prompt load order)`);
+    source = source.replace(beforeCustomLoad, 'await fe();const s=await me();if(i.project.modelId){');
+    const afterCustomLoad = 'await fe(),v.value.length>0&&(S.value=[v.value[0].id])';
+    if (!source.includes(afterCustomLoad)) throw new Error(`legacy asset is not at the expected revision (${fileName}: prompt load completion)`);
+    source = source.replace(afterCustomLoad, 'v.value.length>0&&(S.value=[v.value[0].id])');
+
+    const savePrompt = 'd.breakthrough&&(s.breakthroughPrompt=d.breakthrough),s.rewritePrompt=De(c)';
+    const savePromptReplacement = 'd.breakthrough&&(s.breakthroughPrompt=d.breakthrough),s.breakthroughPromptAfter=d.breakthroughAfter,s.rewritePrompt=De(c)';
+    if (!source.includes(savePrompt)) throw new Error(`legacy asset is not at the expected revision (${fileName}: system prompt save)`);
+    source = source.replace(savePrompt, savePromptReplacement);
+
+    const start = source.indexOf('l(R,{key:"breakthrough"');
+    const end = source.indexOf('l(R,{key:"identify"', start);
+    if (start < 0 || end < 0) throw new Error(`legacy asset is not at the expected revision (${fileName}: system prompt selector)`);
+    const systemTab = 'l(R,{key:"breakthrough"},{title:f(()=>[e("span",Gt,[l(u(Ne),{size:14}),t[33]||(t[33]=E(" 系统破甲 ",-1))])]),default:f(()=>[e("div",Xt,[e("label",{class:"tab-label",for:"project-system-prompt-part"},"系统提示词位置"),e("select",{id:"project-system-prompt-part",class:"ped-select prompt-part-select",value:systemPromptPart.value,onChange:a=>systemPromptPart.value=a.target.value,disabled:p.value},[e("option",{value:"before"},"前置系统提示词"),e("option",{value:"after"},"后置系统提示词（上下文尾部）")]),l(Ee,{modelValue:systemPromptPart.value==="after"?d.breakthroughAfter:d.breakthrough,"onUpdate:modelValue":t[8]||(t[8]=a=>systemPromptPart.value==="after"?d.breakthroughAfter=a:d.breakthrough=a),disabled:p.value},null,8,["modelValue"])])]),_:1}),';
+    source = source.slice(0, start) + systemTab + source.slice(end);
+    await writeFile(filePath, source, "utf8");
+  }
+  const legacyReset = 'S.value=[],d.identify="",d.breakthrough="",d.rewrite=""';
+  const resetWithSuffix = 'S.value=[],d.identify="",d.breakthrough="",d.breakthroughAfter="",systemPromptPart.value="before",d.rewrite=""';
+  if (source.includes(legacyReset)) {
+    source = source.replaceAll(legacyReset, resetWithSuffix);
+    await writeFile(filePath, source, "utf8");
+  }
+}
+
+{
+  const cssPath = path.join(assets, "ProjectEditDialog-D1P7b8u7.css");
+  let css = await readFile(cssPath, "utf8");
+  if (!css.includes(".prompt-part-select")) {
+    css += ".custom-modal-container[data-v-d0fe2c6b] .prompt-part-select{width:100%;min-height:38px;margin:0 0 var(--space-3);padding:0 var(--space-3);color:var(--text-primary);background:var(--bg-surface);border:1px solid var(--border-default);border-radius:var(--radius-md);font:inherit}.custom-modal-container[data-v-d0fe2c6b] .prompt-part-select:focus{outline:2px solid var(--border-focus);outline-offset:1px}";
+    await writeFile(cssPath, css, "utf8");
+  }
+}
+
 // The native workbench uses the legacy model-management route. Keep the
 // provider-specific retry interval visible there as well as in the modern
 // management page; the bridge persists it with the selected model record.

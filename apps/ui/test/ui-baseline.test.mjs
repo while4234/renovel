@@ -344,6 +344,9 @@ test("template editor exposes the concrete rule tabs and save fields", async () 
   assert.match(editor, /systemPromptAfter/);
   assert.match(editor, /前置系统提示词/);
   assert.match(editor, /后置系统提示词/);
+  assert.match(editor, /systemPromptPart/);
+  assert.match(editor, /选择系统提示词位置/);
+  assert.match(editor, /value="after"/);
   assert.match(editor, /场景识别/);
   assert.match(editor, /改写规则/);
   assert.match(editor, /触发条件/);
@@ -371,8 +374,24 @@ test("legacy prompt management preserves and edits the trailing system prompt", 
   const patcher = await read("scripts/patch-legacy-prompts.mjs");
   assert.match(asset, /breakthroughTemplateAfter/);
   assert.match(asset, /breakthroughAfter/);
+  assert.match(asset, /systemPromptPart/);
+  assert.match(asset, /prompt-part-select/);
+  assert.match(asset, /value:"after"/);
   assert.match(asset, /上下文尾部/);
   assert.match(patcher, /breakthroughTemplateAfter/);
+});
+
+test("project prompt strategy selects and persists either system prompt position", async () => {
+  const dialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js");
+  const styles = await read("apps/ui/public/workbench/assets/ProjectEditDialog-D1P7b8u7.css");
+  const patcher = await read("scripts/patch-legacy-modes.mjs");
+  assert.match(dialog, /systemPromptPart/);
+  assert.match(dialog, /project-system-prompt-part/);
+  assert.match(dialog, /breakthroughPromptAfter/);
+  assert.match(dialog, /d\.breakthroughAfter/);
+  assert.match(dialog, /value:"after"/);
+  assert.match(styles, /prompt-part-select/);
+  assert.match(patcher, /project-system-prompt-part/);
 });
 
 test("project workflow exposes reviewable split metadata without rendering source text", async () => {
