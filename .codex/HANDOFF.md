@@ -39,9 +39,8 @@ Status: done
 - `.codex/`、`assets/`、`novel/` 等运行时/诊断文件保持未跟踪，不应提交。
 
 ## Next Steps
-1. 仅提交 Android 校验脚本、测试、handoff 和 Git notes。
-2. 创建提交并推送 `origin/main`，确认工作树只剩既有未跟踪诊断文件。
-3. 将 APK 路径和 SHA-256 交给用户安装验收。
+1. 已提交并推送提交 `8b2f9f6` 到 `origin/main`。
+2. 将 APK 路径和 SHA-256 交给用户安装验收。
 
 ## Notes For Next Session
 - 旧包指之前完整约 30MB 正式 APK，不是 2MB 无效包；比较升级问题时以包名/签名/原生库/网络策略为准。

@@ -6,7 +6,7 @@
 - APK 31,336,154 bytes，native library 29,082,016 bytes，SHA-256 `B797DDC7CCDD45E344AABAC1D62E60E08B5E2657E87F747A1847D15456791C4D`；apksigner v2 通过，签名 SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`，Release manifest 含 loopback 网络安全配置。
 - 原目录 Gradle 清理失败的锁定者由 Restart Manager 确认为 QQ PID 36968；用户关闭 QQ 后，直接重试又遇到环境级 loopback connection 错误。有效隔离包已保留，未关闭其他用户进程。
 - 验证：Android 配置测试 4/4、Node 语法、git diff check、APK ZIP/native 完整性、签名和 manifest 检查通过。
-- Commit: 4099a38 (ix: validate Android release native payload).
+- Commit: 4099a38 (fix: validate Android release native payload).
 ## 2026-10-14 — Merge export format and statistics fix
 
 - Fixed merge-output statistics to use the actual export preview manifest, so rewritten/original counts and original/output character totals stay aligned even when chapters fall back to original text.
