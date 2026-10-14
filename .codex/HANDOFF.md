@@ -41,9 +41,8 @@ Status: done
 - 工作区存在历史 .codex/、assets/、novel/ 等未跟踪诊断/数据文件，本次不纳入提交。
 
 ## Next Steps
-1. 更新 GIT_NOTES.md 并提交两个源文件。
-2. 推送 main 到 origin，确认远端 commit。
-3. 向用户报告优先级修复和双端包验收结果。
+1. 后续如需继续，直接从 origin/main 的 de31a22 开始。
+2. 用户可基于已生成安装包和 APK 做现场验证。
 
 ## Notes For Next Session
 - 非改写队列只有在本轮没有剩余 rewrite backlog 时才消费槽位，避免识别/总结插队。
@@ -52,6 +51,3 @@ Status: done
 ## Commit
 
 9ab80c8 (fix: prioritize automatic rewrite tasks)
-
-
-
