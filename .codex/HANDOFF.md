@@ -28,8 +28,8 @@ Status: done
 - cargo check -p renovel-server: passed; two existing dead-code warnings.
 - npm run build:desktop: passed; target/release/renovel-native.exe generated.
 - Android Rust/Gradle release build: native release compilation passed. Isolated Gradle packaging succeeded and apksigner v2 verification passed; APK was copied to apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk.
-- Final APK SHA-256: 0853F4FA599599033F9F4DBEAAA87907971329E53A63E761011CF204777C8F25.
-- The normal Gradle output directory still reports a file-lock cleanup error during packageArm64Release; the copied APK in that directory is the verified isolated-build artifact with the same hash.
+- Final APK SHA-256: EC7C2569838AB21797CFDD0B30842AEE31F27F118EF8A72F0BF82A01B99C539F (31,438,427 bytes; native library 29,082,016 bytes).
+- The final APK was rebuilt with the actual arm64 native library, packaged successfully in the isolated Gradle project, copied to the original output path, and verified there with apksigner v2.
 
 ## Blockers / Risks
 - Existing .codex/, assets/, novel/ and other runtime/diagnostic files remain untracked and are excluded from the commit.
@@ -42,5 +42,6 @@ Status: done
 
 ## Commit
 5ad5163701f4f1aab4b237a3a8f98e155082f380
+
 
 
