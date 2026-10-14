@@ -51,6 +51,7 @@ Status: done
 
 ## Commit
 
-9a16803 (fix: prioritize automatic rewrite tasks)
+9ab80c8 (fix: prioritize automatic rewrite tasks)
+
 
 
