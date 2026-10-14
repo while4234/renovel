@@ -1031,6 +1031,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Successful scene responses remain process-local and source/config-bound across technical chapter retries; a failed scene is the only scene regenerated. Explicit regeneration invalidates the attempt, and publication remains one atomic chapter patch.
 - Allocation errors fall back to deterministic per-window requests. The Android build wrapper also fills empty NDK compiler variables from the project-local toolchain.
 - Validation: UI typecheck, UI unit suite 132/132, execution suite 39/39, contract checks, UI build, Windows MSI/NSIS build, Android arm64 release build and apksigner v2 verification, desktop and Android runtime health checks.
-- Commit: feature commit in current `main` history; record the final hash after the documentation update.
+- Commit: `8e6ad18` (`fix: parallelize scene rewrites and retry failed scenes`).
+
 
 
