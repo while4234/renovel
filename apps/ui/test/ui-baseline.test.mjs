@@ -272,11 +272,12 @@ test("Android project settings prompt dialog owns vertical touch scrolling", asy
   assert.match(mobileCss, /html:has\(\.custom-modal-overlay\)[\s\S]*overflow-y:\s*hidden\s*!important/);
   assert.match(mobileCss, /body:has\(\.custom-modal-overlay\)[\s\S]*overflow-y:\s*hidden\s*!important/);
   assert.match(mobileCss, /\.custom-modal-container[\s\S]*height:\s*100%\s*!important/);
-  assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*display:\s*flex\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*display:\s*block\s*!important/);
   assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*height:\s*auto\s*!important/);
-  assert.match(mobileCss, /\.custom-modal-container \.prompt-pane[\s\S]*overflow-y:\s*auto\s*!important/);
-  assert.match(mobileCss, /\.custom-modal-container \.prompt-pane[\s\S]*height:\s*100%\s*!important/);
-  assert.match(mobileCss, /\.custom-modal-container \.prompt-pane[\s\S]*touch-action:\s*pan-y\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*overflow-y:\s*auto\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*touch-action:\s*pan-y\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.prompt-pane[\s\S]*height:\s*auto\s*!important/);
+  assert.match(mobileCss, /\.arco-tabs-content-item:not\(\.arco-tabs-content-item-active\)[\s\S]*display:\s*none\s*!important/);
 });
 test("legacy pipeline events keep running state and active chapter titles per project", async () => {
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");

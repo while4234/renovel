@@ -1352,10 +1352,9 @@
  * Android project settings dialog
  *
  * ProjectEditDialog is a fixed desktop flex layout. At phone widths its
- * `.ped-body` becomes a two-row grid while retaining `height: 0`, so the
- * prompt pane has no usable scroll owner and the page behind the dialog
- * receives the swipe. Keep the dialog bounded to the viewport, use one
- * column flex flow, and give the active pane the touch scroll surface.
+ * Desktop's nested fixed-height prompt tabs collapse below the template
+ * selectors on phones. Keep the header/footer in view and make the whole
+ * body (navigation, templates and active prompt pane) one touch scroller.
  */
 @media (max-width: 768px) {
   html:has(.custom-modal-overlay),
@@ -1394,12 +1393,15 @@
   }
 
   .custom-modal-container .ped-body {
-    display: flex !important;
+    display: block !important;
     flex: 1 1 auto !important;
-    flex-direction: column !important;
     height: auto !important;
     min-height: 0 !important;
-    overflow: hidden !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain !important;
+    -webkit-overflow-scrolling: touch !important;
+    touch-action: pan-y !important;
   }
 
   .custom-modal-container .ped-sidebar {
@@ -1409,10 +1411,11 @@
   }
 
   .custom-modal-container .ped-content {
-    flex: 1 1 auto !important;
+    display: block !important;
+    flex: none !important;
     height: auto !important;
     min-height: 0 !important;
-    overflow: hidden !important;
+    overflow: visible !important;
   }
 
   .custom-modal-container .content-scroll,
@@ -1425,25 +1428,55 @@
 
   .custom-modal-container .content-scroll,
   .custom-modal-container .prompt-pane {
-    flex: 1 1 auto !important;
+    flex: none !important;
     height: auto !important;
     max-height: none !important;
     min-height: 0 !important;
-    overflow-x: hidden !important;
-    overflow-y: auto !important;
-    overscroll-behavior: contain !important;
-    -webkit-overflow-scrolling: touch !important;
-    touch-action: pan-y !important;
+    overflow: visible !important;
   }
 
   .custom-modal-container .prompt-pane {
-    height: 100% !important;
+    height: auto !important;
   }
 
   .custom-modal-container .content-prompt,
   .custom-modal-container .section-prompt,
   .custom-modal-container .card-prompt {
-    overflow: hidden !important;
+    flex: none !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  /* Arco's tab panel uses an absolute, fixed-height content list on desktop.
+   * Let the active prompt pane contribute its full height to the single body
+   * scroller while keeping inactive tabs out of the layout. */
+  .custom-modal-container .ped-tabs {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .custom-modal-container .ped-tabs .arco-tabs-content,
+  .custom-modal-container .ped-tabs .arco-tabs-content-list,
+  .custom-modal-container .ped-tabs .arco-tabs-content-item,
+  .custom-modal-container .ped-tabs .arco-tabs-pane {
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  .custom-modal-container .ped-tabs .arco-tabs-content-item:not(.arco-tabs-content-item-active) {
+    display: none !important;
+  }
+
+  .custom-modal-container .ped-tabs .arco-tabs-content-item-active {
+    display: block !important;
+  }
+
+  .custom-modal-container .ped-tabs .arco-tabs-content-list {
+    display: block !important;
+    transform: none !important;
   }
 
   .custom-modal-container .ped-footer {
