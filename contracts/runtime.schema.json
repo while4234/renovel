@@ -96,7 +96,7 @@
     },
     "ExportRequest": {
       "type": "object",
-      "required": ["projectId", "sourceId", "sourceRevision", "splitRevision", "mode", "chapterIds", "includeShortCandidates", "mergedTxt", "chaptersZip", "summaryMarkdown", "summaryJson", "filenameStem", "destination", "conflictPolicy"],
+      "required": ["projectId", "sourceId", "sourceRevision", "splitRevision", "mode", "chapterIds", "includeShortCandidates", "mergedTxt", "mergedEpub", "chaptersZip", "summaryMarkdown", "summaryJson", "filenameStem", "destination", "conflictPolicy"],
       "properties": {
         "projectId": { "type": "string" },
         "sourceId": { "type": "string" },
@@ -106,6 +106,7 @@
         "chapterIds": { "type": "array", "items": { "type": "string" } },
         "includeShortCandidates": { "type": "boolean" },
         "mergedTxt": { "type": "boolean" },
+        "mergedEpub": { "type": "boolean" },
         "chaptersZip": { "type": "boolean" },
         "summaryMarkdown": { "type": "boolean" },
         "summaryJson": { "type": "boolean" },

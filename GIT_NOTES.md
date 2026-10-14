@@ -1,3 +1,11 @@
+## 2026-10-14 — Merge export format and statistics fix
+
+- Fixed merge-output statistics to use the actual export preview manifest, so rewritten/original counts and original/output character totals stay aligned even when chapters fall back to original text.
+- Project creation and project settings now persist one export format, defaulting to TXT; merge Start enables exactly that format. EPUB is opt-in and uses the same selected scope.
+- Preserved Unicode project names in safe export filenames, fixing the underscore-only TXT filename.
+- Validation: UI build, UI unit tests 123/123, runtime export tests 8/8, Rust format, server check, desktop release build, isolated Android release packaging, and APK v2 signature verification.
+- Android APK copied to `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `0853F4FA599599033F9F4DBEAAA87907971329E53A63E761011CF204777C8F25`.
+- Commit: 5ad5163701f4f1aab4b237a3a8f98e155082f380.
 ## 2026-10-14 — Automatic scheduler priority fix
 
 - Root cause: the automatic shared pool reserved slots for lower-priority summary/scene lanes and rotated the non-rewrite queues, so queued summaries or scene tasks could start while rewrites were waiting.
@@ -949,6 +957,8 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Updated sync center UI, bridge commands, ADR and Android LAN documentation. Existing v1 package input remains readable only where the existing compatibility path permits it; transport protocol requires `sync.v2`.
 - Validation: `cargo test --workspace --no-fail-fast`, targeted cargo checks, UI unit tests (121), `cargo fmt --all`, `git diff --check`, and fixture generation all passed.
 - Commit: `6d29a30` (`feat: add persistent v2 LAN sync approvals`). Fresh physical emulator acceptance of the new phone-confirmation UI was not rerun in this turn; existing real TCP/Noise Android evidence remains in ignored `.codex` artifacts.
+
+
 
 
 

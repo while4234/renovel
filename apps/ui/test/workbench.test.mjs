@@ -424,6 +424,7 @@ test("automatic processing exposes merged chapter-level task logs for every lane
   assert.match(bridge, /type ActiveTaskLog =/);
   assert.match(bridge, /activeTaskLog\(4, chapterId/);
   assert.match(bridge, /activeTaskLogs: logs/);
+  assert.match(bridge, /等待重试：/);
   assert.match(bridge, /automaticExecutions\.get\(projectId\)\?\.activeSummaryTaskLogs/);
   assert.match(bridge, /activeTaskLogs,/);
   assert.match(pipeline, /activeTaskLogsByProject/);
@@ -532,7 +533,7 @@ test("completed identification persists default scene approvals before rewrite",
   assert.match(bridge, /filter\(\(candidate\) => !skippedChapterIds\.has\(stringValue\(candidate\.chapterId \?\? candidate\.chapter_id\)\)\)/);
   assert.match(bridge, /approved-scenes/);
   assert.match(bridge, /await persistDefaultSceneReview\(projectId, stringValue\(run\.id\)\)/);
-  assert.match(bridge, /const nextStage = await ensureSemiAutomaticIdentification\(projectId, undefined, useCurrentSummaryModel\)/);
+  assert.match(bridge, /const nextStage = await ensureSemiAutomaticIdentification\(projectId, undefined, useCurrentSummaryModel(?:, executionEpoch)?\)/);
   assert.match(bridge, /SCENE_APPROVAL_FAILED/);
 });
 
@@ -602,7 +603,7 @@ test("pause clears visible execution state and lets settings unlock immediately"
   assert.match(bridge, /const projectCancellationFences = new Set<string>\(\)/);
   assert.match(bridge, /projectCancellationFences\.add\(projectId\)/);
   assert.match(bridge, /stoppedStatus === "paused"/);
-  assert.match(bridge, /activeTaskLogs: \[\],\n\s+\}, true\)/);
+  assert.match(bridge, /activeTaskLogs: \[\],\r?\n\s+\}, true\)/);
   assert.match(bridge, /if \(!force && projectId && projectCancellationFences\.has\(projectId\)\) return/);
   assert.match(projectDialog, /pipeline=Re\(\)/);
   assert.match(projectDialog, /lastPipelineCancelled\?\.projectId!==t/);
@@ -700,4 +701,34 @@ test("automatic concurrency refreshes after pause and shares the project pool ac
   assert.match(bridge, /const automaticExecutions = new Map<string, AutomaticExecution>\(\)/);
   assert.match(summary, /project_concurrency\(&self\.storage, run\.project_id/);
   assert.match(summary, /get\("concurrency"\)/);
+});
+
+test("automatic pause and resume fences stale command completions by execution epoch", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const projectExecutionEpochs = new Map<string, number>\(\)/);
+  assert.match(bridge, /const nextProjectExecutionEpoch = \(projectId: string\): number/);
+  assert.match(bridge, /const emit = \(event: string, payload: unknown, force = false, sourceEpoch\?: number\)/);
+  assert.match(bridge, /if \(projectId && sourceEpoch !== undefined && !isCurrentProjectExecution\(projectId, sourceEpoch\)\) return/);
+  assert.match(bridge, /await runAutomatic\(projectId, useCurrentSummaryModel, executionEpoch\)/);
+  assert.match(bridge, /if \(!isCurrentProjectExecution\(projectId, executionEpoch\)\) return result\(\{ cancelled: true \}\)/);
+  assert.match(bridge, /nextProjectExecutionEpoch\(projectId\);\s*projectCancellationFences\.add\(projectId\)/);
+});
+
+
+test("merge export uses one configured format and reconciles fallback statistics", async () => {
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const dialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js");
+  const wizard = await read("apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js");
+  const patch = await read("scripts/patch-legacy-export.mjs");
+  assert.match(progress, /mergeStats=K\(null\)/);
+  assert.match(progress, /y\.exportFormat===\"epub\"\?\"epub\":\"txt\"/);
+  assert.match(bridge, /mergedEpub/);
+  assert.match(bridge, /const exportFormat = normalizeExportFormat/);
+  assert.match(bridge, /mergedTxt,\s+mergedEpub/);
+  assert.match(dialog, /exportFormat/);
+  assert.match(dialog, /export-format-field/);
+  assert.match(wizard, /exportFormat:\"txt\"/);
+  assert.match(wizard, /value:b\.formData\.exportFormat\|\|\"txt\"/);
+  assert.match(patch, /count original fallback chapters/);
 });

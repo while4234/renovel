@@ -34,11 +34,13 @@ await patchAsset("Wizard-DMWAeO_F.js", [
   },
   {
     name: "wizard retry count state",
+    alreadyPatched: 'autoRetryCount:3,exportFormat:"txt"',
     original: 'defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,modelId:null,txtSplitRules:null',
     replacement: 'defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,autoRetryCount:3,modelId:null,txtSplitRules:null',
   },
   {
     name: "wizard retry count submit",
+    alreadyPatched: 'autoRetryCount:i.autoRetryCount,exportFormat:i.exportFormat,customPrompts:i.customPrompts',
     original: 'expandWordCount:i.expandWordCount,customPrompts:i.customPrompts',
     replacement: 'expandWordCount:i.expandWordCount,autoRetryCount:i.autoRetryCount,customPrompts:i.customPrompts',
   },
@@ -115,21 +117,25 @@ await patchAsset("ProjectEditDialog-HBPVTwhR.js", [
   },
   {
     name: "project retry count state",
+    alreadyPatched: 'autoRetryCount:3,exportFormat:"txt",aiConfig:null',
     original: 'o=F({name:"",defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,aiConfig:null})',
     replacement: 'o=F({name:"",defaultMode:"semi-auto",concurrency:3,expandWordCount:1e3,autoRetryCount:3,aiConfig:null})',
   },
   {
     name: "project retry count reset",
+    alreadyPatched: 'o.expandWordCount=1e3,o.autoRetryCount=3,o.exportFormat="txt",o.aiConfig=null,h.value=null',
     original: 'o.expandWordCount=1e3,o.aiConfig=null,h.value=null',
     replacement: 'o.expandWordCount=1e3,o.autoRetryCount=3,o.aiConfig=null,h.value=null',
   },
   {
     name: "project retry count load",
+    alreadyPatched: 'o.expandWordCount=i.project.expandWordCount??1e3,o.autoRetryCount=i.project.autoRetryCount??3,o.exportFormat=i.project.exportFormat==="epub"?"epub":"txt"',
     original: 'o.expandWordCount=i.project.expandWordCount??1e3,await be()',
     replacement: 'o.expandWordCount=i.project.expandWordCount??1e3,o.autoRetryCount=i.project.autoRetryCount??3,await be()',
   },
   {
     name: "project retry count save",
+    alreadyPatched: 'exportFormat:o.exportFormat,modelId:n.value.id',
     original: 'const t={name:o.name,concurrency:o.concurrency,expandWordCount:o.expandWordCount,modelId:n.value.id,customPrompts:s}',
     replacement: 'const t={name:o.name,concurrency:o.concurrency,expandWordCount:o.expandWordCount,autoRetryCount:o.autoRetryCount,modelId:n.value.id,customPrompts:s}',
   },

@@ -76,6 +76,12 @@ export function normalizeProcessingMode(value: unknown, fallback: ProcessingMode
   return fallback;
 }
 
+type ExportFormat = "txt" | "epub";
+
+function normalizeExportFormat(value: unknown, fallback: ExportFormat = "txt"): ExportFormat {
+  return String(value ?? "").trim().toLowerCase() === "epub" ? "epub" : fallback;
+}
+
 function numberValue(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -403,6 +409,7 @@ type ProjectSettingsPatch = {
   concurrency?: number;
   targetCharacters?: number;
   autoRetryCount?: number;
+  exportFormat?: "txt" | "epub";
   templateDocument?: Record<string, unknown>;
   summaryTemplateDocument?: Record<string, unknown>;
   rewriteTemplateDocument?: Record<string, unknown>;
@@ -452,6 +459,8 @@ async function writeProjectSettings(
   if (Array.isArray(patch.summarySkipChapterIds)) {
     strategy.summarySkipChapterIds = [...new Set(patch.summarySkipChapterIds.map((chapterId) => stringValue(chapterId).trim()).filter(Boolean))].sort();
   }
+  const config = parseJson(settings.configJson);
+  if (patch.exportFormat === "txt" || patch.exportFormat === "epub") config.exportFormat = patch.exportFormat;
   const base = parseJson(settings.baseJson);
   if (patch.templateId?.trim()) base.templateId = patch.templateId.trim();
   if (Number.isFinite(patch.templateRevision)) base.templateRevision = patch.templateRevision;
@@ -472,7 +481,7 @@ async function writeProjectSettings(
       baseJson: JSON.stringify(base),
       aiJson: JSON.stringify(ai),
       strategyJson: JSON.stringify(strategy),
-      configJson: settings.configJson,
+      configJson: JSON.stringify(config),
     }),
   });
   return payload.settings;
@@ -1158,8 +1167,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // finish after the stop response and must not publish a stale running frame
   // over the paused state or repopulate the activity log.
   const projectCancellationFences = new Set<string>();
+  // Every explicit Start/Stop advances the project execution epoch. Async
+  // callbacks from a cancelled run carry their original epoch and are dropped
+  // after a new run takes ownership of the project. Without this generation
+  // fence, the old start command can finish after a pause/resume and publish a
+  // stale pending stage, which hides Pause while the new workers are active.
+  const projectExecutionEpochs = new Map<string, number>();
+  const nextProjectExecutionEpoch = (projectId: string): number => {
+    const next = (projectExecutionEpochs.get(projectId) ?? 0) + 1;
+    projectExecutionEpochs.set(projectId, next);
+    return next;
+  };
+  const isCurrentProjectExecution = (projectId: string, epoch: number): boolean => {
+    const current = projectExecutionEpochs.get(projectId);
+    return current === undefined ? epoch === 0 : current === epoch;
+  };
   type RewriteExecution = {
     projectId: string;
+    epoch: number;
     chapterIds?: Set<string>;
     controller: AbortController;
     cancelRequested: boolean;
@@ -1179,6 +1204,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const rewriteExecutions = new Map<string, RewriteExecution>();
   type SummaryExecution = {
     projectId: string;
+    epoch: number;
     runId?: string;
     phase: SummaryPhase;
     cancelRequested: boolean;
@@ -2271,6 +2297,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     commandHistory.push(command);
     if (commandHistory.length > 24) commandHistory.shift();
     lastError = "";
+    let commandEpoch: number | undefined;
     try {
       const value = record(args);
       switch (command) {
@@ -2560,8 +2587,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           applyInferredProjectProgress(record(payload.project), payload, skippedChapterIds);
           const snapshot = record(payload.snapshot);
+          const projectSettings = await readProjectSettings(options.requestJson, projectId);
+          const projectConfig = parseJson(projectSettings.configJson);
           const project = withProjectOverrides({
             ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(record(chapter).wordCount ?? record(chapter).word_count, countGraphemesNonWhitespace(stringValue(record(chapter).text))), 0) }),
+            exportFormat: normalizeExportFormat(projectConfig.exportFormat),
           });
           return result({ project, chapters });
         }
@@ -2571,6 +2601,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const settings = await readProjectSettings(options.requestJson, projectId);
           const ai = parseJson(settings.aiJson);
           const base = parseJson(settings.baseJson);
+          const config = parseJson(settings.configJson);
           const rewriteModelId = stringValue(ai.rewriteModelId ?? ai.rewrite_model_id ?? ai.modelId ?? ai.model_id).trim();
           const summaryModelId = stringValue(ai.summaryModelId ?? ai.summary_model_id ?? rewriteModelId).trim();
           const rewriteTemplateId = stringValue(base.rewriteTemplateId ?? base.templateId ?? base.rewrite_template_id ?? base.template_id).trim();
@@ -2585,6 +2616,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             rewriteTemplateId: rewriteTemplateId || null,
             summaryTemplateRevision: summaryTemplateRevision || null,
             rewriteTemplateRevision: rewriteTemplateRevision || null,
+            exportFormat: normalizeExportFormat(config.exportFormat),
           });
         }
         case "list_chapters": {
@@ -2765,6 +2797,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(project.id);
           if (!projectId) throw new Error("项目创建响应缺少项目 ID");
           await writeProjectTemplateDocument(options.requestJson, projectId, { summary: summaryTemplateDocument, rewrite: rewriteTemplateDocument });
+          const exportFormat = normalizeExportFormat(data.exportFormat);
+          await writeProjectSettings(options.requestJson, projectId, { exportFormat });
+          project.exportFormat = exportFormat;
           project.customPrompts = customPromptsFromDocument(projectTemplateDocument);
           projectStageOverrides.set(stringValue(project.id), 2);
           projectStatusOverrides.set(stringValue(project.id), "pending");
@@ -2829,6 +2864,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             concurrency: numberValue(data.concurrency, NaN),
             targetCharacters: numberValue(data.expandWordCount, NaN),
             autoRetryCount: numberValue(data.autoRetryCount, NaN),
+            exportFormat: data.exportFormat === undefined ? undefined : normalizeExportFormat(data.exportFormat),
             templateDocument: nextRewriteDocument,
             summaryTemplateDocument: nextSummaryDocument,
             rewriteTemplateDocument: nextRewriteDocument,
@@ -3170,6 +3206,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           return result(true);
         }
+        case "get_export_statistics": {
+          const projectId = stringValue(value.projectId);
+          const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
+          const source = record(workspace.source);
+          const split = record(workspace.split);
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/exports/preview`, {
+            method: "POST",
+            body: JSON.stringify({ projectId, sourceId: source.id, sourceRevision: source.revision, splitRevision: split.revision,
+              mode: "full_with_original_fallback", includeShortCandidates: true, mergedTxt: true, mergedEpub: false }),
+          });
+          const manifest = record(record(payload.preview).manifest);
+          const chapters = (Array.isArray(manifest.chapters) ? manifest.chapters : []).map(record);
+          const rewritten = chapters.filter((chapter) => chapter.source === "rewrite").length;
+          const statistics = record(manifest.statistics);
+          return result({ rewritten, original: chapters.length - rewritten, total: chapters.length,
+            originalCount: numberValue(statistics.sameScopeOriginalCount), outputCount: numberValue(statistics.outputCount) });
+        }
         case "export_manual_project":
           return result(await exportProject(stringValue(value.projectId), false));
         case "export_chapter_summary":
@@ -3191,23 +3244,28 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // identification merely because all summaries happen to be ready.
           const continueToIdentification = startRequest.continueToIdentification === true
             || stringValue(startRequest.action).toLowerCase() === "continue-identification";
-          projectCancellationFences.delete(projectId);
           const automaticExecution = automaticExecutions.get(projectId);
           const rewriteExecution = rewriteExecutions.get(projectId);
           const summaryExecution = summaryExecutions.get(projectId);
           const identificationExecution = identificationExecutions.get(projectId);
-          if (automaticExecution?.cancelRequested
-            || rewriteExecution?.cancelRequested
-            || summaryExecution?.cancelRequested
-            || identificationExecution?.cancelRequested) {
-            clearProjectRetryState(projectId);
-          }
           if ((automaticExecutions.has(projectId) && !automaticExecutions.get(projectId)?.cancelRequested)
             || (rewriteExecutions.has(projectId) && !rewriteExecutions.get(projectId)?.cancelRequested)
             || (summaryExecutions.has(projectId) && !summaryExecutions.get(projectId)?.cancelRequested)
             || (identificationExecutions.has(projectId) && !identificationExecutions.get(projectId)?.cancelRequested)) {
             return result({ alreadyRunning: true });
           }
+          const executionEpoch = nextProjectExecutionEpoch(projectId);
+          commandEpoch = executionEpoch;
+          projectCancellationFences.delete(projectId);
+          if (automaticExecution?.cancelRequested
+            || rewriteExecution?.cancelRequested
+            || summaryExecution?.cancelRequested
+            || identificationExecution?.cancelRequested) {
+            clearProjectRetryState(projectId);
+          }
+          const startEmit = (event: string, payload: unknown, force = false): void => {
+            emit(event, payload, force, executionEpoch);
+          };
           // Every explicit workbench Start is a recovery boundary. Refresh
           // only the provider binding used by the worker; the source, split,
           // and template remain tied to the durable run snapshot. This also
@@ -3215,7 +3273,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // left to tell a fresh Start from a retry of a timed-out run.
           const useCurrentSummaryModel = true;
           await prepareProjectExecutionStart(projectId, true);
+          if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
+          if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           const startSnapshot = record(startWorkspace.snapshot);
           const startConfig = parseJson(startSnapshot.configJson ?? startSnapshot.config_json);
            const processingMode = normalizeProcessingMode(
@@ -3234,21 +3294,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // transaction has reopened the selected stage.
           projectErrorOverrides.delete(projectId);
           projectStatusOverrides.set(projectId, "running");
-          emit("pipeline-project-status", { projectId, status: "running", currentStage });
+          startEmit("pipeline-project-status", { projectId, status: "running", currentStage });
           if (currentStage >= 5) {
             await exportProject(projectId, false);
+            if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
             projectStageOverrides.set(projectId, 0);
             projectStatusOverrides.set(projectId, "completed");
-            emit("pipeline-project-status", { projectId, status: "completed", currentStage: 0 });
-            emit("pipeline-complete", { projectId });
+            startEmit("pipeline-project-status", { projectId, status: "completed", currentStage: 0 });
+            startEmit("pipeline-complete", { projectId });
             return result(true);
           }
           if (processingMode === "automatic" && currentStage < 5) {
-            await runAutomatic(projectId, useCurrentSummaryModel);
+            await runAutomatic(projectId, useCurrentSummaryModel, executionEpoch);
+            if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
             if ((projectStageOverrides.get(projectId) ?? 2) < 5) return result(true);
             projectStageOverrides.set(projectId, 5);
             projectStatusOverrides.set(projectId, (automaticFailureCounts.get(projectId) ?? 0) > 0 ? "completed_with_issues" : "pending");
-            emit("pipeline-project-status", { projectId, status: projectStatusOverrides.get(projectId), currentStage: 5, processingMode: "automatic" });
+            startEmit("pipeline-project-status", { projectId, status: projectStatusOverrides.get(projectId), currentStage: 5, processingMode: "automatic" });
             return result(true);
           }
           if (processingMode !== "automatic" && currentStage === 2 && continueToIdentification) {
@@ -3256,6 +3318,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               startWorkspace,
               await readSummarySkipChapterIds(options.requestJson, projectId),
             );
+            if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
             const summaryRun = record(startWorkspace.summaryRun ?? startWorkspace.summary_run);
             const processStage = stringValue(
               summaryRun.processStage
@@ -3270,7 +3333,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               // work; the user presses that panel's Start button explicitly.
               await persistWorkbenchStage(projectId, 3);
               projectStatusOverrides.set(projectId, "pending");
-              emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+              startEmit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
               return result(true);
             }
           }
@@ -3283,14 +3346,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // original-text fallbacks and remain available to their separate
             // retry buttons; they must not block the explicit Continue action.
             if (rewriteBatchTerminal.get(projectId) === true || workspaceRewriteIsReady(workspace, skippedChapterIds)) {
+              if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
               projectStageOverrides.set(projectId, 5);
               projectStatusOverrides.set(projectId, "pending");
-              emit("pipeline-project-status", { projectId, status: "pending", currentStage: 5 });
+              startEmit("pipeline-project-status", { projectId, status: "pending", currentStage: 5 });
               return result(true);
             }
             await executeRewrite(projectId, undefined, {
               ...(await rewriteExecutionOptionsForProject(projectId)),
             });
+            if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
             const recoveryStage = rewriteRecoveryStages.get(projectId);
             rewriteRecoveryStages.delete(projectId);
             // Completing generation leaves the project on rewrite.  The
@@ -3298,30 +3363,38 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // to merge through the workspaceRewriteIsReady branch above.
             projectStageOverrides.set(projectId, recoveryStage ?? 4);
             projectStatusOverrides.set(projectId, "pending");
-            emit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
+            startEmit("pipeline-project-status", { projectId, status: "pending", currentStage: projectStageOverrides.get(projectId) });
             return result(true);
           }
           if (currentStage === 3) {
-            const nextStage = await ensureSemiAutomaticIdentification(projectId, undefined, useCurrentSummaryModel);
+            const nextStage = await ensureSemiAutomaticIdentification(projectId, undefined, useCurrentSummaryModel, executionEpoch);
+            if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
             projectStageOverrides.set(projectId, nextStage === 2 ? 2 : 3);
             projectStatusOverrides.set(projectId, "pending");
-            emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage === 2 ? 2 : 3 });
+            startEmit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage === 2 ? 2 : 3 });
             return result(true);
           }
           const nextStage = await runSummary(projectId, "summary", new Map(), useCurrentSummaryModel);
+          if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
+          startEmit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
           return result(true);
         }
         case "start_rewrite_stage": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
-          projectCancellationFences.delete(projectId);
           const existingRewriteExecution = rewriteExecutions.get(projectId);
+          if (existingRewriteExecution && !existingRewriteExecution.cancelRequested) return result(true);
+          const executionEpoch = nextProjectExecutionEpoch(projectId);
+          commandEpoch = executionEpoch;
+          projectCancellationFences.delete(projectId);
           if (existingRewriteExecution?.cancelRequested) clearProjectRetryState(projectId);
-          if (rewriteExecutions.has(projectId)) return result(true);
+          const startEmit = (event: string, payload: unknown, force = false): void => {
+            emit(event, payload, force, executionEpoch);
+          };
           await prepareProjectExecutionStart(projectId, true);
+          if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           // A rewrite can be restarted after the user has already visited
           // merge output. Pin the bridge-owned stage back to rewrite before
           // any refresh or provider request can observe the old stage-5
@@ -3329,12 +3402,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // completed run appear to have advanced to merge automatically.
           projectStageOverrides.set(projectId, 4);
           projectStatusOverrides.set(projectId, "running");
-          emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
+          startEmit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
           projectErrorOverrides.delete(projectId);
           const chapterIds = Array.isArray(value.chapterIds) ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean)) : undefined;
           await executeRewrite(projectId, chapterIds?.size ? chapterIds : undefined, {
             ...(await rewriteExecutionOptionsForProject(projectId)),
           });
+          if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           const recoveryStage = rewriteRecoveryStages.get(projectId);
           rewriteRecoveryStages.delete(projectId);
           // The rewrite command never advances automatically.  The legacy
@@ -3342,7 +3416,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const nextStage = recoveryStage ?? 4;
           projectStageOverrides.set(projectId, nextStage);
           projectStatusOverrides.set(projectId, "pending");
-          emit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
+          startEmit("pipeline-project-status", { projectId, status: "pending", currentStage: nextStage });
           return result(true);
         }
         case "retry_failed":
@@ -3457,6 +3531,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "cancel_pipeline": {
           const projectId = stringValue(value.projectId ?? record(value.request).projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          nextProjectExecutionEpoch(projectId);
           projectCancellationFences.add(projectId);
           const automaticExecution = automaticExecutions.get(projectId);
           if (automaticExecution) automaticExecution.cancelRequested = true;
@@ -3653,6 +3728,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const errorValue = record(args);
         const projectId = stringValue(errorValue.projectId ?? record(errorValue.request).projectId);
         if (projectId) {
+          if (commandEpoch !== undefined && !isCurrentProjectExecution(projectId, commandEpoch)) {
+            return failure(error);
+          }
           const transportFailure = isTransientFetchError(error);
           const durableState = transportFailure
             ? await inspectDurablePipelineState(projectId)
@@ -3697,7 +3775,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const source = record(workspace.source);
     const split = record(workspace.split);
     const project = record(workspace.project);
-    const name = stringValue(project.name, summaryOnly ? "renovel-summary" : "renovel-export").replace(/[<>:"/\\|?*]+/g, "_").trim() || "renovel-export";
+    const settings = await readProjectSettings(options.requestJson, projectId);
+    const config = parseJson(settings.configJson);
+    const exportFormat = normalizeExportFormat(config.exportFormat);
+    const sourceStem = stringValue(source.displayName).replace(/\.[^.]+$/, "").trim();
+    const fallbackName = summaryOnly ? "renovel-summary" : sourceStem || "renovel-export";
+    const rawName = stringValue(project.name).trim() || fallbackName;
+    const name = rawName.replace(/[<>:"/\\|?*]+/g, "_").trim() || fallbackName;
+    const mergedTxt = !summaryOnly && exportFormat === "txt";
+    const mergedEpub = !summaryOnly && exportFormat === "epub";
     const payload = await options.requestJson<{ result?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/exports`, {
       method: "POST",
       body: JSON.stringify({
@@ -3707,7 +3793,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         splitRevision: numberValue(split.revision),
         mode: "full_with_original_fallback",
         includeShortCandidates: true,
-        mergedTxt: !summaryOnly,
+        mergedTxt,
+        mergedEpub,
         chaptersZip: false,
         summaryMarkdown: summaryOnly,
         summaryJson: false,
@@ -3717,7 +3804,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     });
     const resultValue = record(payload.result);
     const artifacts = Array.isArray(resultValue.artifacts) ? resultValue.artifacts : [];
-    const artifact = artifacts.map(record).find((item) => summaryOnly ? stringValue(item.format) === "markdown" || stringValue(item.filename).endsWith(".md") : stringValue(item.format) === "txt" || stringValue(item.filename).endsWith(".txt"));
+    const artifact = artifacts.map(record).find((item) => summaryOnly
+      ? stringValue(item.format) === "markdown" || stringValue(item.filename).endsWith(".md")
+      : stringValue(item.format) === (exportFormat === "epub" ? "merged_epub" : "txt")
+        || stringValue(item.filename).endsWith(`.${exportFormat}`));
     if (!artifact) throw new Error(summaryOnly ? "没有可导出的章节总结" : "没有可导出的完整小说");
     const content = artifact.content;
     const bytes = content instanceof Uint8Array
@@ -3728,11 +3818,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           ? Uint8Array.from(content.filter((item): item is number => typeof item === "number"))
           : new Uint8Array();
     if (!bytes.length) throw new Error("导出文件内容为空");
-    const filename = stringValue(artifact.filename, summaryOnly ? `${name}.md` : `${name}.txt`);
+    const extension = summaryOnly ? "md" : exportFormat;
+    const filename = stringValue(artifact.filename, `${name}.${extension}`);
     const selectedPath = await openFile(true, {
-      title: summaryOnly ? "保存章节总结" : "导出完整小说",
+      title: summaryOnly ? "保存章节总结" : `导出完整小说（${exportFormat.toUpperCase()}）`,
       defaultPath: filename,
-      filters: [{ name: summaryOnly ? "Markdown" : "TXT", extensions: [summaryOnly ? "md" : "txt"] }],
+      filters: [{ name: summaryOnly ? "Markdown" : exportFormat.toUpperCase(), extensions: [extension] }],
     });
     if (typeof selectedPath !== "string" || !selectedPath) throw new Error("已取消导出");
     await fsWrite(bytes, { headers: { path: encodeURIComponent(selectedPath) } });
@@ -3745,15 +3836,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     useCurrentModel = false,
     selectedChapterIds?: ReadonlySet<string>,
     automaticFailureRetry = selectedChapterIds === undefined,
+    epoch = projectExecutionEpochs.get(projectId) ?? 0,
   ): Promise<2 | 3 | 4> => {
     projectErrorOverrides.delete(projectId);
     const summaryExecution: SummaryExecution = {
       projectId,
+      epoch,
       phase,
       cancelRequested: false,
     };
     const executionMap = phase === "identification" ? identificationExecutions : summaryExecutions;
     executionMap.set(projectId, summaryExecution);
+    const executionEmit = (event: string, payload: unknown, force = false): void => {
+      emit(event, payload, force, summaryExecution.epoch);
+    };
     const payload = await requestWithTransientRetry(() => options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`));
     await loadModelCatalog();
     if (summaryExecution.cancelRequested) {
@@ -3790,7 +3886,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const phaseStage: 2 | 3 = phase === "identification" ? 3 : 2;
     const phaseName = phaseStage === 2 ? "内容总结" : "场景识别";
     const phaseOperation = phaseStage === 2 ? "summary" : "identification";
-    emit("pipeline-stage-start", { projectId, stage: phaseStage, stageName: phaseName, operation: phaseOperation });
+    executionEmit("pipeline-stage-start", { projectId, stage: phaseStage, stageName: phaseName, operation: phaseOperation });
     let runStatus = stringValue(run.status).toLowerCase();
     // A native restart deliberately recovers an interrupted run as paused.
     // Starting from the workbench must resume that run before invoking the
@@ -3897,8 +3993,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const publishedKey = `${summaryStage}:${identificationStage}`;
         if (publishedChapterStages.get(chapterId) !== publishedKey) {
           publishedChapterStages.set(chapterId, publishedKey);
-          emit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStage, chapterTitle });
-          emit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStage, chapterTitle });
+          executionEmit("pipeline-chapter-status", { projectId, chapterId, stage: 2, stageName: "内容总结", operation: "summary", status: summaryStage, chapterTitle });
+          executionEmit("pipeline-chapter-status", { projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification", status: identificationStage, chapterTitle });
         }
       }
       if (activeTitles.length) {
@@ -3912,14 +4008,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           : phaseStage;
         if (lastActiveStage !== activeStage) {
           lastActiveStage = activeStage;
-          emit("pipeline-stage-start", {
+          executionEmit("pipeline-stage-start", {
             projectId,
             stage: activeStage,
             stageName: activeStage === 2 ? "内容总结" : "场景识别",
             operation: activeStage === 2 ? "summary" : "identification",
           });
         }
-        emit("pipeline-progress", {
+        executionEmit("pipeline-progress", {
           projectId,
           stage: activeStage,
           stageName: activeStage === 2 ? "内容总结" : "场景识别",
@@ -4033,7 +4129,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         .filter((chapterId) => (retryAttempts.get(`${stage}:${chapterId}`) ?? 0) < projectRetryCount);
       if (automaticFailureRetry && latestStatus !== "cancelled" && retryChapterIds.length > 0) {
         projectStatusOverrides.set(projectId, "running");
-        emit("pipeline-project-status", { projectId, status: "running", currentStage: stage });
+        executionEmit("pipeline-project-status", { projectId, status: "running", currentStage: stage });
         const retryStage: SummaryPhase = stage === 2 ? "summary" : "identification";
         const retryTitles = retryableFailures
           .filter((failure) => retryChapterIds.includes(failure.chapterId))
@@ -4045,7 +4141,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         // request is in flight.  Keep the project running so Pause remains
         // available, but expose an empty active pool until the retry batch is
         // actually submitted.
-        emit("pipeline-progress", {
+        executionEmit("pipeline-progress", {
           projectId,
           stage,
           stageName: stage === 2 ? "内容总结" : "场景识别",
@@ -4067,7 +4163,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             attempt,
             new Error(detail.message),
           );
-          emit("pipeline-retry", {
+          executionEmit("pipeline-retry", {
             projectId,
             chapterId,
             stage,
@@ -4104,7 +4200,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // active chapter list is deliberately empty: no provider task is still
       // running at this point and leaving the previous list here makes the
       // Android/desktop panel remain on “处理中...” after the batch ended.
-      emit("pipeline-progress", {
+      executionEmit("pipeline-progress", {
         projectId,
         stage,
         stageName: stage === 2 ? "内容总结" : "场景识别",
@@ -4119,8 +4215,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       projectErrorOverrides.set(projectId, detail);
       projectStageOverrides.set(projectId, stage);
       projectStatusOverrides.set(projectId, "pending");
-      emit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
-      emit("pipeline-error", detail);
+      executionEmit("pipeline-project-status", { projectId, status: "pending", currentStage: stage });
+      executionEmit("pipeline-error", detail);
       executionMap.delete(projectId);
       return stage;
     }
@@ -4129,21 +4225,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       return phaseStage;
     }
     if (phase === "summary") {
-      emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
+      executionEmit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
       // Summary completion is a durable review boundary in semi-automatic
       // mode. Keep the project on stage 2 until the user presses Continue;
       // stage entry alone must never submit scene-identification work.
       projectStageOverrides.set(projectId, 2);
       projectStatusOverrides.set(projectId, "pending");
-      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 2 });
+      executionEmit("pipeline-project-status", { projectId, status: "pending", currentStage: 2 });
       executionMap.delete(projectId);
       return 2;
     }
     if (phase === "identification") {
-      emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
+      executionEmit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
       projectStageOverrides.set(projectId, 3);
       projectStatusOverrides.set(projectId, "pending");
-      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+      executionEmit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
       executionMap.delete(projectId);
       return 3;
     }
@@ -4157,10 +4253,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // Semi-automatic mode intentionally stops at the scene review gate.
       // The user can repair or approve candidates before the rewrite command
       // creates the approved scene set.
-      emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
+      executionEmit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
       projectStageOverrides.set(projectId, 3);
       projectStatusOverrides.set(projectId, "pending");
-      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+      executionEmit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
       executionMap.delete(projectId);
       return 3;
     }
@@ -4183,13 +4279,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       projectErrorOverrides.set(projectId, detail);
       projectStageOverrides.set(projectId, 3);
       projectStatusOverrides.set(projectId, "pending");
-      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
-      emit("pipeline-error", detail);
+      executionEmit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+      executionEmit("pipeline-error", detail);
       executionMap.delete(projectId);
       return 3;
     }
-    emit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
-    emit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
+    executionEmit("pipeline-stage-complete", { projectId, stage: 2, stageName: "内容总结", operation: "summary" });
+    executionEmit("pipeline-stage-complete", { projectId, stage: 3, stageName: "场景识别", operation: "identification" });
     executionMap.delete(projectId);
     return 4;
   };
@@ -4198,6 +4294,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     projectId: string,
     expectedRunId?: string,
     useCurrentModel = false,
+    epoch = projectExecutionEpochs.get(projectId) ?? 0,
   ): Promise<2 | 3 | 4> {
     if (identificationExecutions.has(projectId) || summaryExecutions.has(projectId)) return 3;
     const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
@@ -4215,7 +4312,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (!progress.summaryReady) {
       projectStageOverrides.set(projectId, 2);
       projectStatusOverrides.set(projectId, "running");
-      emit("pipeline-project-status", { projectId, status: "running", currentStage: 2 });
+      emit("pipeline-project-status", { projectId, status: "running", currentStage: 2 }, false, epoch);
       // A stage-3 Start can recover missing summary work. Keep the project
       // running during that recovery so the shared footer still offers Pause.
       return runSummary(projectId, "summary", new Map(), useCurrentModel);
@@ -4234,12 +4331,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // store. Publishing pending here left Start visible throughout an active
     // identification batch on both native hosts, even as its logs progressed.
     projectStatusOverrides.set(projectId, "running");
-    emit("pipeline-project-status", { projectId, status: "running", currentStage: 3 });
+    emit("pipeline-project-status", { projectId, status: "running", currentStage: 3 }, false, epoch);
     return runSummary(projectId, "identification", new Map(), useCurrentModel);
   }
 
   type AutomaticExecution = {
     projectId: string;
+    epoch: number;
     runId: string;
     cancelRequested: boolean;
     retryCount: number;
@@ -4335,7 +4433,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const automaticExecutions = new Map<string, AutomaticExecution>();
   const automaticFailureCounts = new Map<string, number>();
 
-  const runAutomatic = async (projectId: string, useCurrentModel = false): Promise<5> => {
+  const runAutomatic = async (
+    projectId: string,
+    useCurrentModel = false,
+    epoch = projectExecutionEpochs.get(projectId) ?? 0,
+  ): Promise<5> => {
     if (automaticExecutions.has(projectId)) return 5;
     projectErrorOverrides.delete(projectId);
     const workspace = await requestUntilConnectionRecovers(
@@ -4406,6 +4508,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
     const execution: AutomaticExecution = {
       projectId,
+      epoch,
       runId,
       cancelRequested: false,
       retryCount,
@@ -4426,8 +4529,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       activeTasks: new Map(),
     };
     automaticExecutions.set(projectId, execution);
+    const executionEmit = (event: string, payload: unknown, force = false): void => {
+      emit(event, payload, force, execution.epoch);
+    };
     const summaryExecution: SummaryExecution = {
       projectId,
+      epoch,
       runId,
       phase: "all",
       cancelRequested: false,
@@ -4435,7 +4542,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     summaryExecutions.set(projectId, summaryExecution);
     projectStageOverrides.set(projectId, 2);
     projectStatusOverrides.set(projectId, "running");
-    emit("pipeline-project-status", { projectId, status: "running", currentStage: 2, processingMode: "automatic" });
+    executionEmit("pipeline-project-status", { projectId, status: "running", currentStage: 2, processingMode: "automatic" });
 
     const keyFor = (stage: 2 | 3 | 4, chapterId: string): string => `${stage}:${chapterId}`;
     const retryMapFor = (stage: 2 | 3 | 4): Map<string, number> =>
@@ -4455,7 +4562,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const current = retries.get(chapterId) ?? 0;
       if (current >= retryCount) {
         execution.failed.add(chapterId);
-        emit("pipeline-chapter-status", {
+        executionEmit("pipeline-chapter-status", {
           projectId, chapterId, stage, status: "error", retryExhausted: true, retryCount: current,
         });
         return;
@@ -4465,7 +4572,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const configuredDelayMs = delayFor(stage);
       const delayMs = retryDelayForFailure(configuredDelayMs, attempt, error);
       execution.retryReadyAt.set(keyFor(stage, chapterId), Date.now() + delayMs);
-      emit("pipeline-retry", {
+      executionEmit("pipeline-retry", {
         projectId, chapterId, stage,
         retryStage: stage === 2 ? "summary" : stage === 3 ? "identification" : "rewrite",
         attempt, maxRetries: retryCount, delayMs,
@@ -4553,7 +4660,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       if (!chapterId || execution.activeTasks.has(key) || !retryReady(stage, chapterId)) return;
       execution.retryReadyAt.delete(key);
       const chapterTitle = stringValue(chapter.title, chapterId);
-      emit("pipeline-chapter-status", {
+      executionEmit("pipeline-chapter-status", {
         projectId, chapterId, stage, stageName: nameFor(stage), operation: operationFor(stage),
         status: "running", chapterTitle,
       });
@@ -4586,7 +4693,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       if (!chapterId || execution.activeTasks.has(key) || !retryReady(3, chapterId)) return;
       execution.retryReadyAt.delete(key);
       const chapterTitle = stringValue(chapter.title, chapterId);
-      emit("pipeline-chapter-status", {
+      executionEmit("pipeline-chapter-status", {
         projectId, chapterId, stage: 3, stageName: "场景识别", operation: "identification",
         status: "running", chapterTitle, repair: true,
       });
@@ -4618,7 +4725,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         chapterTitle: stringValue(chapter.title, chapterId),
         qualityStatus: "no_scene_skipped",
       });
-      emit("pipeline-chapter-status", {
+      executionEmit("pipeline-chapter-status", {
         projectId, chapterId, stage: 4, status: "skipped", skipReason: "no_scene",
         chapterTitle: stringValue(chapter.title, chapterId),
       });
@@ -4677,12 +4784,26 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return activeTaskLog(stage, chapterId, titleById.get(chapterId) ?? chapterId);
         })
         .sort((left, right) => right.stage - left.stage || left.chapterId.localeCompare(right.chapterId));
+      // A failed provider call releases its active slot while the retry
+      // backoff is pending. Keep that chapter visible in the detail list so a
+      // running footer cannot claim work is active while showing no tasks.
+      for (const key of execution.retryReadyAt.keys()) {
+        const separator = key.indexOf(":");
+        const stage = Number(key.slice(0, separator)) as 2 | 3 | 4;
+        const chapterId = key.slice(separator + 1);
+        if (!chapterId || logs.some((entry) => entry.stage === stage && entry.chapterId === chapterId)) continue;
+        const chapterTitle = titleById.get(chapterId) ?? chapterId;
+        logs.push({
+          ...activeTaskLog(stage, chapterId, chapterTitle),
+          label: `等待重试：${activeTaskLog(stage, chapterId, chapterTitle).label}`,
+        });
+      }
       // Stage-4 rewrite rows are published by the rewrite worker itself. Keep
       // only summary/identification rows here; otherwise the automatic pool
       // event and the rewrite event describe the same chapter twice.
       execution.activeSummaryTaskLogs = logs.filter((entry) => entry.stage !== 4);
       const currentStage: 2 | 3 | 4 = logs[0]?.stage ?? 2;
-      emit("pipeline-progress", {
+      executionEmit("pipeline-progress", {
         projectId, stage: currentStage, stageName: nameFor(currentStage), operation: operationFor(currentStage),
         // An empty pool is also a live scheduler state: it can be waiting for
         // the next retry window or for a slow provider response to settle.
@@ -4878,7 +4999,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const failedCount = execution.failed.size;
           automaticFailureCounts.set(projectId, failedCount);
           for (const stage of [2, 3, 4] as const) {
-            emit("pipeline-stage-complete", {
+            executionEmit("pipeline-stage-complete", {
               projectId, stage, stageName: nameFor(stage), operation: operationFor(stage),
               processingMode: "automatic",
             });
@@ -4886,7 +5007,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectStageOverrides.set(projectId, 5);
           await persistWorkbenchStage(projectId, 5).catch(() => undefined);
           projectStatusOverrides.set(projectId, failedCount ? "completed_with_issues" : "pending");
-          emit("pipeline-project-status", {
+          executionEmit("pipeline-project-status", {
             projectId,
             status: failedCount ? "completed_with_issues" : "pending",
             currentStage: 5,
@@ -4936,6 +5057,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
 
   const runRewrite = async (projectId: string, execution: RewriteExecution): Promise<boolean> => {
+    const executionEmit = (event: string, payload: unknown, force = false): void => {
+      emit(event, payload, force, execution.epoch);
+    };
     const signal = execution.controller.signal;
     const request = <T>(url: string, init?: RequestInit): Promise<T> => options.requestJson<T>(url, { ...init, signal });
     const cancelled = (): boolean => execution.cancelRequested || signal.aborted;
@@ -4963,7 +5087,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (isAbort(error) || !isRetryableAutomaticError(error) || attempt >= retryLimit) throw error;
           lastError = error;
           const delayMs = stage === "allocation" ? allocationRetryDelayMs : execution.retryDelayMs ?? 5_000;
-          emit("pipeline-retry", {
+          executionEmit("pipeline-retry", {
             projectId,
             stage: 4,
             retryStage: stage,
@@ -4996,10 +5120,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       resetRunningRewriteChapters(projectId);
       projectStatusOverrides.set(projectId, "pending");
       projectStageOverrides.set(projectId, 4);
-      emit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
+      executionEmit("pipeline-project-status", { projectId, status: "pending", currentStage: 4 });
       if (!execution.cancelledEventSent) {
         execution.cancelledEventSent = true;
-        emit("pipeline-cancelled", { projectId, stage: 4 });
+        executionEmit("pipeline-cancelled", { projectId, stage: 4 });
       }
     };
 
@@ -5055,8 +5179,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const selectedChapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)));
       const chapterTitles = new Map(chapters.map((chapter) => [stringValue(chapter.id), stringValue(chapter.title, stringValue(chapter.id))]));
       if (chapters.length === 0) {
-        emit("pipeline-stage-start", { projectId, stage: 4, stageName: "AI改写", operation: "rewrite" });
-      emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: 0, totalChapterCount: 0, skippedChapterCount: skippedChapterIds.size, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
+        executionEmit("pipeline-stage-start", { projectId, stage: 4, stageName: "AI改写", operation: "rewrite" });
+      executionEmit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: 0, totalChapterCount: 0, skippedChapterCount: skippedChapterIds.size, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
         rewriteBatchTerminal.set(projectId, true);
         return true;
       }
@@ -5104,7 +5228,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         rewriteRecoveryStages.set(projectId, 3);
         projectStageOverrides.set(projectId, 3);
         projectStatusOverrides.set(projectId, "pending");
-        emit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
+        executionEmit("pipeline-project-status", { projectId, status: "pending", currentStage: 3 });
         const locationError = {
           projectId,
           stage: 3,
@@ -5116,7 +5240,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           timestamp: new Date().toISOString(),
         };
         projectErrorOverrides.set(projectId, locationError);
-        emit("pipeline-error", locationError);
+        executionEmit("pipeline-error", locationError);
         return false;
       }
       if (decisions.length || chapters.length) {
@@ -5126,7 +5250,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         });
       }
       ensureActive();
-      emit("pipeline-stage-start", { projectId, stage: 4 });
+      executionEmit("pipeline-stage-start", { projectId, stage: 4 });
       const approved = await request<{ set?: unknown }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`);
       const approvedSet = record(approved.set);
       const targetCharacters = Math.max(500, Math.min(20_000, numberValue(snapshot.targetCharacters ?? snapshot.target_characters, 1000)));
@@ -5172,7 +5296,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const total = jobs.length;
       if (total === 0) {
         rewriteBatchTerminal.set(projectId, true);
-        emit("pipeline-stage-complete", { projectId, stage: 4, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
+        executionEmit("pipeline-stage-complete", { projectId, stage: 4, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
         return true;
       }
       const concurrency = Math.max(1, Math.min(64, execution.maxConcurrency ?? numberValue(snapshot.concurrency, 3)));
@@ -5210,7 +5334,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           activeTaskLogByKey.set(`${task.operation}:${task.chapterId}`, task);
         }
         const activeTaskLogs = [...activeTaskLogByKey.values()];
-        emit("pipeline-progress", {
+        executionEmit("pipeline-progress", {
           projectId,
           stage: 4,
           stageName: "AI改写",
@@ -5241,7 +5365,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectOutcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
           rewriteChapterOutcomes.set(projectId, projectOutcomes);
           projectOutcomes.set(job.chapterId, { status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount });
-          emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
+          executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           emitProgress();
           try {
             // Multi-window chapters get one short planning call first.  It may
@@ -5374,13 +5498,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             if (qualityStatus === "too_short") qualityWarnings += 1;
             completedCount += 1;
             projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
-            emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });
+            executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });
           } catch (error) {
             if (isAbort(error)) throw error;
             const message = error instanceof Error ? error.message : String(error);
             failures.push({ title: job.title, error: message });
             projectOutcomes.set(job.chapterId, { status: "error", chapterTitle: job.title, message, errorInfo: message, targetCharacters: chapterTarget, windowCount });
-            emit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "error", chapterTitle: job.title, message, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
+            executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "error", chapterTitle: job.title, message, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           } finally {
             active.delete(job.chapterId);
             execution.planIds.delete(childPlanId);
@@ -5400,9 +5524,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => runJob()));
       ensureActive();
       if (failures.length > 0) {
-        emit("pipeline-error", { projectId, stage: 4, message: `改写完成 ${completedCount}/${total} 章：${failures.map((failure) => `${failure.title}（${failure.error}）`).join("；")}`, code: "REWRITE_INCOMPLETE" });
+        executionEmit("pipeline-error", { projectId, stage: 4, message: `改写完成 ${completedCount}/${total} 章：${failures.map((failure) => `${failure.title}（${failure.error}）`).join("；")}`, code: "REWRITE_INCOMPLETE" });
       }
-      emit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: completedCount, totalChapterCount: total, qualityWarnings, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
+      executionEmit("pipeline-stage-complete", { projectId, stage: 4, completedChapterCount: completedCount, totalChapterCount: total, qualityWarnings, ...(execution.automatic ? { processingMode: "automatic" } : {}) });
       // Completion is about the batch settling, not every chapter passing its
       // quality gate. Failed/short chapters keep their separate retry actions.
       rewriteBatchTerminal.set(projectId, true);
@@ -5428,6 +5552,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (!chapterIds) rewriteChapterOutcomes.delete(projectId);
     const execution: RewriteExecution = {
       projectId,
+      epoch: projectExecutionEpochs.get(projectId) ?? 0,
       chapterIds,
       controller: new AbortController(),
       cancelRequested: false,
@@ -5443,10 +5568,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
   };
 
-  const emit = (event: string, payload: unknown, force = false) => {
+  const emit = (event: string, payload: unknown, force = false, sourceEpoch?: number) => {
     const frame = options.iframe?.();
     const detail = record(payload);
     const projectId = stringValue(detail.projectId);
+    if (projectId && sourceEpoch !== undefined && !isCurrentProjectExecution(projectId, sourceEpoch)) return;
     if (!force && projectId && projectCancellationFences.has(projectId)) return;
     if (projectId && event !== "pipeline-progress") readCache.invalidate(projectId);
     const execution = automaticExecutions.get(projectId);
@@ -5489,7 +5615,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           .catch((error) => { console.error(error); resolve(null); });
       } else if (isAndroidRuntime()) {
         const extension = defaultPath.split(".").pop()?.toLowerCase() ?? "txt";
-        const mimeType = extension === "json" ? "application/json" : extension === "zip" ? "application/zip" : extension === "md" ? "text/markdown" : "text/plain";
+        const mimeType = extension === "epub" ? "application/epub+zip" : extension === "json" ? "application/json" : extension === "zip" ? "application/zip" : extension === "md" ? "text/markdown" : "text/plain";
         void mobileCreateDocument(defaultPath.split(/[\\/]/).pop() || defaultPath, mimeType)
           .then((selection) => resolve(selection.uri))
           .catch((error) => { console.error(error); resolve(null); });

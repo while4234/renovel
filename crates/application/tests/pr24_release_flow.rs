@@ -296,6 +296,7 @@ fn neutral_release_flow_import_summary_review_rewrite_compare_and_export() {
             chapter_ids: vec![chapter_id],
             include_short_candidates: false,
             merged_txt: true,
+            merged_epub: false,
             chapters_zip: false,
             summary_markdown: true,
             summary_json: true,

@@ -78,6 +78,8 @@ pub struct ExportRequest {
     #[serde(default = "default_true")]
     pub merged_txt: bool,
     #[serde(default)]
+    pub merged_epub: bool,
+    #[serde(default)]
     pub chapters_zip: bool,
     #[serde(default)]
     pub summary_markdown: bool,
@@ -110,6 +112,7 @@ impl Default for ExportRequest {
             chapter_ids: Vec::new(),
             include_short_candidates: false,
             merged_txt: true,
+            merged_epub: false,
             chapters_zip: false,
             summary_markdown: false,
             summary_json: false,
@@ -545,6 +548,7 @@ fn validate_request(request: &ExportRequest) -> Result<(), ExportError> {
         ));
     }
     if !(request.merged_txt
+        || request.merged_epub
         || request.chapters_zip
         || request.summary_markdown
         || request.summary_json)
@@ -684,6 +688,15 @@ fn render_manifest(
             format!("{stem}.txt"),
             "merged_txt",
             snapshot.scope_output_text.as_bytes().to_vec(),
+        );
+    }
+    if request.merged_epub {
+        push_file(
+            &mut files,
+            &mut content,
+            format!("{stem}.epub"),
+            "merged_epub",
+            merged_epub(snapshot),
         );
     }
     if request.chapters_zip {
@@ -840,6 +853,40 @@ fn chapter_zip(snapshot: &ExportSnapshot) -> Vec<u8> {
         })
         .collect::<Vec<_>>();
     stored_zip(&entries)
+}
+
+fn merged_epub(snapshot: &ExportSnapshot) -> Vec<u8> {
+    // Preserve precisely the same scope as TXT, including prefaces and volume headings.
+    let body = escape_xml(&snapshot.scope_output_text);
+    let entries = vec![
+        ("mimetype".to_owned(), b"application/epub+zip".to_vec()),
+        (
+            "META-INF/container.xml".to_owned(),
+            br#"<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.to_vec(),
+        ),
+        (
+            "OEBPS/package.opf".to_owned(),
+            format!(r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">urn:uuid:{}</dc:identifier><dc:title>RENOVEL</dc:title><dc:language>zh</dc:language><meta property="dcterms:modified">2000-01-01T00:00:00Z</meta></metadata><manifest><item id="content" href="content.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="content"/></spine></package>"#, snapshot.id).into_bytes(),
+        ),
+        (
+            "OEBPS/nav.xhtml".to_owned(),
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><h1>Contents</h1><ol><li><a href="content.xhtml">Book</a></li></ol></nav></body></html>"#.to_vec(),
+        ),
+        (
+            "OEBPS/content.xhtml".to_owned(),
+            format!(r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>RENOVEL</title><style>pre {{ white-space: pre-wrap; font-family: serif; }}</style></head><body><pre>{body}</pre></body></html>"#).into_bytes(),
+        ),
+    ];
+    stored_zip(&entries)
+}
+
+fn escape_xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 fn stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
@@ -1016,8 +1063,11 @@ fn safe_component(value: &str) -> String {
     value
         .chars()
         .map(|character| {
-            if character.is_ascii_alphanumeric()
-                || matches!(character, '-' | '_' | '.' | ' ' | '章')
+            if !character.is_control()
+                && !matches!(
+                    character,
+                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+                )
             {
                 character
             } else {
@@ -1025,7 +1075,7 @@ fn safe_component(value: &str) -> String {
             }
         })
         .collect::<String>()
-        .trim()
+        .trim_matches(|character| character == ' ' || character == '.')
         .to_owned()
 }
 
@@ -1214,6 +1264,22 @@ mod tests {
                 .as_ref()
                 .is_some_and(|bytes| { sha256_hex(bytes) == result.manifest.files[0].sha256 })
         );
+    }
+
+    #[test]
+    fn epub_export_emits_one_epub_artifact_with_fallback_content() {
+        let (_directory, storage, project_id, source_id) = setup();
+        let service = ExportService::new(storage);
+        let mut request = request(project_id, source_id, ExportMode::FullWithOriginalFallback);
+        request.merged_txt = false;
+        request.merged_epub = true;
+        request.filename_stem = "书名".to_owned();
+        let result = service.export(&request).expect("epub export");
+        assert_eq!(result.artifacts.len(), 1);
+        assert_eq!(result.artifacts[0].filename, "书名.epub");
+        let bytes = result.artifacts[0].content.as_ref().expect("epub bytes");
+        assert_eq!(&bytes[..2], b"PK");
+        assert_eq!(result.manifest.files[0].format, "merged_epub");
     }
 
     #[test]

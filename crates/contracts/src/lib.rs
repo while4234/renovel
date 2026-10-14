@@ -56,6 +56,8 @@ pub struct ExportRequest {
     pub chapter_ids: Vec<String>,
     pub include_short_candidates: bool,
     pub merged_txt: bool,
+    #[serde(default)]
+    pub merged_epub: bool,
     pub chapters_zip: bool,
     pub summary_markdown: bool,
     pub summary_json: bool,

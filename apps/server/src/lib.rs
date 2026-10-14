@@ -2605,6 +2605,7 @@ async fn download_export_file(
         chapter_ids: snapshot.selected_chapter_ids.clone(),
         include_short_candidates: snapshot.include_short_candidates,
         merged_txt: extension == Some("txt"),
+        merged_epub: extension == Some("epub"),
         chapters_zip: extension == Some("zip"),
         summary_markdown: extension == Some("md"),
         summary_json: extension == Some("json"),

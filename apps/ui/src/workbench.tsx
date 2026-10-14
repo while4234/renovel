@@ -380,6 +380,7 @@ function ExportStage({ projectId, payload }: { projectId: string; payload: Workb
     chapterIds: selected,
     includeShortCandidates: false,
     ...formats,
+    mergedEpub: false,
     filenameStem: payload.project.name,
     destination: "browser_download",
     conflictPolicy: "fail",

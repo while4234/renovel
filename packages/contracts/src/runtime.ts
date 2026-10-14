@@ -122,6 +122,7 @@ export interface ExportRequest {
   chapterIds: string[];
   includeShortCandidates: boolean;
   mergedTxt: boolean;
+  mergedEpub: boolean;
   chaptersZip: boolean;
   summaryMarkdown: boolean;
   summaryJson: boolean;

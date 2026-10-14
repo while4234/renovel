@@ -1,53 +1,46 @@
 # Project Handoff
 
-Last updated: 2026-10-14 08:08 Asia/Shanghai
+Last updated: 2026-10-14 14:00 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-修复自动模式并发调度优先级：空闲槽位按改写、场景识别、总结的顺序派发；完成桌面端与 Android release 打包验收并提交推送。
+修复合并输出统计不一致、TXT 默认文件名为下划线、TXT/EPUB 重复导出；让项目创建和项目配置保存导出格式（默认 TXT），并完成 Windows/Android 构建、提交和推送。
 
 ## Current Position
-已修复自动调度器。改写待处理队列现在可占满全部空闲槽位；仅当没有待改写任务时才按场景识别再总结派发。改写批次中单章提前完成时，剩余改写 backlog 仍会阻止低优先级任务插队。
-
-## Recent Actions
-- 删除非改写槽位预留逻辑，改写 batch size 使用全部可用槽位。
-- 删除非改写队列轮转游标，固定 repair/identification/summary 顺序。
-- 更新 UI 调度回归断言，保留单改写任务时剩余槽位可运行低优先级任务的兼容行为。
-- 完成 UI 121/121、Rust workspace、契约和格式校验。
-- 完成 Windows MSI/NSIS 安装包与 Android arm64 release APK；APK v2 签名通过。
-- npm run release:check -- --strict 通过。
+实现已完成。合并统计改为读取实际导出预览 manifest，按 rewrite/original source 计数，并使用导出器的 originalCount/outputCount。导出请求只启用项目配置的一个格式；项目名保留中文等 Unicode 字符，文件名不再退化为下划线。创建向导和项目设置都能选择 TXT 或 EPUB，默认 TXT。
 
 ## Changed / Relevant Files
-- apps/ui/src/workbench-bridge.ts: 自动模式共享并发池与 lane priority。
-- apps/ui/test/workbench.test.mjs: 调度优先级静态回归断言。
-- GIT_NOTES.md: 已记录本次修复、构建验收和 commit。
-- .codex/HANDOFF.md: 本交接记录。
+- apps/ui/src/workbench-bridge.ts: 项目导出格式持久化、单格式导出、项目名文件名、合并统计 bridge 命令。
+- apps/ui/public/workbench/assets/Progress-DLX7DR-T.js: legacy 合并统计和文件名/格式读取。
+- apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js: 创建向导导出格式。
+- apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js: 项目配置导出格式。
+- scripts/patch-legacy-export.mjs: legacy bundle 可重复补丁脚本。
+- crates/application/src/export.rs, crates/contracts/src/lib.rs, contracts/runtime.schema.json, packages/contracts/src/runtime.ts: mergedEpub 合同和 EPUB artifact。
+- apps/server/src/lib.rs: 下载 EPUB 请求映射。
 
 ## Validation
-- npm --prefix apps/ui run typecheck -> passed.
-- npm --prefix apps/ui run test:unit -> 121 passed.
-- npm run lint:rust -> passed.
-- node scripts/generate-contracts.mjs --check -> passed.
-- node scripts/contract-test.mjs -> passed.
-- node scripts/run-cargo.mjs test --workspace -> passed.
-- npm run build:desktop:installer -> MSI and NSIS generated.
-- npm run build:android:release -> arm64 APK generated; apksigner v2 verified.
-- npm run release:check -- --strict -> passed.
+- npm run build:ui: passed.
+- npm --prefix apps/ui run test:unit: 123 passed.
+- cargo test -p runtime-core export --lib: 8 passed.
+- cargo fmt --all -- --check: passed.
+- cargo check -p renovel-server: passed; two existing dead-code warnings.
+- npm run build:desktop: passed; target/release/renovel-native.exe generated.
+- Android Rust/Gradle release build: native release compilation passed. Isolated Gradle packaging succeeded and apksigner v2 verification passed; APK was copied to apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk.
+- Final APK SHA-256: 0853F4FA599599033F9F4DBEAAA87907971329E53A63E761011CF204777C8F25.
+- The normal Gradle output directory still reports a file-lock cleanup error during packageArm64Release; the copied APK in that directory is the verified isolated-build artifact with the same hash.
 
 ## Blockers / Risks
-- 构建日志保留两个已有 Rust dead-code warning；不影响构建。
-- 工作区存在历史 .codex/、assets/、novel/ 等未跟踪诊断/数据文件，本次不纳入提交。
+- Existing .codex/, assets/, novel/ and other runtime/diagnostic files remain untracked and are excluded from the commit.
+- The bridge file contained pre-existing worktree changes; keep the integrated file when staging this feature.
 
 ## Next Steps
-1. 后续如需继续，直接从 origin/main 的 de31a22 开始。
-2. 用户可基于已生成安装包和 APK 做现场验证。
-
-## Notes For Next Session
-- 非改写队列只有在本轮没有剩余 rewrite backlog 时才消费槽位，避免识别/总结插队。
-- 构建产物位于 ignored target/release/bundle 与 apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release。
+1. Stage only the intentional source, generated legacy assets, patch script, handoff, and Git notes.
+2. Commit fix: unify merge export format and statistics, push main to origin.
+3. Keep the verified APK and desktop executable available for user acceptance.
 
 ## Commit
+5ad5163701f4f1aab4b237a3a8f98e155082f380
 
-9ab80c8 (fix: prioritize automatic rewrite tasks)
+
