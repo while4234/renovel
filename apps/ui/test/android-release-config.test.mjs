@@ -17,6 +17,8 @@ test("Android build wrapper is project-local and uses the standard Tauri build",
   assert.match(wrapper, /RENOVEL_TOOLCHAINS/);
   assert.match(wrapper, /GRADLE_USER_HOME/);
   assert.match(wrapper, /checkSymlinkCapability/);
+  assert.match(wrapper, /lib\/arm64-v8a\/librenovel_native\.so/);
+  assert.match(wrapper, /uncompressedSize !== nativeSize/);
   assert.doesNotMatch(wrapper, /rustBuildArm64|assembleArm64.*-x/);
 });
 

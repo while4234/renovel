@@ -96,6 +96,36 @@ async function sha256(file) {
   return hash.digest("hex").toUpperCase();
 }
 
+function findZipEntry(buffer, entryName) {
+  const endOfCentralDirectory = 0x06054b50;
+  const centralDirectoryEntry = 0x02014b50;
+  const minimumEndOffset = Math.max(0, buffer.length - 0xffff - 22);
+  let endOffset = -1;
+  for (let offset = buffer.length - 22; offset >= minimumEndOffset; offset -= 1) {
+    if (buffer.readUInt32LE(offset) === endOfCentralDirectory) {
+      endOffset = offset;
+      break;
+    }
+  }
+  if (endOffset < 0) return null;
+
+  const entryCount = buffer.readUInt16LE(endOffset + 10);
+  const directoryOffset = buffer.readUInt32LE(endOffset + 16);
+  let offset = directoryOffset;
+  for (let index = 0; index < entryCount; index += 1) {
+    if (buffer.readUInt32LE(offset) !== centralDirectoryEntry) return null;
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    const name = buffer.toString("utf8", offset + 46, offset + 46 + nameLength);
+    if (name === entryName) return { compressedSize, uncompressedSize };
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return null;
+}
+
 async function ensureSigner(env) {
   const explicitStore = env.RENOVEL_ANDROID_SIGNING_STORE;
   const store = explicitStore ? path.resolve(explicitStore) : signerTarget;
@@ -195,10 +225,28 @@ function findApk() {
 async function verifyArtifact(env) {
   const apk = findApk();
   await access(apk).catch(() => { throw new Error(`Tauri 未生成预期 APK：${apk}`); });
-  const size = (await readFile(apk)).byteLength;
+  const bytes = await readFile(apk);
+  const size = bytes.byteLength;
   console.log(`Android APK: ${apk}`);
   console.log(`Android APK size: ${size.toLocaleString()} bytes`);
   console.log(`Android APK SHA-256: ${await sha256(apk)}`);
+  const nativeLibrary = path.join(
+    root,
+    "target",
+    "aarch64-linux-android",
+    "release",
+    "librenovel_native.so",
+  );
+  const nativeSize = (await readFile(nativeLibrary).catch(() => null))?.byteLength ?? 0;
+  const nativeEntry = findZipEntry(bytes, "lib/arm64-v8a/librenovel_native.so");
+  if (nativeSize < 1_000_000 || !nativeEntry || nativeEntry.uncompressedSize !== nativeSize) {
+    throw new Error([
+      "Android APK 缺少完整的 arm64 Rust 原生库，拒绝交付不完整 APK。",
+      `expected=${nativeSize.toLocaleString()} bytes`,
+      `actual=${nativeEntry?.uncompressedSize?.toLocaleString() ?? "missing"} bytes`,
+    ].join(" "));
+  }
+  console.log(`Android native library: ${nativeEntry.uncompressedSize.toLocaleString()} bytes`);
   const buildToolsRoot = path.join(sdk, "build-tools");
   const apksigner = path.join(buildToolsRoot, findNewestDirectory(buildToolsRoot)?.split(path.sep).at(-1) ?? "", process.platform === "win32" ? "apksigner.bat" : "apksigner");
   if (await access(apksigner).then(() => true, () => false)) {

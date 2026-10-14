@@ -1,3 +1,12 @@
+## 2026-10-14 — Android release artifact integrity and upgrade diagnosis
+
+- 用户澄清旧包是之前完整约 30MB 的正式 APK；排查确认最新完整包的数据目录未被删除，问题来自 Release 包缺少 `networkSecurityConfig`，Android 阻断 WebView 访问本地 Rust API，导致项目/配置读取为空。
+- 修复发布校验：`scripts/android-build.mjs` 解析 APK ZIP，要求 `lib/arm64-v8a/librenovel_native.so` 存在且未压缩大小与 Rust release 原生库一致，拒绝 0 字节或不完整 APK。
+- 隔离 Gradle 工程打包成功，最终 APK 已复制回 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`。
+- APK 31,336,154 bytes，native library 29,082,016 bytes，SHA-256 `B797DDC7CCDD45E344AABAC1D62E60E08B5E2657E87F747A1847D15456791C4D`；apksigner v2 通过，签名 SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`，Release manifest 含 loopback 网络安全配置。
+- 原目录 Gradle 清理失败的锁定者由 Restart Manager 确认为 QQ PID 36968；用户关闭 QQ 后，直接重试又遇到环境级 loopback connection 错误。有效隔离包已保留，未关闭其他用户进程。
+- 验证：Android 配置测试 4/4、Node 语法、git diff check、APK ZIP/native 完整性、签名和 manifest 检查通过。
+- Commit: e033791 (ix: validate Android release native payload).
 ## 2026-10-14 — Merge export format and statistics fix
 
 - Fixed merge-output statistics to use the actual export preview manifest, so rewritten/original counts and original/output character totals stay aligned even when chapters fall back to original text.
@@ -957,9 +966,6 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Updated sync center UI, bridge commands, ADR and Android LAN documentation. Existing v1 package input remains readable only where the existing compatibility path permits it; transport protocol requires `sync.v2`.
 - Validation: `cargo test --workspace --no-fail-fast`, targeted cargo checks, UI unit tests (121), `cargo fmt --all`, `git diff --check`, and fixture generation all passed.
 - Commit: `6d29a30` (`feat: add persistent v2 LAN sync approvals`). Fresh physical emulator acceptance of the new phone-confirmation UI was not rerun in this turn; existing real TCP/Noise Android evidence remains in ignored `.codex` artifacts.
-
-
-
 
 
 
