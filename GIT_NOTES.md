@@ -970,3 +970,10 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 
 
+## 2026-10-14 — Pause/resume execution epoch fence and latest release verification
+
+- Root cause: after Pause then Start, an older asynchronous pipeline command could finish after the new run and publish stale `pending`/stage events. Those events cleared active detail rows and hid Pause while the new workers were still running. Retry backoff also had no detail row, making a live scheduler look empty.
+- Fix: `apps/ui/src/workbench-bridge.ts` assigns a project execution epoch to every Start/Stop and drops stale events and command completions; summary, scene-identification, and rewrite events carry their epoch. Retry backoff publishes a visible `等待重试` task row. Regression coverage is included in `apps/ui/test/workbench.test.mjs`.
+- Validation: UI typecheck passed; UI unit suite 123/123 passed; Rust workspace tests and format check passed; contract checks passed; desktop installer build passed; Android arm64 native Release compilation plus isolated Gradle packaging passed; APK v2 signature and embedded native-library byte equality passed; `npm run release:check -- --strict` passed.
+- Latest pushed source: `d8aaddd548167450f800aa05d7ce84bcedf6cf66` (`origin/main`). Windows EXE SHA-256 `96EFF0BBDFF64F84A11A988DAE08CA9C3F7304A471E7E2E1EB63E935F19FB622`; MSI `4588425F30A7428BF82A0EEAD617A475CA80701750354BEA56FFA77C30A46CDC`; NSIS `A4EB5262913FEE477F7BC709397E146FDD0002BB3A6E89044E2593C63CDC9E0B`; Android APK `B797DDC7CCDD45E344AABAC1D62E60E08B5E2657E87F747A1847D15456791C4D`. APK v2 signer SHA-256 `9BD96C4A9F3540C540E7049B98F6D49DBE4644EC97F1FFC241F299074B819FB7`.
+

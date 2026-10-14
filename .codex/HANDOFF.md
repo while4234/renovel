@@ -1,15 +1,15 @@
 # Project Handoff
 
-Last updated: 2026-10-14 15:55 Asia/Shanghai
+Last updated: 2026-10-14 16:45 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-修复合并输出统计与单格式导出，并让 Android 升级安装后继续访问原有项目配置；完成 Windows/Android 发布验证、提交和推送。
+修复自动模式暂停后重新开始的并发状态竞态，确保旧执行不会覆盖新执行的运行状态、细分任务日志和暂停按钮；确认 Windows 与 Android 打包使用最新代码并完成提交推送。
 
 ## Current Position
-源代码修复已经在 origin/main。最新 Android arm64 APK 已用完整 Rust 原生库和 Release loopback 网络策略重新构建，并复制回正式输出路径。用户反馈的“项目消失”是本地 API 被 Android 明文流量策略阻断，数据目录本身未被删除。
+修复已在 `origin/main`。根因是暂停后旧的异步 `start_pipeline`/阶段命令仍可能在 provider 返回后发布 `pending` 或阶段事件，重新开始后这些迟到事件覆盖新运行，导致 UI 显示 Start、隐藏 Pause 且清空细分任务。现在每次 Start/Stop 都推进项目执行 epoch，所有总结、识别、改写事件携带来源 epoch；过期事件和过期命令完成结果都会被丢弃。重试退避期间保留“等待重试”细分行，避免运行状态与空任务列表矛盾。
 
 ## Recent Actions
 - 在 `scripts/android-build.mjs` 增加 APK ZIP 内 `lib/arm64-v8a/librenovel_native.so` 完整性校验，拒绝 0 字节/不匹配的包。
@@ -17,6 +17,8 @@ Status: done
 - 隔离 Gradle 工程打包成功，并将有效 APK 复制到正式输出目录。
 - Restart Manager 确认原输出 APK 曾被 QQ PID 36968 锁定；用户已关闭 QQ，当前无 Gradle/Java 残留进程。
 - 正式目录任务随后仍偶发 `Unable to establish loopback connection`，但目录中的 APK 已是前述隔离构建的有效包。
+- UI 回归套件 123/123 通过，包含暂停恢复代次隔离和自动重试任务可见性断言。
+- Windows EXE/MSI/NSIS 与 Android arm64 APK 已从当前提交重新构建或由隔离 Gradle 工程生成，并完成 hash、APK v2 签名及嵌入原生库一致性校验。
 
 ## Changed / Relevant Files
 - `scripts/android-build.mjs`: Android APK 原生库完整性校验。
@@ -39,8 +41,8 @@ Status: done
 - `.codex/`、`assets/`、`novel/` 等运行时/诊断文件保持未跟踪，不应提交。
 
 ## Next Steps
-1. 已提交并推送提交 `8b2f9f6` 到 `origin/main`。
-2. 将 APK 路径和 SHA-256 交给用户安装验收。
+1. 当前代码已提交并推送到 `origin/main`，工作树无已跟踪文件改动。
+2. 将最新 Windows 与 Android 产物交给用户安装验收。
 
 ## Notes For Next Session
 - 旧包指之前完整约 30MB 正式 APK，不是 2MB 无效包；比较升级问题时以包名/签名/原生库/网络策略为准。
