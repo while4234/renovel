@@ -985,3 +985,10 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: `node --test apps/ui/test/workbench.test.mjs` (45/45 passed).
 - Commit: `0dd80fa` (`fix: refresh Android model catalog after save`). Parent scheduler changes remain unstaged.
 
+
+## 2026-10-14 — Android project settings prompt scrolling
+
+- Fixed the legacy ProjectEditDialog on narrow Android screens by replacing its zero-height grid body with a viewport-bounded flex column and assigning vertical touch scrolling to the prompt pane; modal-open body scrolling is locked even after the global mobile overflow rules apply.
+- Added a UI regression assertion covering the generated dialog constraints and mobile scroll owner.
+- Validation: `node --test test/ui-baseline.test.mjs --test-name-pattern="Android project settings prompt dialog owns vertical touch scrolling"` (28/28 passed); `git diff --check` passed.
+- Full `npm.cmd --prefix apps/ui run test:unit` invocation exposed one unrelated existing assertion failure in `test/workbench.test.mjs:702` (`const batchSize = Math.min(rewriteTasks.length, slots)`).

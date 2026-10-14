@@ -263,6 +263,20 @@ test("prompt editor keeps tabs centered and textarea inside the editor height", 
   assert.match(mobileCss, /\.prompt-management \.code-textarea[\s\S]*min-height:\s*220px/);
 });
 
+test("Android project settings prompt dialog owns vertical touch scrolling", async () => {
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+  const dialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-D1P7b8u7.css");
+
+  assert.match(dialog, /\.custom-modal-container[^}]*overflow:hidden/);
+  assert.match(dialog, /\.ped-body[^}]*height:0/);
+  assert.match(mobileCss, /body:has\(\.custom-modal-overlay\)[\s\S]*overflow-y:\s*hidden\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container[\s\S]*height:\s*100%\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*display:\s*flex\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*height:\s*auto\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.prompt-pane[\s\S]*overflow-y:\s*auto\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.prompt-pane[\s\S]*height:\s*100%\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.prompt-pane[\s\S]*touch-action:\s*pan-y\s*!important/);
+});
 test("legacy pipeline events keep running state and active chapter titles per project", async () => {
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
