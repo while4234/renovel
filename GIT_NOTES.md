@@ -1046,3 +1046,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Commit: `09cbabd` (`fix: share automatic rewrite provider slots`).
 
 - Handoff push marker commit: e1bbab (docs: mark shared pool release pushed).
+- Unrelated tracked working-tree changes were preserved after final build; handoff marker commit: c41ff0b.
