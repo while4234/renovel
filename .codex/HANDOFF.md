@@ -3,7 +3,7 @@
 Last updated: 2026-10-15 00:29 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: final validation complete; documentation commit pending push
+Status: final validation complete; pushed and verified on origin/main
 
 ## Current Goal
 修复 Android 项目设置提示词策略页无法滚动、自动模式改写失败后并发与运行态错误、以及新建模型保存后 Android 选择器不刷新的问题；完成桌面端和 Android release 打包、真实验收并推送。
