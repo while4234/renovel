@@ -38,6 +38,8 @@ test("rewrite generation allocates multi-window chapters before parallel scene p
   assert.match(bridge, /const modelRequest = execution\.modelRequest \?\? createPriorityModelRequest/);
   assert.match(bridge, /modelRequest\(stage,/);
   assert.match(bridge, /modelRequest\(4,/);
+  assert.match(bridge, /const compactActiveTaskLogs =/);
+  assert.match(bridge, /const key = `\$\{normalized\.operation\}:\$\{chapterId\}`/);
   assert.match(bridge, /candidate\.priority > selected\.priority/);
   assert.match(bridge, /rewriteTasks\.length === 0/);
   assert.match(bridge, /attempt\.binding/);
@@ -110,6 +112,15 @@ test("legacy identification stage waits for the explicit Continue action", async
   assert.match(progress, /M===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"\)\{a\.value=k\.IDENTIFY,j\.value=!0;await E\.start\(l\.value,"semi-auto",\{continueToIdentification:!0\}\)/);
   assert.doesNotMatch(progress, /M===k\.IDENTIFY&&g\.value\?\.defaultMode==="semi-auto"\)\{await E\.gotoStage/);
   assert.match(progress, /pending\.value>0&&i\.value===0\?"继续处理未完成章节":"重试失败章节"/);
+});
+
+test("automatic paused workspaces keep identification and rewrite navigation available", async () => {
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const patcher = await read("scripts/patch-legacy-progress.mjs");
+  assert.match(progress, /h\.project\?\.defaultMode==="auto"&&a\.value!==Y\.RUNNING&&s\.value>=k\.SUMMARIZE&&u\.stage<k\.MERGE_BOOK/);
+  assert.match(progress, /n=S\(\(\)=>r\.isManualMode\|\|r\.selectedStage===k\.REWRITE\|\|r\.currentStage===k\.REWRITE\)/);
+  assert.match(patcher, /automatic paused stages remain navigable/);
+  assert.match(patcher, /rewrite action follows selected stage/);
 });
 
 test("summary retry classifies localized gateway and transport failures as transient", async () => {

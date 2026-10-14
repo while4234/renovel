@@ -2657,6 +2657,7 @@ test("project role changes persist independently and preserve project prompt cop
 
 test("multi-scene chapters generate each scene in parallel and publish one chapter patch", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
   const projectId = "project-multi-scene";
   const runId = "run-multi-scene";
   const events = [];
@@ -2708,6 +2709,11 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   assert.equal(result.success, true);
   assert.deepEqual(generationCalls.sort(), ["window-a", "window-b"]);
   assert.equal(maxActiveGenerations, 2);
+  for (const event of events.filter((item) => item.event === "pipeline-progress")) {
+    const rewriteLogs = (event.payload.activeTaskLogs ?? []).filter((task) => task.operation === "rewrite");
+    assert.ok(rewriteLogs.every((task) => task.label === "AI改写：多场景章节"), "scene calls stay grouped under one chapter-level rewrite row");
+    assert.equal(new Set(rewriteLogs.map((task) => `${task.operation}:${task.chapterId}`)).size, rewriteLogs.length);
+  }
   assert.ok(events.some((event) => event.event === "pipeline-scene-status" && event.payload.status === "completed"));
 });
 
@@ -2766,4 +2772,136 @@ test("a failed scene retry reuses successful scenes without regenerating the cha
   assert.equal(regenerated.success, true);
   assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 2, "window-b": 3 });
   assert.equal(publishCount, 2);
+});
+
+test("automatic single-chapter regeneration keeps its user priority inside the shared pool", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-auto-single-rewrite";
+  const runId = "run-auto-single-rewrite";
+  const events = [];
+  const planCalls = [];
+  const generationCalls = [];
+  const stopCalls = [];
+  let releaseNormal;
+  let normalPublished = false;
+  let manualPublished = false;
+  const candidate = (chapterId) => ({
+    id: `scene-${chapterId}`,
+    chapterId,
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文" },
+  });
+  const chapters = {
+    normal: {
+      id: "chapter-normal",
+      title: "普通改写章节",
+      order: 0,
+      text: "普通原文",
+      needsRewrite: true,
+      summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
+      rewriteReason: { scenes: [{ id: "scene-chapter-normal" }] },
+    },
+    manual: {
+      id: "chapter-manual",
+      title: "单章重新改写",
+      order: 1,
+      text: "单章原文",
+      needsRewrite: true,
+      currentRewrite: { status: "current", text: "旧的改写正文", qualityStatus: "passed" },
+      summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
+      rewriteReason: { scenes: [{ id: "scene-chapter-manual" }] },
+    },
+  };
+  const run = { id: runId, status: "completed", sourceId: "source-auto-single-rewrite", sourceRevision: 1, splitRevision: 1 };
+  const settingsPayload = {
+    ...settings(),
+    strategyJson: JSON.stringify({ concurrency: 1, templateDocument: { name: "自动单章模板", identification: { categories: [] } } }),
+  };
+  const workspace = () => ({
+    project: { id: projectId, name: "自动单章优先级", status: "running", currentStage: 2 },
+    snapshot: { id: "snapshot-auto-single-rewrite", mode: "automatic", processingMode: "automatic", concurrency: 1, targetCharacters: 500, configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }) },
+    source: { id: "source-auto-single-rewrite", revision: 1, hash: "source-hash" },
+    split: { id: "split-auto-single-rewrite", revision: 1 },
+    summaryRun: run,
+    chapters: Object.values(chapters).map((chapter) => ({
+      ...chapter,
+      ...(chapter.id === "chapter-normal" && normalPublished ? { currentRewrite: { status: "current", text: "新的普通正文", qualityStatus: "passed" } } : {}),
+      ...(chapter.id === "chapter-manual" && manualPublished ? { currentRewrite: { status: "current", text: "新的单章正文", qualityStatus: "passed" } } : {}),
+    })),
+  });
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settingsPayload };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [run] };
+    if (url === `/api/summary-runs/${runId}/scene-candidates` || url.startsWith(`/api/summary-runs/${runId}/scene-candidates?`)) {
+      const chapterId = decodeURIComponent(url.split("chapterIds%5B%5D=")[1] ?? "");
+      return { candidates: chapterId ? [candidate(chapterId)] : Object.keys(chapters).map((id) => candidate(`chapter-${id}`)) };
+    }
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
+      return { set: { scenes: [candidate("chapter-normal"), candidate("chapter-manual")], categoryRules: [] } };
+    }
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      const chapterId = body.chapters?.[0]?.chapterId;
+      planCalls.push(chapterId);
+      return { plan: { planId: `plan-${chapterId}`, targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: [{ windowId: `window-${chapterId}`, targetDelta: 500, startByte: 0, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }] } };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      const chapterId = body.chapters?.[0]?.chapterId;
+      generationCalls.push(chapterId);
+      if (chapterId === "chapter-normal") {
+        return new Promise((resolve) => { releaseNormal = () => resolve({ replacements: [{ windowId: `window-${chapterId}`, replacement: "新的普通正文" }] }); });
+      }
+      return { replacements: [{ windowId: `window-${chapterId}`, replacement: "新的单章正文" }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      if (chapterId === "chapter-normal") normalPublished = true;
+      if (chapterId === "chapter-manual") manualPublished = true;
+      return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === `/api/summary-runs/${runId}/stop` && method === "POST") {
+      stopCalls.push(url);
+      return { run: { ...run, status: "paused" } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    if (url === "/api/models") return { models: [] };
+    throw new Error(`unexpected automatic single rewrite request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const execution = bridge.invoke("start_pipeline", { request: { projectId } });
+  try {
+    for (let attempt = 0; attempt < 200 && !generationCalls.includes("chapter-normal"); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(generationCalls, ["chapter-normal"], "the normal rewrite occupies the only pool slot first");
+    const queued = await bridge.invoke("regenerate_rewrite", { projectId, chapterIds: ["chapter-manual"] });
+    assert.equal(queued.success, true);
+    assert.equal(queued.data?.queued, true);
+    assert.deepEqual(stopCalls, [], "a single-chapter regeneration must not stop the automatic run");
+    assert.deepEqual(generationCalls, ["chapter-normal"], "the user request waits behind the occupied slot");
+    releaseNormal?.();
+    for (let attempt = 0; attempt < 200 && !generationCalls.includes("chapter-manual"); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(generationCalls, ["chapter-normal", "chapter-manual"], "the queued user request runs before another automatic rewrite");
+    const result = await execution;
+    assert.equal(result.success, true);
+    assert.deepEqual(planCalls, ["chapter-normal", "chapter-manual"]);
+    assert.ok(events.some((event) => event.event === "pipeline-chapter-status"
+      && event.payload.chapterId === "chapter-manual"
+      && event.payload.status === "queued"
+      && event.payload.priority === "user"));
+  } finally {
+    releaseNormal?.();
+    await execution.catch(() => undefined);
+  }
 });

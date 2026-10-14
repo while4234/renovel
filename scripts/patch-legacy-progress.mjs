@@ -12,6 +12,18 @@ const source = await readFile(assetPath, "utf8");
 
 const patches = [
   {
+    name: "automatic paused stages remain navigable",
+    alreadyPatched: 'h.project?.defaultMode==="auto"&&a.value!==Y.RUNNING&&s.value>=k.SUMMARIZE&&u.stage<k.MERGE_BOOK',
+    original: 'h.isRunning||s.value>=u.stage:!1}',
+    replacement: 'h.isRunning||s.value>=u.stage||h.project?.defaultMode==="auto"&&a.value!==Y.RUNNING&&s.value>=k.SUMMARIZE&&u.stage<k.MERGE_BOOK:!1}',
+  },
+  {
+    name: "rewrite action follows selected stage",
+    alreadyPatched: 'n=S(()=>r.isManualMode||r.selectedStage===k.REWRITE||r.currentStage===k.REWRITE)',
+    original: 'n=S(()=>r.isManualMode?!0:r.currentStage===k.REWRITE)',
+    replacement: 'n=S(()=>r.isManualMode||r.selectedStage===k.REWRITE||r.currentStage===k.REWRITE)',
+  },
+  {
     name: "merge output reader marker",
     alreadyPatched: 'data-renovel-reading-view:"merge"',
     original: 'w("div",gn,[E.value?',
