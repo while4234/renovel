@@ -1,3 +1,11 @@
+## 2026-10-15 — Automatic paused navigation, prioritized single rewrite, and compact events
+
+- Fixed automatic projects so paused or restarted workspaces keep the identification and AI rewrite stages navigable. The rewrite detail action follows the selected stage, so a chapter can be regenerated from the AI rewrite view even when the durable project current stage still points at summary.
+- Changed automatic `regenerate_rewrite` to queue only the requested chapters in the live shared model pool. User requests use priority 5, clear the previous chapter attempt, run word allocation before scene generation, and do not stop or restart the global automatic scheduler. Paused/restarted projects retain the selected chapter-only path.
+- Normalized progress active-task logs by operation and chapter so rewrite planning, multi-scene model calls, and publication display as one `AI改写：章节` row. Added automatic single-chapter priority and multi-scene event regression coverage.
+- Validation: UI typecheck; UI unit tests 135/135; workbench tests 46/46; execution tests 40/40; production UI build; patch syntax and `git diff --check`.
+- Commit: `0561196` (`fix: prioritize automatic single chapter rewrites`).
+
 ## 2026-10-15 — Android prompt scrolling, automatic failure retry, and model catalog final acceptance
 
 - Fixed Android project settings prompt scrolling: the mobile dialog is viewport-bounded, the prompt body is the single touch scroll owner, and the background document is locked while the modal is open. Fixed model refresh after save by invalidating bridge/page caches, fencing stale catalog responses, notifying direct model-page mutations, and using no-store reads. Fixed automatic rewrite scheduling by reserving/refilling the configured pool, preserving visible retry activity, hydrating catalog state after failures, and delaying Start/Continue until the shared durable terminal boundary.
