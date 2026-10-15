@@ -4494,6 +4494,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     stage: 2 | 3 | 4,
     chapterId: string,
     chapterTitle: string,
+    status?: ActiveTaskLog["status"],
   ): ActiveTaskLog => ({
     stage,
     stageName: stage === 2 ? "内容总结" : stage === 3 ? "场景识别" : "AI改写",
@@ -4501,6 +4502,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     chapterId,
     chapterTitle,
     label: activeTaskLogLabel(stage, chapterTitle),
+    ...(status ? { status } : {}),
   });
 
   const rewriteTaskStatusLabel = (status: ActiveTaskLog["status"]): string => {
@@ -5082,7 +5084,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const separator = key.indexOf(":");
           const stage = Number(key.slice(0, separator)) as 2 | 3 | 4;
           const chapterId = key.slice(separator + 1);
-          return activeTaskLog(stage, chapterId, titleById.get(chapterId) ?? chapterId);
+          return activeTaskLog(stage, chapterId, titleById.get(chapterId) ?? chapterId, "running");
         })
         .filter((entry) => entry.stage !== 4 || !rewriteTaskChapterIds.has(entry.chapterId))
         .concat(rewriteTaskLogs)
@@ -6005,14 +6007,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               execution.planIds.add(scenePlanId);
               setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "queued", windowId);
               emitProgress();
-              executionEmit("pipeline-scene-status", {
-                projectId,
-                chapterId: job.chapterId,
-                windowId,
-                sceneIndex,
-                groupIndex,
-                status: "running",
-              });
               try {
                 const result = await retryAutomatic("rewrite", async () => {
                   const generated = await rewriteModelRequest(() => request<Record<string, unknown>>("/api/rewrite/generate", {
@@ -6027,6 +6021,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     }),
                   }), () => {
                     setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "running", windowId);
+                    executionEmit("pipeline-scene-status", {
+                      projectId,
+                      chapterId: job.chapterId,
+                      windowId,
+                      sceneIndex,
+                      groupIndex,
+                      status: "running",
+                    });
                     emitProgress();
                   });
                   const replacements = (Array.isArray(generated.replacements) ? generated.replacements : []).map(record);

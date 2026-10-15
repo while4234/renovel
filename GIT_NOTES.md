@@ -1091,3 +1091,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI typecheck; UI unit 133/133; baseline 30/30; Rust templates 12/12; targeted suffix-order test; UI build; Windows EXE/MSI/NSIS packaging; Android arm64 release packaging and APK v2 verification. Desktop restart and Android emulator selector/save/reload/export acceptance passed.
 - Android APK SHA-256: `1B1ECD5F4AC679F2EB8C749CC4EB7FDB1A32199C68239C6142C5B79A2192683C`.
 - Implementation commit: `6276ba0` (`feat: add system prompt position selectors`).
+
+## 2026-10-15 — Rewrite running-event admission fix
+
+- Fixed the remaining Android/desktop symptom where scene rewrite event rows stayed without a running state even while rewrite work was active. `pipeline-scene-status: running` is now emitted only from the shared model-pool admission callback, after the scene is actually admitted; queued scenes remain queued.
+- Automatic summary and identification rows now carry `status: running`, so the event panel reflects all occupied shared slots instead of showing ambiguous rows.
+- Added an automatic shared-pool regression asserting all three occupied slots are represented as running rows.
+- Validation: UI typecheck; UI unit tests 135/135; UI build; Windows EXE/MSI/NSIS installer build; Android arm64 Release APK and v2 signature verification.
+- Artifacts: APK `50D8137487C909FFADAC193741635C96AA24122B49C2977E6CC257AC1FC35CFA`; EXE `832189A4B7D7D0CCE278B52E9EC3FBC26A43E88C9018E7CBAD79A67F36441D7D`; MSI `D2C0B2695DCEB9EB8FACA88D2A38E5C055586153B5DB93BCACF50C8E90E2F3D2`; NSIS `9A904F319CEBA5D410C07C7B2941E14051BCDADF54EA08B349F4399144CFE3F1`.
+- Source files: `apps/ui/src/workbench-bridge.ts`, `apps/ui/test/workbench-execution.test.mjs`.

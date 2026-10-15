@@ -2070,6 +2070,11 @@ test("automatic scheduler shares slots between rewrite, identification and summa
       && event.payload.status === "running"
       && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).size === 3);
     assert.ok(mixedFrame, "the active pool must expose all three lanes together");
+    assert.equal(
+      mixedFrame.payload.activeTaskLogs.filter((task) => task.status === "running").length,
+      3,
+      "every occupied automatic provider slot must be represented as a running event row",
+    );
     resolvePlan();
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(generationStarted, true, "a rewrite scene consumes the slot released by word allocation");
