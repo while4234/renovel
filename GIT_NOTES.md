@@ -1,3 +1,14 @@
+# Git Notes
+
+## 2026-10-15 — Separate rewrite scene outcomes and immediate completed-body refresh
+
+- Fixed rewrite event labels so word allocation and each numbered scene remain separate while scene rows hide internal `window-*` IDs and retain outcome states.
+- Kept successful scene results across `retry_failed`; only failed scenes are generated again. Added execution coverage for reuse and explicit full-chapter regeneration.
+- Hydrated the selected chapter after a terminal rewrite event so published text appears immediately without switching chapters.
+- Rebuilt the checked-in legacy Progress and pipeline assets through `scripts/patch-legacy-progress.mjs`.
+- Validation: UI typecheck; workbench 46/46; execution 40/40; UI unit 135/135; UI build; Windows EXE/MSI/NSIS installer build; Android arm64 Release APK and APK v2 verification; real Windows runtime acceptance.
+- Artifacts: EXE `BC0EC8F846E70040C123A8939F5A74ACE2AAE45B73C88217C118C8FCC79C75A3`; MSI `82EDEF6FE5D6CC89A735AB534BC3CAC56D240220FC308ACE7B439515074A7965`; NSIS `B3E0475F14C1192B05B95CBBC7EB100D082F2E688F408F67D70D99822CFEB3B7`; Android APK `E67E776DDFC26A7ACEAB603DF927E6166593B8508FE132D9E3201AE81F96C633`.
+- Source commit: `4a983cc` (`fix: expose rewrite scene outcomes and refresh completed content`). Documentation commit: this documentation commit (`docs: record rewrite event and package acceptance`).
 ## 2026-10-15 — Automatic paused navigation, prioritized single rewrite, and compact events
 
 - Fixed automatic projects so paused or restarted workspaces keep the identification and AI rewrite stages navigable. The rewrite detail action follows the selected stage, so a chapter can be regenerated from the AI rewrite view even when the durable project current stage still points at summary.
