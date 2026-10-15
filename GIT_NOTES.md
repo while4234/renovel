@@ -1,5 +1,13 @@
 # Git Notes
 
+## 2026-10-15 — Clear completed rewrite event rows
+
+- Fixed the rewrite success lifecycle: after atomic chapter publication succeeds, the chapter's transient word-allocation and scene task rows are removed. Failed chapters retain their per-scene outcome rows for retry.
+- Added automatic and semi-automatic execution regressions asserting that a successful chapter's final progress frame contains no rewrite rows while failed-scene retry evidence remains available.
+- Validation: UI typecheck; workbench 46/46; execution 40/40; UI unit 135/135; UI build; Windows EXE/MSI/NSIS build; Android arm64 Release APK and APK v2 verification; real Windows 7/7 completed-project acceptance with no rewrite event rows.
+- Artifacts: EXE `2DB78CE5029A2C04034E84992B843FD447C1B0442E22296BDBECAE5DFE0EA2E9`; MSI `9DD21CD904ECE9E9EC4A4A547DCF6EBBB8805E62CBF2E54391493226CE0E26BC`; NSIS `FC960C5F001CC80823CE72FA974C4F671552D8BE3D7A668DD283DBE5FE909D1D`; Android APK `0304CF2BFB9BD5C18DB18C67995EF8C38F3074A3C1B285EC082D80B40576A0CC`.
+- Source commit: `738a7c2` (`fix: clear completed rewrite event logs`).
+
 ## 2026-10-15 — Separate rewrite scene outcomes and immediate completed-body refresh
 
 - Fixed rewrite event labels so word allocation and each numbered scene remain separate while scene rows hide internal `window-*` IDs and retain outcome states.
