@@ -49,7 +49,7 @@ test("rewrite generation allocates multi-window chapters before parallel scene p
   assert.match(bridge, /plan: childPlan/);
   assert.match(bridge, /duplicateWindowCount/);
   assert.match(bridge, /scenePlanId/);
-  assert.match(bridge, /allocation fallback/);
+  assert.match(bridge, /Scene generation is valid only after the chapter's word/);
   assert.match(bridge, /defaultRewriteAllocation\(childPlan, job\.windows\)/);
 });
 
@@ -744,7 +744,7 @@ test("automatic concurrency refreshes after pause and shares the project pool ac
   const summary = await read("crates/application/src/summary.rs");
   assert.match(bridge, /const initialBatch = batch\.slice\(0, slots\)/);
   assert.match(bridge, /execution\.queuedRewrite\.add\(key\)/);
-  assert.match(bridge, /while \(slots > 0 && rewriteTasks\.length === 0\)/);
+  assert.match(bridge, /while \(slots > 0 && manualRewriteTasks\.length === 0 && retryRewriteTasks\.length === 0 && rewriteTasks\.length === 0\)/);
   assert.match(bridge, /let rewriteExecution = rewriteExecutions\.get\(projectId\)/);
   assert.match(bridge, /onChapterStarted/);
   assert.match(bridge, /onChapterSettled/);

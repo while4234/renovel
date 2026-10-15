@@ -1108,3 +1108,20 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - APK embedded UI bundle `assets/assets/index-CpgSk_Wg.js` matches `apps/ui/dist/assets/index-CpgSk_Wg.js` byte-for-byte: 344,664 bytes, SHA-256 `26059b66ec58175f499213e8574e285f2dbd508d57acb3070fc7e9b3dc225ebe`; embedded bundle contains `pipeline-scene-status`.
 - APK SHA-256 `50D8137487C909FFADAC193741635C96AA24122B49C2977E6CC257AC1FC35CFA`; APK v2 verification passed.
 - Emulator startup was blank, so no provider-backed real-task screenshot was claimed.
+
+## 2026-10-16 — Automatic rewrite ordering, retry priority, and visible running rows
+
+- Automatic progress labels now include the visible `（进行中）` suffix for summary, scene-identification, and rewrite rows. The suffix is emitted only after shared-pool admission; queued scene rows stay `（排队中）`, and waiting retry rows are counted as queued.
+- Rewrite retries are marked as a priority lane after backoff and are admitted ahead of ordinary chapter rewrites. Manual single-chapter regeneration remains the explicit priority-5 lane.
+- Automatic rewrite chapters now pass a chapter-order scene gate: after word allocation succeeds, all scenes for the current chapter may use available slots in parallel; later chapters wait until that scene batch settles. Allocation failure no longer falls back to default grouping or starts scene calls; it enters the chapter retry path.
+- Regression coverage: UI typecheck and 135/135 UI tests pass. Real Android arm64 release APK `75F1F76657D0287E7B61A92CAAB89BD1945C07C3A7748ACC8EC9C36CFB9E9B9B` was installed on `emulator-5554`; a real automatic project produced three concurrent running rows with visible suffixes and separate allocation/scene rows. Desktop release was rebuilt and a real automatic project produced three concurrent running summary/identification rows with visible suffixes; provider response was still pending during the observation window.
+- Release artifacts: `target/release/renovel-native.exe` `1BDE8434448FB67AC3EAEFA8487F41AD8B438923E0B242AB7DEECD3E46596790`; MSI `1E00CF5F20DCD188F8FB855FFC0AADC766159869D2B99F328CEA38A6371B0908`; NSIS `CB7905A5974C0376A3BDC6A927DFADF402426AD3EB9A948D6BCAE6F99CE66C00`; Android APK above.
+
+
+## 2026-10-16 — Final automatic rewrite queue and dual-host acceptance
+
+- Automatic provider priority is explicit: manual chapter regeneration 6, retry chapter 5, ordinary rewrite 4, scene identification 3, summary 2. Retry backoff completion promotes the chapter to the front of the rewrite lane.
+- Word allocation failure no longer falls back to default grouping. Scene generation starts only after allocation succeeds; ordinary chapters are gated in chapter order while scenes within the admitted chapter use available slots in parallel.
+- Event rows expose allocation and numbered scene subtasks, show running only after provider-pool admission, cap queued rows at three, hide window-* identifiers, and clear a chapter's rows after publication.
+- Validation: UI typecheck; UI unit 136/136; Android Release APK v2 verification and install; desktop EXE/MSI/NSIS rebuild. Latest Android APK AFD47783BF7FAA539720EAA448D2DC2537277B2D07B9BD82BBDDAD3C37723B8B produced real running and queued scene rows and reached stage 5 pending with zero failed chapters. Rebuilt desktop EXE produced real running/queued/success rows and reached stage 5 pending with the local deterministic provider.
+- Artifacts: EXE DA9BC9E6DD0DDDE6902ED68B9BBA1DAD7CAA690FF72DB9051195441B40BBDDF6; MSI 27D851ED61CBC66823A4476BE28953F96C3129D9C271296FD592B35508B4F7B8; NSIS 90269AB81C880384870D43FA0C1E2B728B7B545FE9DC7E3298A2FCDA43930A24.

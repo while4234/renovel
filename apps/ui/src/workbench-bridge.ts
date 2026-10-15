@@ -1227,10 +1227,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     acceptingWork?: boolean;
     pendingPriorities?: Set<string>;
     forceChapterIds?: Set<string>;
-    rewritePriority?: 4 | 5;
+    rewritePriority?: 4 | 5 | 6;
     taskLogs?: Map<string, ActiveTaskLog>;
     modelRequest?: <T>(
-      priority: 2 | 3 | 4 | 5,
+      priority: 2 | 3 | 4 | 5 | 6,
       operation: () => Promise<T>,
       onAdmitted?: () => void,
     ) => Promise<T>;
@@ -3480,8 +3480,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (command === "regenerate_rewrite" && automaticExecution && !automaticExecution.cancelRequested) {
             if (!requestedIds.size) return failure("请选择要重新改写的章节", "REWRITE_CHAPTER_REQUIRED");
             // Keep the request inside the automatic execution so it shares the
-            // configured pool. Priority 5 is reserved for this explicit user
-            // action and is admitted before the ordinary rewrite backlog.
+            // configured pool. Priority 6 is reserved for this explicit user
+            // action and is admitted before retry and ordinary rewrite work.
             const attempts = rewriteSceneResults.get(projectId);
             const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
             rewriteChapterOutcomes.set(projectId, outcomes);
@@ -4081,8 +4081,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             ? identificationStage === "running"
             : summaryStage === "running" || identificationStage === "running";
         if (isActive) activeTitles.push(chapterTitle);
-        if (phase !== "identification" && summaryStage === "running") activeTaskLogs.push(activeTaskLog(2, chapterId, chapterTitle));
-        if (phase !== "summary" && identificationStage === "running") activeTaskLogs.push(activeTaskLog(3, chapterId, chapterTitle));
+        if (phase !== "identification" && summaryStage === "running") activeTaskLogs.push(activeTaskLog(2, chapterId, chapterTitle, "running"));
+        if (phase !== "summary" && identificationStage === "running") activeTaskLogs.push(activeTaskLog(3, chapterId, chapterTitle, "running"));
         const publishedKey = `${summaryStage}:${identificationStage}`;
         if (publishedChapterStages.get(chapterId) !== publishedKey) {
           publishedChapterStages.set(chapterId, publishedKey);
@@ -4501,7 +4501,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     operation: stage === 2 ? "summary" : stage === 3 ? "identification" : "rewrite",
     chapterId,
     chapterTitle,
-    label: activeTaskLogLabel(stage, chapterTitle),
+    label: `${activeTaskLogLabel(stage, chapterTitle)}${status ? `（${rewriteTaskStatusLabel(status)}）` : ""}`,
     ...(status ? { status } : {}),
   });
 
@@ -4618,7 +4618,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // identification and summary work whenever a slot is released.
   const createPriorityModelRequest = (capacity: number) => {
     type Waiter = {
-      priority: 2 | 3 | 4 | 5;
+      priority: 2 | 3 | 4 | 5 | 6;
       sequence: number;
       resolve: (release: () => void) => void;
     };
@@ -4647,7 +4647,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         available += 1;
       }
     };
-    const acquire = (priority: 2 | 3 | 4 | 5): Promise<() => void> => {
+    const acquire = (priority: 2 | 3 | 4 | 5 | 6): Promise<() => void> => {
       if (available > 0) {
         available -= 1;
         return Promise.resolve(release);
@@ -4657,7 +4657,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       });
     };
     return async <T>(
-      priority: 2 | 3 | 4 | 5,
+      priority: 2 | 3 | 4 | 5 | 6,
       operation: () => Promise<T>,
       onAdmitted?: () => void,
     ): Promise<T> => {
@@ -4813,6 +4813,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const configuredDelayMs = delayFor(stage);
       const delayMs = retryDelayForFailure(configuredDelayMs, attempt, error);
       execution.retryReadyAt.set(keyFor(stage, chapterId), Date.now() + delayMs);
+      // Keep rewrite retries ahead of ordinary queued chapters once their
+      // backoff expires. The scheduler removes this marker on admission and
+      // adds it again if the retry fails again.
+      if (stage === 4) execution.retrying.add(keyFor(stage, chapterId));
       executionEmit("pipeline-retry", {
         projectId, chapterId, stage,
         retryStage: stage === 2 ? "summary" : stage === 3 ? "identification" : "rewrite",
@@ -5032,8 +5036,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       waitForSlot?: () => Promise<void>,
       onWorkAvailable?: () => void,
       waitForWork?: () => Promise<void>,
-      modelRequest?: <T>(priority: 2 | 3 | 4 | 5, operation: () => Promise<T>) => Promise<T>,
-      rewritePriority: 4 | 5 = 4,
+      modelRequest?: <T>(priority: 2 | 3 | 4 | 5 | 6, operation: () => Promise<T>) => Promise<T>,
+      rewritePriority: 4 | 5 | 6 = 4,
       forceChapterIds: Set<string> = new Set(),
     ): Promise<void> => {
       const chapterIds = new Set(chapters.map((chapter) => stringValue(chapter.id)).filter(Boolean));
@@ -5060,7 +5064,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         });
       } catch (error) {
         for (const chapterId of chapterIds) {
-          if (!execution.cancelRequested && rewritePriority === 5) execution.manualRewriteQueue.add(chapterId);
+          if (!execution.cancelRequested && rewritePriority === 6) execution.manualRewriteQueue.add(chapterId);
           scheduleRetry(4, chapterId, error);
         }
       }
@@ -5068,7 +5072,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       for (const chapterId of chapterIds) {
         const outcome = outcomes?.get(chapterId);
         if (outcome && ["completed", "skipped"].includes(stringValue(outcome.status))) continue;
-        if (!execution.cancelRequested && rewritePriority === 5) execution.manualRewriteQueue.add(chapterId);
+        if (!execution.cancelRequested && rewritePriority === 6) execution.manualRewriteQueue.add(chapterId);
         if (!execution.cancelRequested) scheduleRetry(4, chapterId, new Error("改写章节未产生可发布结果"));
       }
     };
@@ -5099,8 +5103,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         if (!chapterId || logs.some((entry) => entry.stage === stage && entry.chapterId === chapterId)) continue;
         const chapterTitle = titleById.get(chapterId) ?? chapterId;
         logs.push({
-          ...activeTaskLog(stage, chapterId, chapterTitle),
-          label: `等待重试：${activeTaskLog(stage, chapterId, chapterTitle).label}`,
+          ...activeTaskLog(stage, chapterId, chapterTitle, "queued"),
+          label: `等待重试：${activeTaskLog(stage, chapterId, chapterTitle, "queued").label}`,
         });
       }
       // Stage-4 rewrite rows are published by the rewrite worker itself. Keep
@@ -5149,6 +5153,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const identificationTasks: Record<string, unknown>[] = [];
         const repairTasks: Record<string, unknown>[] = [];
         const manualRewriteTasks: Record<string, unknown>[] = [];
+        const retryRewriteTasks: Record<string, unknown>[] = [];
         const rewriteTasks: Record<string, unknown>[] = [];
 
         for (const chapter of chapters) {
@@ -5240,7 +5245,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status,
           ).toLowerCase();
           if (!manualRewriteRequested && (rewriteOutcomeStatus === "completed" || rewriteOutcomeStatus === "skipped")) continue;
-          (manualRewriteRequested ? manualRewriteTasks : rewriteTasks).push(chapter);
+          if (manualRewriteRequested) manualRewriteTasks.push(chapter);
+          else if (execution.retrying.has(keyFor(4, chapterId))) retryRewriteTasks.push(chapter);
+          else rewriteTasks.push(chapter);
         }
 
         // Queued rewrite chapters have workers waiting behind the shared pool
@@ -5253,7 +5260,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         // allowed to fill the pool; reserving slots for lower-priority lanes
         // makes summary and identification jump ahead of queued rewrites.
         let rewriteExecution = rewriteExecutions.get(projectId);
-        if (rewriteExecution && (manualRewriteTasks.length || rewriteTasks.length)) {
+        if (rewriteExecution && (manualRewriteTasks.length || retryRewriteTasks.length || rewriteTasks.length)) {
           // The workspace poll may discover a chapter after the rewrite
           // worker started planning its original slice. Put it into the same
           // chapter queue so the worker can use the next released slot.
@@ -5262,42 +5269,59 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           rewriteExecution.pendingPriorities ??= new Set();
           rewriteExecution.forceChapterIds ??= new Set();
           const activeRewriteExecution = rewriteExecution;
-          const enqueue = (chapter: Record<string, unknown>, prioritized: boolean): void => {
+          const enqueue = (chapter: Record<string, unknown>, prioritized: boolean, retry = false): void => {
             const chapterId = stringValue(chapter.id);
             const key = keyFor(4, chapterId);
             if (!chapterId) return;
             if (activeRewriteExecution.pendingChapters?.has(chapterId)) {
-              if (prioritized) {
+              if (prioritized || retry) {
                 activeRewriteExecution.forceChapterIds?.add(chapterId);
                 activeRewriteExecution.pendingPriorities?.add(chapterId);
-                execution.manualRewriteQueue.delete(chapterId);
+                if (prioritized) execution.manualRewriteQueue.delete(chapterId);
+                if (retry) {
+                  execution.retrying.delete(key);
+                  execution.retryReadyAt.delete(key);
+                }
               }
               return;
             }
-            if (!prioritized && activeRewriteExecution.chapterIds?.has(chapterId)) return;
-            if (prioritized) activeRewriteExecution.forceChapterIds?.add(chapterId);
+            if (!prioritized && !retry && activeRewriteExecution.chapterIds?.has(chapterId)) return;
+            if (prioritized || retry) activeRewriteExecution.forceChapterIds?.add(chapterId);
             activeRewriteExecution.chapterIds?.add(chapterId);
             activeRewriteExecution.pendingChapters?.set(chapterId, chapter);
-            if (prioritized) activeRewriteExecution.pendingPriorities?.add(chapterId);
+            if (prioritized || retry) activeRewriteExecution.pendingPriorities?.add(chapterId);
             execution.queuedRewrite.add(key);
             if (prioritized) execution.manualRewriteQueue.delete(chapterId);
+            if (retry) {
+              execution.retrying.delete(key);
+              execution.retryReadyAt.delete(key);
+            }
           };
           for (const chapter of manualRewriteTasks.splice(0, manualRewriteTasks.length)) enqueue(chapter, true);
+          for (const chapter of retryRewriteTasks.splice(0, retryRewriteTasks.length)) enqueue(chapter, false, true);
           for (const chapter of rewriteTasks.splice(0, rewriteTasks.length)) enqueue(chapter, false);
           rewriteExecution.acceptingWork = true;
           notifyRewriteWork();
         }
-        const preferredRewriteTasks = manualRewriteTasks.length ? manualRewriteTasks : rewriteTasks;
-        const preferredRewritePriority: 4 | 5 = manualRewriteTasks.length ? 5 : 4;
+        const preferredRewriteTasks = manualRewriteTasks.length
+          ? manualRewriteTasks
+          : retryRewriteTasks.length
+            ? retryRewriteTasks
+            : rewriteTasks;
+        const preferredRewritePriority: 4 | 5 | 6 = manualRewriteTasks.length ? 6 : retryRewriteTasks.length ? 5 : 4;
+        const preferredForceChapterIds = manualRewriteTasks.length || retryRewriteTasks.length
+          ? new Set(preferredRewriteTasks.map((chapter) => stringValue(chapter.id)))
+          : new Set<string>();
         if (slots > 0 && preferredRewriteTasks.length && !rewriteExecution) {
           // Give the rewrite worker the full ready backlog. It starts only
           // `slots` jobs at once and pulls the next chapter as each job
           // settles, keeping every configured slot occupied throughout a
           // long rewrite queue instead of waiting for a whole batch to drain.
           const batch = preferredRewriteTasks.splice(0, preferredRewriteTasks.length);
-          if (preferredRewritePriority === 5) {
+          if (preferredRewritePriority === 6) {
             for (const chapter of batch) execution.manualRewriteQueue.delete(stringValue(chapter.id));
           }
+          for (const chapter of batch) execution.retrying.delete(keyFor(4, stringValue(chapter.id)));
           const initialBatch = batch.slice(0, slots);
           const keys = batch.map((chapter) => keyFor(4, stringValue(chapter.id)));
           const initialKeys = new Set(initialBatch.map((chapter) => keyFor(4, stringValue(chapter.id))));
@@ -5324,7 +5348,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             waitForRewriteWork,
             modelRequest,
             preferredRewritePriority,
-            preferredRewritePriority === 5 ? new Set(batch.map((chapter) => stringValue(chapter.id))) : new Set(),
+            preferredForceChapterIds,
           );
           for (const key of initialKeys) execution.activeTasks.set(key, promise);
           for (const key of keys) {
@@ -5347,7 +5371,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           { stage: 3 as const, chapters: identificationTasks, start: (chapter: Record<string, unknown>) => startSummaryTask(chapter, 3) },
           { stage: 2 as const, chapters: summaryTasks, start: (chapter: Record<string, unknown>) => startSummaryTask(chapter, 2) },
         ];
-        while (slots > 0 && rewriteTasks.length === 0) {
+        while (slots > 0 && manualRewriteTasks.length === 0 && retryRewriteTasks.length === 0 && rewriteTasks.length === 0) {
           let scheduled = false;
           for (const queue of nonRewriteQueues) {
             const chapter = queue.chapters.shift();
@@ -5482,9 +5506,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         onAdmitted?.();
         return operation();
       }
-      return execution.rewritePriority === 5
-        ? execution.modelRequest(5, operation, onAdmitted)
-        : execution.modelRequest(4, operation, onAdmitted);
+      if (execution.rewritePriority === 6) return execution.modelRequest(6, operation, onAdmitted);
+      if (execution.rewritePriority === 5) return execution.modelRequest(5, operation, onAdmitted);
+      return execution.modelRequest(4, operation, onAdmitted);
     };
     // Automatic mode retries a failed chapter through the shared scheduler.
     // Keep provider calls single-attempt here so a 502 does not consume both
@@ -5781,6 +5805,42 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         return true;
       }
+      // Automatic rewrite chapters are admitted in chapter order. A chapter's
+      // scenes may still use every free model slot in parallel, but the next
+      // chapter cannot start a scene until the previous chapter's scene batch
+      // has settled. Explicit retries/regenerations bypass this gate because
+      // they are already elevated by the scheduler's priority queue.
+      const sceneOrderByChapter = new Map<string, number>();
+      let nextSceneOrder = 0;
+      for (const job of jobs) {
+        if (!execution.forceChapterIds?.has(job.chapterId)) {
+          sceneOrderByChapter.set(job.chapterId, nextSceneOrder);
+          nextSceneOrder += 1;
+        }
+      }
+      let sceneTurn = 0;
+      const completedSceneOrders = new Set<number>();
+      const sceneTurnWaiters = new Set<() => void>();
+      const completeSceneTurn = (order: number | undefined): void => {
+        if (order === undefined) return;
+        completedSceneOrders.add(order);
+        while (completedSceneOrders.has(sceneTurn)) {
+          completedSceneOrders.delete(sceneTurn);
+          sceneTurn += 1;
+        }
+        for (const resolve of sceneTurnWaiters) resolve();
+        sceneTurnWaiters.clear();
+      };
+      const sceneOrderFor = (chapterId: string): number | undefined => sceneOrderByChapter.get(chapterId);
+      const waitForSceneTurn = async (chapterId: string): Promise<void> => {
+        if (execution.forceChapterIds?.has(chapterId)) return;
+        const order = sceneOrderFor(chapterId);
+        if (order === undefined) return;
+        while (sceneTurn !== order) {
+          await new Promise<void>((resolve) => sceneTurnWaiters.add(resolve));
+          ensureActive();
+        }
+      };
       let cursor = 0;
       let completedCount = 0;
       const active = new Map<string, string>();
@@ -5811,7 +5871,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           ...[...taskLogs.values()],
           ...[...active.entries()]
             .filter(([chapterId]) => !rewriteTaskChapterIds.has(chapterId))
-            .map(([chapterId, chapterTitle]) => activeTaskLog(4, chapterId, chapterTitle)),
+            .map(([chapterId, chapterTitle]) => activeTaskLog(4, chapterId, chapterTitle, "running")),
         ]) {
           // The automatic scheduler installs stage-4 slots before the worker
           // reaches its first await. Deduplicate by operation, chapter, and
@@ -5859,6 +5919,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               continue;
             }
             jobs.push(planned);
+            if (!execution.forceChapterIds?.has(planned.chapterId) && !sceneOrderByChapter.has(planned.chapterId)) {
+              sceneOrderByChapter.set(planned.chapterId, nextSceneOrder);
+              nextSceneOrder += 1;
+            }
             total += 1;
             return planned;
           }
@@ -5870,6 +5934,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             continue;
           }
           jobs.push(planned);
+          if (!execution.forceChapterIds?.has(planned.chapterId) && !sceneOrderByChapter.has(planned.chapterId)) {
+            sceneOrderByChapter.set(planned.chapterId, nextSceneOrder);
+            nextSceneOrder += 1;
+          }
           total += 1;
           return planned;
         }
@@ -5906,6 +5974,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectOutcomes.set(job.chapterId, { status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount });
           executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           emitProgress();
+          let sceneTurnFinished = false;
+          const finishSceneTurn = (): void => {
+            if (sceneTurnFinished) return;
+            sceneTurnFinished = true;
+            completeSceneTurn(sceneOrderFor(job.chapterId));
+          };
           try {
             const chapterAttempts = rewriteSceneResults.get(projectId) ?? new Map<string, RewriteChapterAttempt>();
             rewriteSceneResults.set(projectId, chapterAttempts);
@@ -5949,14 +6023,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                   });
                   setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "completed");
                 } catch (error) {
-                  // Allocation is an advisory grouping step. A provider
-                  // failure must not discard the source-bound rewrite plan in
-                  // either mode; fall back to one deterministic group per
-                  // window and let the scene requests report their own errors.
+                  // Scene generation is valid only after the chapter's word
+                  // allocation succeeds. Do not silently fall back to a
+                  // default grouping: the whole chapter must enter the
+                  // scheduler retry lane so no scene runs against an
+                  // unconfirmed budget.
                   ensureActive();
-                  allocationGroups = defaultRewriteAllocation(childPlan, job.windows);
-                  setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "completed", "使用默认分配");
-                  console.warn("rewrite allocation fallback", error);
+                  setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "error");
+                  throw error;
                 }
               } finally {
                 execution.planIds.delete(allocationPlanId);
@@ -5973,6 +6047,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const budget = group.budgets.find((item) => item.windowId === windowId);
               return { groupIndex, window: { ...window, targetDelta: budget?.targetDelta ?? numberValue(window.targetDelta, 0) } as Record<string, unknown> };
             }));
+            await waitForSceneTurn(job.chapterId);
             // Keep successful scene responses across the chapter-level retry.
             // The publish endpoint remains atomic, so a partial batch never
             // creates a visible chapter revision.
@@ -6132,11 +6207,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const message = error instanceof Error ? error.message : String(error);
             failures.push({ title: job.title, error: message });
             projectOutcomes.set(job.chapterId, { status: "error", chapterTitle: job.title, message, errorInfo: message, targetCharacters: chapterTarget, windowCount });
-            if (execution.automatic && execution.forceChapterIds?.has(job.chapterId) && !execution.cancelRequested) {
+            if (execution.automatic && execution.rewritePriority === 6
+              && execution.forceChapterIds?.has(job.chapterId) && !execution.cancelRequested) {
               automaticExecutions.get(projectId)?.manualRewriteQueue.add(job.chapterId);
             }
             executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "error", chapterTitle: job.title, message, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           } finally {
+            finishSceneTurn();
             active.delete(job.chapterId);
             execution.planIds.delete(childPlanId);
             // The shared scheduler accounts for chapters, while the rewrite

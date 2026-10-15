@@ -172,7 +172,7 @@ test("a newly created running summary run dispatches its worker and reports the 
   assert.equal(progress.payload.chapterTitle, "正在总结：第一章");
   assert.deepEqual(
     progress.payload.activeTaskLogs?.map((task) => task.label),
-    ["内容总结：第一章"],
+    ["内容总结：第一章（进行中）"],
     "the active summary lane is represented as a structured task row",
   );
   assert.equal(backend.events.some((event) => event.event === "pipeline-error"), false);
@@ -532,7 +532,7 @@ test("an in-flight identification keeps project running through workbench refres
     assert.equal(refreshed.success, true);
     assert.equal(refreshed.data.project.status, "running", "a workbench refresh must preserve the same running state as the task logs");
     assert.equal(refreshed.data.project.currentStage, 3);
-    assert.deepEqual(events.findLast((event) => event.event === "pipeline-progress").payload.activeTaskLogs.map((task) => task.label), ["场景识别：处理中章节"]);
+    assert.deepEqual(events.findLast((event) => event.event === "pipeline-progress").payload.activeTaskLogs.map((task) => task.label), ["场景识别：处理中章节（进行中）"]);
   } finally {
     finishWorker();
     await start;
@@ -2075,6 +2075,11 @@ test("automatic scheduler shares slots between rewrite, identification and summa
       3,
       "every occupied automatic provider slot must be represented as a running event row",
     );
+    assert.ok(
+      mixedFrame.payload.activeTaskLogs.filter((task) => task.status === "running")
+        .every((task) => task.label.includes("（进行中）")),
+      "every running provider slot must include a visible running suffix",
+    );
     resolvePlan();
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(generationStarted, true, "a rewrite scene consumes the slot released by word allocation");
@@ -2724,6 +2729,12 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
     .map((item) => item.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? []);
   const maxDisplayedRunning = Math.max(...rewriteProgressFrames.map((logs) => logs.filter((task) => task.status === "running").length));
   assert.ok(maxDisplayedRunning <= 3, `rewrite events must show at most 3 admitted tasks, got ${maxDisplayedRunning}`);
+  assert.ok(
+    rewriteProgressFrames.some((logs) => logs.some((task) => task.status === "running"
+      && task.label.includes("场景改写")
+      && task.label.includes("（进行中）"))),
+    "an admitted scene rewrite must remain visible with the running suffix",
+  );
   assert.ok(rewriteProgressFrames.some((logs) => logs.filter((task) => task.status === "queued").length >= 1), "queued scenes remain visible until a provider slot is admitted");
   const maxDisplayedQueued = Math.max(...rewriteProgressFrames.map((logs) => logs.filter((task) => task.status === "queued").length));
   assert.ok(maxDisplayedQueued <= 3, `rewrite events must show at most 3 queued tasks, got ${maxDisplayedQueued}`);
@@ -2742,6 +2753,133 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
     .at(-1)?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
   assert.deepEqual(finalRewriteLogs, [], "a fully published chapter leaves no rewrite event rows behind");
   assert.ok(events.some((event) => event.event === "pipeline-scene-status" && event.payload.status === "completed"));
+});
+
+test("automatic rewrite gates the next chapter until the current chapter scenes settle", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-automatic-chapter-gate";
+  const runId = "run-automatic-chapter-gate";
+  const events = [];
+  const generationCalls = [];
+  const releaseByChapter = new Map();
+  const published = new Set();
+  const chapterIds = ["chapter-gate-1", "chapter-gate-2"];
+  const candidates = chapterIds.flatMap((chapterId) => [0, 1, 2].map((index) => ({
+    id: `scene-${chapterId}-${index}`,
+    chapterId,
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: `p${index + 1}`, endParagraphId: `p${index + 1}`, startQuote: "原文" },
+  })));
+  const chapters = chapterIds.map((chapterId, order) => ({
+    id: chapterId,
+    title: `顺序章节${order + 1}`,
+    order,
+    text: `原文${order + 1}`,
+    needsRewrite: true,
+    summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}, {}, {}] }) },
+    rewriteReason: { scenes: candidates.filter((candidate) => candidate.chapterId === chapterId).map((candidate) => ({ id: candidate.id })) },
+  }));
+  const run = { id: runId, status: "completed", sourceId: "source-automatic-chapter-gate", sourceRevision: 1, splitRevision: 1 };
+  const snapshot = {
+    id: "snapshot-automatic-chapter-gate",
+    mode: "automatic",
+    processingMode: "automatic",
+    concurrency: 3,
+    targetCharacters: 500,
+    configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+  };
+  const workspace = () => ({
+    project: { id: projectId, name: "自动章节顺序回归", status: "pending", currentStage: 4 },
+    snapshot,
+    source: { id: "source-automatic-chapter-gate", revision: 1, hash: "source-hash" },
+    split: { id: "split-automatic-chapter-gate", revision: 1 },
+    summaryRun: run,
+    chapters: chapters.map((chapter) => ({
+      ...chapter,
+      ...(published.has(chapter.id) ? { currentRewrite: { status: "current", text: "改写正文", qualityStatus: "passed" } } : {}),
+    })),
+  });
+  const settingsPayload = () => ({
+    ...settings(),
+    strategyJson: JSON.stringify({ concurrency: 3, templateDocument: { name: "自动章节顺序模板", identification: { categories: [] } } }),
+  });
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settingsPayload() };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [run] };
+    if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) {
+      const chapterId = decodeURIComponent(url.split("chapterIds%5B%5D=")[1] ?? "");
+      return { candidates: chapterId ? candidates.filter((candidate) => candidate.chapterId === chapterId) : candidates };
+    }
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
+      return { set: { scenes: candidates, categoryRules: [] } };
+    }
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      return {
+        plan: {
+          planId: `plan-${chapterId}`,
+          targetDelta: 500,
+          totalTargetDelta: 500,
+          skipped: false,
+          windows: [166, 166, 168].map((targetDelta, index) => ({ windowId: `window-${chapterId}-${index}`, targetDelta, startByte: index * 5, endByte: (index + 1) * 5, expectedOriginalHash: "source-hash", originalText: "原文" })),
+        },
+      };
+    }
+    if (url === "/api/rewrite/allocate" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      return { groups: [166, 166, 168].map((targetDelta, index) => ({ windowIds: [`window-${chapterId}-${index}`], budgets: [{ windowId: `window-${chapterId}-${index}`, targetDelta }] })) };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      const chapterId = body.chapters?.[0]?.chapterId;
+      const windowId = body.plan?.windows?.[0]?.windowId;
+      generationCalls.push({ chapterId, windowId });
+      return new Promise((resolve) => {
+        const pending = releaseByChapter.get(chapterId) ?? [];
+        pending.push(() => resolve({ replacements: [{ windowId, replacement: `改写-${windowId}` }] }));
+        releaseByChapter.set(chapterId, pending);
+      });
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      published.add(chapterId);
+      return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected chapter gate request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const execution = bridge.invoke("start_pipeline", { request: { projectId } });
+  try {
+    for (let attempt = 0; attempt < 200 && (releaseByChapter.get(chapterIds[0])?.length ?? 0) < 3; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(releaseByChapter.get(chapterIds[0])?.length, 3, "the first chapter should occupy all three scene slots");
+    assert.equal(generationCalls.some((call) => call.chapterId === chapterIds[1]), false, "the next chapter must wait behind the first chapter scene batch");
+    assert.ok(events.some((event) => event.event === "pipeline-progress"
+      && (event.payload.activeTaskLogs ?? []).some((task) => task.label.includes("场景改写") && task.status === "running")), "the running scene rows must be visible during the gate");
+    releaseByChapter.get(chapterIds[0]).splice(0).forEach((release) => release());
+    for (let attempt = 0; attempt < 200 && (releaseByChapter.get(chapterIds[1])?.length ?? 0) < 3; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(releaseByChapter.get(chapterIds[1])?.length, 3, "the second chapter should start after the first chapter settles");
+    assert.deepEqual(generationCalls.slice(0, 3).map((call) => call.chapterId), [chapterIds[0], chapterIds[0], chapterIds[0]]);
+    releaseByChapter.get(chapterIds[1]).splice(0).forEach((release) => release());
+    const result = await execution;
+    assert.equal(result.success, true);
+  } finally {
+    for (const releases of releaseByChapter.values()) releases.splice(0).forEach((release) => release());
+    await execution.catch(() => undefined);
+  }
 });
 
 test("a failed scene retry reuses successful scenes without regenerating the chapter", async () => {

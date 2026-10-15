@@ -1,43 +1,42 @@
 # Project Handoff
 
-Last updated: 2026-10-15 15:02 +08:00
+Last updated: 2026-10-16 03:08 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: implementation_ready_for_commit
 
 ## Current Goal
-修复自动模式改写事件的真实生命周期：场景改写只有取得模型并发槽位后显示“进行中”，排队任务继续显示“排队中”，并保持并发池与事件状态一致。
+完成自动模式改写调度、事件显示和双端打包验收后提交推送。
 
 ## Current Position
-- 已修复场景改写在模型池准入前提前发布 `pipeline-scene-status: running` 的问题；现在只在共享模型池准入回调中写入运行状态。
-- 自动模式的总结/识别活动行补齐 `status: running`，共享槽位占用可被事件面板准确呈现。
-- 已补充自动模式三路共享并发池回归断言，确认 3 个占用槽位都显示为进行中。
+- 自动模式共享模型池现在按优先级调度：手动单章重写 6，重试章节 5，普通章节改写 4，场景识别 3，总结 2。重试等待结束后会进入普通改写队列最前方；手动单章操作仍最高。
+- 章节改写只有字数分配成功后才会进入场景改写；同一章节场景可并发，普通章节按章节顺序等待前一章节场景批次全部结束。
+- 事件行保留字数分配和场景改写细分状态；真正拿到模型槽位后才显示「（进行中）」；等待槽位显示「（排队中）」；场景行隐藏 window-*；排队行全局最多 3 条。章节发布完成后清除该章节事件行。
+- 分配失败不再回退默认分配，因此不会在未确认预算时启动场景改写；失败章节进入带退避时间的重试队列。
+- 改写成功、失败场景重试复用已成功场景；完成后不会残留整章改写事件。
 
 ## Changed / Relevant Files
-- `apps/ui/src/workbench-bridge.ts`
-- `apps/ui/test/workbench-execution.test.mjs`
+- apps/ui/src/workbench-bridge.ts
+- apps/ui/test/workbench-execution.test.mjs
+- apps/ui/test/workbench.test.mjs
+- GIT_NOTES.md
+- .codex/HANDOFF.md
 
 ## Validation
-- `npm --prefix apps/ui run typecheck` passed.
-- `npm --prefix apps/ui run test:unit` passed: 135/135.
-- `npm run build:ui` passed.
-- `npm run build:android:release` passed; APK v2 verified. APK SHA-256: `50D8137487C909FFADAC193741635C96AA24122B49C2977E6CC257AC1FC35CFA`.
-- `npm run build:desktop:installer` passed after stopping the previously running desktop binary. EXE SHA-256: `832189A4B7D7D0CCE278B52E9EC3FBC26A43E88C9018E7CBAD79A67F36441D7D`; MSI: `D2C0B2695DCEB9EB8FACA88D2A38E5C055586153B5DB93BCACF50C8E90E2F3D2`; NSIS: `9A904F319CEBA5D410C07C7B2941E14051BCDADF54EA08B349F4399144CFE3F1`.
-- Android output: `D:/workspace/reNovel/apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`.
+- npm --prefix apps/ui run typecheck passed.
+- npm --prefix apps/ui run test:unit passed: 136/136.
+- Added regression coverage for running suffixes, maximum three queued rows, multi-scene parallelism, full chapter event cleanup, failed-scene reuse, and automatic chapter-order gating.
+- Android Release APK rebuilt, v2 signature verified, installed on emulator emulator-5554: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk, SHA-256 AFD47783BF7FAA539720EAA448D2DC2537277B2D07B9BD82BBDDAD3C37723B8B.
+- Latest APK embedded bundle is assets/index-CJ2lxu05.js; runtime inspection confirms running/queued labels and priority-6 logic. A real automatic Android project using the latest installed APK produced visible scene rows with 「（进行中）」 and 「（排队中）」, then reached automatic pending stage 5 with zero failed chapters.
+- Desktop release rebuilt and launched from the new EXE. A real automatic project with the local deterministic provider completed successfully; event frames contained visible running scene rows, queued rows, allocation success rows, and terminal pending stage 5.
+- Desktop artifacts: EXE DA9BC9E6DD0DDDE6902ED68B9BBA1DAD7CAA690FF72DB9051195441B40BBDDF6; MSI 27D851ED61CBC66823A4476BE28953F96C3129D9C271296FD592B35508B4F7B8; NSIS 90269AB81C880384870D43FA0C1E2B728B7B545FE9DC7E3298A2FCDA43930A24.
+- git diff --check clean apart from normal LF/CRLF warnings for handoff/docs.
 
-## Blockers / Risks
-- No code blockers. Desktop build initially hit a file lock because an old `renovel-native.exe` was running; the process was stopped and the build completed.
-- Existing untracked `.codex` diagnostics and user files were left untouched and are not part of the change.
+## Risks / Limits
+- The end-to-end runtime checks use the project's local deterministic provider harness to make every allocation and scene response reproducible. The source tests and event lifecycle are real; no claim is made about a remote provider's response quality.
+- Untracked .codex diagnostics, user files, assets/, novel/, and generated investigation artifacts remain outside the intended commit.
 
 ## Next Steps
-1. Commit only the two source/test files and this handoff/Git notes.
-2. Push `main` to `origin`.
-3. Deliver the new APK and desktop installer paths plus hashes for reinstall verification.
-
-## 2026-10-15 — APK embed verification after user reported old Android UI
-
-- Re-ran `npm run build:android:release` serially after the desktop build lock was cleared.
-- Installed the exact output APK on the available Android emulator with `adb install -r` successfully.
-- Verified the APK embeds `assets/assets/index-CpgSk_Wg.js` byte-for-byte identical to `apps/ui/dist/assets/index-CpgSk_Wg.js` (344,664 bytes; SHA-256 `26059b66ec58175f499213e8574e285f2dbd508d57acb3070fc7e9b3dc225ebe`) and the embedded bundle contains `pipeline-scene-status`.
-- APK SHA-256 remains `50D8137487C909FFADAC193741635C96AA24122B49C2977E6CC257AC1FC35CFA`; APK v2 signature verification passed.
-- The emulator launched to a blank initial WebView, so this run proves packaging and installation, but does not claim a real provider-backed in-progress chapter screenshot.
+1. Stop the locally started desktop/mock processes.
+2. Review staged diff.
+3. Commit the five intended tracked files and push main to origin.
