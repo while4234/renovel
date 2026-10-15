@@ -1614,8 +1614,8 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   const rewriteProgress = events.filter((event) => event.event === "pipeline-progress" && event.payload.stage === 4);
   assert.ok(rewriteProgress.length > 0, "automatic rewrite emits progress");
   for (const event of rewriteProgress) {
-    const keys = (event.payload.activeTaskLogs ?? []).map((task) => `${task.operation}:${task.chapterId}`);
-    assert.equal(new Set(keys).size, keys.length, "active rewrite rows are unique per operation and chapter");
+    const keys = (event.payload.activeTaskLogs ?? []).map((task) => `${task.operation}:${task.chapterId}:${task.taskId ?? ""}`);
+    assert.equal(new Set(keys).size, keys.length, "active rewrite rows are unique per operation, chapter, and subtask");
   }
 });
 
@@ -2709,11 +2709,14 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   assert.equal(result.success, true);
   assert.deepEqual(generationCalls.sort(), ["window-a", "window-b"]);
   assert.equal(maxActiveGenerations, 2);
-  for (const event of events.filter((item) => item.event === "pipeline-progress")) {
-    const rewriteLogs = (event.payload.activeTaskLogs ?? []).filter((task) => task.operation === "rewrite");
-    assert.ok(rewriteLogs.every((task) => task.label === "AI改写：多场景章节"), "scene calls stay grouped under one chapter-level rewrite row");
-    assert.equal(new Set(rewriteLogs.map((task) => `${task.operation}:${task.chapterId}`)).size, rewriteLogs.length);
-  }
+  const finalRewriteLogs = events
+    .filter((item) => item.event === "pipeline-progress")
+    .at(-1)?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
+  assert.ok(finalRewriteLogs.some((task) => task.label.includes("多场景章节 字数分配") && task.status === "completed"));
+  assert.ok(finalRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写1") && task.status === "completed"));
+  assert.ok(finalRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写2") && task.status === "completed"));
+  assert.ok(finalRewriteLogs.filter((task) => task.label.includes("场景改写")).every((task) => !task.label.includes("window-")));
+  assert.equal(new Set(finalRewriteLogs.map((task) => `${task.operation}:${task.chapterId}:${task.taskId ?? ""}`)).size, finalRewriteLogs.length);
   assert.ok(events.some((event) => event.event === "pipeline-scene-status" && event.payload.status === "completed"));
 });
 
@@ -2722,6 +2725,7 @@ test("a failed scene retry reuses successful scenes without regenerating the cha
   const projectId = "project-scene-retry";
   const runId = "run-scene-retry";
   const generationCounts = new Map();
+  const events = [];
   let publishCount = 0;
   let failWindowB = true;
   const candidate = (id) => ({ id, chapterId: "chapter-scene-retry", reviewRequired: false, source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" } });
@@ -2759,15 +2763,27 @@ test("a failed scene retry reuses successful scenes without regenerating the cha
     if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
     throw new Error(`unexpected scene retry request: ${method} ${url}`);
   };
-  const bridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage: () => undefined } }) });
+  const bridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }) });
   const first = await bridge.invoke("start_rewrite_stage", { projectId });
   assert.equal(first.success, true);
   assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 1 });
   assert.equal(publishCount, 0);
+  const firstRewriteLogs = events
+    .filter((item) => item.event === "pipeline-progress")
+    .at(-1)?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
+  assert.ok(firstRewriteLogs.some((task) => task.label.includes("场景改写1") && task.status === "completed"));
+  assert.ok(firstRewriteLogs.some((task) => task.label.includes("场景改写2") && task.status === "error"));
+  assert.ok(firstRewriteLogs.filter((task) => task.label.includes("场景改写")).every((task) => !task.label.includes("window-")));
   const retry = await bridge.invoke("retry_failed", { projectId, chapterIds: ["chapter-scene-retry"] });
   assert.equal(retry.success, true);
   assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 2 });
   assert.equal(publishCount, 1);
+  const retryRewriteLogs = events
+    .filter((item) => item.event === "pipeline-progress")
+    .at(-1)?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
+  assert.ok(retryRewriteLogs.some((task) => task.label.includes("场景改写1") && task.status === "reused"));
+  assert.ok(retryRewriteLogs.some((task) => task.label.includes("场景改写2") && task.status === "completed"));
+  assert.ok(retryRewriteLogs.filter((task) => task.label.includes("场景改写")).every((task) => !task.label.includes("window-")));
   const regenerated = await bridge.invoke("regenerate_rewrite", { projectId, chapterIds: ["chapter-scene-retry"] });
   assert.equal(regenerated.success, true);
   assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 2, "window-b": 3 });

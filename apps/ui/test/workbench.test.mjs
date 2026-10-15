@@ -39,7 +39,9 @@ test("rewrite generation allocates multi-window chapters before parallel scene p
   assert.match(bridge, /modelRequest\(stage,/);
   assert.match(bridge, /modelRequest\(4,/);
   assert.match(bridge, /const compactActiveTaskLogs =/);
-  assert.match(bridge, /const key = `\$\{normalized\.operation\}:\$\{chapterId\}`/);
+  assert.match(bridge, /const activeTaskLogKey =/);
+  assert.match(bridge, /const key = activeTaskLogKey\(normalized\)/);
+  assert.match(bridge, /taskName\.startsWith\("场景改写"\)/);
   assert.match(bridge, /candidate\.priority > selected\.priority/);
   assert.match(bridge, /rewriteTasks\.length === 0/);
   assert.match(bridge, /attempt\.binding/);
@@ -116,9 +118,14 @@ test("legacy identification stage waits for the explicit Continue action", async
 
 test("automatic paused workspaces keep identification and rewrite navigation available", async () => {
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const patcher = await read("scripts/patch-legacy-progress.mjs");
   assert.match(progress, /h\.project\?\.defaultMode==="auto"&&a\.value!==Y\.RUNNING&&s\.value>=k\.SUMMARIZE&&u\.stage<k\.MERGE_BOOK/);
   assert.match(progress, /n=S\(\(\)=>r\.isManualMode\|\|r\.selectedStage===k\.REWRITE\|\|r\.currentStage===k\.REWRITE\)/);
+  assert.match(progress, /key:`\$\{R\.operation\}:\$\{R\.chapterId\}:\$\{R\.taskId\|\|R\.windowId\|\|R\.sceneIndex\|\|""\}`/);
+  assert.doesNotMatch(progress, /c\.isRunning&&t\.activeTaskLogsByProject/);
+  assert.match(pipeline, /a\.currentStage!==4/);
+  assert.match(pipeline, /a\.taskId\|\|a\.windowId\|\|a\.sceneIndex/);
   assert.match(patcher, /automatic paused stages remain navigable/);
   assert.match(patcher, /rewrite action follows selected stage/);
 });
@@ -436,7 +443,7 @@ test("summary retries publish the active chapter and clear it in finally", async
   assert.match(bridge, /projectStageOverrides\.set\(projectId, nextStage\)/);
 });
 
-test("automatic processing exposes merged chapter-level task logs for every lane", async () => {
+test("automatic processing exposes separate chapter rewrite task logs for every lane", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
@@ -451,6 +458,7 @@ test("automatic processing exposes merged chapter-level task logs for every lane
   assert.match(pipeline, /setProjectActiveTaskLogs/);
   assert.match(progress, /data-renovel-active-task-logs/);
   assert.match(progress, /activeTaskLogsByProject/);
+  assert.match(progress, /刷新改写章节详情失败/);
   // The conditional log subtree must use the compiler's block helpers. A
   // hand-built element here makes the pause transition misalign dynamic
   // children and drops the settings button's click handler in WebView.
@@ -656,7 +664,7 @@ test("pause clears visible execution state and lets settings unlock immediately"
   assert.match(projectDialog, /runningProjectIds/);
   assert.match(pipeline, /updateProjectStatus\?\.\(t,i\.PENDING,n\)/);
   assert.match(pipeline, /updatePipelineCancelled\(\{projectId:t/);
-  assert.match(pipeline, /a\.status!==i\.RUNNING&&\(this\.setProjectActiveChapterTitles\(a\.projectId,\[\]\),this\.setProjectActiveTaskLogs\(a\.projectId,\[\]\)\)/);
+  assert.match(pipeline, /a\.status!==i\.RUNNING&&a\.currentStage!==4&&\(this\.setProjectActiveChapterTitles\(a\.projectId,\[\]\),this\.setProjectActiveTaskLogs\(a\.projectId,\[\]\)\)/);
   assert.match(patchScript, /immediate pause state/);
 });
 

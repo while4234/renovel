@@ -139,6 +139,17 @@ const patches = [
     original: 'e("div",pc,[e("div",{class:te(["progress-bar",{"is-running":c.isRunning,"is-completed":P.value===100}])},[e("div",{class:"progress-fill",style:Ie({width:P.value+"%"})},null,4)],2)]),e("div",_c,',
     replacement: 'e("div",pc,[e("div",{class:te(["progress-bar",{"is-running":c.isRunning,"is-completed":P.value===100}])},[e("div",{class:"progress-fill",style:Ie({width:P.value+"%"})},null,4)],2)]),c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?e("div",{class:"active-task-logs","data-renovel-active-task-logs":"processing",role:"status","aria-live":"polite"},t.activeTaskLogsByProject[c.projectId].map(R=>e("div",{class:"active-task-log",key:`${R.operation}:${R.chapterId}`},[e("span",{class:"active-task-log-label"},R.label||`${R.stageName}：${R.chapterTitle}`)]))):U("",!0),e("div",_c,',
   },
+  {
+    name: "active task logs keep rewrite subtasks distinct",
+    alreadyPatched: 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}`',
+    original: 'key:`${R.operation}:${R.chapterId}`',
+    replacement: 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}`',
+  },
+  {
+    name: "rewrite task logs remain visible after failure",
+    original: 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?',
+    replacement: 't.activeTaskLogsByProject?.[c.projectId]?.length?',
+  },
 ];
 
 let patched = source;
@@ -154,6 +165,15 @@ for (const patch of patches) {
     throw new Error(`legacy Progress asset is not at the expected revision (${patch.name})`);
   }
   patched = patched.replace(patch.original, patch.replacement);
+  changed = true;
+}
+
+// The active-task footer should remain visible after a rewrite failure so the
+// scene rows explain which calls succeeded and which one needs a retry.
+const runningActiveTaskLogGuard = 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?';
+const retainedActiveTaskLogGuard = 't.activeTaskLogsByProject?.[c.projectId]?.length?';
+if (patched.includes(runningActiveTaskLogGuard)) {
+  patched = patched.replace(runningActiveTaskLogGuard, retainedActiveTaskLogGuard);
   changed = true;
 }
 
@@ -577,6 +597,18 @@ if (!patched.includes(compiledActiveTaskLogRender) && patched.includes(legacyAct
   changed = true;
 }
 
+// A rewrite completion updates the chapter list first, while the selected
+// chapter object can still be the compact index row without rewritten text.
+// Hydrate that selected chapter immediately after its terminal event so the
+// reader changes from "暂无改写内容" to the published text without requiring
+// the user to switch away and back.
+const selectedRewriteDetailRefresh = 'V&&V===f.value&&setTimeout(async()=>{await _()},500)';
+const hydratedSelectedRewriteDetailRefresh = 'V&&V===f.value&&setTimeout(async()=>{await _();if(!h.value)try{const loaded=await Z("get_chapter",{id:V,projectId:l.value}),position=m.currentChapters.findIndex(chapter=>chapter.id===V);loaded?.success&&position>=0&&(m.currentChapters[position]={...m.currentChapters[position],...loaded.data})}catch(error){console.error("刷新改写章节详情失败",error)}},500)';
+if (patched.includes(selectedRewriteDetailRefresh) && !patched.includes(hydratedSelectedRewriteDetailRefresh)) {
+  patched = patched.replace(selectedRewriteDetailRefresh, hydratedSelectedRewriteDetailRefresh);
+  changed = true;
+}
+
 if (changed) await writeFile(assetPath, patched, "utf8");
 
 // Opening project settings immediately after Pause used to re-lock the dialog
@@ -709,7 +741,8 @@ if (!pipeline.includes(startCancellationResetReplacement)) {
 const projectStatusCleanupMarker = 't.push(await r("pipeline-project-status",e=>{const a=e.payload;this.setProjectRunning(a.projectId,a.status===i.RUNNING);a.status===i.RUNNING&&o().clearProjectError?.(a.projectId);o().updateProjectStatus(a.projectId,a.status,a.currentStage)}))';
 const currentProjectStatusCleanupMarker = 't.push(await r("pipeline-project-status",e=>{const a=e.payload;this.setProjectRunning(a.projectId,a.status===i.RUNNING),a.status===i.RUNNING&&o().clearProjectError?.(a.projectId),o().updateProjectStatus(a.projectId,a.status,a.currentStage)}))';
 const projectStatusCleanupReplacement = 't.push(await r("pipeline-project-status",e=>{const a=e.payload;this.setProjectRunning(a.projectId,a.status===i.RUNNING),a.status===i.RUNNING&&o().clearProjectError?.(a.projectId),a.status!==i.RUNNING&&(this.setProjectActiveChapterTitles(a.projectId,[]),this.setProjectActiveTaskLogs(a.projectId,[])),o().updateProjectStatus(a.projectId,a.status,a.currentStage)}))';
-if (!pipeline.includes(projectStatusCleanupReplacement)) {
+const rewriteProjectStatusCleanupReplacement = 'a.status!==i.RUNNING&&a.currentStage!==4&&(this.setProjectActiveChapterTitles(a.projectId,[]),this.setProjectActiveTaskLogs(a.projectId,[]))';
+if (!pipeline.includes(projectStatusCleanupReplacement) && !pipeline.includes(rewriteProjectStatusCleanupReplacement)) {
   const marker = pipeline.includes(projectStatusCleanupMarker)
     ? projectStatusCleanupMarker
     : currentProjectStatusCleanupMarker;
@@ -787,8 +820,8 @@ if (!pipeline.includes(startTransportFailureReplacement)) {
 const activeTaskPatches = [
   ["activeChapterTitles:[],activeChapterTitlesByProject:{},lastStageStart:", "activeChapterTitles:[],activeChapterTitlesByProject:{},activeTaskLogsByProject:{},lastStageStart:"],
   ["activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],recentLogs:", "activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],activeTaskLogsForProject:t=>e=>t.activeTaskLogsByProject[e]||[],recentLogs:"],
-  ["setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setCurrentProject(t)", "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs(t,e){if(!t)return;const s=[],n=new Set;for(const a of Array.isArray(e)?e:[]){if(!a)continue;const i=`${a.operation||a.stageName||\"task\"}:${a.chapterId||a.chapterTitle||a.label||\"\"}`;n.has(i)||(n.add(i),s.push(a))}this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}},setCurrentProject(t)"],
-  ["this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning", "this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning"],
+  ["setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setCurrentProject(t)", "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs(t,e){if(!t)return;const s=[],n=new Set;for(const a of Array.isArray(e)?e:[]){if(!a)continue;const i=`${a.operation||a.stageName||\"task\"}:${a.chapterId||a.chapterTitle||a.label||\"\"}:${a.taskId||a.windowId||a.sceneIndex||\"\"}`;n.has(i)||(n.add(i),s.push(a))}this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}},setCurrentProject(t)"],
+  ["this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning", "this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.stage===4||this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning"],
   ["this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);", "this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectActiveTaskLogs(e.payload.projectId,e.payload.activeTaskLogs);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);"],
   ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineComplete", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineComplete"],
   ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineCancelled", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineCancelled"],
@@ -809,6 +842,36 @@ for (const [original, replacement] of activeTaskPatches) {
   if (pipeline.includes(replacement)) continue;
   if (!pipeline.includes(original)) throw new Error("legacy pipeline asset is not at the expected revision (active task logs)");
   pipeline = pipeline.replace(original, replacement);
+  activeTasksChanged = true;
+}
+// Preserve separate rewrite subtasks when the active-task store receives more
+// than one scene for the same chapter. Older bundles keyed only by operation
+// and chapter, which collapsed allocation and all scene rows into one entry.
+const legacyActiveTaskKey = 'const i=`${a.operation||a.stageName||"task"}:${a.chapterId||a.chapterTitle||a.label||""}`;';
+const detailedActiveTaskKey = 'const i=`${a.operation||a.stageName||"task"}:${a.chapterId||a.chapterTitle||a.label||""}:${a.taskId||a.windowId||a.sceneIndex||""}`;';
+if (pipeline.includes(legacyActiveTaskKey) && !pipeline.includes(detailedActiveTaskKey)) {
+  pipeline = pipeline.replace(legacyActiveTaskKey, detailedActiveTaskKey);
+  activeTasksChanged = true;
+}
+// Keep the final rewrite scene rows available after a failed/pending rewrite
+// so the user can see which scene succeeded before pressing retry. Summary
+// and identification stage transitions still clear their transient rows.
+const rewriteStageCompletionClear = 'this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode==="automatic"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning';
+const rewriteStageCompletionKeep = 'this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.stage===4||this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode==="automatic"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning';
+if (pipeline.includes(rewriteStageCompletionClear) && !pipeline.includes(rewriteStageCompletionKeep)) {
+  pipeline = pipeline.replace(rewriteStageCompletionClear, rewriteStageCompletionKeep);
+  activeTasksChanged = true;
+}
+const pendingRewriteStatusClear = 'a.status!==i.RUNNING&&(this.setProjectActiveChapterTitles(a.projectId,[]),this.setProjectActiveTaskLogs(a.projectId,[])),o().updateProjectStatus';
+const pendingRewriteStatusKeep = 'a.status!==i.RUNNING&&a.currentStage!==4&&(this.setProjectActiveChapterTitles(a.projectId,[]),this.setProjectActiveTaskLogs(a.projectId,[])),o().updateProjectStatus';
+if (pipeline.includes(pendingRewriteStatusClear) && !pipeline.includes(pendingRewriteStatusKeep)) {
+  pipeline = pipeline.replace(pendingRewriteStatusClear, pendingRewriteStatusKeep);
+  activeTasksChanged = true;
+}
+const startTaskClearMarker = 'this.error=null;this.updatePipelineCancelled(null);this.setProjectRunning(t,!0);';
+const startTaskClearReplacement = 'this.error=null;this.updatePipelineCancelled(null);this.setProjectRunning(t,!0);this.setProjectActiveTaskLogs(t,[]);';
+if (pipeline.includes(startTaskClearMarker) && !pipeline.includes(startTaskClearReplacement)) {
+  pipeline = pipeline.replace(startTaskClearMarker, startTaskClearReplacement);
   activeTasksChanged = true;
 }
 if (activeTasksChanged) await writeFile(pipelineAssetPath, pipeline, "utf8");
