@@ -42,7 +42,7 @@ Status: done
 - none
 
 ## Next Steps
-1. `main` 已推送，`origin/main` 当前指向 `e515ac5`，包含 `4a983cc` 与验收文档。
+1. `main` 已推送，`origin/main` 已包含 `4a983cc`、验收文档和本交接记录。
 2. Keep the generated artifacts in their ignored build directories for release distribution.
 
 ## Notes For Next Session
