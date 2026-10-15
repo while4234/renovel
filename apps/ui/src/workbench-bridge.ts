@@ -6068,6 +6068,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             completedCount += 1;
             projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
             executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });
+            // Scene rows explain an in-flight chapter and failed-chapter
+            // retries. Once the whole chapter is published successfully,
+            // remove its transient rows so the footer no longer reports a
+            // completed chapter as active work.
+            clearRewriteTaskLogs(job.chapterId);
           } catch (error) {
             if (isAbort(error)) throw error;
             const message = error instanceof Error ? error.message : String(error);

@@ -451,6 +451,7 @@ test("automatic processing exposes separate chapter rewrite task logs for every 
   assert.match(bridge, /type ActiveTaskLog =/);
   assert.match(bridge, /activeTaskLog\(4, chapterId/);
   assert.match(bridge, /activeTaskLogs: logs/);
+  assert.match(bridge, /status: "completed"[\s\S]*?clearRewriteTaskLogs\(job\.chapterId\)/);
   assert.match(bridge, /等待重试：/);
   assert.match(bridge, /automaticExecutions\.get\(projectId\)\?\.activeSummaryTaskLogs/);
   assert.match(bridge, /activeTaskLogs,/);
