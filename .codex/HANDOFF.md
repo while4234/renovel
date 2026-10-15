@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-16 03:08 +08:00
+Last updated: 2026-10-16 03:15 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: implementation_ready_for_commit
+Status: pushed
 
 ## Current Goal
 完成自动模式改写调度、事件显示和双端打包验收后提交推送。
@@ -30,13 +30,11 @@ Status: implementation_ready_for_commit
 - Latest APK embedded bundle is assets/index-CJ2lxu05.js; runtime inspection confirms running/queued labels and priority-6 logic. A real automatic Android project using the latest installed APK produced visible scene rows with 「（进行中）」 and 「（排队中）」, then reached automatic pending stage 5 with zero failed chapters.
 - Desktop release rebuilt and launched from the new EXE. A real automatic project with the local deterministic provider completed successfully; event frames contained visible running scene rows, queued rows, allocation success rows, and terminal pending stage 5.
 - Desktop artifacts: EXE DA9BC9E6DD0DDDE6902ED68B9BBA1DAD7CAA690FF72DB9051195441B40BBDDF6; MSI 27D851ED61CBC66823A4476BE28953F96C3129D9C271296FD592B35508B4F7B8; NSIS 90269AB81C880384870D43FA0C1E2B728B7B545FE9DC7E3298A2FCDA43930A24.
-- git diff --check clean apart from normal LF/CRLF warnings for handoff/docs.
+- Source commit 6b56484 (`fix: enforce automatic rewrite ordering and event visibility`) was pushed to origin/main.
 
 ## Risks / Limits
 - The end-to-end runtime checks use the project's local deterministic provider harness to make every allocation and scene response reproducible. The source tests and event lifecycle are real; no claim is made about a remote provider's response quality.
 - Untracked .codex diagnostics, user files, assets/, novel/, and generated investigation artifacts remain outside the intended commit.
 
 ## Next Steps
-1. Stop the locally started desktop/mock processes.
-2. Review staged diff.
-3. Commit the five intended tracked files and push main to origin.
+- No further source action is required for this request.
