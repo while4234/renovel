@@ -1100,3 +1100,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI typecheck; UI unit tests 135/135; UI build; Windows EXE/MSI/NSIS installer build; Android arm64 Release APK and v2 signature verification.
 - Artifacts: APK `50D8137487C909FFADAC193741635C96AA24122B49C2977E6CC257AC1FC35CFA`; EXE `832189A4B7D7D0CCE278B52E9EC3FBC26A43E88C9018E7CBAD79A67F36441D7D`; MSI `D2C0B2695DCEB9EB8FACA88D2A38E5C055586153B5DB93BCACF50C8E90E2F3D2`; NSIS `9A904F319CEBA5D410C07C7B2941E14051BCDADF54EA08B349F4399144CFE3F1`.
 - Source files: `apps/ui/src/workbench-bridge.ts`, `apps/ui/test/workbench-execution.test.mjs`.
+
+## 2026-10-15 — Rebuilt and byte-checked Android APK
+
+- Re-ran the Android arm64 Release build serially after the user reported the installed app still looked old.
+- `adb install -r` succeeded on the available emulator.
+- APK embedded UI bundle `assets/assets/index-CpgSk_Wg.js` matches `apps/ui/dist/assets/index-CpgSk_Wg.js` byte-for-byte: 344,664 bytes, SHA-256 `26059b66ec58175f499213e8574e285f2dbd508d57acb3070fc7e9b3dc225ebe`; embedded bundle contains `pipeline-scene-status`.
+- APK SHA-256 `50D8137487C909FFADAC193741635C96AA24122B49C2977E6CC257AC1FC35CFA`; APK v2 verification passed.
+- Emulator startup was blank, so no provider-backed real-task screenshot was claimed.

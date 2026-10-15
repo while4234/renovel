@@ -33,3 +33,11 @@ Status: ready_for_review
 1. Commit only the two source/test files and this handoff/Git notes.
 2. Push `main` to `origin`.
 3. Deliver the new APK and desktop installer paths plus hashes for reinstall verification.
+
+## 2026-10-15 — APK embed verification after user reported old Android UI
+
+- Re-ran `npm run build:android:release` serially after the desktop build lock was cleared.
+- Installed the exact output APK on the available Android emulator with `adb install -r` successfully.
+- Verified the APK embeds `assets/assets/index-CpgSk_Wg.js` byte-for-byte identical to `apps/ui/dist/assets/index-CpgSk_Wg.js` (344,664 bytes; SHA-256 `26059b66ec58175f499213e8574e285f2dbd508d57acb3070fc7e9b3dc225ebe`) and the embedded bundle contains `pipeline-scene-status`.
+- APK SHA-256 remains `50D8137487C909FFADAC193741635C96AA24122B49C2977E6CC257AC1FC35CFA`; APK v2 signature verification passed.
+- The emulator launched to a blank initial WebView, so this run proves packaging and installation, but does not claim a real provider-backed in-progress chapter screenshot.
