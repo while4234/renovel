@@ -2670,11 +2670,11 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   let activeGenerations = 0;
   let maxActiveGenerations = 0;
   const candidate = (id) => ({ id, chapterId: "chapter-multi-scene", reviewRequired: false, source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" } });
-  const candidates = [candidate("scene-a"), candidate("scene-b")];
+  const candidates = [candidate("scene-a"), candidate("scene-b"), candidate("scene-c"), candidate("scene-d")];
   const summaryRun = { id: runId, status: "completed", sourceId: "source-multi-scene", sourceRevision: 1, splitRevision: 1 };
   const workspace = {
     project: { id: projectId, name: "多场景并行验收", status: "pending", currentStage: 4 },
-    snapshot: { id: "snapshot-multi-scene", mode: "semi_automatic", processingMode: "semi_automatic", targetCharacters: 500, configJson: JSON.stringify({ autoRetryCount: 0 }) },
+    snapshot: { id: "snapshot-multi-scene", mode: "semi_automatic", processingMode: "semi_automatic", targetCharacters: 500, concurrency: 3, configJson: JSON.stringify({ autoRetryCount: 0, concurrency: 3 }) },
     source: { id: "source-multi-scene", revision: 1, hash: "source-hash" },
     split: { id: "split-multi-scene", revision: 1 }, summaryRun,
     chapters: [{ id: "chapter-multi-scene", title: "多场景章节", order: 0, text: "原文", needsRewrite: true, summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}, {}] }) }, rewriteReason: { scenes: candidates.map((item) => ({ id: item.id })) } }],
@@ -2688,8 +2688,8 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
     if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [summaryRun] };
     if (url === `/api/summary-runs/${runId}/scene-candidates`) return { candidates };
     if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: { scenes: candidates, categoryRules: [] } };
-    if (url === "/api/rewrite/plan" && method === "POST") return { plan: { planId: "plan-multi-scene", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: [{ windowId: "window-a", targetDelta: 250, startByte: 0, endByte: 5, expectedOriginalHash: "source-hash", originalText: "原文" }, { windowId: "window-b", targetDelta: 250, startByte: 5, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }] } };
-    if (url === "/api/rewrite/allocate" && method === "POST") return { groups: [{ windowIds: ["window-a", "window-b"], budgets: [{ windowId: "window-a", targetDelta: 250 }, { windowId: "window-b", targetDelta: 250 }] }] };
+    if (url === "/api/rewrite/plan" && method === "POST") return { plan: { planId: "plan-multi-scene", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: ["a", "b", "c", "d"].map((suffix, index) => ({ windowId: `window-${suffix}`, targetDelta: 125, startByte: index * 5, endByte: (index + 1) * 5, expectedOriginalHash: "source-hash", originalText: "原文" })) } };
+    if (url === "/api/rewrite/allocate" && method === "POST") return { groups: ["a", "b", "c", "d"].map((suffix) => ({ windowIds: [`window-${suffix}`], budgets: [{ windowId: `window-${suffix}`, targetDelta: 125 }] })) };
     if (url === "/api/rewrite/generate" && method === "POST") {
       const body = JSON.parse(init.body);
       const windowId = body.plan.windows[0].windowId;
@@ -2702,8 +2702,8 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
     }
     if (url === "/api/rewrite/publish" && method === "POST") {
       const body = JSON.parse(init.body);
-      assert.equal(body.plan.windows.length, 2);
-      assert.deepEqual(JSON.parse(body.responseJson).replacements.map((item) => item.windowId), ["window-a", "window-b"]);
+      assert.equal(body.plan.windows.length, 4);
+      assert.deepEqual(JSON.parse(body.responseJson).replacements.map((item) => item.windowId), ["window-a", "window-b", "window-c", "window-d"]);
       return { result: { quality: [{ chapterId: "chapter-multi-scene", evaluation: { status: "passed", actualDelta: 500 } }] } };
     }
     if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
@@ -2712,8 +2712,16 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   const bridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }) });
   const result = await bridge.invoke("start_rewrite_stage", { projectId });
   assert.equal(result.success, true);
-  assert.deepEqual(generationCalls.sort(), ["window-a", "window-b"]);
-  assert.equal(maxActiveGenerations, 2);
+  assert.deepEqual(generationCalls.sort(), ["window-a", "window-b", "window-c", "window-d"]);
+  assert.equal(maxActiveGenerations, 3, "the configured provider concurrency must be enforced");
+  const rewriteProgressFrames = events
+    .filter((item) => item.event === "pipeline-progress")
+    .map((item) => item.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? []);
+  const maxDisplayedRunning = Math.max(...rewriteProgressFrames.map((logs) => logs.filter((task) => task.status === "running").length));
+  assert.ok(maxDisplayedRunning <= 3, `rewrite events must show at most 3 admitted tasks, got ${maxDisplayedRunning}`);
+  assert.ok(rewriteProgressFrames.some((logs) => logs.filter((task) => task.status === "queued").length >= 1), "queued scenes remain visible until a provider slot is admitted");
+  const maxDisplayedQueued = Math.max(...rewriteProgressFrames.map((logs) => logs.filter((task) => task.status === "queued").length));
+  assert.ok(maxDisplayedQueued <= 3, `rewrite events must show at most 3 queued tasks, got ${maxDisplayedQueued}`);
   const completedRewriteFrame = events
     .filter((item) => item.event === "pipeline-progress")
     .findLast((item) => (item.payload.activeTaskLogs ?? []).some((task) => task.operation === "rewrite" && task.status === "completed"));
@@ -2721,6 +2729,8 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 字数分配") && task.status === "completed"));
   assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写1") && task.status === "completed"));
   assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写2") && task.status === "completed"));
+  assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写3") && task.status === "completed"));
+  assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写4") && task.status === "completed"));
   assert.ok(completedRewriteLogs.filter((task) => task.label.includes("场景改写")).every((task) => !task.label.includes("window-")));
   const finalRewriteLogs = events
     .filter((item) => item.event === "pipeline-progress")

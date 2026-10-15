@@ -1,5 +1,14 @@
 # Git Notes
 
+## 2026-10-15 — Bound rewrite queue event display and provider admission state
+
+- Rewrite scene rows become `进行中` only after the shared model pool admits the provider request. Slot handoff yields one event turn so the previous scene is marked terminal before the next scene appears as running.
+- Published chapters clear stale retry markers, queued/active rewrite markers, and old allocation/scene event rows, including when publication is observed after a pause or restart. Identification failures remain before rewrite as expected.
+- Progress event payloads preserve running and terminal rows but expose at most the first three queued rows in insertion order. Added a four-scene concurrency-3 regression covering actual provider concurrency, running display, queue display, and hidden window IDs.
+- Validation: UI typecheck; workbench 46/46; execution 40/40; UI unit 135/135; UI build; Windows EXE/MSI/NSIS installer build; Android arm64 Release APK and APK v2 verification; `git diff --check`.
+- Artifacts: EXE `0B468DC30C6DE6D77D1D07091BFF2D80EDE0DB1F720CE39266ADED300153628F`; MSI `9735AB0BD627E30094280A08C3A108645E373248D9FF723609041DC6750C2EC7`; NSIS `0637ACD4D696BA87DECE511DAA692C564B9C06C0EB5B6796603525AA2C9C213A`; Android APK `1A601BAD3239E98DE941F3B2E34CCCD23A96F48260C10429900B180AABDE227B`.
+- Source files: `apps/ui/src/workbench-bridge.ts`, `apps/ui/test/workbench-execution.test.mjs`.
+
 ## 2026-10-15 — Clear completed rewrite event rows
 
 - Fixed the rewrite success lifecycle: after atomic chapter publication succeeds, the chapter's transient word-allocation and scene task rows are removed. Failed chapters retain their per-scene outcome rows for retry.
