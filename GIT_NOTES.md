@@ -1,5 +1,14 @@
 # Git Notes
 
+## 2026-10-16 — Recover incomplete automatic rewrite allocation responses
+
+- Root cause: the provider's optional grouping response can omit a planned window; the source-bound validator correctly detected the gap, but automatic mode treated this optimization call as a hard chapter failure.
+- Fix: keep strict validation for valid grouping output, then fall back to deterministic one-window groups using the immutable planner budgets when provider JSON is incomplete or malformed. Invalid source-bound plans still return a request error.
+- Added server regression coverage for an incomplete two-window response and verified that both planner budgets are retained.
+- Validation: `cargo fmt --package renovel-server -- --check`; `cargo test -p renovel-server` (42 library + 3 binary); UI typecheck; UI unit tests 137/137; contract checks; desktop and Android release builds; Android APK v2 signature verification; desktop release launch; Android install/launch.
+- Artifacts: EXE `AC8D8A75DE21D59A0AE1BE046C3C01AB77593E34EF2BC3E87DB836805D9AECA8`; MSI `8182AAF4E44EFE35C8E336D5514F83081DAC7E7A307E0AA803B9CE86B2028FCB`; NSIS `E1886E82AFDC7803F940A6477FEBEDC0C1F9BA82590D16CC74260C724A310A60`; Android APK `8BBBE04523A71D972B0C4E3F3BF5BFCE6468F49E07B40AB132F0A1531D91BC3F`.
+- Source file: `apps/server/src/lib.rs`.
+
 ## 2026-10-15 — Bound rewrite queue event display and provider admission state
 
 - Rewrite scene rows become `进行中` only after the shared model pool admits the provider request. Slot handoff yields one event turn so the previous scene is marked terminal before the next scene appears as running.

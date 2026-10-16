@@ -1251,22 +1251,24 @@ async fn allocate_rewrite(
             Ok(response) => response,
             Err(error) => return provider_error_response(error).into_response(),
         };
-        let parsed = match parse_rewrite_allocation_response(&response.text) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
-                )
-                    .into_response();
-            }
-        };
-        let part_groups = match normalize_rewrite_allocation(&part.plan, &part.chapters, &parsed) {
+        // Grouping is an optimization: the source-bound plan already owns
+        // every window and its immutable budget.  A provider can therefore
+        // never invalidate the rewrite itself by returning incomplete JSON or
+        // omitting a window from this optional grouping response.  Keep the
+        // strict validator for valid model output, but fall back to one
+        // deterministic group per window when the model response is malformed.
+        // This preserves the frozen budget and lets automatic mode continue
+        // after a transient/partial provider response.
+        let part_groups = match normalize_or_default_rewrite_allocation(
+            &part.plan,
+            &part.chapters,
+            &response.text,
+        ) {
             Ok(groups) => groups,
             Err(error) => {
                 return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({"error": format!("provider allocation response was invalid: {error}"), "kind": "format_error"})),
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("rewrite allocation plan is invalid: {error}")})),
                 )
                     .into_response();
             }
@@ -1728,6 +1730,23 @@ fn normalize_rewrite_allocation(
         ));
     }
     Ok(normalized_groups)
+}
+
+fn normalize_or_default_rewrite_allocation(
+    plan: &RewritePlan,
+    chapters: &[RewriteGenerationChapter],
+    response_text: &str,
+) -> Result<Vec<RewriteAllocationGroup>, String> {
+    let fallback = normalize_rewrite_allocation(
+        plan,
+        chapters,
+        &RewriteAllocationModelResponse {
+            groups: default_rewrite_allocation(plan),
+        },
+    )?;
+    Ok(parse_rewrite_allocation_response(response_text)
+        .and_then(|response| normalize_rewrite_allocation(plan, chapters, &response))
+        .unwrap_or(fallback))
 }
 
 fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> String {
@@ -6860,6 +6879,40 @@ mod tests {
         plan.windows[1].start_byte = 8;
         let gap = normalize_rewrite_allocation(&plan, &chapters, &adjacent);
         assert!(gap.is_err());
+    }
+
+    #[test]
+    fn invalid_allocation_response_falls_back_to_source_bound_singletons() {
+        let mut plan = prompt_test_plan(&["cat_a", "cat_z"]);
+        plan.total_target_delta = 20;
+        plan.target_delta = 20;
+        for (index, window) in plan.windows.iter_mut().enumerate() {
+            window.target_delta = 10;
+            window.start_byte = index * 6;
+            window.end_byte = index * 6 + 6;
+        }
+        let chapters = vec![RewriteGenerationChapter {
+            chapter: RewriteChapter {
+                chapter_id: "chapter-4".to_owned(),
+                text: "完整章节".to_owned(),
+                protected_ranges: Vec::new(),
+                preceding_context: String::new(),
+                following_context: String::new(),
+            },
+            title: "第四章".to_owned(),
+            summary: serde_json::Value::Null,
+            rewrite_reason: serde_json::Value::Null,
+        }];
+        let incomplete = r#"{"groups":[{"windowIds":["window-0"],"budgets":[{"windowId":"window-0","targetDelta":20}]}]}"#;
+
+        let groups = normalize_or_default_rewrite_allocation(&plan, &chapters, incomplete)
+            .expect("source-bound fallback allocation");
+
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].window_ids, vec!["window-0"]);
+        assert_eq!(groups[1].window_ids, vec!["window-1"]);
+        assert_eq!(groups[0].budgets[0].target_delta, 10);
+        assert_eq!(groups[1].budgets[0].target_delta, 10);
     }
 
     #[test]
