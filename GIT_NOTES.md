@@ -1145,3 +1145,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - `npm run test:unit`, `npm run test:contracts`, UI build, desktop installer build, Android release build, APK v2 verification, and dual-host runtime acceptance passed. Workspace `cargo fmt --check` still reports an untouched formatting difference at `crates/storage/src/lib.rs:2574`.
 
 - Implementation commit: db3cbc0 (fix: keep rewrite progress live across native routes).
+
+## 2026-10-17 — Status-aware rewrite event DOM rendering
+
+- Root cause: the legacy Progress Vue list keyed active task rows only by operation/chapter/task identity. When a scene was admitted, Pinia and the raw pipeline event changed from `queued` to `running`, but Vue reused the existing DOM row and kept the visible `（排队中）` text until terminal completion.
+- Fix: include `status` in the active-task row key, make the patcher recognize the new final form idempotently, and update the regression assertion. The checked-in legacy asset is rebuilt so desktop and Android use the same fix.
+- Real acceptance: Android project `9480de84-d199-47a0-8131-c2810bd6b25e` and desktop project `555edeb8-115e-4e79-ba81-ed777c65446a` both ran with concurrency 3; iframe DOM showed three simultaneous numbered scene rows with `（进行中）`, then each changed to `（成功）` without switching projects or chapters.
+- Validation: UI 137/137; Rust workspace tests; Android Release arm64 build and APK v2 signature; desktop EXE/MSI/NSIS build; Android and desktop DOM-level runtime acceptance.
+- Artifacts: Android APK `2B11E0B7A770D0376D4138DB9A22D807B8C41F1AC6A80FA61F83AEAC51B50387`; EXE `94500B4411E2C1DE76FF76E7F112B9E5D7A0237582A098399BFC8543D9986569`; MSI `69389B418E705D7E93F1CED8B6F45901E0CD9636F28E62843E9C20846BFC0BA4`; NSIS `80BAEA7E4D380AD8BAA01762E03E5A80316D09A630EE05ACDCA701AFBC415C10`.
+- Source files: `scripts/patch-legacy-progress.mjs`, `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`, `apps/ui/test/workbench.test.mjs`.

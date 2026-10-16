@@ -122,7 +122,7 @@ test("automatic paused workspaces keep identification and rewrite navigation ava
   const patcher = await read("scripts/patch-legacy-progress.mjs");
   assert.match(progress, /h\.project\?\.defaultMode==="auto"&&a\.value!==Y\.RUNNING&&s\.value>=k\.SUMMARIZE&&u\.stage<k\.MERGE_BOOK/);
   assert.match(progress, /n=S\(\(\)=>r\.isManualMode\|\|r\.selectedStage===k\.REWRITE\|\|r\.currentStage===k\.REWRITE\)/);
-  assert.match(progress, /key:`\$\{R\.operation\}:\$\{R\.chapterId\}:\$\{R\.taskId\|\|R\.windowId\|\|R\.sceneIndex\|\|""\}`/);
+  assert.match(progress, /key:`\$\{R\.operation\}:\$\{R\.chapterId\}:\$\{R\.taskId\|\|R\.windowId\|\|R\.sceneIndex\|\|""\}:\$\{R\.status\|\|""\}`/);
   assert.doesNotMatch(progress, /c\.isRunning&&t\.activeTaskLogsByProject/);
   assert.match(pipeline, /a\.currentStage!==4/);
   assert.match(pipeline, /a\.taskId\|\|a\.windowId\|\|a\.sceneIndex/);
@@ -543,6 +543,7 @@ test("rewrite progress listeners are ready before route reads and do not regress
   assert.match(pipeline, /if\(this\.listenersPromise\)return this\.listenersPromise/);
   assert.match(pipeline, /o\?\.status==="running"&&a\.status==="queued"\?s\.push\(o\)/);
   assert.match(progress, /await E\.initEventListeners\(\);if\(l\.value\)\{await F\(\);await ye\(\);\}/);
+  assert.match(progress, /key:`\$\{R\.operation\}:\$\{R\.chapterId\}:\$\{R\.taskId\|\|R\.windowId\|\|R\.sceneIndex\|\|""\}:\$\{R\.status\|\|""\}`/);
   assert.match(patchScript, /listener single-flight/);
   assert.match(patchScript, /monotonic running state/);
 });

@@ -141,7 +141,7 @@ const patches = [
   },
   {
     name: "active task logs keep rewrite subtasks distinct",
-    alreadyPatched: 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}`',
+    alreadyPatched: 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}:${R.status||""}`',
     original: 'key:`${R.operation}:${R.chapterId}`',
     replacement: 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}`',
   },
@@ -594,6 +594,17 @@ const legacyActiveTaskLogRender = 'c.isRunning&&t.activeTaskLogsByProject?.[c.pr
 const compiledActiveTaskLogRender = 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?(p(),w("div",{key:0,class:"active-task-logs","data-renovel-active-task-logs":"processing",role:"status","aria-live":"polite"},[(p(!0),w(ne,null,de(t.activeTaskLogsByProject[c.projectId],R=>(p(),w("div",{key:`${R.operation}:${R.chapterId}`,class:"active-task-log"},[e("span",{class:"active-task-log-label"},R.label||`${R.stageName}：${R.chapterTitle}`)]))),128))])):U("",!0)';
 if (!patched.includes(compiledActiveTaskLogRender) && patched.includes(legacyActiveTaskLogRender)) {
   patched = patched.replace(legacyActiveTaskLogRender, compiledActiveTaskLogRender);
+  changed = true;
+}
+
+// Vue reuses a row when its key contains only the task identity.  A queued
+// scene therefore keeps the old text after the same task is admitted and its
+// label changes to “进行中”. Include the status in the key so the visible row
+// is replaced at the queued -> running -> terminal transitions.
+const statusBlindActiveTaskKey = 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}`';
+const statusAwareActiveTaskKey = 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}:${R.status||""}`';
+if (patched.includes(statusBlindActiveTaskKey) && !patched.includes(statusAwareActiveTaskKey)) {
+  patched = patched.replace(statusBlindActiveTaskKey, statusAwareActiveTaskKey);
   changed = true;
 }
 
