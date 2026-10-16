@@ -1144,4 +1144,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Final package hashes: Android APK `8BBBE04523A71D972B0C4E3F3BF5BFCE6468F49E07B40AB132F0A1531D91BC3F`; EXE `08A81922C0E5BC8C7D8718E155F1DA1E4D60CA2E837DA1DF5619BF59EFE959CD`; MSI `1A467D377FF749F6291DC52B01E9B9C5FCB27DE46AF5C4FF375022A2FB91B739`; NSIS `14DB0F9DBC0A13A28F061512ACC1718AA2131A26BA310951634E7042A337DD91`.
 - `npm run test:unit`, `npm run test:contracts`, UI build, desktop installer build, Android release build, APK v2 verification, and dual-host runtime acceptance passed. Workspace `cargo fmt --check` still reports an untouched formatting difference at `crates/storage/src/lib.rs:2574`.
 
-- Implementation commit: 424284c (fix: keep rewrite progress live across native routes).
+- Implementation commit: db3cbc0 (fix: keep rewrite progress live across native routes).

@@ -43,11 +43,11 @@ Status: done
 - 本地 `.codex/` 只保存验收脚本/结果，不应提交；其中可能包含运行数据库、日志或测试密钥路径。
 
 ## Next Steps
-1. Push commit `424284c` to `origin/main`.
+1. Push the current `main` commit to `origin/main`.
 2. 后续真实 Android 验收先确认模型密钥已在 Keystore 中，再开始 provider-backed 工程。
 
 ## Commit
-`424284c` (`fix: keep rewrite progress live across native routes`)
+`db3cbc0` (`fix: keep rewrite progress live across native routes`)
 
 ## Notes For Next Session
 - 真实 running 断言必须读取 iframe `pipeline-progress` 原始事件；只看最终 workspace 会错过中间态。
