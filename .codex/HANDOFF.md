@@ -50,7 +50,7 @@ Status: done
 2. 后续真实 Android 验收先确认模型密钥已在 Keystore 中，再开始 provider-backed 工程。
 
 ## Commit
-Pending commit: status-aware legacy rewrite row rendering.
+`e0648c5` (`fix: rerender rewrite task status transitions`), pushed to `origin/main`.
 
 ## Notes For Next Session
 - 真实 running 断言必须读取 iframe `pipeline-progress` 原始事件；只看最终 workspace 会错过中间态。
