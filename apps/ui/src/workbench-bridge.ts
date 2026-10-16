@@ -1536,6 +1536,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // source binding prevents stale output crossing a source or split revision.
   type RewriteChapterAttempt = {
     binding: string;
+    plan?: Record<string, unknown>;
+    windows?: Record<string, unknown>[];
     allocationGroups?: RewriteAllocationGroup[];
     replacements: Map<string, string>;
   };
@@ -3322,6 +3324,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // covers a cold restart, where the bridge has no in-memory error map
           // left to tell a fresh Start from a retry of a timed-out run.
           const useCurrentSummaryModel = true;
+          const preservedRewriteResults = rewriteSceneResults.get(projectId);
+          const preservedRewriteOutcomes = rewriteChapterOutcomes.get(projectId);
           await prepareProjectExecutionStart(projectId, true);
           if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
@@ -3339,6 +3343,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             applyInferredProjectProgress(record(startWorkspace.project), startWorkspace, skippedChapterIds);
           }
           const currentStage = projectStageOverrides.get(projectId) ?? 2;
+          // A rewrite-stage Start can be a resume after pause/restart. Restore
+          // the validated partial results cleared by the generic recovery
+          // fence; runRewrite checks their source/settings binding before use.
+          if (currentStage >= 4) {
+            if (preservedRewriteResults) rewriteSceneResults.set(projectId, preservedRewriteResults);
+            if (preservedRewriteOutcomes) rewriteChapterOutcomes.set(projectId, preservedRewriteOutcomes);
+          }
           // A new explicit Start owns the next execution epoch. Do not let a
           // previous provider error remain visible after the durable recovery
           // transaction has reopened the selected stage.
@@ -3443,7 +3454,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const startEmit = (event: string, payload: unknown, force = false): void => {
             emit(event, payload, force, executionEpoch);
           };
-          await prepareProjectExecutionStart(projectId, true);
+          // Re-entering the rewrite stage is also a resume boundary. Preserve
+          // successful scene results and allocation data for this project.
+          await prepareProjectExecutionStart(projectId, false);
           if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           // A rewrite can be restarted after the user has already visited
           // merge output. Pin the bridge-owned stage back to rewrite before
@@ -5501,6 +5514,48 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         taskLogs.delete(oldest);
       }
     };
+    // A provider response can be fast enough that a queued row would jump
+    // straight to a terminal row before the WebView paints the admitted
+    // state. Keep the admitted state observable for one short frame. This
+    // only adds latency to unusually fast local responses; normal model calls
+    // already exceed this interval.
+    // Two animation frames are enough for the legacy WebView store to receive
+    // and paint the admitted row without materially delaying a real request.
+    const minimumRunningTaskDisplayMs = 180;
+    const keepRunningTaskVisible = async <T>(
+      operation: () => Promise<T>,
+      admittedAt: () => number,
+    ): Promise<T> => {
+      try {
+        return await operation();
+      } finally {
+        const startedAt = admittedAt();
+        const remaining = startedAt > 0
+          ? minimumRunningTaskDisplayMs - (Date.now() - startedAt)
+          : 0;
+        if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
+      }
+    };
+    // The initial per-chapter plan runs before the scene worker has created
+    // its chapter-level active map. Emit its task map directly so the word
+    // allocation transition is visible in the same event stream as scenes.
+    const emitPlanTaskProgress = (): void => {
+      const summaryLogs = automaticExecutions.get(projectId)?.activeSummaryTaskLogs ?? [];
+      const byKey = new Map<string, ActiveTaskLog>();
+      for (const task of [...summaryLogs, ...taskLogs.values()]) byKey.set(activeTaskLogKey(task), task);
+      const activeTaskLogs = [...byKey.values()];
+      executionEmit("pipeline-progress", {
+        projectId,
+        stage: 4,
+        stageName: "AI改写",
+        operation: "rewrite",
+        status: "running",
+        chapterId: activeTaskLogs[0]?.chapterId ?? "",
+        chapterTitle: activeTaskLogs.map((task) => task.label).join("、"),
+        activeChapterTitles: activeTaskLogs.map((task) => task.chapterTitle),
+        activeTaskLogs,
+      });
+    };
     const rewriteModelRequest = <T>(operation: () => Promise<T>, onAdmitted?: () => void): Promise<T> => {
       if (!execution.modelRequest) {
         onAdmitted?.();
@@ -5718,7 +5773,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // server-side fence cannot poison the next retry of the same chapter.
       const rewriteRunNonce = id();
       const approvedScenes = (Array.isArray(approvedSet.scenes) ? approvedSet.scenes : []).map(record);
-      const jobs: Array<{ chapterId: string; title: string; chapter: Record<string, unknown>; plan: Record<string, unknown>; windows: Record<string, unknown>[] }> = [];
+      const jobs: Array<{ chapterId: string; title: string; chapter: Record<string, unknown>; plan: Record<string, unknown>; windows: Record<string, unknown>[]; binding: string }> = [];
+      const chapterAttempts = rewriteSceneResults.get(projectId) ?? new Map<string, RewriteChapterAttempt>();
+      rewriteSceneResults.set(projectId, chapterAttempts);
       const pendingChapters = execution.pendingChapters ?? new Map<string, Record<string, unknown>>();
       execution.pendingChapters = pendingChapters;
       const concurrency = Math.max(1, Math.min(64, execution.maxConcurrency ?? numberValue(snapshot.concurrency, 3)));
@@ -5759,37 +5816,81 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         if (!chapterScenes.length) return undefined;
         const chapterApprovedSet = { ...approvedSet, scenes: chapterScenes };
         const chapterTitle = stringValue(chapter.title, chapterId);
+        const binding = JSON.stringify({
+          source,
+          split,
+          snapshot,
+          chapter: chapterPayload(chapter),
+          scenes: chapterScenes.map((scene) => ({
+            id: stringValue(scene.id),
+            chapterId: stringValue(scene.chapterId ?? scene.chapter_id),
+            source: record(scene.source),
+          })),
+        });
+        const cachedAttempt = chapterAttempts.get(chapterId);
+        if (cachedAttempt?.binding === binding && cachedAttempt.plan && cachedAttempt.windows?.length) {
+          setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "reused");
+          emitPlanTaskProgress();
+          return {
+            chapterId,
+            title: chapterTitle,
+            chapter,
+            plan: cachedAttempt.plan,
+            windows: cachedAttempt.windows,
+            binding,
+          };
+        }
         setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "queued");
         let planEnvelope: { plan?: unknown };
+        let planAdmittedAt = 0;
         try {
           planEnvelope = await rewriteModelRequest(
-            () => request<{ plan?: unknown }>("/api/rewrite/plan", {
-              method: "POST",
-              body: JSON.stringify({
-                sourceRevision: numberValue(source.revision),
-                splitRevision: numberValue(split.revision),
-                sourceHash: stringValue(source.hash),
-                targetDelta: targetCharacters,
-                approvedSceneSet: chapterApprovedSet,
-                chapters: [chapterPayload(chapter)],
-                rules: Array.isArray(approvedSet.categoryRules) ? approvedSet.categoryRules : [],
-                fixedFacts: {},
-                contextChars: 1200,
-                maxInputTokens: 12000,
-                maxOutputTokens: 12000,
+            () => keepRunningTaskVisible(
+              () => request<{ plan?: unknown }>("/api/rewrite/plan", {
+                method: "POST",
+                body: JSON.stringify({
+                  sourceRevision: numberValue(source.revision),
+                  splitRevision: numberValue(split.revision),
+                  sourceHash: stringValue(source.hash),
+                  targetDelta: targetCharacters,
+                  approvedSceneSet: chapterApprovedSet,
+                  chapters: [chapterPayload(chapter)],
+                  rules: Array.isArray(approvedSet.categoryRules) ? approvedSet.categoryRules : [],
+                  fixedFacts: {},
+                  contextChars: 1200,
+                  maxInputTokens: 12000,
+                  maxOutputTokens: 12000,
+                }),
               }),
-            }),
-            () => setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "running"),
+              () => planAdmittedAt,
+            ),
+            () => {
+              planAdmittedAt = Date.now();
+              setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "running");
+              emitPlanTaskProgress();
+            },
           );
         } catch (error) {
           setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "error");
+          emitPlanTaskProgress();
           throw error;
         }
         const plan = record(planEnvelope.plan);
         const windows = (Array.isArray(plan.windows) ? plan.windows : []).map(record);
         if (Boolean(plan.skipped) || windows.length === 0) return undefined;
+        const previousAttempt = chapterAttempts.get(chapterId);
+        chapterAttempts.set(chapterId, {
+          binding,
+          plan,
+          windows,
+          replacements: previousAttempt?.binding === binding ? previousAttempt.replacements : new Map(),
+          ...(previousAttempt?.binding === binding && previousAttempt.allocationGroups
+            ? { allocationGroups: previousAttempt.allocationGroups }
+            : {}),
+        });
         setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "completed");
-        return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows };
+        emitPlanTaskProgress();
+        return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows, binding };
       };
       for (const chapter of chapters) {
         const job = await planChapter(chapter);
@@ -5981,11 +6082,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             completeSceneTurn(sceneOrderFor(job.chapterId));
           };
           try {
-            const chapterAttempts = rewriteSceneResults.get(projectId) ?? new Map<string, RewriteChapterAttempt>();
-            rewriteSceneResults.set(projectId, chapterAttempts);
             // Include generation configuration and chapter context, not just
             // source coordinates. Settings changes must invalidate old output.
-            const binding = JSON.stringify({ source, split, snapshot, plan: job.plan, chapter: chapterPayload(job.chapter) });
+            const binding = job.binding;
             let attempt = chapterAttempts.get(job.chapterId);
             if (!attempt || attempt.binding !== binding) {
               attempt = { binding, replacements: new Map() };
@@ -6002,23 +6101,31 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               execution.planIds.add(allocationPlanId);
               setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "queued");
               emitProgress();
+              let allocationAdmittedAt = 0;
               try {
                 try {
                   allocationGroups = await retryAutomatic("allocation", async () => {
-                    const allocation = await rewriteModelRequest(() => request<Record<string, unknown>>("/api/rewrite/allocate", {
-                      method: "POST",
-                      body: JSON.stringify({
-                        projectId,
-                        sourceId: source.id,
-                        sourceRevision: numberValue(source.revision),
-                        splitRevision: numberValue(split.revision),
-                        plan: childPlan,
-                        chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
-                      }),
-                    }), () => {
-                      setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "running");
-                      emitProgress();
-                    });
+                    const allocation = await rewriteModelRequest(
+                      () => keepRunningTaskVisible(
+                        () => request<Record<string, unknown>>("/api/rewrite/allocate", {
+                          method: "POST",
+                          body: JSON.stringify({
+                            projectId,
+                            sourceId: source.id,
+                            sourceRevision: numberValue(source.revision),
+                            splitRevision: numberValue(split.revision),
+                            plan: childPlan,
+                            chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+                          }),
+                        }),
+                        () => allocationAdmittedAt,
+                      ),
+                      () => {
+                        allocationAdmittedAt = Date.now();
+                        setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "running");
+                        emitProgress();
+                      },
+                    );
                     return parseRewriteAllocation(childPlan, job.windows, allocation);
                   });
                   setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "completed");
@@ -6082,30 +6189,38 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               execution.planIds.add(scenePlanId);
               setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "queued", windowId);
               emitProgress();
+              let sceneAdmittedAt = 0;
               try {
                 const result = await retryAutomatic("rewrite", async () => {
-                  const generated = await rewriteModelRequest(() => request<Record<string, unknown>>("/api/rewrite/generate", {
-                    method: "POST",
-                    body: JSON.stringify({
-                      projectId,
-                      sourceId: source.id,
-                      sourceRevision: numberValue(source.revision),
-                      splitRevision: numberValue(split.revision),
-                      plan: scenePlan,
-                      chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
-                    }),
-                  }), () => {
-                    setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "running", windowId);
-                    executionEmit("pipeline-scene-status", {
-                      projectId,
-                      chapterId: job.chapterId,
-                      windowId,
-                      sceneIndex,
-                      groupIndex,
-                      status: "running",
-                    });
-                    emitProgress();
-                  });
+                  const generated = await rewriteModelRequest(
+                    () => keepRunningTaskVisible(
+                      () => request<Record<string, unknown>>("/api/rewrite/generate", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          projectId,
+                          sourceId: source.id,
+                          sourceRevision: numberValue(source.revision),
+                          splitRevision: numberValue(split.revision),
+                          plan: scenePlan,
+                          chapters: [chapterPayload(job.chapter as Record<string, unknown>)],
+                        }),
+                      }),
+                      () => sceneAdmittedAt,
+                    ),
+                    () => {
+                      sceneAdmittedAt = Date.now();
+                      setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "running", windowId);
+                      executionEmit("pipeline-scene-status", {
+                        projectId,
+                        chapterId: job.chapterId,
+                        windowId,
+                        sceneIndex,
+                        groupIndex,
+                        status: "running",
+                      });
+                      emitProgress();
+                    },
+                  );
                   const replacements = (Array.isArray(generated.replacements) ? generated.replacements : []).map(record);
                   const replacement = replacements[0];
                   if (replacements.length !== 1

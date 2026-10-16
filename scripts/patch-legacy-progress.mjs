@@ -609,6 +609,23 @@ if (patched.includes(selectedRewriteDetailRefresh) && !patched.includes(hydrated
   changed = true;
 }
 
+// Register the shared event listeners before the initial project/workspace
+// reads.  The old order awaited F()/ye() first, so a freshly opened Android
+// route could start rewrite while the iframe still had no pipeline listener;
+// switching projects then caused a remount and made the missing rows appear.
+const lateProgressInit = '(async()=>l.value&&(await F(),await ye(),E.initEventListeners()))()';
+const earlyProgressInit = '(async()=>{await E.initEventListeners();if(l.value){await F();await ye();}})()';
+if (patched.includes(lateProgressInit)) {
+  patched = patched.replace(lateProgressInit, earlyProgressInit);
+  changed = true;
+}
+const lateProjectRouteInit = 'q(l,async M=>{M&&(j.value=!1,a.value=null,await F())},{immediate:!1})';
+const earlyProjectRouteInit = 'q(l,async M=>{M&&(j.value=!1,a.value=null,await E.initEventListeners(),await F())},{immediate:!1})';
+if (patched.includes(lateProjectRouteInit)) {
+  patched = patched.replace(lateProjectRouteInit, earlyProjectRouteInit);
+  changed = true;
+}
+
 if (changed) await writeFile(assetPath, patched, "utf8");
 
 // Opening project settings immediately after Pause used to re-lock the dialog
@@ -679,6 +696,38 @@ ${mobileTimelineMarker}
 // Keep the store running until the bridge emits the terminal project-status
 // event; semi-automatic stage completion keeps its existing behavior.
 let pipeline = await readFile(pipelineAssetPath, "utf8");
+
+// The project list and progress route can mount at the same time.  Both use
+// the shared pipeline store, so listener registration must be single-flight;
+// otherwise a Start click can race the first listener and lose the first
+// rewrite progress frame (or register duplicate callbacks).
+const listenerStateMarker = "listenersInitialized:!1,unlisteners:[],";
+const listenerStateReplacement = "listenersInitialized:!1,unlisteners:[],listenersPromise:null,";
+if (!pipeline.includes("listenersPromise:null") && pipeline.includes(listenerStateMarker)) {
+  pipeline = pipeline.replace(listenerStateMarker, listenerStateReplacement);
+}
+if (!pipeline.includes("if(this.listenersPromise)return this.listenersPromise")) {
+  const listenerStart = pipeline.indexOf("async initEventListeners(){");
+  const listenerEnd = pipeline.indexOf(",async removeEventListeners", listenerStart);
+  if (listenerStart < 0 || listenerEnd < listenerStart) {
+    throw new Error("legacy pipeline asset is not at the expected revision (listener single-flight)");
+  }
+  const listenerBody = pipeline.slice(listenerStart, listenerEnd);
+  const listenerPrefix = "async initEventListeners(){this.listenersInitialized&&await this.removeEventListeners();";
+  if (!listenerBody.startsWith(listenerPrefix)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (listener init body)");
+  }
+  const guardedBody = listenerBody.slice(0, -1).replace(
+    listenerPrefix,
+    "async initEventListeners(){if(this.listenersInitialized)return;if(this.listenersPromise)return this.listenersPromise;const ready=(async()=>{",
+  ) + "})();this.listenersPromise=ready;try{await ready}finally{if(this.listenersPromise===ready)this.listenersPromise=null}}";
+  pipeline = pipeline.slice(0, listenerStart) + guardedBody + pipeline.slice(listenerEnd);
+}
+const listenerRemoveMarker = "this.unlisteners=[],this.listenersInitialized=!1";
+const listenerRemoveReplacement = "this.unlisteners=[],this.listenersInitialized=!1,this.listenersPromise=null";
+if (!pipeline.includes(listenerRemoveReplacement) && pipeline.includes(listenerRemoveMarker)) {
+  pipeline = pipeline.replace(listenerRemoveMarker, listenerRemoveReplacement);
+}
 
 // Publish the local paused state before waiting for the durable stop request.
 // A settings click can arrive during that wait; keeping the DTO, cancellation
@@ -838,11 +887,29 @@ if (!pipeline.includes(deduplicatingActiveTaskSetter) && pipeline.includes(simpl
   pipeline = pipeline.replace(simpleActiveTaskSetter, deduplicatingActiveTaskSetter);
   activeTasksChanged = true;
 }
-for (const [original, replacement] of activeTaskPatches) {
+for (const [patchIndex, [original, replacement]] of activeTaskPatches.entries()) {
   if (pipeline.includes(replacement)) continue;
-  if (!pipeline.includes(original)) throw new Error("legacy pipeline asset is not at the expected revision (active task logs)");
+  // The monotonic task setter below is a newer migration of the same
+  // active-task patch. Treat it as already applied when rerunning the build.
+  if (!pipeline.includes(original)) {
+    if (patchIndex === 2 && pipeline.includes("this.activeTaskLogsByProject[t]||[]")) continue;
+    throw new Error("legacy pipeline asset is not at the expected revision (active task logs)");
+  }
   pipeline = pipeline.replace(original, replacement);
   activeTasksChanged = true;
+}
+// A late queued frame must not roll an already admitted scene back to
+// “排队中”.  Keep the monotonic running state for the same task key while
+// still allowing a failed task to enter a new retry queue.
+const taskSetterStart = pipeline.indexOf("setProjectActiveTaskLogs(t,e){");
+const taskSetterEnd = pipeline.indexOf("},setCurrentProject(t)", taskSetterStart);
+if (taskSetterStart >= 0 && taskSetterEnd > taskSetterStart) {
+  const taskSetter = pipeline.slice(taskSetterStart, taskSetterEnd + 1);
+  if (!taskSetter.includes("this.activeTaskLogsByProject[t]||[]")) {
+    const monotonicTaskSetter = `setProjectActiveTaskLogs(t,e){if(!t)return;const s=[],n=new Set,c=new Map((this.activeTaskLogsByProject[t]||[]).map(a=>[\`\${a.operation||a.stageName||"task"}:\${a.chapterId||a.chapterTitle||a.label||""}:\${a.taskId||a.windowId||a.sceneIndex||""}\`,a]));for(const a of Array.isArray(e)?e:[]){if(!a)continue;const i=\`\${a.operation||a.stageName||"task"}:\${a.chapterId||a.chapterTitle||a.label||""}:\${a.taskId||a.windowId||a.sceneIndex||""}\`;if(n.has(i))continue;const o=c.get(i);n.add(i),o?.status==="running"&&a.status==="queued"?s.push(o):s.push(a)}this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}`;
+    pipeline = pipeline.slice(0, taskSetterStart) + monotonicTaskSetter + pipeline.slice(taskSetterEnd + 1);
+    activeTasksChanged = true;
+  }
 }
 // Preserve separate rewrite subtasks when the active-task store receives more
 // than one scene for the same chapter. Older bundles keyed only by operation

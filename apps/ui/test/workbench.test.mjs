@@ -535,6 +535,18 @@ test("active task store deduplicates repeated chapter rows by operation", async 
   );
 });
 
+test("rewrite progress listeners are ready before route reads and do not regress running rows", async () => {
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const patchScript = await read("scripts/patch-legacy-progress.mjs");
+  assert.match(pipeline, /listenersPromise:null/);
+  assert.match(pipeline, /if\(this\.listenersPromise\)return this\.listenersPromise/);
+  assert.match(pipeline, /o\?\.status==="running"&&a\.status==="queued"\?s\.push\(o\)/);
+  assert.match(progress, /await E\.initEventListeners\(\);if\(l\.value\)\{await F\(\);await ye\(\);\}/);
+  assert.match(patchScript, /listener single-flight/);
+  assert.match(patchScript, /monotonic running state/);
+});
+
 test("technical retry excludes too-short rewrite results", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");

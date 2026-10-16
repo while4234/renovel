@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <!-- The Rust API listens only on 127.0.0.1 with an ephemeral port. -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
+    <!--
+        Model connections may intentionally use a local HTTP endpoint when the
+        saved model enables allowInsecureHttp (for example 10.0.2.2 on the
+        Android emulator).  Keep the WebView/native bridge local while allowing
+        the explicitly configured model transport to reach that endpoint.
+    -->
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

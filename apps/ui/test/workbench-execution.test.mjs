@@ -2081,7 +2081,9 @@ test("automatic scheduler shares slots between rewrite, identification and summa
       "every running provider slot must include a visible running suffix",
     );
     resolvePlan();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let attempt = 0; attempt < 100 && !generationStarted; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     assert.equal(generationStarted, true, "a rewrite scene consumes the slot released by word allocation");
     for (let attempt = 0; attempt < 100 && !events.some((event) => event.event === "pipeline-chapter-status"
       && event.payload.stage === 4 && event.payload.status === "completed"); attempt += 1) {
@@ -2730,6 +2732,13 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   const maxDisplayedRunning = Math.max(...rewriteProgressFrames.map((logs) => logs.filter((task) => task.status === "running").length));
   assert.ok(maxDisplayedRunning <= 3, `rewrite events must show at most 3 admitted tasks, got ${maxDisplayedRunning}`);
   assert.ok(
+    rewriteProgressFrames.some((logs) => logs.some((task) => task.taskId === "allocation"
+      && task.status === "running"
+      && task.label.includes("字数分配")
+      && task.label.includes("（进行中）"))),
+    "the initial word allocation must publish its admitted running state",
+  );
+  assert.ok(
     rewriteProgressFrames.some((logs) => logs.some((task) => task.status === "running"
       && task.label.includes("场景改写")
       && task.label.includes("（进行中）"))),
@@ -2748,6 +2757,13 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写3") && task.status === "completed"));
   assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写4") && task.status === "completed"));
   assert.ok(completedRewriteLogs.filter((task) => task.label.includes("场景改写")).every((task) => !task.label.includes("window-")));
+  const sceneOneStates = events
+    .filter((item) => item.event === "pipeline-progress")
+    .flatMap((item) => item.payload.activeTaskLogs ?? [])
+    .filter((task) => task.taskId === "scene:window-a")
+    .map((task) => task.status);
+  assert.ok(sceneOneStates.includes("queued"), "a scene must be visible while waiting for a provider slot");
+  assert.ok(sceneOneStates.includes("running"), "a scene must transition to the running state after admission");
   const finalRewriteLogs = events
     .filter((item) => item.event === "pipeline-progress")
     .at(-1)?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];

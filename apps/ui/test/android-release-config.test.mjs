@@ -41,7 +41,7 @@ test("Android build wrapper replaces empty cross-compiler variables", async () =
   assert.match(wrapper, /if \(!env\.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER\)/);
 });
 
-test("Release restores its network policy on regenerated Android projects", async () => {
+test("Release restores its explicit local model network policy on regenerated Android projects", async () => {
   const temporaryRoot = path.join(root, ".codex", "tmp");
   await mkdir(temporaryRoot, { recursive: true });
   const app = await mkdtemp(path.join(temporaryRoot, "android-network-test-"));
@@ -56,10 +56,9 @@ test("Release restores its network policy on regenerated Android projects", asyn
     const release = await readFile(path.join(app, "src/release/AndroidManifest.xml"), "utf8");
     const policy = await readFile(path.join(app, "src/release/res/xml/renovel_network_security_config.xml"), "utf8");
     assert.match(release, /android:networkSecurityConfig="@xml\/renovel_network_security_config"/);
-    assert.match(policy, /<base-config cleartextTrafficPermitted="false"\s*\/>/);
-    const exception = policy.match(/<domain-config cleartextTrafficPermitted="true">([\s\S]*?)<\/domain-config>/);
-    assert.ok(exception);
-    assert.deepEqual([...exception[1].matchAll(/<domain includeSubdomains="false">([^<]+)<\/domain>/g)].map((match) => match[1]), ["127.0.0.1", "localhost"]);
+    assert.match(policy, /<base-config cleartextTrafficPermitted="true"\s*\/>/);
+    assert.doesNotMatch(policy, /<base-config cleartextTrafficPermitted="false"\s*\/>/);
+    assert.doesNotMatch(policy, /<domain-config[\s\S]*<\/domain-config>/);
     assert.equal((policy.match(/cleartextTrafficPermitted="true"/g) ?? []).length, 1);
     await installReleaseNetworkSecurity(app);
     assert.equal(await readFile(path.join(app, "src/release/AndroidManifest.xml"), "utf8"), release);
@@ -71,7 +70,7 @@ test("Release restores its network policy on regenerated Android projects", asyn
   }
 });
 
-test("Release build checks both the broad policy and loopback exception", async () => {
+test("Release build checks the Gradle policy and release network overlay", async () => {
   const patcher = await read("scripts/patch-android-release.mjs");
   const wrapper = await read("scripts/android-build.mjs");
   assert.match(patcher, /cleartext disabled/);

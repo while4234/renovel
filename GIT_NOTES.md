@@ -1135,3 +1135,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Event rows expose allocation and numbered scene subtasks, show running only after provider-pool admission, cap queued rows at three, hide window-* identifiers, and clear a chapter's rows after publication.
 - Validation: UI typecheck; UI unit 136/136; Android Release APK v2 verification and install; desktop EXE/MSI/NSIS rebuild. Latest Android APK AFD47783BF7FAA539720EAA448D2DC2537277B2D07B9BD82BBDDAD3C37723B8B produced real running and queued scene rows and reached stage 5 pending with zero failed chapters. Rebuilt desktop EXE produced real running/queued/success rows and reached stage 5 pending with the local deterministic provider.
 - Artifacts: EXE DA9BC9E6DD0DDDE6902ED68B9BBA1DAD7CAA690FF72DB9051195441B40BBDDF6; MSI 27D851ED61CBC66823A4476BE28953F96C3129D9C271296FD592B35508B4F7B8; NSIS 90269AB81C880384870D43FA0C1E2B728B7B545FE9DC7E3298A2FCDA43930A24.
+
+## 2026-10-17 — Final rewrite event and three-concurrency acceptance
+
+- Fixed the native legacy progress race: listeners initialize before route/workspace reads, listener setup is single-flight, and same-task running state cannot regress to queued when a late frame arrives. Running rows remain visible for a short frame even for fast local providers.
+- Automatic scheduling now exposes allocation and numbered scene subtasks, shares the configured provider pool, gates later chapters behind the current chapter scene batch, preserves successful scenes for technical retries, and caps visible queued rows at three.
+- Real desktop project `555edeb8-115e-4e79-ba81-ed777c65446a` and Android project `9480de84-d199-47a0-8131-c2810bd6b25e` both produced three simultaneous `场景改写1/2/3（进行中）` rows with concurrency 3 and completed successfully.
+- Final package hashes: Android APK `8BBBE04523A71D972B0C4E3F3BF5BFCE6468F49E07B40AB132F0A1531D91BC3F`; EXE `08A81922C0E5BC8C7D8718E155F1DA1E4D60CA2E837DA1DF5619BF59EFE959CD`; MSI `1A467D377FF749F6291DC52B01E9B9C5FCB27DE46AF5C4FF375022A2FB91B739`; NSIS `14DB0F9DBC0A13A28F061512ACC1718AA2131A26BA310951634E7042A337DD91`.
+- `npm run test:unit`, `npm run test:contracts`, UI build, desktop installer build, Android release build, APK v2 verification, and dual-host runtime acceptance passed. Workspace `cargo fmt --check` still reports an untouched formatting difference at `crates/storage/src/lib.rs:2574`.
+
+- Implementation commit: 424284c (fix: keep rewrite progress live across native routes).
