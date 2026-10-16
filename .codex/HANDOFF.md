@@ -3,7 +3,7 @@
 Last updated: 2026-10-16 23:15 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 
@@ -20,6 +20,7 @@ Status: ready_for_review
 - 新增服务端回归测试覆盖缺失窗口和预算不可被模型修改。
 - 重建 UI、Windows EXE/MSI/NSIS 和 Android arm64 Release APK。
 - 启动桌面包；安装并启动 Android APK，等待 WebView 加载后显示项目工作台。
+- 已提交修复：`0921a0d`（`fix: recover incomplete rewrite allocation`）。
 
 ## Changed / Relevant Files
 
@@ -46,9 +47,8 @@ Status: ready_for_review
 
 ## Next Steps
 
-1. Review the server diff and stage only `apps/server/src/lib.rs`, `GIT_NOTES.md`, and this handoff.
-2. Commit the fix locally.
-3. Run `git status --short` and report the commit plus package hashes.
+1. Review commit `0921a0d` if a later session needs to audit the fix.
+2. Keep unrelated pre-existing UI/generated changes separate from this fix.
 
 ## Notes For Next Session
 
