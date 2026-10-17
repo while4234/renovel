@@ -45,9 +45,8 @@ No Android device is connected (adb devices returned an empty list), so physical
 
 ## Next Steps
 
-1. Review the focused diff.
-2. Commit the three changed source/test files plus this handoff and Git notes.
-3. Push implementation commit 4ddd5b0 to origin/main.
+1. If an Android device becomes available, install the verified APK and run the physical UI smoke test.
+2. Otherwise no follow-up is required for this fix.
 
 ## Notes For Next Session
 
