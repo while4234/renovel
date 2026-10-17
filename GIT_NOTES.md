@@ -1,3 +1,11 @@
+## 2026-10-18 — Local single-scene planning and published-retry fence
+
+- Root cause: the deterministic `/api/rewrite/plan` call was admitted through the provider pool even though it never calls a model. A publication that had already committed could also leave a stale retry snapshot in the automatic worker, allowing a completed chapter to remain queued or be planned again.
+- Fix: local planning runs directly with the bridge request path; automatic publication records an immediate terminal fence; published reconciliation clears retry markers, pending chapter snapshots, retry priorities, and force flags; stale snapshots are checked before and after planning.
+- Added UI regressions for the local planner/provider-pool contract and for published chapters staying out of the retry lane.
+- Validation: npm run test:unit (Rust workspace plus 143 UI tests), npm run test:contracts, npm run build:ui, npm run build:desktop, npm run build:desktop:installer, npm run build:android:release, APK v2 signature verification, Android embedded-asset scan, and final desktop launch smoke test all passed. No Android device was connected for physical UI installation.
+- Artifacts: target/release/renovel-native.exe; target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi; target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe; apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk.
+- Implementation commit: e59d880 (`fix: fence published automatic rewrites`); push pending.
 # Git Notes
 
 ## 2026-10-17 — Independent rewrite-scene retries and failed-scene resume

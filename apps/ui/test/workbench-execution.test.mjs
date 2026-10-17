@@ -1651,6 +1651,13 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   assert.deepEqual(plannedChapterIds, ["chapter-1"]);
   assert.deepEqual(publishedChapterIds, ["chapter-1"]);
   assert.equal(calls.some((call) => call.url.includes("chapterIds%5B%5D=chapter-0")), false);
+  assert.equal(
+    events.some((event) => event.event === "pipeline-retry"
+      && event.payload.chapterId === "chapter-0"
+      && event.payload.retryStage === "rewrite"),
+    false,
+    "a durable published chapter must not enter the automatic rewrite retry lane",
+  );
   const rewriteProgress = events.filter((event) => event.event === "pipeline-progress" && event.payload.stage === 4);
   assert.ok(rewriteProgress.length > 0, "automatic rewrite emits progress");
   for (const event of rewriteProgress) {
@@ -1661,6 +1668,11 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
     rewriteProgress.at(-1)?.payload.activeTaskLogs?.some((task) => task.chapterId === "chapter-1" && task.operation === "rewrite"),
     false,
     "a successfully published automatic chapter removes its transient rewrite rows",
+  );
+  assert.equal(
+    rewriteProgress.at(-1)?.payload.activeTaskLogs?.some((task) => task.chapterId === "chapter-0" && task.status === "queued"),
+    false,
+    "a completed chapter must not leave a stale queued retry row in the final progress frame",
   );
 });
 

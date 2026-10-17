@@ -53,6 +53,17 @@ test("rewrite generation allocates multi-window chapters before parallel scene p
   assert.match(bridge, /defaultRewriteAllocation\(childPlan, job\.windows\)/);
 });
 
+test("local rewrite planning bypasses the provider pool and fences stale published retries", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const planCall = bridge.indexOf('request<{ plan?: unknown }>("/api/rewrite/plan"');
+  assert.ok(planCall >= 0, "the deterministic rewrite planner must remain an explicit local request");
+  const planSetup = bridge.slice(Math.max(0, planCall - 1_200), planCall);
+  assert.doesNotMatch(planSetup, /rewriteModelRequest\(/, "local planning must not consume a provider-pool slot");
+  assert.match(bridge, /automaticRewriteIsPublished/);
+  assert.match(bridge, /pendingChapters\?\.delete\(chapterId\)/);
+  assert.match(bridge, /execution\.pendingChapters\?\.delete\(job\.chapterId\)/);
+});
+
 test("legacy stage rollback clears execution fences and can advance after a backward click", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");

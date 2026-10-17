@@ -5235,6 +5235,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       execution.failed.delete(chapterId);
       execution.queuedRewrite.delete(keyFor(4, chapterId));
       execution.activeRewrite.delete(chapterId);
+      // A retry may already have been admitted to the rewrite worker before
+      // the durable publication became visible in the next workspace poll.
+      // Remove that stale snapshot as well; clearing only retryReadyAt leaves
+      // the old chapter in pendingChapters, where it can be planned again.
+      const rewriteExecution = rewriteExecutions.get(projectId);
+      rewriteExecution?.pendingChapters?.delete(chapterId);
+      rewriteExecution?.pendingPriorities?.delete(chapterId);
+      rewriteExecution?.forceChapterIds?.delete(chapterId);
       for (const [key, task] of execution.rewriteTaskLogs) {
         if (task.chapterId === chapterId) execution.rewriteTaskLogs.delete(key);
       }
@@ -5870,6 +5878,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         protectedRanges,
       };
     };
+    const automaticRewriteIsPublished = (chapterId: string): boolean => {
+      if (!chapterId) return false;
+      if (automaticExecutions.get(projectId)?.publishedRewriteSeen.has(chapterId)) return true;
+      const status = stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status).toLowerCase();
+      return status === "completed" || status === "skipped";
+    };
     const publishCancellation = (): void => {
       resetRunningRewriteChapters(projectId);
       projectStatusOverrides.set(projectId, "pending");
@@ -6043,7 +6057,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const chapterId = stringValue(chapter.id);
         const rewriteIsResumable = chapterHasResumableRewrite(chapter);
         const forceRewrite = execution.forceChapterIds?.has(chapterId) === true;
-        if (!chapterId || (rewriteIsResumable && !forceRewrite && (execution.automatic || !execution.chapterIds?.has(chapterId)))) return undefined;
+        const publishedFence = execution.automatic && !forceRewrite && automaticRewriteIsPublished(chapterId);
+        if (!chapterId || publishedFence || (rewriteIsResumable && !forceRewrite && (execution.automatic || !execution.chapterIds?.has(chapterId)))) return undefined;
         if (execution.chapterIds && !execution.chapterIds.has(chapterId)) return undefined;
         let chapterScenes = approvedScenes.filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId);
         // Chapters discovered after the initial automatic snapshot can arrive
@@ -6094,31 +6109,32 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         let planEnvelope: { plan?: unknown };
         let planAdmittedAt = 0;
         try {
-          planEnvelope = await rewriteModelRequest(
-            () => keepRunningTaskVisible(
-              () => request<{ plan?: unknown }>("/api/rewrite/plan", {
-                method: "POST",
-                body: JSON.stringify({
-                  sourceRevision: numberValue(source.revision),
-                  splitRevision: numberValue(split.revision),
-                  sourceHash: stringValue(source.hash),
-                  targetDelta: targetCharacters,
-                  approvedSceneSet: chapterApprovedSet,
-                  chapters: [chapterPayload(chapter)],
-                  rules: Array.isArray(approvedSet.categoryRules) ? approvedSet.categoryRules : [],
-                  fixedFacts: {},
-                  contextChars: 1200,
-                  maxInputTokens: 12000,
-                  maxOutputTokens: 12000,
-                }),
+          // /api/rewrite/plan is the source-bound Rust planner. It never
+          // calls a provider, so it must not consume a model-pool slot. The
+          // previous wrapper admitted it through rewriteModelRequest, which
+          // made a local planning operation wait behind provider work and
+          // exposed transport/pool races as a single-scene allocation error.
+          planAdmittedAt = Date.now();
+          setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "running");
+          emitPlanTaskProgress();
+          planEnvelope = await keepRunningTaskVisible(
+            () => request<{ plan?: unknown }>("/api/rewrite/plan", {
+              method: "POST",
+              body: JSON.stringify({
+                sourceRevision: numberValue(source.revision),
+                splitRevision: numberValue(split.revision),
+                sourceHash: stringValue(source.hash),
+                targetDelta: targetCharacters,
+                approvedSceneSet: chapterApprovedSet,
+                chapters: [chapterPayload(chapter)],
+                rules: Array.isArray(approvedSet.categoryRules) ? approvedSet.categoryRules : [],
+                fixedFacts: {},
+                contextChars: 1200,
+                maxInputTokens: 12000,
+                maxOutputTokens: 12000,
               }),
-              () => planAdmittedAt,
-            ),
-            () => {
-              planAdmittedAt = Date.now();
-              setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "running");
-              emitPlanTaskProgress();
-            },
+            }),
+            () => planAdmittedAt,
           );
         } catch (error) {
           setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "error");
@@ -6128,6 +6144,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const plan = record(planEnvelope.plan);
         const windows = (Array.isArray(plan.windows) ? plan.windows : []).map(record);
         if (Boolean(plan.skipped) || windows.length === 0) return undefined;
+        // Publication can become visible while a stale retry's local plan
+        // request is still settling. Re-check the in-memory terminal fence
+        // before admitting that stale snapshot to scene generation.
+        if (execution.automatic && !forceRewrite && automaticRewriteIsPublished(chapterId)) {
+          return undefined;
+        }
         const previousAttempt = chapterAttempts.get(chapterId);
         chapterAttempts.set(chapterId, {
           binding,
@@ -6569,6 +6591,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const qualityStatus = stringValue(evaluation.status ?? quality?.status).toLowerCase();
             if (execution.automatic && qualityStatus && !["passed", "too_short", "too_long", "no_scene_skipped"].includes(qualityStatus)) {
               throw new Error(`改写质量校验未通过：${qualityStatus}`);
+            }
+            if (execution.automatic) {
+              const automaticExecution = automaticExecutions.get(projectId);
+              const chapterKey = `4:${job.chapterId}`;
+              automaticExecution?.publishedRewriteSeen.add(job.chapterId);
+              automaticExecution?.retryReadyAt.delete(chapterKey);
+              automaticExecution?.retrying.delete(chapterKey);
+              automaticExecution?.queuedRewrite.delete(chapterKey);
+              automaticExecution?.activeRewrite.delete(job.chapterId);
+              automaticExecution?.failed.delete(job.chapterId);
+              execution.pendingChapters?.delete(job.chapterId);
+              execution.pendingPriorities?.delete(job.chapterId);
+              execution.forceChapterIds?.delete(job.chapterId);
             }
             if (qualityStatus === "too_short") qualityWarnings += 1;
             completedCount += 1;
