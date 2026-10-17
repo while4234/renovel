@@ -8,7 +8,7 @@
 - Real desktop acceptance: created `renovel-large-chapters-test` through the UI with 300 and reopened its settings at 300. Changed the existing `我无限回档，洞悉所有底牌_part01_第1章-第12章` project from 1000 to 300, saw `配置已保存`, and reopened it at 300.
 - Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 31,359,914 bytes, SHA-256 `C4B1A200EFE75E8E21D8405E229547EA37D374B6EE380301FF825BA0D23F1FCD`; embedded legacy assets contain the 300 range and saved-target loader. The release APK was installed over `com.while4234.renovel` on the local API 37 emulator with `adb install -r`; the user will cover-install it on the physical phone later.
 - Windows artifact: `target/release/renovel-native.exe`, SHA-256 `AA96C8582C1B55123F6F79036919B479C183989FE6A78C612E8C5CDB6AB21657`.
-- Implementation commit: pending; documentation commit will record the final implementation hash.
+- Implementation commit: `5f28732` (`fix: preserve 300-character project targets`); documentation follow-up records the final artifact and acceptance state.
 
 ## 2026-10-17 — Allow deleting models referenced by project snapshots
 
