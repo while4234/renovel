@@ -8,6 +8,7 @@
 - Updated modern and legacy retry hints and made the legacy patcher migrate the old wording idempotently.
 - Validation: `npm run test:unit` (Rust workspace plus 142 UI tests), `npm run test:contracts`, `npm run build:ui`, `git diff --check`, desktop portable build, desktop MSI/NSIS installer build, Android arm64 release build, APK v2 signature verification, and final desktop release launch all passed. `adb devices` reported no connected Android device.
 - Release artifacts: Windows EXE `target/release/renovel-native.exe` SHA-256 `15C1E9F5DED6661E887E6964ADF5FD630A7E001940A542864AF63A6AFA910296`; MSI `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi` SHA-256 `77EAD630B775FC4852D584884CB6E71CFDCAC811AAEC6561E9E779A9C11C3BE1`; NSIS `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe` SHA-256 `49A209496D7AB6F097452EC26DB49798C1884543E007E1BBD1DFC2D81A3B1B3D`; Android arm64 APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `294063730500C0A0978EFF52081B2F23117F7EB277FE4AF2E11D6E98D31CEB20`.
+- Implementation commit: `8a5d886` (`fix: isolate rewrite scene retries`); pushed to `origin/main`.
 
 ## 2026-10-17 — Preserve 300-character project targets across desktop and Android
 

@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-17 23:05 +08:00
+Last updated: 2026-10-17 23:54 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_to_commit
+Status: done
 
 ## Current Goal
 
@@ -46,4 +46,4 @@ Physical Android UI installation/acceptance is unavailable because `adb devices`
 
 ## Next Steps
 
-Update `GIT_NOTES.md`, commit only the intended source/assets/docs, push `main` to `origin`, and report the commit and artifact paths.
+Implementation commit `8a5d886` is pushed to `origin/main`; this handoff records the final artifact paths and validation state.
