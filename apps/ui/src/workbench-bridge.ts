@@ -3781,6 +3781,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // The retry command will surface a later workspace error if the
             // list cannot be refreshed.
           }
+          // The chapter-level retry button is a technical rewrite retry lane.
+          // Never turn a missing failure record into an implicit whole-project
+          // rewrite: that would repeat successful allocations and scenes. The
+          // durable resume record is the source of truth for a failed scene;
+          // if it is unavailable, ask the user to refresh/recover instead.
+          if (value.rewriteOnly === true && requestedIds.size === 0) {
+            return failure("没有可重试的改写章节，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
+          }
           projectStatusOverrides.set(projectId, "running");
           projectStageOverrides.set(projectId, 4);
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
@@ -4877,7 +4885,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const source = record(workspace.source);
     const split = record(workspace.split);
     const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
-    const retryCount = Math.max(0, Math.min(10, numberValue(snapshotConfig.autoRetryCount, 3)));
+    let retryCount = Math.max(0, Math.min(10, numberValue(
+      snapshot.autoRetryCount ?? snapshot.auto_retry_count,
+      numberValue(snapshotConfig.autoRetryCount ?? snapshotConfig.auto_retry_count, 3),
+    )));
     const summaryRetryDelayMs = retryDelayMsFromConfig(parseJson(
       snapshotConfig.summaryModelConfig ?? snapshotConfig.modelConfig,
     ));
@@ -4888,6 +4899,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     try {
       const settings = await readProjectSettings(options.requestJson, projectId);
       const strategy = parseJson(settings.strategyJson);
+      retryCount = Math.max(0, Math.min(10, numberValue(
+        strategy.autoRetryCount ?? strategy.auto_retry_count,
+        retryCount,
+      )));
       configuredConcurrency = numberValue(strategy.concurrency ?? strategy.maxConcurrency, configuredConcurrency);
     } catch {
       // Older hosts may not expose the settings route.
@@ -5640,6 +5655,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
     const snapshot = record(workspace.snapshot);
     const config = parseJson(snapshot.configJson ?? snapshot.config_json);
+    let configuredRetryCount = Math.max(0, Math.min(10, numberValue(
+      snapshot.autoRetryCount ?? snapshot.auto_retry_count,
+      numberValue(config.autoRetryCount ?? config.auto_retry_count, 3),
+    )));
     // The workspace snapshot is refreshed from settings by the server, but
     // read the strategy row as the authoritative scheduling source as well.
     // This matters after a pause/restart where the immutable run snapshot is
@@ -5649,12 +5668,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const settingsResponse = await options.requestJson<{ settings?: Record<string, unknown> }>(`/api/projects/${encodeURIComponent(projectId)}/settings`);
       const settings = record(settingsResponse.settings);
       const strategy = parseJson(settings.strategyJson ?? settings.strategy_json);
+      configuredRetryCount = Math.max(0, Math.min(10, numberValue(
+        strategy.autoRetryCount ?? strategy.auto_retry_count,
+        configuredRetryCount,
+      )));
       settingsConcurrency = numberValue(strategy.concurrency ?? strategy.maxConcurrency, Number.NaN);
     } catch {
       // Older/manual hosts may not expose settings; use the workspace fallback.
     }
     return {
-      autoRetryCount: Math.max(0, Math.min(10, numberValue(config.autoRetryCount, 3))),
+      autoRetryCount: configuredRetryCount,
       maxConcurrency: Math.max(1, Math.min(64, Number.isFinite(settingsConcurrency) ? settingsConcurrency : numberValue(snapshot.concurrency, 3))),
       retryDelayMs: retryDelayMsFromConfig(parseJson(config.rewriteModelConfig ?? config.modelConfig)),
     };

@@ -3015,6 +3015,90 @@ test("a failed scene retry reuses successful scenes without regenerating the cha
   assert.equal(publishCount, 2);
 });
 
+test("rewrite retries honor the project strategy count when the snapshot is stale", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-strategy-retry-count";
+  const runId = "run-strategy-retry-count";
+  const events = [];
+  const candidate = {
+    id: "scene-strategy-retry-count",
+    chapterId: "chapter-strategy-retry-count",
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" },
+  };
+  const summaryRun = { id: runId, status: "completed", sourceId: "source-strategy-retry-count", sourceRevision: 1, splitRevision: 1 };
+  const workspace = {
+    project: { id: projectId, name: "策略重试次数验收", status: "pending", currentStage: 4 },
+    // The old immutable snapshot says 0, while the current project settings
+    // intentionally say 3. Execution must use the settings value.
+    snapshot: { id: "snapshot-strategy-retry-count", mode: "semi_automatic", processingMode: "semi_automatic", targetCharacters: 500, configJson: JSON.stringify({ autoRetryCount: 0, rewriteModelConfig: { retryDelaySeconds: 0 } }) },
+    source: { id: "source-strategy-retry-count", revision: 1, hash: "source-hash" },
+    split: { id: "split-strategy-retry-count", revision: 1 },
+    summaryRun,
+    chapters: [{
+      id: candidate.chapterId,
+      title: "策略重试章节",
+      order: 0,
+      text: "原文",
+      needsRewrite: true,
+      summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
+      rewriteReason: { scenes: [{ id: candidate.id }] },
+    }],
+  };
+  const settingsPayload = {
+    revision: 1,
+    baseJson: "{}",
+    aiJson: "{}",
+    strategyJson: JSON.stringify({ autoRetryCount: 3 }),
+    configJson: "{}",
+  };
+  let generationCalls = 0;
+  let publishCalls = 0;
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settingsPayload };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace;
+    if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [summaryRun] };
+    if (url === `/api/summary-runs/${runId}/scene-candidates`) return { candidates: [candidate] };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: { scenes: [candidate], categoryRules: [] } };
+    if (url === "/api/rewrite/plan" && method === "POST") return {
+      plan: {
+        planId: "plan-strategy-retry-count",
+        targetDelta: 500,
+        totalTargetDelta: 500,
+        skipped: false,
+        windows: [{ windowId: "window-strategy-retry-count", targetDelta: 500, startByte: 0, endByte: 5, expectedOriginalHash: "source-hash", originalText: "原文" }],
+      },
+    };
+    if (url === "/api/rewrite/allocate" && method === "POST") return { groups: [{ windowIds: ["window-strategy-retry-count"], budgets: [{ windowId: "window-strategy-retry-count", targetDelta: 500 }] }] };
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      generationCalls += 1;
+      if (generationCalls <= 3) throw new Error('provider returned an empty response (finish reason: Some("stop"))');
+      return { replacements: [{ windowId: "window-strategy-retry-count", replacement: "重试成功的改写" }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      publishCalls += 1;
+      return { result: { quality: [{ chapterId: candidate.chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    throw new Error(`unexpected strategy retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const result = await bridge.invoke("start_rewrite_stage", { projectId });
+  assert.equal(result.success, true);
+  assert.equal(generationCalls, 4, "three configured retries should follow the initial failed generation");
+  assert.equal(publishCalls, 1);
+  const retryEvents = events.filter((event) => event.event === "pipeline-retry" && event.payload.retryStage === "rewrite");
+  assert.equal(retryEvents.length, 3);
+  assert.deepEqual(retryEvents.map((event) => event.payload.attempt), [1, 2, 3]);
+});
+
 test("failed scene products survive bridge reload and retry_failed selects only the failed chapter", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   const previousWindow = globalThis.window;
@@ -3091,7 +3175,7 @@ test("failed scene products survive bridge reload and retry_failed selects only 
     assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 1 });
     assert.equal(allocationCalls, 1);
     const reloadedBridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage() {} } }) });
-    const retry = await reloadedBridge.invoke("retry_failed", { projectId });
+    const retry = await reloadedBridge.invoke("retry_failed", { projectId, rewriteOnly: true });
     assert.equal(retry.success, true);
     assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 2 });
     assert.equal(allocationCalls, 1, "retry_failed must reuse the persisted allocation");
