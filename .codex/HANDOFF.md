@@ -3,7 +3,7 @@
 Last updated: 2026-10-17 14:47 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: changes validated; commit and push pending
+Status: committed and pushed
 
 ## Current Goal
 修复改写任务的实时状态、失败恢复和配置重试次数，确保章节“重试”只继续未完成场景，并在桌面端和 Android 上完成真实验收后发布。
@@ -32,8 +32,9 @@ Status: changes validated; commit and push pending
 - Windows MSI: `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi`, SHA-256 `06D758AB74DB71B7C3617F1534501419FAA37316C46067CF4D5545F6EE009B4A`.
 - Windows NSIS: `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe`, SHA-256 `AECEAFAAB5A6DB48BA5F6E96945C3034A29E8BDAFD72E40DC11E51A514A55FA5`.
 
-## Pending
-- Run the self-evolution finish hook, stage only the four intended tracked files, commit, push `main`, then update this handoff with the final commit.
+## Commit
+- `f225b30` (`fix: honor retry policy and resume failed scenes`) pushed to `origin/main`.
+- Self-evolution finish hook completed with no new lessons to promote.
 
 ## Risks
 - Do not stage `.codex/` runtime databases, logs, screenshots, mock providers, test credentials, or novel fixtures.
