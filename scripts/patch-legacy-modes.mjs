@@ -90,14 +90,18 @@ await patchAsset("Wizard-DMWAeO_F.js", [
   const fileName = "Wizard-DMWAeO_F.js";
   const filePath = path.join(assets, fileName);
   let source = await readFile(filePath, "utf8");
-  const legacyRetryField = ',t("div",{class:"field retry-count-field"},[t("h3",{class:"section-title"},"重试次数"),t("div",{class:"retry-input"},[d(j,{modelValue:e.formData.autoRetryCount,"onUpdate:modelValue":n[3]||(n[3]=V=>e.formData.autoRetryCount=V),min:0,max:10,"default-value":3,"show-input":!0},null,8,["modelValue"])]),t("p",{class:"section-tip"},"默认 3 次；每个章节的每个流程独立计数。")])';
+  source = source.replaceAll(
+    "默认 3 次；每个章节的每个流程独立计数。",
+    "自动改写时每个场景独立计数；其他流程按章节计数。默认 3 次；0 表示不重试。",
+  );
+  const legacyRetryField = ',t("div",{class:"field retry-count-field"},[t("h3",{class:"section-title"},"重试次数"),t("div",{class:"retry-input"},[d(j,{modelValue:e.formData.autoRetryCount,"onUpdate:modelValue":n[3]||(n[3]=V=>e.formData.autoRetryCount=V),min:0,max:10,"default-value":3,"show-input":!0},null,8,["modelValue"])]),t("p",{class:"section-tip"},"自动改写时每个场景独立计数；其他流程按章节计数。默认 3 次；0 表示不重试。")])';
   source = source.replaceAll(legacyRetryField, "");
   const retryMarker = '"data-renovel-retry-count":"wizard"';
   if (!source.includes(retryMarker)) {
     const tipPattern = /n\[21\]\|\|\(n\[21\]=t\("p",\{class:"section-tip"\}.*?,-1\)\)/;
     const match = source.match(tipPattern);
     if (!match || match.index === undefined) throw new Error(`legacy asset is not at the expected revision (${fileName}: retry UI)`);
-    const retryField = `${match[0]},t("div",{class:"field retry-count-field","data-renovel-retry-count":"wizard"},[t("h3",{class:"section-title"},"重试次数"),t("div",{class:"retry-input"},[d(j,{modelValue:e.formData.autoRetryCount,"onUpdate:modelValue":V=>e.formData.autoRetryCount=V,min:0,max:10,"default-value":3,"show-input":!0},null,8,["modelValue"])]),t("p",{class:"section-tip"},"默认 3 次；每个章节的每个流程独立计数。")])`;
+    const retryField = `${match[0]},t("div",{class:"field retry-count-field","data-renovel-retry-count":"wizard"},[t("h3",{class:"section-title"},"重试次数"),t("div",{class:"retry-input"},[d(j,{modelValue:e.formData.autoRetryCount,"onUpdate:modelValue":V=>e.formData.autoRetryCount=V,min:0,max:10,"default-value":3,"show-input":!0},null,8,["modelValue"])]),t("p",{class:"section-tip"},"自动改写时每个场景独立计数；其他流程按章节计数。默认 3 次；0 表示不重试。")])`;
     source = source.replace(match[0], retryField);
   }
   await writeFile(filePath, source, "utf8");
@@ -284,7 +288,11 @@ await patchAsset("ModelManagement-CGJkAAxC.js", [
   const fileName = "ProjectEditDialog-HBPVTwhR.js";
   const filePath = path.join(assets, fileName);
   let source = await readFile(filePath, "utf8");
-  const legacyRetryField = ',e("div",{class:"field retry-count-field"},[e("div",{class:"label"},"重试次数"),e("div",{class:"input-number-wrapper"},[l(he,{modelValue:o.autoRetryCount,"onUpdate:modelValue":t[28]||(t[28]=a=>o.autoRetryCount=a),min:0,max:10,disabled:p.value,"show-input":""},null,8,["modelValue","disabled"])]),e("div",{class:"field-tip"},"默认 3 次；每个章节的每个流程独立计数。")])';
+  source = source.replaceAll(
+    "默认 3 次；每个章节的每个流程独立计数。",
+    "自动改写时每个场景独立计数；其他流程按章节计数。默认 3 次；0 表示不重试。",
+  );
+  const legacyRetryField = ',e("div",{class:"field retry-count-field"},[e("div",{class:"label"},"重试次数"),e("div",{class:"input-number-wrapper"},[l(he,{modelValue:o.autoRetryCount,"onUpdate:modelValue":t[28]||(t[28]=a=>o.autoRetryCount=a),min:0,max:10,disabled:p.value,"show-input":""},null,8,["modelValue","disabled"])]),e("div",{class:"field-tip"},"自动改写时每个场景独立计数；其他流程按章节计数。默认 3 次；0 表示不重试。")])';
   source = source.replaceAll(legacyRetryField, "");
   const retryMarker = '"data-renovel-retry-count":"project"';
   if (!source.includes(retryMarker)) {
@@ -293,7 +301,7 @@ await patchAsset("ModelManagement-CGJkAAxC.js", [
     if (inputIndex < 0) throw new Error(`legacy asset is not at the expected revision (${fileName}: retry UI)`);
     const sectionEnd = source.indexOf('])])],512),[[L,b.value==="basic"]])', inputIndex);
     if (sectionEnd < 0) throw new Error(`legacy asset is not at the expected revision (${fileName}: retry UI end)`);
-    const retryField = ',e("div",{class:"field retry-count-field","data-renovel-retry-count":"project"},[e("div",{class:"label"},"重试次数"),e("div",{class:"input-number-wrapper"},[l(he,{modelValue:o.autoRetryCount,"onUpdate:modelValue":a=>o.autoRetryCount=a,min:0,max:10,disabled:p.value,"show-input":""},null,8,["modelValue","disabled"])]),e("div",{class:"field-tip"},"默认 3 次；每个章节的每个流程独立计数。")])';
+    const retryField = ',e("div",{class:"field retry-count-field","data-renovel-retry-count":"project"},[e("div",{class:"label"},"重试次数"),e("div",{class:"input-number-wrapper"},[l(he,{modelValue:o.autoRetryCount,"onUpdate:modelValue":a=>o.autoRetryCount=a,min:0,max:10,disabled:p.value,"show-input":""},null,8,["modelValue","disabled"])]),e("div",{class:"field-tip"},"自动改写时每个场景独立计数；其他流程按章节计数。默认 3 次；0 表示不重试。")])';
     const insertionIndex = sectionEnd + 2;
     source = `${source.slice(0, insertionIndex)}${retryField}${source.slice(insertionIndex)}`;
   }

@@ -1,5 +1,14 @@
 # Git Notes
 
+## 2026-10-17 — Independent rewrite-scene retries and failed-scene resume
+
+- Root cause: automatic mode delegated all rewrite retries to the chapter-level scheduler. A multi-scene chapter therefore consumed one shared retry lane, and a terminal scene failure could requeue the whole chapter even when other scene replacements were already cached.
+- Fix: automatic scene generation now retries each `windowId` independently using the configured count. Allocation and publication remain chapter-level. After scene retry exhaustion, the chapter is terminal with failed window IDs and is not requeued as a whole. `start_rewrite_stage` and `retry_failed` preserve the durable allocation and successful scene replacements; only failed scenes are regenerated. Explicit `regenerate_rewrite` still resets the selected chapter.
+- Added regression coverage for a three-scene chapter with retry count 3: scene A is generated once, scenes B/C are generated four times during the failed automatic run, and the later retry generates only B/C once more. Allocation and planning each run once.
+- Updated modern and legacy retry hints and made the legacy patcher migrate the old wording idempotently.
+- Validation: `npm run test:unit` (Rust workspace plus 142 UI tests), `npm run test:contracts`, `npm run build:ui`, `git diff --check`, desktop portable build, desktop MSI/NSIS installer build, Android arm64 release build, APK v2 signature verification, and final desktop release launch all passed. `adb devices` reported no connected Android device.
+- Release artifacts: Windows EXE `target/release/renovel-native.exe` SHA-256 `15C1E9F5DED6661E887E6964ADF5FD630A7E001940A542864AF63A6AFA910296`; MSI `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi` SHA-256 `77EAD630B775FC4852D584884CB6E71CFDCAC811AAEC6561E9E779A9C11C3BE1`; NSIS `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe` SHA-256 `49A209496D7AB6F097452EC26DB49798C1884543E007E1BBD1DFC2D81A3B1B3D`; Android arm64 APK `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `294063730500C0A0978EFF52081B2F23117F7EB277FE4AF2E11D6E98D31CEB20`.
+
 ## 2026-10-17 — Preserve 300-character project targets across desktop and Android
 
 - Root cause: the target lower bound was inconsistent across storage, execution snapshots, wizard validation, rewrite quality checks, the modern wizard, and the checked-in legacy desktop/Android bundles. Legacy project hydration also preferred the immutable creation snapshot, so a saved 300-character setting could appear as 1000 after reopening.

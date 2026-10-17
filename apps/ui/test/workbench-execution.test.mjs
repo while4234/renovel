@@ -2993,6 +2993,131 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
   }
 });
 
+test("automatic scene retries are independent and preserve successful products after chapter failure", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-independent-scene-retries";
+  const runId = "run-independent-scene-retries";
+  const events = [];
+  const generationCounts = new Map();
+  let planCalls = 0;
+  let allocationCalls = 0;
+  let publishCalls = 0;
+  let automaticPhase = true;
+  let published = false;
+  const windowIds = ["window-a", "window-b", "window-c"];
+  const candidates = windowIds.map((windowId, index) => ({
+    id: `scene-${windowId}`,
+    chapterId: "chapter-independent-scene-retries",
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: `p${index + 1}`, endParagraphId: `p${index + 1}`, startQuote: "原文", endQuote: "原文" },
+  }));
+  const run = { id: runId, status: "completed", sourceId: "source-independent-scene-retries", sourceRevision: 1, splitRevision: 1 };
+  const workspace = () => ({
+    project: { id: projectId, name: "场景独立重试验收", status: published ? "pending" : "pending", currentStage: published ? 5 : 4 },
+    snapshot: {
+      id: "snapshot-independent-scene-retries",
+      mode: "automatic",
+      processingMode: "automatic",
+      targetCharacters: 500,
+      concurrency: 3,
+      configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 3, rewriteModelConfig: { retryDelaySeconds: 0 } }),
+    },
+    source: { id: "source-independent-scene-retries", revision: 1, hash: "source-hash" },
+    split: { id: "split-independent-scene-retries", revision: 1 },
+    summaryRun: run,
+    chapters: [{
+      id: "chapter-independent-scene-retries",
+      title: "场景独立重试章节",
+      order: 0,
+      text: "原文",
+      needsRewrite: true,
+      summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}, {}, {}] }) },
+      rewriteReason: { scenes: candidates.map((candidate) => ({ id: candidate.id })) },
+      ...(published ? { currentRewrite: { status: "current", text: "最终正文", qualityStatus: "passed" } } : {}),
+    }],
+  });
+  const settingsPayload = {
+    revision: 1,
+    baseJson: "{}",
+    aiJson: "{}",
+    strategyJson: JSON.stringify({ autoRetryCount: 3, concurrency: 3 }),
+    configJson: "{}",
+  };
+  const approvedSet = { scenes: candidates, categoryRules: [] };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settingsPayload };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [run] };
+    if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) return { candidates };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: approvedSet };
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      planCalls += 1;
+      return {
+        plan: {
+          planId: "plan-independent-scene-retries",
+          targetDelta: 500,
+          totalTargetDelta: 500,
+          skipped: false,
+          windows: windowIds.map((windowId, index) => ({ windowId, targetDelta: index === 2 ? 168 : 166, startByte: index * 5, endByte: (index + 1) * 5, expectedOriginalHash: "source-hash", originalText: "原文" })),
+        },
+      };
+    }
+    if (url === "/api/rewrite/allocate" && method === "POST") {
+      allocationCalls += 1;
+      return { groups: windowIds.map((windowId, index) => ({ windowIds: [windowId], budgets: [{ windowId, targetDelta: index === 2 ? 168 : 166 }] })) };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body);
+      const windowId = body.plan.windows[0].windowId;
+      const count = (generationCounts.get(windowId) ?? 0) + 1;
+      generationCounts.set(windowId, count);
+      // During the automatic run, B and C fail every independent attempt.
+      // After the chapter is terminal, a user retry makes only those failed
+      // scenes succeed; A must remain cached and untouched.
+      if (automaticPhase && ["window-b", "window-c"].includes(windowId)) throw new Error("502 Bad Gateway");
+      return { replacements: [{ windowId, replacement: `改写-${windowId}` }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      publishCalls += 1;
+      published = true;
+      return { result: { quality: [{ chapterId: "chapter-independent-scene-retries", evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected independent-scene retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+
+  const automatic = await bridge.invoke("start_pipeline", { request: { projectId } });
+  assert.equal(automatic.success, true);
+  assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 4, "window-c": 4 }, "each failed scene gets its own initial attempt plus three retries");
+  assert.equal(planCalls, 1);
+  assert.equal(allocationCalls, 1);
+  assert.equal(publishCalls, 0, "the chapter must not publish a partial atomic patch");
+  assert.ok(events.some((event) => event.event === "pipeline-project-status" && event.payload.status === "completed_with_issues" && event.payload.currentStage === 5));
+  for (const windowId of ["window-b", "window-c"]) {
+    const retries = events
+      .filter((event) => event.event === "pipeline-retry" && event.payload.retryStage === "rewrite" && event.payload.windowId === windowId)
+      .map((event) => event.payload.attempt);
+    assert.deepEqual(retries, [1, 2, 3], `${windowId} must have an independent retry sequence`);
+  }
+
+  automaticPhase = false;
+  const retried = await bridge.invoke("retry_failed", { projectId, chapterIds: ["chapter-independent-scene-retries"], rewriteOnly: true });
+  assert.equal(retried.success, true);
+  assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 5, "window-c": 5 }, "a user retry resets only failed scene counters and reuses successful scene output");
+  assert.equal(planCalls, 1, "retry must reuse the saved word allocation plan");
+  assert.equal(allocationCalls, 1, "retry must reuse the saved allocation groups");
+  assert.equal(publishCalls, 1);
+});
+
 test("a failed scene retry reuses successful scenes without regenerating the chapter", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   const projectId = "project-scene-retry";

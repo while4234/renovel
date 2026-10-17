@@ -3679,6 +3679,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             rewriteChapterOutcomes.set(projectId, outcomes);
             for (const chapterId of requestedIds) {
               attempts?.delete(chapterId);
+              automaticExecution.terminalRewriteSceneFailures.delete(chapterId);
               automaticExecution.publishedRewriteSeen.delete(chapterId);
               automaticExecution.failed.delete(chapterId);
               automaticExecution.retryReadyAt.delete(`4:${chapterId}`);
@@ -4648,6 +4649,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     identificationRetries: Map<string, number>;
     rewriteRetries: Map<string, number>;
     retrying: Set<string>;
+    // Scene generation retries are independent within a chapter. Allocation
+    // and publication failures still use the chapter-level retry lane above.
+    terminalRewriteSceneFailures: Map<string, Set<string>>;
     queuedRewrite: Set<string>;
     activeRewrite: Set<string>;
     failed: Set<string>;
@@ -4971,6 +4975,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       identificationRetries: new Map(),
       rewriteRetries: new Map(),
       retrying: new Set(),
+      terminalRewriteSceneFailures: new Map(),
       queuedRewrite: new Set(),
       activeRewrite: new Set(),
       failed: new Set(),
@@ -5246,6 +5251,32 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       persistRewriteResumeState(projectId);
     };
 
+    const markTerminalRewriteSceneFailure = (chapterId: string): boolean => {
+      const failedScenes = execution.terminalRewriteSceneFailures.get(chapterId);
+      if (!failedScenes?.size) return false;
+      const key = keyFor(4, chapterId);
+      if (execution.failed.has(chapterId)) return true;
+      execution.failed.add(chapterId);
+      execution.retryReadyAt.delete(key);
+      execution.retrying.delete(key);
+      execution.queuedRewrite.delete(key);
+      const outcome = rewriteChapterOutcomes.get(projectId)?.get(chapterId);
+      executionEmit("pipeline-chapter-status", {
+        projectId,
+        chapterId,
+        stage: 4,
+        stageName: "AI改写",
+        operation: "rewrite",
+        status: "error",
+        retryExhausted: true,
+        retryCount,
+        maxRetries: retryCount,
+        failedWindowIds: [...failedScenes],
+        chapterTitle: stringValue(outcome?.chapterTitle, chapterId),
+      });
+      return true;
+    };
+
     const runRewriteBatch = async (
       chapters: Record<string, unknown>[],
       maxConcurrency: number,
@@ -5284,7 +5315,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       } catch (error) {
         for (const chapterId of chapterIds) {
           if (!execution.cancelRequested && rewritePriority === 6) execution.manualRewriteQueue.add(chapterId);
-          scheduleRetry(4, chapterId, error);
+          if (!markTerminalRewriteSceneFailure(chapterId)) scheduleRetry(4, chapterId, error);
         }
       }
       const outcomes = rewriteChapterOutcomes.get(projectId);
@@ -5292,7 +5323,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const outcome = outcomes?.get(chapterId);
         if (outcome && ["completed", "skipped"].includes(stringValue(outcome.status))) continue;
         if (!execution.cancelRequested && rewritePriority === 6) execution.manualRewriteQueue.add(chapterId);
-        if (!execution.cancelRequested) scheduleRetry(4, chapterId, new Error("改写章节未产生可发布结果"));
+        if (!execution.cancelRequested && !markTerminalRewriteSceneFailure(chapterId)) {
+          scheduleRetry(4, chapterId, new Error("改写章节未产生可发布结果"));
+        }
       }
     };
 
@@ -5779,10 +5812,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       if (execution.rewritePriority === 5) return execution.modelRequest(5, operation, onAdmitted);
       return execution.modelRequest(4, operation, onAdmitted);
     };
-    // Automatic mode retries a failed chapter through the shared scheduler.
-    // Keep provider calls single-attempt here so a 502 does not consume both
-    // an inner rewrite retry budget and an outer chapter retry budget.
-    let retryLimit = execution.automatic ? 0 : Math.max(0, Math.min(10, numberValue(execution.autoRetryCount, 3)));
+    // Automatic mode retries allocation and publication through the shared
+    // chapter scheduler. Scene generation is different: each scene owns its
+    // own retry budget, so a failure in one window cannot consume another
+    // window's retries.
+    let retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount, 3)));
     let allocationRetryDelayMs = 5_000;
     const isRetryableAutomaticError = (error: unknown): boolean => {
       const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
@@ -5794,14 +5828,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const retryAutomatic = async <T>(
       stage: "allocation" | "rewrite" | "publication",
       operation: () => Promise<T>,
+      context: { chapterId?: string; windowId?: string } = {},
     ): Promise<T> => {
+      const stageRetryLimit = execution.automatic && stage !== "rewrite" ? 0 : retryLimit;
       let lastError: unknown;
-      for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
+      for (let attempt = 0; attempt <= stageRetryLimit; attempt += 1) {
         ensureActive();
         try {
           return await operation();
         } catch (error) {
-          if (isAbort(error) || !isRetryableAutomaticError(error) || attempt >= retryLimit) throw error;
+          if (isAbort(error) || !isRetryableAutomaticError(error) || attempt >= stageRetryLimit) throw error;
           lastError = error;
           const delayMs = stage === "allocation" ? allocationRetryDelayMs : execution.retryDelayMs ?? 5_000;
           executionEmit("pipeline-retry", {
@@ -5809,8 +5845,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             stage: 4,
             retryStage: stage,
             attempt: attempt + 1,
-            maxRetries: retryLimit,
+            maxRetries: stageRetryLimit,
             delayMs,
+            ...context,
             message: error instanceof Error ? error.message : String(error),
           });
           await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -5850,9 +5887,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const workspace = await request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
       const snapshot = record(workspace.snapshot);
       const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
-      retryLimit = execution.automatic
-        ? 0
-        : Math.max(0, Math.min(10, numberValue(execution.autoRetryCount ?? snapshotConfig.autoRetryCount, 3)));
+      retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount ?? snapshotConfig.autoRetryCount, 3)));
       allocationRetryDelayMs = execution.retryDelayMs
         ?? retryDelayMsFromConfig(parseJson(snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig));
       const rewriteRetryDelayMs = execution.retryDelayMs
@@ -6344,7 +6379,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                       },
                     );
                     return parseRewriteAllocation(childPlan, job.windows, allocation);
-                  });
+                  }, { chapterId: job.chapterId });
                   setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "completed");
                 } catch (error) {
                   // Scene generation is valid only after the chapter's word
@@ -6373,9 +6408,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               return { groupIndex, window: { ...window, targetDelta: budget?.targetDelta ?? numberValue(window.targetDelta, 0) } as Record<string, unknown> };
             }));
             await waitForSceneTurn(job.chapterId);
-            // Keep successful scene responses across the chapter-level retry.
-            // The publish endpoint remains atomic, so a partial batch never
-            // creates a visible chapter revision.
+            // Keep successful scene responses across a failed batch. The
+            // publish endpoint remains atomic, so a partial batch never
+            // creates a visible chapter revision; later Start/Retry resumes
+            // from the saved allocation and only regenerates failed scenes.
             const sceneResults = attempt.replacements;
             const generationTasks = sceneGroups.map(async ({ groupIndex, window }, sceneIndex) => {
               ensureActive();
@@ -6447,7 +6483,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     throw new Error(`模型响应校验失败：场景 ${windowId} 应返回一个非空片段，实际返回 ${replacements.length} 个`);
                   }
                   return stringValue(replacement.replacement);
-                });
+                }, { chapterId: job.chapterId, windowId });
                 ensureActive();
                 sceneResults.set(windowId, result);
                 persistRewriteResumeState(projectId);
@@ -6463,6 +6499,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 emitProgress();
                 return result;
               } catch (error) {
+                if (execution.automatic) {
+                  const automaticExecution = automaticExecutions.get(projectId);
+                  const failedScenes = automaticExecution?.terminalRewriteSceneFailures.get(job.chapterId) ?? new Set<string>();
+                  failedScenes.add(windowId);
+                  automaticExecution?.terminalRewriteSceneFailures.set(job.chapterId, failedScenes);
+                }
                 setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "error", windowId);
                 executionEmit("pipeline-scene-status", {
                   projectId,
@@ -6516,7 +6558,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 retryKind: "initial",
                 qualityRepairRound: 0,
               }),
-            })));
+            })), { chapterId: job.chapterId });
             chapterAttempts.delete(job.chapterId);
             persistRewriteResumeState(projectId);
             const publication = record(published.result);
