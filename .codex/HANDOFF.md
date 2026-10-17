@@ -1,40 +1,44 @@
 # Project Handoff
 
-Last updated: 2026-10-17 14:47 +08:00
+Last updated: 2026-10-17 19:22 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: committed and pushed
+Status: in_progress
 
 ## Current Goal
-修复改写任务的实时状态、失败恢复和配置重试次数，确保章节“重试”只继续未完成场景，并在桌面端和 Android 上完成真实验收后发布。
+修复模型管理删除 GCLI 时的 SQLite 外键约束错误，并在修复后的桌面端通过 Computer Use 删除 GCLI。
 
 ## Current Position
-已定位并修复两个相关问题：项目设置页保存的 `strategyJson.autoRetryCount` 没有覆盖过期的运行快照，导致实际执行按快照中的 0 次重试；`retry_failed` 在缺少失败章节记录时也可能退化为整项目重跑。现在自动和半自动改写都会读取当前策略重试次数，失败的 provider 调用按“初始尝试 + 配置次数”重试；章节技术重试只选择持久化失败章节，复用已成功的字数分配和场景结果，不再重复调用已完成部分。
+存储层已改为软删除，模型从活动目录隐藏，项目快照继续保留模型外键和历史配置。修复版本已构建并启动，数据库迁移到 schema 21；模型管理页已显示并选中 GCLI，删除动作等待用户在 Computer Use 的动作时确认。
 
-## Changed Files
-- `apps/ui/src/workbench-bridge.ts`: 读取当前项目策略重试次数；保护 `retry_failed` 的改写专用路径，避免无失败记录时隐式重跑全项目。
-- `apps/ui/test/workbench-execution.test.mjs`: 覆盖过期快照/当前策略为 3 次重试，以及重载后只重试失败场景并复用分配结果。
-- `GIT_NOTES.md`: 本次根因、真实验收和发布产物记录。
+## Recent Actions
+- 为 models 增加 deleted_at 迁移，删除接口改为更新 deleted_at 并清除默认标记。
+- 活动模型列表、默认模型设置、更新路径和同步墓碑已适配软删除。
+- 增加引用项目快照后删除模型的存储回归测试。
+- 运行存储层与服务层测试，构建 Windows 桌面版本并启动真实数据目录。
+
+## Changed / Relevant Files
+- `crates/storage/src/lib.rs`: schema 21、模型软删除、同步处理和回归测试。
+- `apps/server/src/lib.rs`: 现有模型删除路由复用修复后的存储行为。
+- `target/release/renovel-native.exe`: 当前用于真实 UI 验收的构建产物。
+- `C:/Users/RondleLiu/.renovel-data/renovel.db`: 运行时数据库，仅用于迁移和 UI 验收，不写入提交。
 
 ## Validation
-- `npm --prefix apps/ui run test:unit`: 140/140 passed。
-- `npm run test:contracts`: passed。
-- `npm run build:ui`: passed。
-- `npm run build:desktop:installer`: Windows EXE/MSI/NSIS passed。
-- `npm run build:android:release`: arm64 APK passed; `apksigner verify --verbose` v2 passed。
-- Android real project `bbcc51eb-76f3-4b98-9d16-7f25ea8c860e` used a fresh project, the same template/model setup, and a deterministic provider that failed the first three generation attempts. Captured evidence `.codex/android-real-retry-acceptance.json` contains allocation `（进行中）`, scene 1 `（进行中）` with scene 2 `（排队中）`, then scene 2 `（进行中）`; it also records rewrite retry attempt 1 with `maxRetries: 3` and final chapter quality `passed/current` with two scenes.
-- Durable bridge regression confirms after reload and `retry_failed` the successful scene is generated once, only the failed scene is generated again, and allocation remains one call.
-- Existing desktop/Android multi-scene acceptance remains green: completed chapters show all scene annotations without switching project/chapter. No Rust source was changed; the unrelated `cargo fmt --check` difference at `crates/storage/src/lib.rs:2574` remains.
+- `cargo test -p renovel-storage` -> 52/52 passed。
+- `cargo test -p renovel-server` -> 42 library + 3 binary passed。
+- `git diff --check` -> passed。
+- `cargo fmt --all -- --check` -> only pre-existing formatting difference at `crates/storage/src/lib.rs:2582`。
+- `npm run build:desktop` -> release EXE built successfully。
+- Real desktop launch -> schema migration completed; model page showed 5 models and GCLI was selectable。
 
-## Release Artifacts
-- Android APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, SHA-256 `EF43F3423665F88BDDC1A71F9ADEB636631F377BB2CE67C71A563319036AA83A`.
-- Windows EXE: `target/release/renovel-native.exe`, SHA-256 `25E466E29CDF25129BA98A0CC8AEF7A5A415D949619531FC9F2BC60AA71FDC41`.
-- Windows MSI: `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi`, SHA-256 `06D758AB74DB71B7C3617F1534501419FAA37316C46067CF4D5545F6EE009B4A`.
-- Windows NSIS: `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe`, SHA-256 `AECEAFAAB5A6DB48BA5F6E96945C3034A29E8BDAFD72E40DC11E51A514A55FA5`.
+## Blockers / Risks
+- Computer Use requires action-time confirmation immediately before the local delete click。
 
-## Commit
-- `f225b30` (`fix: honor retry policy and resume failed scenes`) pushed to `origin/main`.
-- Self-evolution finish hook completed with no new lessons to promote.
+## Next Steps
+1. After confirmation, click the selected GCLI delete button in the running desktop app。
+2. Confirm the model count drops and no foreign-key error appears。
+3. Record the final UI result, update this handoff to `done`, commit the source and documentation changes。
 
-## Risks
-- Do not stage `.codex/` runtime databases, logs, screenshots, mock providers, test credentials, or novel fixtures.
+## Notes For Next Session
+- The old physical DELETE conflicted with `project_snapshots.model_id REFERENCES models(id) ON DELETE RESTRICT`。
+- Soft-deleted model rows remain readable by ID for immutable project snapshots and are omitted from active catalog queries。

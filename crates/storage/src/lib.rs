@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 mod chapter_index;
 mod sync_package;
 mod workbench;
@@ -763,6 +763,14 @@ CREATE TABLE IF NOT EXISTS sync_project_keys (
 );
 INSERT OR IGNORE INTO sync_project_keys(project_id, sync_key, created_at)
 SELECT id, id, created_at FROM projects;
+"#;
+
+const MIGRATION_21: &str = r#"
+-- Model rows may be referenced by immutable project snapshots.  Keep the
+-- catalog row as provenance and hide it from the active model list instead of
+-- violating the snapshot foreign key when a user removes a model.
+ALTER TABLE models ADD COLUMN deleted_at INTEGER;
+CREATE INDEX IF NOT EXISTS idx_models_deleted_at ON models(deleted_at);
 "#;
 
 #[derive(Debug, Error)]
@@ -1632,8 +1640,8 @@ impl Storage {
             (SyncScope::Models, "model", true) => {
                 let connection = self.lock()?;
                 connection.execute(
-                    "DELETE FROM models WHERE id = ?1",
-                    [entity.entity_id.as_str()],
+                    "UPDATE models SET deleted_at = ?1, is_default = 0 WHERE id = ?2",
+                    params![sync_now_seconds(), entity.entity_id],
                 )?;
             }
             (SyncScope::Models, "model", false) => self.apply_sync_model(entity)?,
@@ -1717,7 +1725,7 @@ impl Storage {
         let connection = self.lock()?;
         let transaction = connection.unchecked_transaction()?;
         transaction.execute(
-            "INSERT INTO models(id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, model_id = excluded.model_id, display_name = excluded.display_name, config_json = excluded.config_json, revision = excluded.revision, credential_ref = excluded.credential_ref, is_default = excluded.is_default, config_hash = excluded.config_hash",
+            "INSERT INTO models(id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL) ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, model_id = excluded.model_id, display_name = excluded.display_name, config_json = excluded.config_json, revision = excluded.revision, credential_ref = excluded.credential_ref, is_default = excluded.is_default, config_hash = excluded.config_hash, deleted_at = NULL",
             params![entity.entity_id, provider, model_id, display_name, config_json, value.get("revision").and_then(serde_json::Value::as_i64).unwrap_or(1), credential_ref, i64::from(is_default), config_hash],
         )?;
         if is_default {
@@ -5664,7 +5672,7 @@ impl Storage {
         let transaction = connection.unchecked_transaction()?;
         let current = transaction
             .query_row(
-                "SELECT revision, credential_ref, is_default FROM models WHERE id = ?1",
+                "SELECT revision, credential_ref, is_default FROM models WHERE id = ?1 AND deleted_at IS NULL",
                 [model_id.to_string()],
                 |row| {
                     Ok((
@@ -5710,8 +5718,8 @@ impl Storage {
         })
     }
 
-    /// Delete a model after checking the caller's revision.  SQLite's foreign
-    /// key keeps snapshots from losing their model provenance.
+    /// Soft delete a model after checking the caller's revision.  SQLite's
+    /// foreign key keeps snapshots from losing their model provenance.
     pub fn delete_model(
         &self,
         model_id: EntityId,
@@ -5737,10 +5745,17 @@ impl Storage {
                 current: current.0,
             });
         }
-        transaction.execute(
-            "DELETE FROM models WHERE id = ?1 AND revision = ?2",
-            params![model_id.to_string(), expected_revision],
+        let changed = transaction.execute(
+            "UPDATE models SET deleted_at = ?1, is_default = 0 WHERE id = ?2 AND revision = ?3 AND deleted_at IS NULL",
+            params![now(), model_id.to_string(), expected_revision],
         )?;
+        if changed != 1 {
+            return Err(StorageError::CasConflict {
+                entity: "model",
+                expected: expected_revision,
+                current: current.0,
+            });
+        }
         transaction.commit()?;
         drop(connection);
         self.mark_sync_deleted(
@@ -5760,7 +5775,7 @@ impl Storage {
         let transaction = connection.unchecked_transaction()?;
         let exists = transaction
             .query_row(
-                "SELECT 1 FROM models WHERE id = ?1",
+                "SELECT 1 FROM models WHERE id = ?1 AND deleted_at IS NULL",
                 [model_id.to_string()],
                 |row| row.get::<_, i64>(0),
             )
@@ -5799,7 +5814,7 @@ impl Storage {
     pub fn list_model_records(&self) -> Result<Vec<ModelRecord>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            "SELECT id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash FROM models ORDER BY is_default DESC, display_name, id",
+            "SELECT id, provider, model_id, display_name, config_json, revision, credential_ref, is_default, config_hash FROM models WHERE deleted_at IS NULL ORDER BY is_default DESC, display_name, id",
         )?;
         let rows = statement.query_map([], model_record_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()?
@@ -5831,7 +5846,7 @@ impl Storage {
     pub fn list_models(&self) -> Result<Vec<Model>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            "SELECT id, provider, model_id, display_name, config_json, revision FROM models ORDER BY display_name, id",
+            "SELECT id, provider, model_id, display_name, config_json, revision FROM models WHERE deleted_at IS NULL ORDER BY display_name, id",
         )?;
         let rows = statement.query_map([], model_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -7926,6 +7941,18 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     params![20_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 21 {
+                transaction.execute_batch(MIGRATION_21)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![21_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -9009,6 +9036,71 @@ mod tests {
         assert_ne!(first.id, second.id);
         assert_ne!(second.id, third.id);
         assert_eq!(storage.list_models().expect("models").len(), 3);
+    }
+
+    #[test]
+    fn deleting_model_keeps_project_snapshot_provenance() {
+        let (_directory, storage) = storage();
+        let source = storage
+            .ensure_wizard_source(Uuid::new_v4())
+            .expect("staging source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"Chapter 1\nbody", "UTF-8")
+            .expect("source revision");
+        let split = storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "split-hash",
+                "{}",
+                br#"{"chapter_count":1}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = storage
+            .create_model("mock", "referenced-model", "Referenced model", "{}")
+            .expect("model");
+        let (template, template_revision) = storage
+            .create_template_with_revision("Referenced template", None, br#"{"schemaVersion":2}"#)
+            .expect("template");
+        let snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "保留模型来源".to_owned(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split.revision,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: template_revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "delete-referenced-model".to_owned(),
+            })
+            .expect("snapshot");
+
+        storage
+            .delete_model(model.id, model.revision)
+            .expect("delete referenced model");
+
+        assert!(storage.list_models().expect("active models").is_empty());
+        assert_eq!(
+            storage
+                .get_project_snapshot(snapshot.project_id)
+                .expect("snapshot after delete")
+                .model_id,
+            model.id
+        );
+        assert_eq!(
+            storage
+                .get_model_record(model.id)
+                .expect("archived model")
+                .model
+                .display_name,
+            "Referenced model"
+        );
     }
 
     #[test]

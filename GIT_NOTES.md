@@ -1,5 +1,15 @@
 # Git Notes
 
+## 2026-10-17 — Allow deleting models referenced by project snapshots
+
+- Root cause: the model delete endpoint physically deleted rows while `project_snapshots.model_id` used `ON DELETE RESTRICT` to preserve immutable model provenance.
+- Fix: schema 21 adds `models.deleted_at`; deletion now soft-deletes and clears the default marker, active catalog queries hide deleted rows, and sync tombstones use the same path. Historical snapshots keep their foreign-key row and frozen model configuration.
+- Added a storage regression proving a model referenced by a project snapshot can be deleted while the snapshot remains readable.
+- Validation: `cargo test -p renovel-storage` (52/52), `cargo test -p renovel-server` (42 library + 3 binary), `git diff --check`, and `npm run build:desktop` passed. Full Rust format check still reports the pre-existing line 2582 difference.
+- Desktop acceptance: rebuilt and launched `target/release/renovel-native.exe`; schema 21 migrated the real data directory and the model page showed GCLI ready for deletion. Final UI deletion is pending the required Computer Use action-time confirmation.
+- Source file: `crates/storage/src/lib.rs`.
+- Commit: `60bdf3e` (`fix: allow deleting referenced models`).
+
 ## 2026-10-16 — Recover incomplete automatic rewrite allocation responses
 
 - Root cause: the provider's optional grouping response can omit a planned window; the source-bound validator correctly detected the gap, but automatic mode treated this optimization call as a hard chapter failure.
