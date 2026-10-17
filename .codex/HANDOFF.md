@@ -3,7 +3,7 @@
 Last updated: 2026-10-17 12:35 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready to commit and push
+Status: committed and pushed
 
 ## Current Goal
 修复改写任务的实时事件、共享并发调度、失败恢复，并确保多场景章节在桌面端和 Android 的改写详情中显示全部场景标注。
@@ -33,10 +33,12 @@ Status: ready to commit and push
 - Windows MSI: `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi`, SHA-256 `A641BBFD63A2A5C8B3457A22FB462F95DEF9A39D26073B0D0C79AAAB620D84E1`.
 - Windows NSIS: `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe`, SHA-256 `DC8562E61B6919DB540C35E9F82A654DECF59D38FC406085B38F4DA7C04801F1`.
 
+## Commit
+- `1e08358` (`fix: persist rewrite resumes and show all scene annotations`) pushed to `origin/main`.
+- Self-evolution finish hook completed with no new lessons to promote.
+
 ## Next Steps
-1. Review `git diff --check` and stage only the two source/test files plus this handoff and `GIT_NOTES.md`.
-2. Commit and push to `origin/main`.
-3. Run the self-evolution finish hook and report commit, pushed branch, tests, and artifact paths.
+- Future Android provider-backed acceptance should verify the model credential is hydrated in Keystore before starting a run.
 
 ## Risks
 - Do not stage `.codex/` runtime databases, logs, screenshots, test credentials, or novel fixtures.
