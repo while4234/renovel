@@ -1,5 +1,15 @@
 # Git Notes
 
+## 2026-10-17 — Preserve 300-character project targets across desktop and Android
+
+- Root cause: the target lower bound was inconsistent across storage, execution snapshots, wizard validation, rewrite quality checks, the modern wizard, and the checked-in legacy desktop/Android bundles. Legacy project hydration also preferred the immutable creation snapshot, so a saved 300-character setting could appear as 1000 after reopening.
+- Fix: schema 22 rebuilds `project_snapshots` with a 300..20000 check; runtime and bridge validation accepts 300; legacy patch scripts update both creation and edit controls; saved strategy settings override the immutable snapshot when hydrating legacy projects. The export patcher now recognizes an already-patched settings loader.
+- Validation: storage 52/52; server 42 library + 3 binary; runtime-core 92 unit + PR23 3 + PR24 1; UI typecheck and unit suite 141/141; desktop release build; Android arm64 release build, embedded-asset scan, and APK v2 signature verification. `cargo fmt --all -- --check` retains the pre-existing storage formatting difference at line 2621; `git diff --check` passed.
+- Real desktop acceptance: created `renovel-large-chapters-test` through the UI with 300 and reopened its settings at 300. Changed the existing `我无限回档，洞悉所有底牌_part01_第1章-第12章` project from 1000 to 300, saw `配置已保存`, and reopened it at 300.
+- Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 31,359,914 bytes, SHA-256 `C4B1A200EFE75E8E21D8405E229547EA37D374B6EE380301FF825BA0D23F1FCD`; embedded legacy assets contain the 300 range and saved-target loader. The release APK was installed over `com.while4234.renovel` on the local API 37 emulator with `adb install -r`; the user will cover-install it on the physical phone later.
+- Windows artifact: `target/release/renovel-native.exe`, SHA-256 `AA96C8582C1B55123F6F79036919B479C183989FE6A78C612E8C5CDB6AB21657`.
+- Implementation commit: pending; documentation commit will record the final implementation hash.
+
 ## 2026-10-17 — Allow deleting models referenced by project snapshots
 
 - Root cause: the model delete endpoint physically deleted rows while `project_snapshots.model_id` used `ON DELETE RESTRICT` to preserve immutable model provenance.

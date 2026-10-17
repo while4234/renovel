@@ -12,7 +12,7 @@ use thiserror::Error;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const QUALITY_METRIC_VERSION: &str = "GraphemeNonWhitespaceV1";
-pub const MIN_TARGET_DELTA: usize = 500;
+pub const MIN_TARGET_DELTA: usize = 300;
 pub const MAX_TARGET_DELTA: usize = 20_000;
 /// A candidate is only considered short when it misses at least ten percent
 /// of the requested net growth. Over-generation remains valid prose output.

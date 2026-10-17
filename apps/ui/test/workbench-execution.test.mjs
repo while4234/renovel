@@ -2540,6 +2540,61 @@ test("project rename is persisted before the refreshed project is returned", asy
   assert.equal(calls.filter((call) => call.url === "/api/projects/project-neutral" && call.init.method === "PUT").length, 1);
 });
 
+test("project target character settings persist below the immutable creation snapshot", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  let targetCharacters = 1000;
+  let revision = 1;
+  const project = { id: "project-target", name: "目标字数验收工程", revision: 1 };
+  const workspace = () => ({
+    project,
+    snapshot: { id: "snapshot-target", templateId: "", targetCharacters: 1000 },
+    source: { id: "source-target", revision: 1 },
+    split: { id: "split-target", revision: 1 },
+    chapters: [],
+  });
+  const settingsPayload = () => ({
+    settings: {
+      revision,
+      baseJson: "{}",
+      aiJson: "{}",
+      strategyJson: JSON.stringify({ targetCharacters }),
+      configJson: "{}",
+    },
+  });
+  const requestJson = async (url, init = {}) => {
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    const method = init.method ?? "GET";
+    if (url.startsWith("/api/projects/project-target/workspace")) return workspace();
+    if (url === "/api/projects/project-target/settings" && method === "GET") return settingsPayload();
+    if (url === "/api/projects/project-target/settings" && method === "PUT") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.expectedRevision, revision);
+      targetCharacters = JSON.parse(body.strategyJson).targetCharacters;
+      revision += 1;
+      return settingsPayload();
+    }
+    throw new Error(`unexpected target settings request: ${method} ${url}`);
+  };
+  const options = {
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  };
+  const bridge = createWorkbenchBridge(options);
+
+  const saved = await bridge.invoke("update_project", {
+    id: "project-target",
+    data: { expandWordCount: 300 },
+  });
+  assert.equal(saved.success, true, saved.error?.message);
+  assert.equal(saved.data.expandWordCount, 300);
+  assert.equal(targetCharacters, 300);
+
+  const reopened = await createWorkbenchBridge(options).invoke("get_project", { id: "project-target" });
+  assert.equal(reopened.success, true, reopened.error?.message);
+  assert.equal(reopened.data.project.expandWordCount, 300);
+});
+
 test("legacy Android model discovery normalizes a LAN AI2API endpoint and opts into local HTTP", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   globalThis.window ??= { location: { origin: "http://renovel.test" } };

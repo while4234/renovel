@@ -300,6 +300,50 @@ await patchAsset("ModelManagement-CGJkAAxC.js", [
   await writeFile(filePath, source, "utf8");
 }
 
+// Project settings accept smaller scene targets than the legacy dialog used
+// to expose. Keep the static bundle aligned with the runtime lower bound.
+await patchAsset("ProjectEditDialog-HBPVTwhR.js", [
+  {
+    name: "project target character minimum",
+    alreadyPatched: 'min:300,max:2e4,step:100',
+    original: 'min:1e3,max:2e4,step:1e3',
+    replacement: 'min:300,max:2e4,step:100',
+  },
+  {
+    name: "project target character hint",
+    alreadyPatched: "范围：300-20000",
+    original: "范围：1000-20000",
+    replacement: "范围：300-20000",
+  },
+]);
+
+await patchAsset("ProjectEditDialog-HBPVTwhR.js", [
+  {
+    name: "project target character settings load",
+    alreadyPatched: "strategyJson||\"{}\")",
+    original: 't.success&&t.data&&(o.exportFormat=t.data.exportFormat==="epub"?"epub":"txt");await fe();',
+    replacement: 't.success&&t.data&&(o.exportFormat=t.data.exportFormat==="epub"?"epub":"txt",(()=>{try{const s=JSON.parse(t.data.strategyJson||"{}"),r=Number(s.targetCharacters??s.target_characters);Number.isFinite(r)&&(o.expandWordCount=r)}catch{}})());await fe();',
+  },
+]);
+
+// The legacy creation wizard is still used by the native desktop and Android
+// shells. Keep its input range and displayed hint in sync with the storage and
+// server validation so 300 is preserved from the first form entry onward.
+await patchAsset("Wizard-DMWAeO_F.js", [
+  {
+    name: "wizard target character minimum",
+    alreadyPatched: 'min:300,max:2e4,step:100,"default-value":1e3',
+    original: 'min:1e3,max:2e4,step:1e3,"default-value":1e3',
+    replacement: 'min:300,max:2e4,step:100,"default-value":1e3',
+  },
+  {
+    name: "wizard target character hint",
+    alreadyPatched: "范围：300-20000",
+    original: "范围：1000-20000",
+    replacement: "范围：300-20000",
+  },
+]);
+
 await patchAsset("ProjectList-R3GfWTol.js", [
   {
     name: "two mode labels",

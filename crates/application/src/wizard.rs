@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 pub const FIRST_STEP: i64 = 1;
 pub const LAST_STEP: i64 = 6;
-pub const MIN_TARGET_CHARACTERS: i64 = 500;
+pub const MIN_TARGET_CHARACTERS: i64 = 300;
 pub const MAX_TARGET_CHARACTERS: i64 = 20_000;
 pub const MIN_CONCURRENCY: i64 = 1;
 pub const MAX_CONCURRENCY: i64 = 64;
@@ -824,10 +824,10 @@ mod tests {
     fn invalid_values_and_stale_split_are_rejected_without_projects() {
         let (_directory, storage, wizard, mut draft) = fixture();
         draft.project_name = "Invalid".to_owned();
-        draft.target_characters = 499;
+        draft.target_characters = 299;
         let validation = wizard.validate(&draft).expect("validation result");
         assert!(!validation.valid);
-        assert!(validation.errors.iter().any(|error| error.contains("500")));
+        assert!(validation.errors.iter().any(|error| error.contains("300")));
         assert!(storage.list_projects().expect("projects").is_empty());
     }
 }

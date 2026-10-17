@@ -631,7 +631,7 @@ fn quality_status_for_candidate(
 ) -> String {
     // PR-14 unit fixtures intentionally use tiny synthetic targets.  Keep
     // those plans structurally valid while applying the PR-15 quality gate
-    // only to the product range (500..=20000).
+    // only to the product range (300..=20000).
     if !(crate::rewrite_quality::MIN_TARGET_DELTA..=crate::rewrite_quality::MAX_TARGET_DELTA)
         .contains(&target_delta)
     {

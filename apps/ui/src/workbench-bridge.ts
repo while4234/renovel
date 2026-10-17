@@ -587,7 +587,12 @@ function sourceRevisionOf(payload: unknown): { sourceId: string; revision: numbe
   };
 }
 
-function legacyProject(project: Record<string, unknown>, snapshot?: Record<string, unknown>, metadata?: Record<string, unknown>): Record<string, unknown> {
+function legacyProject(
+  project: Record<string, unknown>,
+  snapshot?: Record<string, unknown>,
+  metadata?: Record<string, unknown>,
+  settings?: ProjectSettingsResponse["settings"],
+): Record<string, unknown> {
   const createdAt = numberValue(project.createdAt ?? project.created_at, Date.now());
   const updatedAt = numberValue(project.updatedAt ?? project.updated_at, createdAt);
   const frozenSnapshot = snapshot ?? {};
@@ -609,10 +614,17 @@ function legacyProject(project: Record<string, unknown>, snapshot?: Record<strin
   const effectiveSummaryTemplateId = stringValue(effectiveConfig.summaryTemplateId, effectiveRewriteTemplateId);
   const effectiveRewriteTemplateRevision = numberValue(effectiveConfig.rewriteTemplateRevision, effectiveTemplateRevision);
   const effectiveSummaryTemplateRevision = numberValue(effectiveConfig.summaryTemplateRevision, effectiveRewriteTemplateRevision);
-  const targetCharacters = numberValue(
-    frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters,
-    numberValue(project.targetCharacters ?? project.target_characters, 1000),
+  const strategy = settings ? parseJson(settings.strategyJson) : {};
+  const settingsTargetCharacters = numberValue(
+    strategy.targetCharacters ?? strategy.target_characters,
+    Number.NaN,
   );
+  const targetCharacters = Number.isFinite(settingsTargetCharacters)
+    ? settingsTargetCharacters
+    : numberValue(
+        frozenSnapshot.targetCharacters ?? frozenSnapshot.target_characters,
+        numberValue(project.targetCharacters ?? project.target_characters, 1000),
+      );
   const concurrency = numberValue(
     frozenSnapshot.concurrency,
     numberValue(project.concurrency ?? project.maxConcurrency ?? project.max_concurrency, 1),
@@ -2043,7 +2055,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
          mode: normalizeProcessingMode(draft.mode),
         autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))),
         concurrency: Math.max(1, numberValue(draft.concurrency, 3)),
-        targetCharacters: Math.max(500, numberValue(draft.expandWordCount, 1000)),
+        targetCharacters: Math.max(300, numberValue(draft.expandWordCount, 1000)),
         idempotencyKey: stringValue(draft.idempotencyKey, `renovel-${state.draftId}`),
         createdAt: 0,
         updatedAt: 0,
@@ -2806,7 +2818,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectSettings = await readProjectSettings(options.requestJson, projectId);
           const projectConfig = parseJson(projectSettings.configJson);
           const project = withProjectOverrides({
-            ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(record(chapter).wordCount ?? record(chapter).word_count, countGraphemesNonWhitespace(stringValue(record(chapter).text))), 0) }),
+            ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(record(chapter).wordCount ?? record(chapter).word_count, countGraphemesNonWhitespace(stringValue(record(chapter).text))), 0) }, projectSettings),
             exportFormat: normalizeExportFormat(projectConfig.exportFormat),
           });
           return result({ project, chapters });
@@ -3085,8 +3097,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             summaryTemplateDocument: nextSummaryDocument,
             rewriteTemplateDocument: nextRewriteDocument,
           };
+          let savedSettings: ProjectSettingsResponse["settings"] | undefined;
           try {
-            await writeProjectSettings(options.requestJson, projectId, settingsPatch);
+            savedSettings = await writeProjectSettings(options.requestJson, projectId, settingsPatch);
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             const summaryLock = /locked for summary|summary and scene identification are running/i.test(message);
@@ -3096,7 +3109,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // settings payload from the latest revision before retrying once.
             const settledStatus = await stopActiveSummaryRun(projectId);
             if (settledStatus && !["paused", ...summaryTerminalStatuses].includes(settledStatus)) throw error;
-            await writeProjectSettings(options.requestJson, projectId, settingsPatch);
+            savedSettings = await writeProjectSettings(options.requestJson, projectId, settingsPatch);
           }
           if (nextProjectName && nextProjectName !== currentProjectName) {
             await options.requestJson(`/api/projects/${encodeURIComponent(projectId)}`, {
@@ -3112,7 +3125,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // in-memory project with a partial DTO and makes the returned
           // snapshot the exact binding used by the next run.
           const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
-          const project = legacyProject(record(refreshed.project), record(refreshed.snapshot), { title: stringValue(record(refreshed.project).name), totalChapters: Array.isArray(refreshed.chapters) ? refreshed.chapters.length : 0, totalWords: 0 });
+          const project = legacyProject(record(refreshed.project), record(refreshed.snapshot), { title: stringValue(record(refreshed.project).name), totalChapters: Array.isArray(refreshed.chapters) ? refreshed.chapters.length : 0, totalWords: 0 }, savedSettings);
           // Settings refreshes are also issued immediately after the legacy
           // stage-5 Continue action. Keep the in-memory stage/status override
           // on the returned DTO; otherwise legacyProject's compatibility
@@ -5968,7 +5981,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       executionEmit("pipeline-stage-start", { projectId, stage: 4 });
       const approved = await request<{ set?: unknown }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`);
       const approvedSet = record(approved.set);
-      const targetCharacters = Math.max(500, Math.min(20_000, numberValue(snapshot.targetCharacters ?? snapshot.target_characters, 1000)));
+      const targetCharacters = Math.max(300, Math.min(20_000, numberValue(snapshot.targetCharacters ?? snapshot.target_characters, 1000)));
       // The deterministic planner returns the same id for the same source and
       // scenes. Add a run nonce before publication so a cancelled run's
       // server-side fence cannot poison the next retry of the same chapter.

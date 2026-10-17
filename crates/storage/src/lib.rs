@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 mod chapter_index;
 mod sync_package;
 mod workbench;
@@ -771,6 +771,45 @@ const MIGRATION_21: &str = r#"
 -- violating the snapshot foreign key when a user removes a model.
 ALTER TABLE models ADD COLUMN deleted_at INTEGER;
 CREATE INDEX IF NOT EXISTS idx_models_deleted_at ON models(deleted_at);
+"#;
+
+const MIGRATION_22: &str = r#"
+-- Project settings may use a 300-character scene target.  Rebuild the
+-- snapshot table because SQLite cannot alter a CHECK constraint in place.
+CREATE TABLE project_snapshots_v22 (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    split_revision INTEGER NOT NULL CHECK (split_revision >= 1),
+    model_id TEXT NOT NULL REFERENCES models(id) ON DELETE RESTRICT,
+    model_revision INTEGER NOT NULL CHECK (model_revision >= 1),
+    model_config_json TEXT NOT NULL,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+    template_revision INTEGER NOT NULL CHECK (template_revision >= 1),
+    template_snapshot_id TEXT NOT NULL REFERENCES template_snapshots(id) ON DELETE RESTRICT,
+    mode TEXT NOT NULL CHECK (mode IN ('semi_automatic', 'automatic')),
+    concurrency INTEGER NOT NULL CHECK (concurrency BETWEEN 1 AND 64),
+    target_characters INTEGER NOT NULL CHECK (target_characters BETWEEN 300 AND 20000),
+    config_json TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL
+);
+INSERT INTO project_snapshots_v22(
+    id, project_id, source_id, source_revision, split_revision, model_id,
+    model_revision, model_config_json, template_id, template_revision,
+    template_snapshot_id, mode, concurrency, target_characters, config_json,
+    idempotency_key, created_at
+)
+SELECT id, project_id, source_id, source_revision, split_revision, model_id,
+       model_revision, model_config_json, template_id, template_revision,
+       template_snapshot_id, mode, concurrency, target_characters, config_json,
+       idempotency_key, created_at
+FROM project_snapshots;
+DROP TABLE project_snapshots;
+ALTER TABLE project_snapshots_v22 RENAME TO project_snapshots;
+CREATE INDEX IF NOT EXISTS idx_project_snapshots_source
+    ON project_snapshots(source_id, source_revision, split_revision);
 "#;
 
 #[derive(Debug, Error)]
@@ -5208,11 +5247,11 @@ impl Storage {
         };
         if mode.is_empty()
             || !(1..=64).contains(&request.concurrency)
-            || !(500..=20_000).contains(&request.target_characters)
+            || !(300..=20_000).contains(&request.target_characters)
         {
             return Err(StorageError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "processing mode must be semi_automatic or automatic; concurrency must be 1..64 and target characters 500..20000",
+                "processing mode must be semi_automatic or automatic; concurrency must be 1..64 and target characters 300..20000",
             )));
         }
         let source_state = transaction
@@ -7953,6 +7992,25 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     params![21_i64, now()],
                 )?;
             }
+            let latest: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )?;
+            if latest < 22 {
+                let has_project_snapshots: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_snapshots')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if has_project_snapshots {
+                    transaction.execute_batch(MIGRATION_22)?;
+                }
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+                    params![22_i64, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();
@@ -9075,11 +9133,13 @@ mod tests {
                 template_revision: template_revision.revision,
                 mode: "automatic".to_owned(),
                 concurrency: 1,
-                target_characters: 500,
+                target_characters: 300,
                 config_json: "{}".to_owned(),
                 idempotency_key: "delete-referenced-model".to_owned(),
             })
             .expect("snapshot");
+
+        assert_eq!(snapshot.target_characters, 300);
 
         storage
             .delete_model(model.id, model.revision)

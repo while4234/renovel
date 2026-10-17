@@ -261,7 +261,7 @@ impl SettingsService {
             snapshot.concurrency = concurrency;
         }
         if let Some(target) = positive_i64(&strategy, "targetCharacters")
-            && (500..=20_000).contains(&target)
+            && (300..=20_000).contains(&target)
         {
             snapshot.target_characters = target;
         }
@@ -1225,6 +1225,24 @@ mod tests {
         assert_eq!(frozen_config["modelId"], "new-wire-model");
         assert_eq!(frozen_config["baseUrl"], "http://127.0.0.1:2");
         assert_eq!(frozen_config["protocol"], "openai_responses");
+
+        let saved_lower_target = service
+            .save(
+                creation_snapshot.project_id,
+                &ProjectSettingsPayload {
+                    expected_revision: saved.revision,
+                    base_json: saved.base_json.clone(),
+                    ai_json: saved.ai_json.clone(),
+                    strategy_json: r#"{"concurrency":3,"targetCharacters":300}"#.to_owned(),
+                    config_json: saved.config_json.clone(),
+                },
+            )
+            .expect("save lower target");
+        let lower_target_effective = service
+            .execution_snapshot(creation_snapshot.project_id)
+            .expect("effective lower target snapshot");
+        assert_eq!(saved_lower_target.revision, saved.revision + 1);
+        assert_eq!(lower_target_effective.target_characters, 300);
 
         // Existing runs retain their serialized creation snapshot. Changing
         // settings must never mutate the model used by an already-started run.

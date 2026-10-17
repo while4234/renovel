@@ -9,7 +9,11 @@ async function patchFile(file, patches) {
   let source = await readFile(file, "utf8");
   let changed = false;
   for (const patch of patches) {
-    if (source.includes(patch.replacement) || (patch.name === "count original fallback chapters" && source.includes("mergeStats=K(null)"))) continue;
+    if (
+      source.includes(patch.replacement)
+      || (patch.alreadyPatched && source.includes(patch.alreadyPatched))
+      || (patch.name === "count original fallback chapters" && source.includes("mergeStats=K(null)"))
+    ) continue;
     if (!source.includes(patch.original)) throw new Error(`legacy asset is not at the expected revision (${path.basename(file)}: ${patch.name})`);
     source = source.replace(patch.original, patch.replacement);
     changed = true;
@@ -60,6 +64,7 @@ await patchFile(asset("ProjectEditDialog-HBPVTwhR.js"), [
   },
   {
     name: "project export format load",
+    alreadyPatched: 'o.autoRetryCount=i.project.autoRetryCount??3,o.exportFormat=i.project.exportFormat==="epub"?"epub":"txt"',
     original: 'o.autoRetryCount=i.project.autoRetryCount??3,await be(),await ve()',
     replacement: 'o.autoRetryCount=i.project.autoRetryCount??3,o.exportFormat=i.project.exportFormat==="epub"?"epub":"txt",await be(),await ve();const t=await K("get_project_settings",{id:i.project.id});t.success&&t.data&&(o.exportFormat=t.data.exportFormat==="epub"?"epub":"txt")',
   },
