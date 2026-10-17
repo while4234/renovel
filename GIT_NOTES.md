@@ -8,7 +8,7 @@
 - Validation: `cargo test -p renovel-storage` (52/52), `cargo test -p renovel-server` (42 library + 3 binary), `git diff --check`, and `npm run build:desktop` passed. Full Rust format check still reports the pre-existing line 2582 difference.
 - Desktop acceptance: rebuilt and launched `target/release/renovel-native.exe`; schema 21 migrated the real data directory and the model page showed GCLI ready for deletion. Final UI deletion is pending the required Computer Use action-time confirmation.
 - Source file: `crates/storage/src/lib.rs`.
-- Commit: `60bdf3e` (`fix: allow deleting referenced models`).
+- Commit: `a7ef59b` (`fix: allow deleting referenced models`).
 
 ## 2026-10-16 — Recover incomplete automatic rewrite allocation responses
 
