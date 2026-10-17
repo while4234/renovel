@@ -47,7 +47,7 @@ No Android device is connected (adb devices returned an empty list), so physical
 
 1. Review the focused diff.
 2. Commit the three changed source/test files plus this handoff and Git notes.
-3. Push commit e59d880 to origin/main.
+3. Push implementation commit 4ddd5b0 to origin/main.
 
 ## Notes For Next Session
 
