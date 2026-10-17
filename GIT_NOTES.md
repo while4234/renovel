@@ -1154,3 +1154,10 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI 137/137; Rust workspace tests; Android Release arm64 build and APK v2 signature; desktop EXE/MSI/NSIS build; Android and desktop DOM-level runtime acceptance.
 - Artifacts: Android APK `2B11E0B7A770D0376D4138DB9A22D807B8C41F1AC6A80FA61F83AEAC51B50387`; EXE `94500B4411E2C1DE76FF76E7F112B9E5D7A0237582A098399BFC8543D9986569`; MSI `69389B418E705D7E93F1CED8B6F45901E0CD9636F28E62843E9C20846BFC0BA4`; NSIS `80BAEA7E4D380AD8BAA01762E03E5A80316D09A630EE05ACDCA701AFBC415C10`.
 - Source files: `scripts/patch-legacy-progress.mjs`, `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`, `apps/ui/test/workbench.test.mjs`.
+
+## 2026-10-17 — Durable rewrite resume and multi-scene annotation normalization
+
+- Persisted source-bound rewrite plans, allocation groups, successful scene replacements, and chapter outcomes in WebView storage. Pause/start, route reload, native restart, and `retry_failed` now resume unfinished work and reuse successful scenes; explicit chapter regeneration is the reset boundary.
+- Normalized legacy identification payloads that store one `rewriteSuggestion.markers` array per entry into one canonical `scenes`/`markers` list, preserving every scene annotation and top-level marker metadata. Added regression coverage for two legacy suggestions.
+- Validation: UI unit suite 139/139; contract checks; UI build; Windows EXE/MSI/NSIS packaging; Android arm64 release APK with v2 signature verification. Freshly installed APK and rebuilt desktop EXE both showed a real completed chapter with `已匹配 3/3 个场景` and three annotation rows in the AI rewrite view.
+- Artifacts: Android APK `D38575B916727EDC5D9EB3CB6619F9C45118DB59C5476CDE22CECB824B7994AE`; EXE `B3D0C39A1D299C8A5D015BD537054722D2A367309F79370EAE0350F6D784F07E`; MSI `A641BBFD63A2A5C8B3457A22FB462F95DEF9A39D26073B0D0C79AAAB620D84E1`; NSIS `DC8562E61B6919DB540C35E9F82A654DECF59D38FC406085B38F4DA7C04801F1`.

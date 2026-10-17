@@ -58,6 +58,77 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+/**
+ * Identification payloads have existed in two wire shapes.  New summary
+ * revisions store `{ scenes: [...] }`, while older workbench revisions may
+ * return an array of `{ rewriteSuggestion: { markers: [...] } }` entries.
+ * Normalize both shapes before the legacy bundle reads the chapter so every
+ * identified scene remains visible after a rewrite is published.
+ */
+function normalizeRewriteReason(value: unknown): Record<string, unknown> {
+  const parsed = typeof value === "string" ? parseJson(value) : value;
+  const root = record(parsed);
+  const candidates: Record<string, unknown>[] = [];
+  const collect = (raw: unknown): void => {
+    const item = typeof raw === "string" ? parseJson(raw) : record(raw);
+    const suggestion = item.rewriteSuggestion ?? item.rewrite_suggestion;
+    if (suggestion !== undefined) {
+      if (Array.isArray(suggestion)) suggestion.forEach(collect);
+      else collect(suggestion);
+      return;
+    }
+    candidates.push(item);
+  };
+  if (Array.isArray(parsed)) parsed.forEach(collect);
+  else collect(root);
+  const markerSources = candidates.flatMap((item) => {
+    if (Array.isArray(item.markers)) return item.markers;
+    if (Array.isArray(item.scenes)) return item.scenes;
+    return [];
+  });
+  const markers: unknown[] = [];
+  const seen = new Set<string>();
+  for (const marker of markerSources) {
+    const key = JSON.stringify(marker);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    markers.push(marker);
+  }
+  if (markers.length === 0) return root;
+  const categoryMap: Record<string, string> = {};
+  const categories = new Set<string>();
+  for (const candidate of candidates) {
+    const map = record(candidate.categoryMap ?? candidate.category_map);
+    for (const [categoryId, name] of Object.entries(map)) {
+      if (typeof name === "string" && name.trim()) categoryMap[categoryId] = name;
+    }
+    if (Array.isArray(candidate.categories)) {
+      candidate.categories.forEach((category) => {
+        const categoryId = stringValue(category).trim();
+        if (categoryId) categories.add(categoryId);
+      });
+    }
+  }
+  for (const marker of markers) {
+    const item = record(marker);
+    const source = record(item.source);
+    const categoryId = stringValue(
+      source.categoryId ?? source.category_id ?? item.categoryId ?? item.category_id,
+    ).trim();
+    if (categoryId) categories.add(categoryId);
+    const categoryName = stringValue(item.categoryName ?? item.category_name).trim();
+    if (categoryId && categoryName && !categoryMap[categoryId]) categoryMap[categoryId] = categoryName;
+  }
+  return {
+    ...root,
+    type: stringValue(root.type, "scene_identification"),
+    scenes: markers,
+    markers,
+    ...(categories.size ? { categories: [...categories] } : {}),
+    ...(Object.keys(categoryMap).length ? { categoryMap } : {}),
+  };
+}
+
 function stringValue(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -103,7 +174,7 @@ const REJECTED_REWRITE_QUALITY = new Set(["structural_invalid", "policy_blocked"
 function chapterNeedsRewrite(chapter: Record<string, unknown>): boolean {
   if (typeof chapter.needsRewrite === "boolean") return chapter.needsRewrite;
   if (typeof chapter.needs_rewrite === "boolean") return chapter.needs_rewrite;
-  const reason = record(chapter.rewriteReason ?? chapter.rewrite_reason);
+  const reason = normalizeRewriteReason(chapter.rewriteReason ?? chapter.rewrite_reason);
   const scenes = reason.scenes;
   return Array.isArray(scenes) && scenes.length > 0;
 }
@@ -902,7 +973,7 @@ function legacyChapter(
   const stageCompleted = (status: string): boolean => status === "completed" || status === "succeeded" || status === "succeeded_with_review";
   const hasSummary = Object.keys(summaryJson).length > 0;
   const rawNeedsRewrite = chapter.needsRewrite;
-  const rewriteReason = record(chapter.rewriteReason ?? chapter.rewrite_reason);
+  const rewriteReason = normalizeRewriteReason(chapter.rewriteReason ?? chapter.rewrite_reason);
   const hasRewriteReason = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes.length > 0 : Object.keys(rewriteReason).length > 0;
   // A fresh chapter has no rewrite decision yet. Keep the badge clear until
   // summary and scene identification have supplied an explicit decision.
@@ -948,10 +1019,22 @@ function legacyChapter(
   const markers = scenes.map((scene) => {
     const sceneRecord = record(scene);
     const source = record(sceneRecord.source);
-    const categoryId = stringValue(source.categoryId ?? source.category_id);
+    const categoryId = stringValue(
+      source.categoryId ?? source.category_id ?? sceneRecord.categoryId ?? sceneRecord.category_id,
+    );
     const category = categoryById.get(categoryId) ?? {};
-    const categoryName = stringValue(category.name, categoryId || "场景识别");
-    const evidence = stringValue(source.evidence ?? sceneRecord.expandDescription ?? sceneRecord.description, stringValue(category.conditions, "检测到需要改写的场景"));
+    const categoryName = stringValue(
+      sceneRecord.categoryName ?? sceneRecord.category_name,
+      stringValue(category.name, categoryId || "场景识别"),
+    );
+    const evidence = stringValue(
+      source.evidence
+        ?? sceneRecord.evidence
+        ?? sceneRecord.expandDescription
+        ?? sceneRecord.expand_description
+        ?? sceneRecord.description,
+      stringValue(category.conditions, "检测到需要改写的场景"),
+    );
     const startByte = numberValue(sceneRecord.startByte ?? sceneRecord.start_byte, -1);
     const endByte = numberValue(sceneRecord.endByte ?? sceneRecord.end_byte, -1);
     return {
@@ -961,8 +1044,8 @@ function legacyChapter(
       source,
       startByte: startByte >= 0 ? startByte : null,
       endByte: endByte >= 0 ? endByte : null,
-      startParagraphId: stringValue(source.startParagraphId ?? source.start_paragraph_id),
-      endParagraphId: stringValue(source.endParagraphId ?? source.end_paragraph_id),
+      startParagraphId: stringValue(source.startParagraphId ?? source.start_paragraph_id ?? sceneRecord.startParagraphId ?? sceneRecord.start_paragraph_id),
+      endParagraphId: stringValue(source.endParagraphId ?? source.end_paragraph_id ?? sceneRecord.endParagraphId ?? sceneRecord.end_paragraph_id),
       highlightText: utf8RangeText(original, startByte, endByte),
       reviewRequired: Boolean(sceneRecord.reviewRequired ?? sceneRecord.review_required),
     };
@@ -971,6 +1054,7 @@ function legacyChapter(
     type: "scene_identification",
     categories: [...new Set(markers.map((marker) => marker.categoryId).filter(Boolean))],
     categoryMap: Object.fromEntries(markers.filter((marker) => marker.categoryId).map((marker) => [marker.categoryId, marker.categoryName])),
+    scenes: markers,
     markers,
   } : rewriteReason;
   const unresolvedMarkers = markers.filter((marker) => marker.reviewRequired);
@@ -1170,6 +1254,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
   const chapterDetails = new Map<string, { version: string; chapter: Record<string, unknown> }>();
   const projectChapter = (projectId: string, workspace: Record<string, unknown>, raw: Record<string, unknown>, categories: Record<string, unknown>[], skipped: ReadonlySet<string>, full = false) => {
+    hydrateRewriteResumeState(projectId);
     const rewrite = record(raw.currentRewrite);
     const summary = record(raw.summary);
     const version = JSON.stringify([record(workspace.source).hash, record(workspace.split).revision, raw.sourceHash, rewrite.id, rewrite.resultHash, rewrite.qualityStatus, rewrite.qualityConfigChanged, summary.id, summary.revision, summary.summaryStatus, summary.identificationStatus, skipped.has(stringValue(raw.id))]);
@@ -1496,8 +1581,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     summaryRegenerationExecutions.delete(projectId);
     if (resetRetries) {
       automaticFailureCounts.delete(projectId);
-      rewriteChapterOutcomes.delete(projectId);
-      rewriteSceneResults.delete(projectId);
       rewriteRecoveryStages.delete(projectId);
       rewriteBatchTerminal.delete(projectId);
     }
@@ -1542,6 +1625,87 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     replacements: Map<string, string>;
   };
   const rewriteSceneResults = new Map<string, Map<string, RewriteChapterAttempt>>();
+  // Scene responses are valid source-bound work products even before the
+  // chapter can be published atomically. Keep them in WebView storage so a
+  // pause, route reload, or native resume can continue the failed chapter
+  // without asking the provider for already successful scenes again.
+  const rewriteResumeStorageHydrated = new Set<string>();
+  const rewriteResumeStorageKey = (projectId: string): string => `renovel.rewrite-resume.v1.${projectId}`;
+  const rewriteResumeStorage = (): Storage | null => {
+    try {
+      return typeof window !== "undefined" ? window.localStorage : null;
+    } catch {
+      return null;
+    }
+  };
+  const hydrateRewriteResumeState = (projectId: string): void => {
+    if (!projectId || rewriteResumeStorageHydrated.has(projectId)) return;
+    rewriteResumeStorageHydrated.add(projectId);
+    const storage = rewriteResumeStorage();
+    if (!storage) return;
+    try {
+      const parsed = record(JSON.parse(storage.getItem(rewriteResumeStorageKey(projectId)) ?? "{}"));
+      const attempts = new Map<string, RewriteChapterAttempt>();
+      for (const raw of Array.isArray(parsed.attempts) ? parsed.attempts : []) {
+        const item = record(raw);
+        const chapterId = stringValue(item.chapterId);
+        const binding = stringValue(item.binding);
+        if (!chapterId || !binding) continue;
+        const replacements = new Map<string, string>();
+        for (const rawReplacement of Array.isArray(item.replacements) ? item.replacements : []) {
+          const pair = Array.isArray(rawReplacement) ? rawReplacement : [];
+          const windowId = stringValue(pair[0]);
+          const replacement = stringValue(pair[1]);
+          if (windowId && replacement) replacements.set(windowId, replacement);
+        }
+        attempts.set(chapterId, {
+          binding,
+          ...(Object.keys(record(item.plan)).length ? { plan: record(item.plan) } : {}),
+          ...(Array.isArray(item.windows) ? { windows: item.windows.map(record) } : {}),
+          ...(Array.isArray(item.allocationGroups) ? { allocationGroups: item.allocationGroups.map(record) as RewriteAllocationGroup[] } : {}),
+          replacements,
+        });
+      }
+      const outcomes = new Map<string, Record<string, unknown>>();
+      for (const rawOutcome of Array.isArray(parsed.outcomes) ? parsed.outcomes : []) {
+        const pair = Array.isArray(rawOutcome) ? rawOutcome : [];
+        const chapterId = stringValue(pair[0]);
+        if (chapterId) outcomes.set(chapterId, record(pair[1]));
+      }
+      if (attempts.size) rewriteSceneResults.set(projectId, attempts);
+      if (outcomes.size) rewriteChapterOutcomes.set(projectId, outcomes);
+    } catch {
+      // A corrupt or quota-truncated resume record must never block a fresh
+      // explicit chapter rewrite.
+    }
+  };
+  const persistRewriteResumeState = (projectId: string): void => {
+    if (!projectId) return;
+    hydrateRewriteResumeState(projectId);
+    const storage = rewriteResumeStorage();
+    if (!storage) return;
+    try {
+      const attempts = [...(rewriteSceneResults.get(projectId)?.entries() ?? [])].map(([chapterId, attempt]) => ({
+        chapterId,
+        binding: attempt.binding,
+        plan: attempt.plan,
+        windows: attempt.windows,
+        allocationGroups: attempt.allocationGroups,
+        replacements: [...attempt.replacements.entries()],
+      }));
+      const outcomes = [...(rewriteChapterOutcomes.get(projectId)?.entries() ?? [])];
+      storage.setItem(rewriteResumeStorageKey(projectId), JSON.stringify({ version: 1, attempts, outcomes }));
+    } catch {
+      // The in-memory Map remains authoritative for the current run if the
+      // WebView storage quota is unavailable.
+    }
+  };
+  const clearPersistedRewriteResumeState = (projectId: string): void => {
+    rewriteSceneResults.delete(projectId);
+    rewriteChapterOutcomes.delete(projectId);
+    rewriteResumeStorageHydrated.add(projectId);
+    try { rewriteResumeStorage()?.removeItem(rewriteResumeStorageKey(projectId)); } catch { /* best effort */ }
+  };
   // A rewrite batch is terminal after every scheduled job has settled, even
   // when one or more jobs failed or produced a too-short result.  Keep this
   // separate from the per-chapter outcome map: the former answers whether the
@@ -1559,6 +1723,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     for (const [chapterId, outcome] of outcomes) {
       if (outcome.status !== "running") continue;
       outcomes.set(chapterId, { ...outcome, status: "pending" });
+      persistRewriteResumeState(projectId);
       emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "pending" });
     }
   };
@@ -1585,8 +1750,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         { method: "POST" },
       )));
     }
-    rewriteChapterOutcomes.delete(projectId);
-    rewriteSceneResults.delete(projectId);
+    clearPersistedRewriteResumeState(projectId);
     const automaticExecution = automaticExecutions.get(projectId);
     if (automaticExecution) automaticExecution.cancelRequested = true;
 
@@ -3324,6 +3488,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // covers a cold restart, where the bridge has no in-memory error map
           // left to tell a fresh Start from a retry of a timed-out run.
           const useCurrentSummaryModel = true;
+          hydrateRewriteResumeState(projectId);
           const preservedRewriteResults = rewriteSceneResults.get(projectId);
           const preservedRewriteOutcomes = rewriteChapterOutcomes.get(projectId);
           await prepareProjectExecutionStart(projectId, true);
@@ -3343,13 +3508,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             applyInferredProjectProgress(record(startWorkspace.project), startWorkspace, skippedChapterIds);
           }
           const currentStage = projectStageOverrides.get(projectId) ?? 2;
-          // A rewrite-stage Start can be a resume after pause/restart. Restore
-          // the validated partial results cleared by the generic recovery
-          // fence; runRewrite checks their source/settings binding before use.
-          if (currentStage >= 4) {
-            if (preservedRewriteResults) rewriteSceneResults.set(projectId, preservedRewriteResults);
-            if (preservedRewriteOutcomes) rewriteChapterOutcomes.set(projectId, preservedRewriteOutcomes);
-          }
+          // A Start after pause/restart is always a resume boundary for
+          // rewrite products, even when the shared scheduler had temporarily
+          // exposed stage 2/3 while no rewrite worker owned a slot. Restore
+          // the validated partial results regardless of the inferred stage;
+          // runRewrite checks their source/settings binding before use.
+          if (preservedRewriteResults) rewriteSceneResults.set(projectId, preservedRewriteResults);
+          if (preservedRewriteOutcomes) rewriteChapterOutcomes.set(projectId, preservedRewriteOutcomes);
           // A new explicit Start owns the next execution epoch. Do not let a
           // previous provider error remain visible after the durable recovery
           // transaction has reopened the selected stage.
@@ -3486,6 +3651,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "regenerate_rewrite": {
           const projectId = stringValue(value.projectId);
           if (!projectId) throw new Error("项目 ID 不能为空");
+          hydrateRewriteResumeState(projectId);
           const requestedIds = Array.isArray(value.chapterIds)
             ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean))
             : new Set<string>();
@@ -3522,6 +3688,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 manual: true,
               }, false, automaticExecution.epoch);
             }
+            persistRewriteResumeState(projectId);
             automaticExecution.wakeScheduler?.();
             return result({ queued: true, chapterIds: [...requestedIds], priority: "user" });
           }
@@ -3587,11 +3754,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const attempts = rewriteSceneResults.get(projectId);
             if (requestedIds.size) requestedIds.forEach((chapterId) => attempts?.delete(chapterId));
             else rewriteSceneResults.delete(projectId);
+            const outcomes = rewriteChapterOutcomes.get(projectId);
+            if (requestedIds.size) requestedIds.forEach((chapterId) => outcomes?.delete(chapterId));
+            else rewriteChapterOutcomes.delete(projectId);
+            persistRewriteResumeState(projectId);
           }
           // The legacy "重试失败章节" action is the technical-failure lane.
           // A too-short candidate is a valid model response with a quality
           // result, so it must remain exclusive to "重试字数不达标章节".
           if (command === "retry_failed" || requestedIds.size === 0) try {
+            for (const [chapterId, outcome] of rewriteChapterOutcomes.get(projectId) ?? []) {
+              if (["error", "failed", "cancelled", "stale"].includes(stringValue(outcome.status).toLowerCase())) {
+                requestedIds.add(chapterId);
+              }
+            }
             const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
             const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
             for (const chapter of chapters) {
@@ -5006,6 +5182,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         chapterTitle: stringValue(chapter.title, chapterId),
         qualityStatus: "no_scene_skipped",
       });
+      persistRewriteResumeState(projectId);
       executionEmit("pipeline-chapter-status", {
         projectId, chapterId, stage: 4, status: "skipped", skipReason: "no_scene",
         chapterTitle: stringValue(chapter.title, chapterId),
@@ -5038,6 +5215,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         reused: true,
         ...(qualityStatus ? { qualityStatus } : {}),
       });
+      persistRewriteResumeState(projectId);
     };
 
     const runRewriteBatch = async (
@@ -5774,6 +5952,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const rewriteRunNonce = id();
       const approvedScenes = (Array.isArray(approvedSet.scenes) ? approvedSet.scenes : []).map(record);
       const jobs: Array<{ chapterId: string; title: string; chapter: Record<string, unknown>; plan: Record<string, unknown>; windows: Record<string, unknown>[]; binding: string }> = [];
+      hydrateRewriteResumeState(projectId);
       const chapterAttempts = rewriteSceneResults.get(projectId) ?? new Map<string, RewriteChapterAttempt>();
       rewriteSceneResults.set(projectId, chapterAttempts);
       const pendingChapters = execution.pendingChapters ?? new Map<string, Record<string, unknown>>();
@@ -5888,6 +6067,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             ? { allocationGroups: previousAttempt.allocationGroups }
             : {}),
         });
+        persistRewriteResumeState(projectId);
         setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "completed");
         emitPlanTaskProgress();
         return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows, binding };
@@ -6073,6 +6253,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectOutcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
           rewriteChapterOutcomes.set(projectId, projectOutcomes);
           projectOutcomes.set(job.chapterId, { status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount });
+          persistRewriteResumeState(projectId);
           executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           emitProgress();
           let sceneTurnFinished = false;
@@ -6145,6 +6326,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               }
             }
             attempt.allocationGroups = allocationGroups;
+            persistRewriteResumeState(projectId);
             const windowsById = new Map<string, Record<string, unknown>>(
               job.windows.map((window) => [stringValue(window.windowId), window as Record<string, unknown>]),
             );
@@ -6232,6 +6414,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 });
                 ensureActive();
                 sceneResults.set(windowId, result);
+                persistRewriteResumeState(projectId);
                 setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "completed", windowId);
                 executionEmit("pipeline-scene-status", {
                   projectId,
@@ -6299,6 +6482,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               }),
             })));
             chapterAttempts.delete(job.chapterId);
+            persistRewriteResumeState(projectId);
             const publication = record(published.result);
             const quality = (Array.isArray(publication.quality) ? publication.quality : [])
               .map(record)
@@ -6311,6 +6495,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             if (qualityStatus === "too_short") qualityWarnings += 1;
             completedCount += 1;
             projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
+            persistRewriteResumeState(projectId);
             executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });
             // Scene rows explain an in-flight chapter and failed-chapter
             // retries. Once the whole chapter is published successfully,
@@ -6322,6 +6507,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const message = error instanceof Error ? error.message : String(error);
             failures.push({ title: job.title, error: message });
             projectOutcomes.set(job.chapterId, { status: "error", chapterTitle: job.title, message, errorInfo: message, targetCharacters: chapterTarget, windowCount });
+            persistRewriteResumeState(projectId);
             if (execution.automatic && execution.rewritePriority === 6
               && execution.forceChapterIds?.has(job.chapterId) && !execution.cancelRequested) {
               automaticExecutions.get(projectId)?.manualRewriteQueue.add(job.chapterId);
@@ -6381,8 +6567,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   ): Promise<boolean> => {
     const existing = rewriteExecutions.get(projectId);
     if (existing) return false;
+    hydrateRewriteResumeState(projectId);
     rewriteBatchTerminal.set(projectId, false);
-    if (!chapterIds) rewriteChapterOutcomes.delete(projectId);
     const execution: RewriteExecution = {
       projectId,
       epoch: projectExecutionEpochs.get(projectId) ?? 0,
