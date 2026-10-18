@@ -1458,10 +1458,12 @@
         + ".chapter-navigation .chapter-item.is-active[data-chapter-id],"
         + ".chapter-navigation .chapter-item[data-chapter-id][aria-current='true']",
     );
+    var activeChapterId = activeItem && activeItem.getAttribute("data-chapter-id");
     var chapterId = plain(
-      stageMain && (stageMain.getAttribute("data-renovel-scene-chapter-id") || stageMain.getAttribute("data-renovel-reader-chapter-id"))
-        || activeItem && activeItem.getAttribute("data-chapter-id"),
+      activeChapterId
+        || stageMain && (stageMain.getAttribute("data-renovel-scene-chapter-id") || stageMain.getAttribute("data-renovel-reader-chapter-id")),
     );
+    if (stageMain && activeChapterId) stageMain.setAttribute("data-renovel-scene-chapter-id", String(activeChapterId));
     var title = String(titleElement && titleElement.textContent || "").trim();
     return { chapterId: chapterId, title: title };
   }
@@ -1472,7 +1474,8 @@
     var titleElement = document.querySelector(".chapter-title");
     if (prose !== request.prose || currentProjectId() !== request.projectId || !titleElement) return false;
     var selection = sceneAnnotationSelection(titleElement);
-    if (request.chapterId && selection.chapterId && request.chapterId !== selection.chapterId) return false;
+    var expectedChapterId = request.chapterId || request.resolvedChapterId;
+    if (expectedChapterId && selection.chapterId && expectedChapterId !== selection.chapterId) return false;
     return selection.title === request.title;
   }
 
@@ -1516,6 +1519,7 @@
       sequence: requestSequence,
       projectId: projectId,
       chapterId: requestedChapterId,
+      resolvedChapterId: requestedChapterId,
       title: title,
       prose: prose,
     };
@@ -1542,12 +1546,10 @@
         if (direct && direct.success) chapter = direct.data;
       }
       if (!sceneAnnotationRequestIsCurrent(request)) return;
-      var chapterId = requestedChapterId || sceneChapterId(chapter);
-      if (chapterId && chapterId !== request.chapterId) {
-        request.chapterId = chapterId;
-        request.title = title;
-        key = projectId + "|" + chapterId;
-      }
+      var chapterId = sceneChapterId(chapter);
+      var resolvedChapterId = requestedChapterId || chapterId;
+      request.resolvedChapterId = resolvedChapterId;
+      if (resolvedChapterId && resolvedChapterId !== requestedChapterId) key = projectId + "|" + resolvedChapterId;
       var initialReason = chapter && chapter.rewriteReason;
       var initialMarkers = initialReason && Array.isArray(initialReason.markers) ? initialReason.markers : [];
       if (!initialMarkers.length && chapter && chapter.id) {
@@ -1556,7 +1558,7 @@
         if (!sceneAnnotationRequestIsCurrent(request)) return;
       }
       var reason = chapter && chapter.rewriteReason;
-      var markers = sceneMarkersForChapter(reason && reason.markers, request.chapterId || sceneChapterId(chapter));
+      var markers = sceneMarkersForChapter(reason && reason.markers, request.resolvedChapterId || sceneChapterId(chapter));
       if (!markers.length) {
         if (!sceneAnnotationRequestIsCurrent(request)) return;
         prose.removeAttribute("data-renovel-scene-loading");
@@ -1564,7 +1566,7 @@
         prose.setAttribute("data-renovel-scene-key", key);
         return;
       }
-      var chapterIdForContent = request.chapterId || sceneChapterId(chapter);
+      var chapterIdForContent = request.resolvedChapterId || sceneChapterId(chapter);
       var originalRequest = chapterIdForContent
         ? Promise.resolve(bridge().invoke("get_chapter_original_content", { id: chapterIdForContent, projectId: projectId })).catch(function () { return null; })
         : Promise.resolve(null);

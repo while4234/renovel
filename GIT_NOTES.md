@@ -1258,3 +1258,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Scene annotation hydration now keys chapter data by `chapterId`, filters mixed marker payloads by chapter identity, clears recycled decorations, and rejects stale responses after rapid chapter switches. Merge output continues to suppress review annotations.
 - Added dual-chapter and delayed-response regressions in `apps/ui/test/merge-reader.test.mjs`.
 - Validation: `node --check apps/ui/public/workbench/bridge.js`; `node --test apps/ui/test/merge-reader.test.mjs` (10/10); `node --test apps/ui/test/ui-baseline.test.mjs apps/ui/test/workbench.test.mjs` (84/84).
+
+- Follow-up: preserve legacy pages that expose no active navigation row on first annotation load while still rejecting a resolved chapter ID mismatch when the current row is available.
