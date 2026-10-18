@@ -1252,3 +1252,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 - Rebuilt desktop after schema 23 compatibility and reran the 21-chapter project probe against the final EXE: `.codex/desktop-pagination-final-release/state.json`; strict pass at 1280x800 with 10/page, jump, disabled first/last boundaries, and no horizontal overflow.
 - Restored the schema 23 user data directory afterward; database hash matches the protected backup.
+
+## 2026-10-18 — Chapter-scoped scene annotations
+
+- Scene annotation hydration now keys chapter data by `chapterId`, filters mixed marker payloads by chapter identity, clears recycled decorations, and rejects stale responses after rapid chapter switches. Merge output continues to suppress review annotations.
+- Added dual-chapter and delayed-response regressions in `apps/ui/test/merge-reader.test.mjs`.
+- Validation: `node --check apps/ui/public/workbench/bridge.js`; `node --test apps/ui/test/merge-reader.test.mjs` (10/10); `node --test apps/ui/test/ui-baseline.test.mjs apps/ui/test/workbench.test.mjs` (84/84).

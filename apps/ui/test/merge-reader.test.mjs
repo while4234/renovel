@@ -61,6 +61,132 @@ function readerNavigationSource(mergeSource, bridge) {
   return combined.slice(start, start + 7000);
 }
 
+function createAnnotationFixture({ activeChapterId = "chapter-0", titleText = "第1章", chapters, sourceByChapter, pendingProject = false } = {}) {
+  const calls = [];
+  const classNames = new WeakMap();
+  const element = (text = "") => {
+    const attributes = new Map();
+    const node = {
+      textContent: text,
+      className: "",
+      children: [],
+      parentNode: null,
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+      },
+      insertBefore(child, before) {
+        child.parentNode = this;
+        const index = this.children.indexOf(before);
+        if (index < 0) this.children.push(child);
+        else this.children.splice(index, 0, child);
+      },
+      removeChild(child) {
+        const index = this.children.indexOf(child);
+        if (index >= 0) this.children.splice(index, 1);
+        child.parentNode = null;
+      },
+      querySelector(selector) {
+        const match = this.children.find((child) => {
+          if (!child || typeof child !== "object") return false;
+          if (selector === ".renovel-scene-label") return String(child.className || "").split(/\s+/).includes("renovel-scene-label");
+          if (selector === ".source-tag") return String(child.className || "").split(/\s+/).includes("source-tag");
+          return false;
+        });
+        return match || null;
+      },
+      querySelectorAll(selector) {
+        const matches = [];
+        const visit = (candidate) => {
+          for (const child of candidate.children || []) {
+            const classes = String(child.className || "").split(/\s+/);
+            if (selector === ".renovel-scene-annotations" && classes.includes("renovel-scene-annotations")) matches.push(child);
+            if (selector === ".renovel-scene-label" && classes.includes("renovel-scene-label")) matches.push(child);
+            if (selector === ".renovel-scene-match" && classes.includes("renovel-scene-match")) matches.push(child);
+            visit(child);
+          }
+        };
+        visit(this);
+        return matches;
+      },
+      setAttribute(name, value) { attributes.set(name, String(value)); },
+      getAttribute(name) { return attributes.get(name) ?? null; },
+      removeAttribute(name) { attributes.delete(name); },
+    };
+    classNames.set(node, new Set());
+    node.classList = {
+      add(name) {
+        classNames.get(node).add(name);
+        node.className = Array.from(classNames.get(node)).join(" ");
+      },
+      remove(name) {
+        classNames.get(node).delete(name);
+        node.className = Array.from(classNames.get(node)).join(" ");
+      },
+    };
+    return node;
+  };
+  const parent = element();
+  const prose = element();
+  prose.parentNode = parent;
+  const paragraphs = (sourceByChapter?.[activeChapterId] || "").split("\n").map((text) => element(text));
+  prose.querySelectorAll = (selector) => selector === "p" ? paragraphs : [];
+  parent.appendChild(prose);
+  const title = element(titleText);
+  const stageMain = element();
+  const activeItem = element();
+  activeItem.setAttribute("data-chapter-id", activeChapterId);
+  const body = element();
+  let projectResolvers = [];
+  const document = {
+    body,
+    querySelector(selector) {
+      if (selector === ".prose-content") return prose;
+      if (selector === ".chapter-title") return title;
+      if (selector === ".stage-main-view") return stageMain;
+      if (selector.startsWith(".chapter-navigation")) return activeItem;
+      return null;
+    },
+    createElement: () => element(),
+    getElementById: () => null,
+    addEventListener: () => {},
+  };
+  const context = {
+    document,
+    TextEncoder,
+    TextDecoder,
+    currentProjectId: () => "real-project",
+    installSceneAnnotationStyles: () => {},
+    markSceneAnnotationFlow: () => parent,
+    bridge: () => ({ invoke: async (command, args) => {
+      calls.push({ command, args });
+      if (command === "get_project") {
+        if (pendingProject) return new Promise((resolve) => projectResolvers.push(resolve));
+        return { success: true, data: { chapters } };
+      }
+      const chapterId = args?.id || "";
+      return { success: true, data: { content: sourceByChapter?.[chapterId] || "" } };
+    } }),
+  };
+  return {
+    context,
+    calls,
+    classNames,
+    parent,
+    prose,
+    paragraphs,
+    title,
+    stageMain,
+    activeItem,
+    resolveProject(index, value) { projectResolvers[index]?.(value); },
+    setActiveChapter(chapterId, nextTitle, nextSource) {
+      activeItem.setAttribute("data-chapter-id", chapterId);
+      title.textContent = nextTitle;
+      if (paragraphs[0]) paragraphs[0].textContent = nextSource;
+    },
+  };
+}
+
 test("merge output is an annotation-free reader surface", async () => {
   const [progress, bridge] = await Promise.all([
     read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js"),
@@ -135,7 +261,7 @@ test("compact chapter annotations display quotes and match UTF-8 ranges after hy
   prose.querySelectorAll = () => paragraphs;
   const title = element("第1章 地图🙂");
   const document = {
-    querySelector: (selector) => selector === ".prose-content" ? prose : title,
+    querySelector: (selector) => selector === ".prose-content" ? prose : selector === ".chapter-title" ? title : null,
     createElement: () => element(),
   };
   const context = {
@@ -151,7 +277,11 @@ test("compact chapter annotations display quotes and match UTF-8 ranges after hy
         : { success: true, data: { content: source } };
     } }),
   };
-  const helpers = bridge.slice(bridge.indexOf("function plain("), bridge.indexOf("function markSceneAnnotationFlow("));
+  // Include the chapter identity and request-race helpers that sit between
+  // the shared text helpers and the annotation hook. The production bridge
+  // uses these helpers to reject a late response for a previously selected
+  // chapter.
+  const helpers = bridge.slice(bridge.indexOf("function plain("), bridge.indexOf("function addSceneAnnotations("));
   runInNewContext(`${helpers}\n${annotationHookSource(bridge)}\naddSceneAnnotations();`, context);
   // The bridge resolves metadata, then the immutable chapter body.
   await new Promise((resolve) => setImmediate(resolve));
@@ -165,6 +295,89 @@ test("compact chapter annotations display quotes and match UTF-8 ranges after hy
   assert.equal(panel.children[2].children[1].textContent, secondQuote);
   assert.equal(classNames.get(paragraphs[1]).has("renovel-scene-match"), true);
   assert.equal(classNames.get(paragraphs[2]).has("renovel-scene-match"), true);
+});
+
+test("scene annotations select the active chapter id and filter mixed marker payloads", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const chapters = [
+    {
+      id: "chapter-a",
+      title: "相同标题",
+      rewriteReason: { markers: [{ chapterId: "chapter-a", categoryName: "A场景", source: { startQuote: "A正文" } }] },
+    },
+    {
+      id: "chapter-b",
+      title: "相同标题",
+      // This mixed payload models the legacy project response that exposed
+      // markers from more than one chapter under one selected reason.
+      rewriteReason: {
+        markers: [
+          { chapterId: "chapter-a", categoryName: "A场景", source: { startQuote: "A正文" } },
+          { chapterId: "chapter-b", categoryName: "B场景", source: { startQuote: "B正文" } },
+        ],
+      },
+    },
+  ];
+  const fixture = createAnnotationFixture({
+    activeChapterId: "chapter-b",
+    titleText: "相同标题",
+    chapters,
+    sourceByChapter: { "chapter-b": "B正文" },
+  });
+  const helpers = bridge.slice(bridge.indexOf("function plain("), bridge.indexOf("function addSceneAnnotations("));
+  runInNewContext(`${helpers}\n${annotationHookSource(bridge)}\naddSceneAnnotations();`, fixture.context);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const panel = fixture.parent.children[0];
+  assert.equal(panel.children[0].children[0].textContent, "已匹配 1/1 个场景");
+  assert.equal(panel.children[1].children[0].textContent, "B场景");
+  assert.equal(panel.children[1].children[1].textContent, "B正文");
+});
+
+test("late scene annotation responses cannot repopulate a previously selected chapter", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  const chapters = [
+    {
+      id: "chapter-a",
+      title: "章节A",
+      rewriteReason: { markers: [{ chapterId: "chapter-a", categoryName: "A场景", source: { startQuote: "A正文" } }] },
+    },
+    {
+      id: "chapter-b",
+      title: "章节B",
+      rewriteReason: { markers: [{ chapterId: "chapter-b", categoryName: "B场景", source: { startQuote: "B正文" } }] },
+    },
+  ];
+  const fixture = createAnnotationFixture({
+    activeChapterId: "chapter-a",
+    titleText: "章节A",
+    chapters,
+    sourceByChapter: { "chapter-a": "A正文", "chapter-b": "B正文" },
+    pendingProject: true,
+  });
+  const helpers = bridge.slice(bridge.indexOf("function plain("), bridge.indexOf("function addSceneAnnotations("));
+  runInNewContext(`${helpers}\n${annotationHookSource(bridge)}\nglobalThis.__addSceneAnnotations = addSceneAnnotations;`, fixture.context);
+  fixture.context.__addSceneAnnotations();
+  fixture.setActiveChapter("chapter-b", "章节B", "B正文");
+  fixture.context.__addSceneAnnotations();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fixture.calls.filter((call) => call.command === "get_project").length, 2);
+
+  // Resolve B first, then deliver A's stale project response. The sequence
+  // guard must keep A from adding a second panel or changing B's count.
+  fixture.resolveProject(1, { success: true, data: { chapters } });
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  fixture.resolveProject(0, { success: true, data: { chapters } });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const panels = fixture.parent.children.filter((child) => String(child.className || "").includes("renovel-scene-annotations"));
+  assert.equal(panels.length, 1);
+  assert.equal(panels[0].children[0].children[0].textContent, "已匹配 1/1 个场景");
+  assert.equal(panels[0].children[1].children[0].textContent, "B场景");
+  assert.equal(panels[0].children[1].children[1].textContent, "B正文");
+  assert.equal(fixture.calls.filter((call) => call.command === "get_chapter_original_content").length, 1);
+  assert.equal(fixture.calls.find((call) => call.command === "get_chapter_original_content").args.id, "chapter-b");
 });
 
 test("merge output provides previous and next chapter controls", async () => {

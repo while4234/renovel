@@ -56,6 +56,7 @@ pub use sync::sync_identity_reference;
 use sync::{
     sync_cancel, sync_connect, sync_connection_requests, sync_decide_connection, sync_execute,
     sync_list_devices, sync_pair, sync_preview, sync_revoke, sync_start, sync_state, sync_stop,
+    sync_transfer_cancel, sync_transfer_events, sync_transfer_state,
 };
 
 #[derive(Clone)]
@@ -208,6 +209,15 @@ fn base_router() -> Router<AppState> {
         )
         .route("/api/sync/preview", post(sync_preview))
         .route("/api/sync/execute", post(sync_execute))
+        .route("/api/sync/transfers/{transfer_id}", get(sync_transfer_state))
+        .route(
+            "/api/sync/transfers/{transfer_id}/events",
+            get(sync_transfer_events),
+        )
+        .route(
+            "/api/sync/transfers/{transfer_id}/cancel",
+            post(sync_transfer_cancel),
+        )
         .route(
             "/api/sync/devices/{device_id}",
             axum::routing::delete(sync_revoke),
@@ -3855,7 +3865,13 @@ fn build_project_workspace(
                     })
                     .collect::<Vec<_>>();
                 let chapter_count = filtered_index.len();
-                let completed_count = query.stage.filter(|stage| matches!(stage, 2 | 3 | 4)).map(|stage| {
+                // Stage 1 is complete for every chapter present in the
+                // current split.  Stage 5 uses the same chapter-wide
+                // completion surface; stages 2-4 use their durable result
+                // rows.  Keeping this aggregate outside the requested page
+                // prevents the progress header from reporting only 10/176
+                // when the navigation is paged.
+                let completed_count = query.stage.filter(|stage| matches!(stage, 1..=5)).map(|stage| {
                     filtered_index
                         .iter()
                         .filter(|chapter| match stage {
@@ -8196,8 +8212,14 @@ mod tests {
         assert_eq!(paged["pageInfo"]["page"], 2);
         assert_eq!(paged["pageInfo"]["pageSize"], 1);
         assert_eq!(paged["pageInfo"]["total"], 2);
+        assert_eq!(paged["pageInfo"]["completed"], 2);
         assert_eq!(paged["pageInfo"]["totalPages"], 2);
         assert_eq!(paged["pageInfo"]["dynamic"], true);
+        assert_eq!(
+            paged["pageInfo"]["completed"],
+            2,
+            "split-stage progress must aggregate all pages"
+        );
         for (chapter_id, query, expected, source_type) in [
             ("chapter-0", "", rewritten_text, "rewrite"),
             (

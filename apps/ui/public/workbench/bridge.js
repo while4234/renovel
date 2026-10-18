@@ -1404,6 +1404,97 @@
     mergeReaderNavigation(contentRoot, title);
   }
 
+  var sceneAnnotationRequestSequence = 0;
+  var sceneAnnotationChapterClickInstalled = false;
+
+  function sceneChapterId(value) {
+    if (!value || typeof value !== "object") return "";
+    return plain(value.id || value.chapterId || value.chapter_id);
+  }
+
+  function sceneMarkerChapterId(value) {
+    if (!value || typeof value !== "object") return "";
+    var source = value.source && typeof value.source === "object" ? value.source : {};
+    var chapter = value.chapter && typeof value.chapter === "object" ? value.chapter : {};
+    return plain(
+      value.chapterId || value.chapter_id || value.chapterID
+        || source.chapterId || source.chapter_id || source.chapterID
+        || chapter.id || chapter.chapterId || chapter.chapter_id,
+    );
+  }
+
+  function sceneMarkersForChapter(markers, chapterId) {
+    if (!Array.isArray(markers) || !chapterId) return Array.isArray(markers) ? markers : [];
+    var withChapterId = markers.filter(function (marker) { return Boolean(sceneMarkerChapterId(marker)); });
+    if (!withChapterId.length) return markers;
+    return markers.filter(function (marker) {
+      var markerChapterId = sceneMarkerChapterId(marker);
+      return !markerChapterId || markerChapterId === chapterId;
+    });
+  }
+
+  function clearSceneAnnotationDecorations(prose) {
+    if (!prose) return;
+    var parent = prose.parentNode;
+    var scope = parent || prose;
+    Array.prototype.slice.call(scope.querySelectorAll(".renovel-scene-annotations")).forEach(function (panel) {
+      if (panel.parentNode) panel.parentNode.removeChild(panel);
+    });
+    Array.prototype.slice.call(scope.querySelectorAll(".renovel-scene-label")).forEach(function (label) {
+      if (label.parentNode) label.parentNode.removeChild(label);
+    });
+    Array.prototype.slice.call(scope.querySelectorAll(".renovel-scene-match")).forEach(function (paragraph) {
+      if (paragraph.classList && typeof paragraph.classList.remove === "function") paragraph.classList.remove("renovel-scene-match");
+    });
+    prose.removeAttribute("data-renovel-scene-key");
+    prose.removeAttribute("data-renovel-scene-loading");
+    prose.removeAttribute("data-renovel-scene-loading-key");
+  }
+
+  function sceneAnnotationSelection(titleElement) {
+    var stageMain = document.querySelector(".stage-main-view");
+    var activeItem = document.querySelector(
+      ".chapter-navigation .chapter-item.chapter-active[data-chapter-id],"
+        + ".chapter-navigation .chapter-item.is-active[data-chapter-id],"
+        + ".chapter-navigation .chapter-item[data-chapter-id][aria-current='true']",
+    );
+    var chapterId = plain(
+      stageMain && (stageMain.getAttribute("data-renovel-scene-chapter-id") || stageMain.getAttribute("data-renovel-reader-chapter-id"))
+        || activeItem && activeItem.getAttribute("data-chapter-id"),
+    );
+    var title = String(titleElement && titleElement.textContent || "").trim();
+    return { chapterId: chapterId, title: title };
+  }
+
+  function sceneAnnotationRequestIsCurrent(request) {
+    if (!request || request.sequence !== sceneAnnotationRequestSequence || isMergeOutputView()) return false;
+    var prose = document.querySelector(".prose-content");
+    var titleElement = document.querySelector(".chapter-title");
+    if (prose !== request.prose || currentProjectId() !== request.projectId || !titleElement) return false;
+    var selection = sceneAnnotationSelection(titleElement);
+    if (request.chapterId && selection.chapterId && request.chapterId !== selection.chapterId) return false;
+    return selection.title === request.title;
+  }
+
+  function installSceneAnnotationChapterClicks() {
+    if (sceneAnnotationChapterClickInstalled || !document.body) return;
+    sceneAnnotationChapterClickInstalled = true;
+    document.addEventListener("click", function (event) {
+      var target = event.target && event.target.closest ? event.target.closest(".chapter-navigation .chapter-item[data-chapter-id]") : null;
+      if (!target) return;
+      var stageMain = document.querySelector(".stage-main-view");
+      var prose = document.querySelector(".prose-content");
+      var chapterId = plain(target.getAttribute("data-chapter-id"));
+      if (!chapterId) return;
+      if (stageMain) stageMain.setAttribute("data-renovel-scene-chapter-id", chapterId);
+      sceneAnnotationRequestSequence += 1;
+      if (prose) {
+        clearSceneAnnotationDecorations(prose);
+      }
+      scheduleSceneAnnotations();
+    }, true);
+  }
+
   function addSceneAnnotations() {
     var prose = document.querySelector(".prose-content");
     if (isMergeOutputView()) {
@@ -1413,62 +1504,72 @@
     var titleElement = document.querySelector(".chapter-title");
     var projectId = currentProjectId();
     if (!prose || !titleElement || !projectId) return;
-    var title = String(titleElement.textContent || "").trim();
-    var key = projectId + "|" + title;
-    if (prose.getAttribute("data-renovel-scene-key") === key || prose.getAttribute("data-renovel-scene-loading") === "1") return;
-    prose.setAttribute("data-renovel-scene-loading", "1");
+    var selection = sceneAnnotationSelection(titleElement);
+    var title = selection.title;
+    var requestedChapterId = selection.chapterId;
+    var key = projectId + "|" + (requestedChapterId || title);
+    var previousLoadingKey = prose.getAttribute("data-renovel-scene-loading-key");
+    if (prose.getAttribute("data-renovel-scene-key") === key) return;
+    if (prose.getAttribute("data-renovel-scene-loading") === "1" && previousLoadingKey === key) return;
+    var requestSequence = ++sceneAnnotationRequestSequence;
+    var request = {
+      sequence: requestSequence,
+      projectId: projectId,
+      chapterId: requestedChapterId,
+      title: title,
+      prose: prose,
+    };
     installSceneAnnotationStyles();
+    // Clear decorations before marking the new request. The cleanup helper
+    // also clears the old loading/key attributes, which prevents a recycled
+    // prose node from suppressing the new chapter's request.
+    clearSceneAnnotationDecorations(prose);
     var proseParent = markSceneAnnotationFlow(prose);
     if (!proseParent) {
-      prose.removeAttribute("data-renovel-scene-loading");
       return;
     }
-    // A route transition can reuse the same content wrapper for another
-    // chapter. Remove its old panel before loading the new marker set so a
-    // stale annotation cannot sit over the new prose on a phone.
-    Array.prototype.slice.call(proseParent.querySelectorAll(".renovel-scene-annotations")).forEach(function (panel) {
-      if (panel.parentNode === proseParent) panel.parentNode.removeChild(panel);
-    });
+    prose.setAttribute("data-renovel-scene-loading", "1");
+    prose.setAttribute("data-renovel-scene-loading-key", key);
     bridge().invoke("get_project", { id: projectId }).then(async function (response) {
-      if (isMergeOutputView()) {
-        removeSceneDecorations(prose);
-        return;
-      }
+      if (!sceneAnnotationRequestIsCurrent(request)) return;
       var data = response && response.success ? response.data || {} : {};
       var chapters = Array.isArray(data.chapters) ? data.chapters : [];
-      var chapter = chapters.find(function (item) { return plain(item && item.title) === title; });
+      var chapter = requestedChapterId
+        ? chapters.find(function (item) { return sceneChapterId(item) === requestedChapterId; })
+        : chapters.find(function (item) { return plain(item && item.title) === title; });
+      if (!chapter && requestedChapterId) {
+        var direct = await bridge().invoke("get_chapter", { id: requestedChapterId, projectId: projectId });
+        if (direct && direct.success) chapter = direct.data;
+      }
+      if (!sceneAnnotationRequestIsCurrent(request)) return;
+      var chapterId = requestedChapterId || sceneChapterId(chapter);
+      if (chapterId && chapterId !== request.chapterId) {
+        request.chapterId = chapterId;
+        request.title = title;
+        key = projectId + "|" + chapterId;
+      }
       var initialReason = chapter && chapter.rewriteReason;
       var initialMarkers = initialReason && Array.isArray(initialReason.markers) ? initialReason.markers : [];
       if (!initialMarkers.length && chapter && chapter.id) {
         var detail = await bridge().invoke("get_chapter", { id: chapter.id, projectId: projectId });
         if (detail && detail.success) chapter = detail.data;
-        if (isMergeOutputView() || currentProjectId() !== projectId || roleText(titleElement) !== title) return;
+        if (!sceneAnnotationRequestIsCurrent(request)) return;
       }
       var reason = chapter && chapter.rewriteReason;
-      var markers = reason && Array.isArray(reason.markers) ? reason.markers : [];
+      var markers = sceneMarkersForChapter(reason && reason.markers, request.chapterId || sceneChapterId(chapter));
       if (!markers.length) {
+        if (!sceneAnnotationRequestIsCurrent(request)) return;
         prose.removeAttribute("data-renovel-scene-loading");
+        prose.removeAttribute("data-renovel-scene-loading-key");
         prose.setAttribute("data-renovel-scene-key", key);
         return;
       }
-      var chapterId = plain(chapter.id || chapter.chapterId || chapter.chapter_id);
-      var originalRequest = chapterId
-        ? Promise.resolve(bridge().invoke("get_chapter_original_content", { id: chapterId, projectId: projectId })).catch(function () { return null; })
+      var chapterIdForContent = request.chapterId || sceneChapterId(chapter);
+      var originalRequest = chapterIdForContent
+        ? Promise.resolve(bridge().invoke("get_chapter_original_content", { id: chapterIdForContent, projectId: projectId })).catch(function () { return null; })
         : Promise.resolve(null);
       return originalRequest.then(function (originalResponse) {
-        if (isMergeOutputView()) {
-          removeSceneDecorations(prose);
-          return;
-        }
-        // The selected chapter can change while its original body is loading.
-        // Leave the new view to its own request instead of caching the old
-        // chapter's annotations on a reused prose node.
-        if (document.querySelector(".prose-content") !== prose
-          || currentProjectId() !== projectId
-          || String(titleElement.textContent || "").trim() !== title) {
-          prose.removeAttribute("data-renovel-scene-loading");
-          return;
-        }
+        if (!sceneAnnotationRequestIsCurrent(request)) return;
         var originalData = originalResponse && originalResponse.success ? originalResponse.data || {} : {};
         var original = plain(originalData.content || originalData.originalContent || chapter.originalContent || chapter.content);
         var paragraphs = Array.prototype.slice.call(prose.querySelectorAll("p"));
@@ -1508,8 +1609,8 @@
             matched.push({ marker: item, text: needle });
           }
         });
-        if (isMergeOutputView()) {
-          removeSceneDecorations(prose);
+        if (!sceneAnnotationRequestIsCurrent(request)) {
+          clearSceneAnnotationDecorations(prose);
           return;
         }
         var panel = document.createElement("div");
@@ -1539,10 +1640,14 @@
         proseParent.insertBefore(panel, prose);
         panel.setAttribute("data-renovel-scene-panel", "flow");
         prose.removeAttribute("data-renovel-scene-loading");
+        prose.removeAttribute("data-renovel-scene-loading-key");
         prose.setAttribute("data-renovel-scene-key", key);
       });
     }).catch(function () {
-      prose.removeAttribute("data-renovel-scene-loading");
+      if (sceneAnnotationRequestIsCurrent(request)) {
+        prose.removeAttribute("data-renovel-scene-loading");
+        prose.removeAttribute("data-renovel-scene-loading-key");
+      }
     });
   }
 
@@ -1588,6 +1693,7 @@
     try {
       if (!document.body) return;
       new MutationObserver(scheduleSceneAnnotations).observe(document.body, { childList: true, subtree: true });
+      installSceneAnnotationChapterClicks();
       installMergeReaderChapterClicks();
       window.addEventListener("hashchange", scheduleSceneAnnotations);
       scheduleSceneAnnotations();
