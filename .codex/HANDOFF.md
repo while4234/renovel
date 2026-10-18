@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-18 22:00 +0800
+Last updated: 2026-10-18 22:04 +0800
 Project root: D:/workspace/reNovel
 Branch: main
 Status: ready_for_review
@@ -20,6 +20,7 @@ Status: ready_for_review
 - 增加模型/模板切换、冷恢复、独立重试、字数分配事件和双章节批注测试。
 - 更新 UI 单测脚本，纳入 `rewrite-events.test.mjs`。
 - 提交 `c073ce7`；批注修复提交为 `5be2f78`、`c342ae2`；已有同步基础提交保留在历史中。
+- 重新构建 UI、Windows EXE/MSI/NSIS 和 Android arm64 Release APK；代码提交已推送到 `origin/main`。
 
 ## Changed / Relevant Files
 - `apps/ui/src/workbench-bridge.ts`: 结构绑定、checkpoint 恢复/写入、重试清理和事件可见性。
@@ -36,14 +37,18 @@ Status: ready_for_review
 - `cargo test -p renovel-storage --lib` -> 57/57 passed.
 - `cargo check -p renovel-server` -> passed with existing dead-code warnings.
 - `git diff --check` -> passed.
+- `npm run build:ui` -> passed.
+- `npm run build:desktop:installer` -> passed; EXE/MSI/NSIS artifacts regenerated.
+- `npm run build:android:release` -> passed; APK v2 signature verification passed and embedded annotation bridge assets were checked.
 
 ## Blockers / Risks
 - Working tree still contains pre-existing `.codex` artifacts and unrelated native/sync files; do not reset or stage them.
-- Android/desktop release build and live device acceptance have not been rerun for this change.
+- Physical Android and live desktop UI acceptance were not rerun after packaging; package generation, APK signature, and embedded-asset checks passed.
+- Pre-existing tracked sync changes in `crates/storage/src/lib.rs` and `crates/storage/src/sync_package.rs` remain local and were intentionally excluded from the rewrite push.
 
 ## Next Steps
 1. Review `c073ce7` and the two annotation commits together.
-2. If release packaging is required, rebuild desktop and Android assets and run the device acceptance for model switch, restart, event display, and chapter selection.
+2. Install the regenerated Windows and Android artifacts for final product acceptance of model switch, restart, event display, and chapter selection.
 3. Keep unrelated sync/native dirty files isolated.
 
 ## Notes For Next Session

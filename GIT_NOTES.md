@@ -35,6 +35,13 @@
 - Implementation commit: 4ddd5b0 (`fix: fence published automatic rewrites`); pushed to origin/main.
 # Git Notes
 
+## 2026-10-18 — Rebuild desktop and Android release artifacts
+
+- Rebuilt the UI, Windows desktop EXE/MSI/NSIS installers, and Android arm64 Release APK after the rewrite checkpoint and chapter annotation fixes.
+- Windows artifacts: `target/release/renovel-native.exe` SHA-256 `7FFFFC10DAD916DA0AE4B5A23F2938E27A72CDDFCD670BB6097A5984ADC7A72E`; `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi` SHA-256 `4CBB135680ACDB00759533E1794DB5BBF27464C66A282D27E67FEEF96C5D5802`; `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe` SHA-256 `0D4392C938F64BFBCB16DD4CF6E9DF567D8C0354A4C7DE44871E44D0C5459EFE`.
+- Android artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` SHA-256 `3CDDC33BBD30D0205230A53DBED8DD67BCF3C93AAC4C9E0448F103DF76E768DA`; `apksigner verify --verbose` passed with v2 signing and the APK contains the updated chapter annotation bridge assets.
+- Source commits through `cf2a1d2` were pushed to `origin/main`; this entry records packaging only and does not add ignored binaries to Git.
+
 ## 2026-10-17 — Independent rewrite-scene retries and failed-scene resume
 
 - Root cause: automatic mode delegated all rewrite retries to the chapter-level scheduler. A multi-scene chapter therefore consumed one shared retry lane, and a terminal scene failure could requeue the whole chapter even when other scene replacements were already cached.
