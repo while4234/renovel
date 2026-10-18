@@ -6664,26 +6664,26 @@ impl Storage {
                     identification_status = CASE
                         WHEN summary_status IN ('processing', 'running')
                           OR identification_status IN ('processing', 'running')
-                          OR (?3 = 1 AND identification_status <> 'succeeded')
+                          OR (?3 = 1 AND identification_status NOT IN ('succeeded', 'succeeded_with_review'))
                         THEN 'queued' ELSE identification_status END,
                     status = CASE
                         WHEN status IN ('processing', 'running')
                           OR summary_status IN ('processing', 'running')
                           OR identification_status IN ('processing', 'running')
                           OR (?3 = 1 AND (summary_status NOT IN ('succeeded', 'succeeded_with_review')
-                                          OR identification_status <> 'succeeded'))
+                                          OR identification_status NOT IN ('succeeded', 'succeeded_with_review')))
                         THEN 'queued' ELSE status END,
                     error_kind = CASE WHEN status IN ('processing', 'running')
                                        OR summary_status IN ('processing', 'running')
                                        OR identification_status IN ('processing', 'running')
                                        OR (?3 = 1 AND (summary_status NOT IN ('succeeded', 'succeeded_with_review')
-                                                       OR identification_status <> 'succeeded'))
+                                                       OR identification_status NOT IN ('succeeded', 'succeeded_with_review')))
                                    THEN NULL ELSE error_kind END,
                     error_message = CASE WHEN status IN ('processing', 'running')
                                        OR summary_status IN ('processing', 'running')
                                        OR identification_status IN ('processing', 'running')
                                        OR (?3 = 1 AND (summary_status NOT IN ('succeeded', 'succeeded_with_review')
-                                                       OR identification_status <> 'succeeded'))
+                                                       OR identification_status NOT IN ('succeeded', 'succeeded_with_review')))
                                    THEN NULL ELSE error_message END,
                     revision = revision + 1,
                     updated_at = ?1
@@ -6692,7 +6692,7 @@ impl Storage {
                         OR summary_status IN ('processing', 'running')
                         OR identification_status IN ('processing', 'running')
                         OR (?3 = 1 AND (summary_status NOT IN ('succeeded', 'succeeded_with_review')
-                                        OR identification_status <> 'succeeded')))",
+                                        OR identification_status NOT IN ('succeeded', 'succeeded_with_review'))))",
                 params![timestamp, run_id, i64::from(reset_retries)],
             )?;
             if force {
@@ -10184,6 +10184,11 @@ mod tests {
                         chapter_order: 1,
                         source_hash: "chapter-hash-1".to_owned(),
                     },
+                    SummaryChapterSpec {
+                        chapter_id: "chapter-reviewed".to_owned(),
+                        chapter_order: 2,
+                        source_hash: "chapter-hash-reviewed".to_owned(),
+                    },
                 ],
             )
             .expect("summary run");
@@ -10233,6 +10238,22 @@ mod tests {
                 Some("schema_error"),
             )
             .expect("partial identification attempt");
+        let reviewed = storage
+            .get_summary_chapter_by_id(run.id, "chapter-reviewed")
+            .expect("reviewed task");
+        storage
+            .append_summary_revision(
+                reviewed.id,
+                "succeeded",
+                "succeeded_with_review",
+                "succeeded_with_review",
+                Some(r#"{"plot":"reviewed"}"#),
+                Some(r#"{"scenes":[{"id":"approved-scene"}]}"#),
+                None,
+                None,
+                true,
+            )
+            .expect("reviewed identification revision");
         assert_eq!(
             storage
                 .list_summary_attempts(task.id)
@@ -10271,6 +10292,16 @@ mod tests {
                 .expect("reset partial attempts")
                 .is_empty()
         );
+        let reviewed = storage
+            .get_summary_chapter_by_id(run.id, "chapter-reviewed")
+            .expect("recovered reviewed task");
+        assert_eq!(reviewed.summary_status, "succeeded");
+        assert_eq!(
+            reviewed.identification_status,
+            "succeeded_with_review",
+            "a reviewed identification result is an executable checkpoint and must not be requeued on Start",
+        );
+        assert_eq!(reviewed.status, "succeeded_with_review");
     }
 
     #[test]

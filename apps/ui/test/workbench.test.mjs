@@ -665,7 +665,8 @@ test("technical retry excludes too-short rewrite results", async () => {
 test("legacy update_chapter cannot authorize a chapter without source-bound scenes", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /case "update_chapter"/);
-  assert.match(bridge, /scene-candidates\?chapterIds=/);
+  assert.doesNotMatch(bridge, /scene-candidates\?chapterIds=/);
+  assert.match(bridge, /scene-candidates`/);
   assert.match(bridge, /NO_APPROVED_SCENE/);
 });
 

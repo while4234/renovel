@@ -4077,7 +4077,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const runs = await options.requestJson<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
           const runId = stringValue(record((runs.runs ?? []).at(-1)).id);
           if (!runId) return failure("请先完成内容总结和场景识别", "SUMMARY_INCOMPLETE");
-          const candidates = await options.requestJson<{ candidates?: unknown[] }>(`/api/summary-runs/${encodeURIComponent(runId)}/scene-candidates?chapterIds=${encodeURIComponent(chapterId)}`);
+          // The server's query extractor has differed between native builds;
+          // fetch the authoritative candidate list once and select this
+          // chapter locally instead of sending a scalar Vec query parameter.
+          const candidates = await options.requestJson<{ candidates?: unknown[] }>(`/api/summary-runs/${encodeURIComponent(runId)}/scene-candidates`);
           const hasCandidate = (candidates.candidates ?? []).some((candidate) => stringValue(record(candidate).chapterId ?? record(candidate).chapter_id) === chapterId);
           if (!hasCandidate) {
             return failure("当前章节没有可批准的原文场景，不能仅靠“恢复改写”授权整章生成；请先重新生成或审核场景识别。", "NO_APPROVED_SCENE");
@@ -5662,6 +5665,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const candidateCache = new Map<string, Record<string, unknown>[]>();
       for (let poll = 0; poll < 86_400; poll += 1) {
         if (execution.cancelRequested || summaryExecution.cancelRequested) return 5;
+        // Candidate authorization can change when a previously pending
+        // identification chapter finishes. Keep this cache scoped to one
+        // durable workspace poll so a transient empty result or a newly
+        // published revision cannot hide rewrite work on later polls.
+        candidateCache.clear();
+        let allSceneCandidates: Record<string, unknown>[] | undefined;
         // Automatic scheduling only needs stage metadata and word counts. A
         // full workspace response includes the source text and rewrite
         // history for every chapter; polling that payload once per scheduler
@@ -5738,7 +5747,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             if (!execution.activeTasks.has(keyFor(2, chapterId)) && retryReady(2, chapterId)) summaryTasks.push(chapter);
             continue;
           }
-          if (identificationStatus === "error" && rawIdentificationStatus !== "succeeded_with_review") {
+          // An approved scene set is the durable authorization for rewrite.
+          // After pause/resume the chapter read model can lag that set and
+          // still report identification as pending, running, or
+          // `succeeded_with_review`.  Do not demote an already approved,
+          // rewrite-needed chapter back into the identification lane; the
+          // rewrite worker will use the approved set as its source of truth.
+          const approvedChapter = approvedRewriteChapterIds.has(chapterId);
+          const approvedRewriteReady = approvedChapter
+            && chapterNeedsRewrite(chapter)
+            && !chapterHasResumableRewrite(chapter);
+          if (!approvedRewriteReady
+            && identificationStatus === "error" && rawIdentificationStatus !== "succeeded_with_review") {
             const key = keyFor(3, chapterId);
             if (!execution.activeTasks.has(key) && !execution.failed.has(chapterId)) {
               if (execution.retryReadyAt.has(key)) {
@@ -5753,7 +5773,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
             continue;
           }
-          if (identificationStatus !== "completed") {
+          if (!approvedRewriteReady && identificationStatus !== "completed") {
             if (!execution.activeTasks.has(keyFor(3, chapterId)) && retryReady(3, chapterId)) identificationTasks.push(chapter);
             continue;
           }
@@ -5778,11 +5798,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             candidateCache.set(chapterId, candidates);
           } else if (!candidates) {
             try {
-              const payload = await options.requestJson<{ candidates?: unknown[] }>(
-              `/api/summary-runs/` + encodeURIComponent(runId)
-                  + `/scene-candidates?chapterIds=` + encodeURIComponent(chapterId),
-              );
-              candidates = (payload.candidates ?? []).map(record).filter((candidate) =>
+              if (!allSceneCandidates) {
+                const payload = await options.requestJson<{ candidates?: unknown[] }>(
+                  `/api/summary-runs/` + encodeURIComponent(runId) + `/scene-candidates`,
+                );
+                allSceneCandidates = (payload.candidates ?? []).map(record);
+              }
+              candidates = allSceneCandidates.filter((candidate) =>
                 stringValue(candidate.chapterId ?? candidate.chapter_id) === chapterId,
               );
               candidateCache.set(chapterId, candidates);
@@ -5791,7 +5813,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               continue;
             }
           }
-          const approvedChapter = approvedRewriteChapterIds.has(chapterId);
           if (!approvedChapter && candidates.some((candidate) => Boolean(candidate.reviewRequired ?? candidate.review_required))) {
             candidateCache.delete(chapterId);
             if (retryReady(3, chapterId)) repairTasks.push(chapter);
@@ -6476,7 +6497,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         if (!chapterScenes.length && execution.automatic) {
           try {
             const dynamicCandidates = await request<{ candidates?: unknown[] }>(
-              `/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/scene-candidates?chapterIds=${encodeURIComponent(chapterId)}`,
+              `/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/scene-candidates`,
             );
             chapterScenes = (dynamicCandidates.candidates ?? []).map(record)
               .filter((scene) => stringValue(scene.chapterId ?? scene.chapter_id) === chapterId)

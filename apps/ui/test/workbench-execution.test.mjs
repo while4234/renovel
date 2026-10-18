@@ -2123,6 +2123,7 @@ test("automatic scheduler shares slots between rewrite, identification and summa
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(processWaiters.length, 2, "summary and identification should both occupy pool slots");
+    assert.equal(processWaiters.some(({ body }) => (body.chapterIds ?? []).includes("chapter-rewrite")), false, "an approved rewrite chapter must never be resubmitted to identification");
     assert.ok(resolvePlan, "one rewrite chapter should occupy the remaining pool slot");
     const mixedFrame = events.find((event) => event.event === "pipeline-progress"
       && event.payload.status === "running"
@@ -2217,7 +2218,9 @@ test("automatic ready chapters fill all three visible rewrite slots after a resu
     needsRewrite: true,
     summary: {
       summaryStatus: "succeeded",
-      identificationStatus: "succeeded",
+      // The approved scene set survives a pause/restart while this read model
+      // intentionally reports a stale identification state.
+      identificationStatus: index === 1 ? "succeeded_with_review" : "pending",
       summaryJson: JSON.stringify({ plot: "已总结" }),
       identificationJson: JSON.stringify({ scenes: [{}] }),
     },
@@ -2246,6 +2249,9 @@ test("automatic ready chapters fill all three visible rewrite slots after a resu
     summaryRun: run,
     chapters: chapters.map((chapter) => ({
       ...chapter,
+      ...(published.has(chapter.id)
+        ? { summary: { ...chapter.summary, identificationStatus: "succeeded" } }
+        : {}),
       ...(published.has(chapter.id)
         ? { currentRewrite: { status: "current", text: "改写正文", qualityStatus: "passed" } }
         : {}),
