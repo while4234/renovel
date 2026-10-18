@@ -637,6 +637,19 @@ function legacyProject(
   const effectiveRewriteTemplateRevision = numberValue(effectiveConfig.rewriteTemplateRevision, effectiveTemplateRevision);
   const effectiveSummaryTemplateRevision = numberValue(effectiveConfig.summaryTemplateRevision, effectiveRewriteTemplateRevision);
   const strategy = settings ? parseJson(settings.strategyJson) : {};
+  // The legacy project dialog reads `project.customPrompts` before it asks
+  // the global template catalog for a document.  A synced project keeps its
+  // immutable prompt copy in project settings, so expose that copy here;
+  // otherwise a missing global template blob makes the dialog render empty
+  // prompt fields even though the project package contains the rules.
+  const projectTemplateDocument = record(
+    strategy.rewriteTemplateDocument
+      ?? strategy.templateDocument
+      ?? strategy.summaryTemplateDocument,
+  );
+  const projectCustomPrompts = Object.keys(projectTemplateDocument).length
+    ? customPromptsFromDocument(projectTemplateDocument)
+    : undefined;
   const settingsTargetCharacters = numberValue(
     strategy.targetCharacters ?? strategy.target_characters,
     Number.NaN,
@@ -684,6 +697,7 @@ function legacyProject(
     defaultMode,
     processingMode,
     autoRetryCount: Math.max(0, Math.min(10, numberValue(frozenSnapshot.autoRetryCount, numberValue(project.autoRetryCount ?? project.auto_retry_count, numberValue(effectiveConfig.autoRetryCount, 3))))),
+    ...(projectCustomPrompts ? { customPrompts: projectCustomPrompts } : {}),
     // The workbench UI reads these legacy names directly. Keep the
     // frozen project values visible so its quality badge and progress panel
     // use the same target that the rewrite bridge sends to the server.

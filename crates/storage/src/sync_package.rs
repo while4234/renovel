@@ -527,25 +527,39 @@ impl Storage {
         for rows in tables.values() {
             for row in rows {
                 for (column, value) in row {
-                    if column.ends_with("hash") {
-                        if let Some(hash) = value.as_str() {
-                            if transaction
-                                .query_row("SELECT 1 FROM blobs WHERE hash = ?1", [hash], |row| {
-                                    row.get::<_, i64>(0)
-                                })
-                                .optional()?
-                                .is_some()
-                            {
-                                hashes.insert(hash.to_owned());
-                            }
-                        }
+                    if is_blob_reference_column(column)
+                        && let Some(hash) = value.as_str()
+                    {
+                        hashes.insert(hash.to_owned());
                     }
                 }
             }
         }
+        // A previous sync catalog may contain a complete, checksummed copy of
+        // the package.  Recover a missing immutable file from that copy before
+        // giving up on preview.  The fallback is deliberately project-scoped
+        // and every byte is verified against its content hash, so an old
+        // catalog cannot silently supply unrelated data.
+        let backup_blobs = load_sync_backup_blobs(&transaction, project_id)?;
         let mut blobs = BTreeMap::new();
         for hash in hashes {
-            blobs.insert(hash.clone(), BASE64.encode(self.blobs.read(&hash)?));
+            let bytes = match self.blobs.read(&hash) {
+                Ok(bytes) => bytes,
+                Err(StorageError::BlobMissing(_)) => {
+                    let Some(bytes) = backup_blobs.get(&hash) else {
+                        return Err(invalid_package_code(
+                            "SYNC_PROJECT_BLOB_MISSING",
+                            format!(
+                                "project {project_id} blob {hash} is missing from the blob store and no verified sync backup is available"
+                            ),
+                        ));
+                    };
+                    self.blobs.publish(bytes)?;
+                    bytes.clone()
+                }
+                Err(error) => return Err(error),
+            };
+            blobs.insert(hash, BASE64.encode(bytes));
         }
         let (source_hash, split_revision, chapter_count) = transaction.query_row(
             "SELECT sr.blob_hash, s.current_split_revision, COALESCE((SELECT chapter_count FROM split_revisions sp WHERE sp.source_id=s.id AND sp.revision=s.current_split_revision),0) FROM sources s LEFT JOIN source_revisions sr ON sr.source_id=s.id AND sr.revision=s.current_revision WHERE s.project_id=?1",
@@ -907,6 +921,56 @@ impl Storage {
         transaction.commit()?;
         Ok(())
     }
+}
+
+/// Read verified blob bytes from the last persisted project package, if one
+/// exists.  Sync catalog payloads are treated as an optional repair cache: a
+/// malformed payload or a checksum mismatch is ignored, while the current
+/// export still reports the actual missing hash with a structured code.
+fn load_sync_backup_blobs(
+    connection: &Connection,
+    project_id: EntityId,
+) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
+    let payload: Option<String> = connection
+        .query_row(
+            "SELECT payload_json FROM sync_entities WHERE scope = 'projects' AND entity_kind = 'project' AND entity_id = ?1",
+            [project_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = payload else {
+        return Ok(BTreeMap::new());
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&payload) else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(entries) = value.get("blobs").and_then(Value::as_object) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut verified = BTreeMap::new();
+    for (hash, encoded) in entries {
+        let Some(encoded) = encoded.as_str() else {
+            continue;
+        };
+        let Ok(bytes) = BASE64.decode(encoded) else {
+            continue;
+        };
+        if sync_sha256_hex(&bytes) == *hash {
+            verified.insert(hash.clone(), bytes);
+        }
+    }
+    Ok(verified)
+}
+
+fn is_blob_reference_column(column: &str) -> bool {
+    matches!(
+        column,
+        "blob_hash"
+            | "working_blob_hash"
+            | "node_blob_hash"
+            | "result_blob_hash"
+            | "replacement_blob_hash"
+    )
 }
 
 fn dump_rows(

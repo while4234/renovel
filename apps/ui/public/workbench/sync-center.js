@@ -20,6 +20,7 @@
   var transferState = null;
   var transferEvents = [];
   var transferEventSeq = 0;
+  var previewIssues = [];
   var transferPollTimer = null;
   var transferPollInFlight = false;
   var lastExecuteRequest = null;
@@ -191,6 +192,25 @@
     var items = Array.isArray(plan.items) ? plan.items : [];
     var selected = selectedPlanItems().length;
     node.innerHTML = "<p><strong>预览结果</strong>：可同步 " + items.length + " 项，已选择 " + selected + " 项</p>";
+    if (previewIssues.length) {
+      var issueBox = document.createElement("div");
+      issueBox.className = "renovel-sync-preview-issues";
+      var issueTitle = document.createElement("strong");
+      issueTitle.textContent = "无法加入本次同步的项目";
+      issueBox.appendChild(issueTitle);
+      var issueList = document.createElement("ul");
+      previewIssues.forEach(function (issue) {
+        var line = document.createElement("li");
+        line.textContent = [
+          issue.name || issue.entityId || "未命名项目",
+          issue.code || "SYNC_PREVIEW_ISSUE",
+          issue.message || "项目数据不可用",
+        ].filter(Boolean).join(" · ");
+        issueList.appendChild(line);
+      });
+      issueBox.appendChild(issueList);
+      node.appendChild(issueBox);
+    }
     if (!items.length) {
       node.innerHTML += '<p class="renovel-sync-empty">两端没有需要同步的当前项目。</p>';
       return;
@@ -643,11 +663,14 @@
     setBusy(true);
     return call("sync_preview", value).then(function (payload) {
       plan = payload.plan;
+      previewIssues = Array.isArray(payload.issues)
+        ? payload.issues
+        : (payload.manifest && Array.isArray(payload.manifest.issues) ? payload.manifest.issues : []);
       selectedPlanKeys = Object.create(null);
       renderPlan();
       updateExecuteButton();
-      setNotice("预览已生成，请确认同步");
-    }).catch(function (error) { plan = null; selectedPlanKeys = Object.create(null); renderPlan(); setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
+      setNotice(previewIssues.length ? "预览已生成，部分项目因数据损坏已跳过，请查看原因" : "预览已生成，请确认同步", Boolean(previewIssues.length));
+    }).catch(function (error) { plan = null; previewIssues = []; selectedPlanKeys = Object.create(null); renderPlan(); setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
   }
 
   function execute() {
@@ -663,6 +686,7 @@
         adoptTransfer(payload);
         startTransferPolling();
         plan = null;
+        previewIssues = [];
         selectedPlanKeys = Object.create(null);
         var asyncPlanNode = document.querySelector("#renovel-sync-plan");
         if (asyncPlanNode) asyncPlanNode.innerHTML = "";
@@ -671,6 +695,7 @@
       }
       var report = payload.report || {};
       plan = null;
+      previewIssues = [];
       selectedPlanKeys = Object.create(null);
       var planNode = document.querySelector("#renovel-sync-plan");
       if (planNode) planNode.innerHTML = "";
@@ -682,7 +707,7 @@
 
   function cancel() {
     if (activeTransferId && !transferTerminal(transferState || {})) return cancelTransfer();
-    return call("sync_cancel").then(function () { plan = null; selectedPlanKeys = Object.create(null); renderPlan(); updateExecuteButton(); setNotice("同步已取消"); }).catch(function (error) { setNotice(error.message || String(error), true); });
+    return call("sync_cancel").then(function () { plan = null; previewIssues = []; selectedPlanKeys = Object.create(null); renderPlan(); updateExecuteButton(); setNotice("同步已取消"); }).catch(function (error) { setNotice(error.message || String(error), true); });
   }
 
   function cancelTransfer() {

@@ -187,6 +187,21 @@ pub struct SyncManifestItem {
     pub chapter_count: Option<i64>,
 }
 
+/// A catalog item that could not be materialized into a transferable
+/// manifest entry.  The issue is carried with the manifest so a preview can
+/// continue for healthy projects while identifying the exact damaged item.
+/// Messages must never contain source text, prompts, credentials, or keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncManifestIssue {
+    pub scope: SyncScope,
+    pub entity_kind: String,
+    pub entity_id: String,
+    pub name: String,
+    pub code: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncManifest {
@@ -194,6 +209,8 @@ pub struct SyncManifest {
     pub device_id: String,
     pub scopes: Vec<SyncScope>,
     pub items: Vec<SyncManifestItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<SyncManifestIssue>,
 }
 
 impl SyncManifest {
@@ -203,6 +220,7 @@ impl SyncManifest {
             device_id: device_id.into(),
             scopes,
             items: Vec::new(),
+            issues: Vec::new(),
         }
     }
 

@@ -1287,3 +1287,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: `npm --prefix apps/ui run typecheck`; UI unit suite 160/160; `cargo test -p renovel-storage --lib` 57/57; `cargo check -p renovel-server`; `git diff --check`.
 - Implementation commit: `c073ce7` (`feat: persist rewrite checkpoints across model switches`). Annotation commits: `5be2f78`, `c342ae2`.
 
+
+## 2026-10-18 — Missing Blob recovery, manifest diagnostics, and prompt strategy hydration
+
+- Root cause of the phone preview failure: the desktop SQLite catalog retained Blob rows and project package metadata, while the corresponding immutable Blob file was absent. Export aborted before the peer received a structured response.
+- Project export now verifies and restores missing Blob bytes from the project-scoped persisted sync package when available. If no verified backup exists, the project is omitted from the executable manifest and reported with SYNC_PROJECT_BLOB_MISSING plus project context; healthy projects continue to preview.
+- Added SyncManifestIssue propagation through storage, server preview responses, and the desktop/Android sync UI.
+- Project prompt dialogs now hydrate customPrompts from immutable project settings documents, so a missing global template Blob does not blank the project's strategy fields.
+- Validation: storage 59/59, sync 6/6, server sync 10/10, runtime fault matrix/release flow 4/4, UI baseline 32/32, typecheck/contracts/UI build, Android arm64 release build, Windows release build, APK v2 verification, and emulator cold-start smoke.
+- Android APK SHA-256: BEB9670251A8ABC06A8E0C5B0EC906DF8F6AEBB574F533AAE1BB65518DC8628B.
+- Physical phone was not connected to ADB in this session; final real-device preview remains the user's install-time acceptance step.

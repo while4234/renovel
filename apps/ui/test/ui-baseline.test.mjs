@@ -181,6 +181,9 @@ test("sync transfer UI keeps trusted grants authoritative and polls resumable ev
   assert.match(extension, /retryFailedProjects/);
   assert.match(extension, /payload\.transferId/);
   assert.match(extension, /payload\.report/);
+  assert.match(extension, /previewIssues/);
+  assert.match(extension, /无法加入本次同步的项目/);
+  assert.match(extension, /issue\.code/);
   assert.match(extension, /eventSeq|event\.seq/);
   assert.match(extension, /aria-busy/);
 
@@ -192,6 +195,7 @@ test("sync transfer UI keeps trusted grants authoritative and polls resumable ev
   assert.match(bridge, /transfers\/\$\{transferId\}/);
   assert.match(bridge, /readCache\.invalidate\(\)/);
   assert.match(mobileCss, /\.renovel-sync-progress-track/);
+  assert.match(mobileCss, /\.renovel-sync-preview-issues/);
   assert.match(mobileCss, /\.renovel-sync-progress-grid\s*\{[^}]*grid-template-columns/);
   assert.match(mobileCss, /@media \(max-width: 720px\)[\s\S]*\.renovel-sync-progress-grid\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
 });
@@ -466,6 +470,9 @@ test("project prompt edits stay in the project settings copy", async () => {
   assert.match(createBlock, /summaryTemplateDocument/);
   assert.doesNotMatch(createBlock, /createTemplateFromData/);
   assert.match(bridge, /strategy\.templateDocument/);
+  assert.match(bridge, /const projectTemplateDocument = record\(/);
+  assert.match(bridge, /customPromptsFromDocument\(projectTemplateDocument\)/);
+  assert.match(bridge, /customPrompts: projectCustomPrompts/);
   assert.match(bridge, /case "update_project"/);
 });
 

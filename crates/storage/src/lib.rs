@@ -23,7 +23,8 @@ use renovel_domain::{
     TemplateSnapshot,
 };
 use renovel_sync::{
-    SyncScope, SyncVersion, now_seconds as sync_now_seconds, sha256_hex as sync_sha256_hex,
+    SyncManifestIssue, SyncScope, SyncVersion, now_seconds as sync_now_seconds,
+    sha256_hex as sync_sha256_hex,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -1356,7 +1357,18 @@ impl Storage {
         &self,
         scopes: &[SyncScope],
     ) -> Result<Vec<SyncEntityRecord>, StorageError> {
-        self.refresh_sync_catalog(scopes)?;
+        Ok(self.list_sync_entities_with_issues(scopes)?.0)
+    }
+
+    /// Refresh the synchronization catalog while isolating corrupt projects.
+    /// A project whose package cannot be materialized is omitted from the
+    /// executable manifest and returned as a structured issue. Healthy
+    /// projects remain available for preview and transfer.
+    pub fn list_sync_entities_with_issues(
+        &self,
+        scopes: &[SyncScope],
+    ) -> Result<(Vec<SyncEntityRecord>, Vec<SyncManifestIssue>), StorageError> {
+        let issues = self.refresh_sync_catalog(scopes)?;
         let requested = if scopes.is_empty() {
             [
                 SyncScope::ProjectTemplates,
@@ -1398,10 +1410,12 @@ impl Storage {
         let rows = rows
             .collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)?;
-        Ok(rows
-            .into_iter()
-            .filter(|entity| requested.contains(&entity.scope))
-            .collect())
+        Ok((
+            rows.into_iter()
+                .filter(|entity| requested.contains(&entity.scope))
+                .collect(),
+            issues,
+        ))
     }
 
     pub fn list_sync_devices(&self) -> Result<Vec<SyncDeviceRecord>, StorageError> {
@@ -8092,7 +8106,11 @@ impl Storage {
         }
     }
 
-    fn refresh_sync_catalog(&self, scopes: &[SyncScope]) -> Result<(), StorageError> {
+    fn refresh_sync_catalog(
+        &self,
+        scopes: &[SyncScope],
+    ) -> Result<Vec<SyncManifestIssue>, StorageError> {
+        let mut issues = Vec::new();
         let requested = scopes
             .iter()
             .copied()
@@ -8128,7 +8146,27 @@ impl Storage {
             for template in self.list_templates(true)? {
                 let deleted = self.template_is_deleted(template.id)?;
                 let content = if !deleted && template.current_revision > 0 {
-                    Some(self.read_template_revision(template.id, template.current_revision)?)
+                    match self.read_template_revision(template.id, template.current_revision) {
+                        Ok(bytes) => Some(bytes),
+                        Err(error) => {
+                            if let Some(issue) = sync_catalog_issue(
+                                SyncScope::ProjectTemplates,
+                                "prompt_template",
+                                &template.id.to_string(),
+                                &template.name,
+                                &error,
+                            ) {
+                                self.remove_sync_entity(
+                                    SyncScope::ProjectTemplates,
+                                    "prompt_template",
+                                    &template.id.to_string(),
+                                )?;
+                                issues.push(issue);
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                    }
                 } else {
                     None
                 };
@@ -8192,11 +8230,31 @@ impl Storage {
                 )?;
             }
             for project in self.list_projects()? {
-                let payload = self.project_sync_payload(
+                let payload = match self.project_sync_payload(
                     project.id,
                     requested.contains(&SyncScope::Models),
                     requested.contains(&SyncScope::ProjectTemplates),
-                )?;
+                ) {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        if let Some(issue) = sync_catalog_issue(
+                            SyncScope::Projects,
+                            "project",
+                            &project.id.to_string(),
+                            &project.name,
+                            &error,
+                        ) {
+                            self.remove_sync_entity(
+                                SyncScope::Projects,
+                                "project",
+                                &project.id.to_string(),
+                            )?;
+                            issues.push(issue);
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                };
                 let payload = serde_json::to_string(&payload)
                     .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
                 self.upsert_sync_entity(
@@ -8209,6 +8267,20 @@ impl Storage {
                 )?;
             }
         }
+        Ok(issues)
+    }
+
+    fn remove_sync_entity(
+        &self,
+        scope: SyncScope,
+        entity_kind: &str,
+        entity_id: &str,
+    ) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        connection.execute(
+            "DELETE FROM sync_entities WHERE scope = ?1 AND entity_kind = ?2 AND entity_id = ?3",
+            params![scope.as_str(), entity_kind, entity_id],
+        )?;
         Ok(())
     }
 
@@ -8310,6 +8382,48 @@ impl Storage {
             .lock()
             .map_err(|_| StorageError::Io(io::Error::other("storage mutex poisoned")))
     }
+}
+
+fn sync_catalog_issue(
+    scope: SyncScope,
+    entity_kind: &str,
+    entity_id: &str,
+    name: &str,
+    error: &StorageError,
+) -> Option<SyncManifestIssue> {
+    let (code, message): (String, String) = match error {
+        StorageError::BlobMissing(hash) => (
+            "SYNC_BLOB_MISSING".to_owned(),
+            format!("blob {hash} is missing from the blob store"),
+        ),
+        StorageError::BlobHashMismatch { expected, actual } => (
+            "SYNC_BLOB_HASH_MISMATCH".to_owned(),
+            format!("blob {expected} failed integrity check (got {actual})"),
+        ),
+        StorageError::NotFound { entity, id } if *entity == "template revision" => (
+            "SYNC_TEMPLATE_DOCUMENT_MISSING".to_owned(),
+            format!("template revision {id} is missing from the template catalog"),
+        ),
+        StorageError::Io(error) if error.kind() == io::ErrorKind::InvalidData => {
+            let message = error.to_string();
+            let Some((code, detail)) = message.split_once(':') else {
+                return None;
+            };
+            if !code.starts_with("SYNC_") {
+                return None;
+            }
+            (code.to_owned(), detail.trim().to_owned())
+        }
+        _ => return None,
+    };
+    Some(SyncManifestIssue {
+        scope,
+        entity_kind: entity_kind.to_owned(),
+        entity_id: entity_id.to_owned(),
+        name: name.to_owned(),
+        code,
+        message,
+    })
 }
 
 /// Repair the proven legacy settings-invalidation shape once at startup.
@@ -10604,6 +10718,160 @@ mod tests {
                 .current_revision,
             revision.revision
         );
+        assert_eq!(
+            target
+                .read_template_revision(template.id, revision.revision)
+                .expect("imported project template content"),
+            br#"{"schemaVersion":2,"systemPrompt":"project"}"#
+        );
+    }
+
+    #[test]
+    fn project_export_recovers_missing_blob_from_persisted_sync_package() {
+        let (directory, source) = storage();
+        let source_record = source
+            .ensure_wizard_source(Uuid::new_v4())
+            .expect("wizard source");
+        source
+            .append_source_revision(source_record.id, 0, "项目原文".as_bytes(), "UTF-8")
+            .expect("source revision");
+        source
+            .append_split_revision(
+                source_record.id,
+                1,
+                "project-export-recovery-split",
+                "{}",
+                br#"{"nodes":[1]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = source
+            .create_model("mock", "project-export-recovery-model", "恢复模型", "{}")
+            .expect("model");
+        let (template, revision) = source
+            .create_template_with_revision(
+                "恢复模板",
+                None,
+                br#"{"schemaVersion":2,"systemPrompt":"recover me"}"#,
+            )
+            .expect("template");
+        let snapshot = source
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "缺失 Blob 恢复".to_owned(),
+                source_id: source_record.id,
+                source_revision: 1,
+                split_revision: 1,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "project-export-recovery".to_owned(),
+            })
+            .expect("snapshot");
+
+        let first = source
+            .list_sync_entities(&[SyncScope::Projects])
+            .expect("initial catalog")
+            .into_iter()
+            .find(|entity| entity.entity_id == snapshot.project_id.to_string())
+            .expect("project package");
+        let package: serde_json::Value =
+            serde_json::from_str(first.payload_json.as_deref().expect("package payload"))
+                .expect("package JSON");
+        let template_hash = package["tables"]["template_snapshots"][0]["blob_hash"]
+            .as_str()
+            .expect("template snapshot hash")
+            .to_owned();
+        let template_path = directory.path().join("blobs").join(&template_hash);
+        assert!(template_path.is_file(), "template blob exists before fault");
+        fs::remove_file(&template_path).expect("remove template blob");
+
+        let recovered = source
+            .list_sync_entities(&[SyncScope::Projects])
+            .expect("catalog recovers missing template blob")
+            .into_iter()
+            .find(|entity| entity.entity_id == snapshot.project_id.to_string())
+            .expect("recovered project package");
+        assert!(
+            template_path.is_file(),
+            "template blob restored from package"
+        );
+        let recovered_package: serde_json::Value = serde_json::from_str(
+            recovered
+                .payload_json
+                .as_deref()
+                .expect("recovered payload"),
+        )
+        .expect("recovered package JSON");
+        assert_eq!(
+            recovered_package["blobs"][&template_hash]
+                .as_str()
+                .map(|value| value.len()),
+            package["blobs"][&template_hash]
+                .as_str()
+                .map(|value| value.len())
+        );
+        source.verify_blob_integrity().expect("repaired blob store");
+    }
+
+    #[test]
+    fn project_export_reports_missing_blob_with_project_context() {
+        let (directory, source) = storage();
+        let project = source.create_project("无同步备份的项目").expect("project");
+        let source_record = source.create_source(project.id).expect("source");
+        source
+            .append_source_revision(source_record.id, 0, b"source", "UTF-8")
+            .expect("source revision");
+        let entity = source
+            .list_sync_entities(&[SyncScope::Projects])
+            .expect("initial catalog")
+            .into_iter()
+            .find(|entity| entity.entity_id == project.id.to_string())
+            .expect("project package");
+        let package: serde_json::Value =
+            serde_json::from_str(entity.payload_json.as_deref().expect("package payload"))
+                .expect("package JSON");
+        let source_hash = package["tables"]["source_revisions"][0]["blob_hash"]
+            .as_str()
+            .expect("source hash")
+            .to_owned();
+        fs::remove_file(directory.path().join("blobs").join(&source_hash))
+            .expect("remove source blob");
+        source
+            .lock()
+            .expect("storage lock")
+            .execute(
+                "DELETE FROM sync_entities WHERE scope = 'projects' AND entity_kind = 'project' AND entity_id = ?1",
+                [project.id.to_string()],
+            )
+            .expect("remove stale sync backup");
+
+        let healthy = source
+            .create_project("健康同步项目")
+            .expect("healthy project");
+        let healthy_source = source.create_source(healthy.id).expect("healthy source");
+        source
+            .append_source_revision(healthy_source.id, 0, b"healthy source", "UTF-8")
+            .expect("healthy source revision");
+
+        let (entities, issues) = source
+            .list_sync_entities_with_issues(&[SyncScope::Projects])
+            .expect("catalog should isolate the damaged project");
+        assert!(
+            entities
+                .iter()
+                .any(|entity| entity.entity_id == healthy.id.to_string())
+        );
+        let issue = issues
+            .iter()
+            .find(|issue| issue.entity_id == project.id.to_string())
+            .expect("missing blob issue");
+        assert_eq!(issue.code, "SYNC_PROJECT_BLOB_MISSING");
+        assert!(issue.message.contains(&source_hash));
     }
 
     #[test]

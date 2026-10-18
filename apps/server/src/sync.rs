@@ -23,9 +23,9 @@ use renovel_providers::{PlatformSecretStore, SecretStore, SecretValue};
 use renovel_storage::{Storage, SyncEntityRecord, SyncTransferEvent, SyncTransferRecord};
 use renovel_sync::{
     DeviceAdvertisement, PROTOCOL_BUILD_VERSION, PROTOCOL_SCHEMA_VERSION, PROTOCOL_VERSION,
-    SERVICE_TYPE, SyncAction, SyncDirection, SyncManifest, SyncManifestItem, SyncPlan,
-    SyncProjectResult, SyncReport, SyncScope, SyncWireError, compare_manifests, now_seconds,
-    pairing_code, sha256_hex,
+    SERVICE_TYPE, SyncAction, SyncDirection, SyncManifest, SyncManifestIssue, SyncManifestItem,
+    SyncPlan, SyncProjectResult, SyncReport, SyncScope, SyncWireError, compare_manifests,
+    now_seconds, pairing_code, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -241,6 +241,8 @@ pub struct SyncPreviewResponse {
     pub peer: DeviceAdvertisement,
     pub manifest: SyncManifest,
     pub plan: SyncPlan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<SyncManifestIssue>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -765,10 +767,17 @@ impl SyncCoordinator {
             }
         }
         filter_preview_plan(&mut plan);
+        let issues = local_manifest
+            .issues
+            .iter()
+            .cloned()
+            .chain(peer_manifest.issues.iter().cloned())
+            .collect();
         Ok(SyncPreviewResponse {
             peer,
             manifest: peer_manifest,
             plan,
+            issues,
         })
     }
 
@@ -1261,8 +1270,13 @@ impl SyncCoordinator {
         &self,
         scopes: &[SyncScope],
     ) -> Result<SyncManifest, renovel_storage::StorageError> {
-        let records = self.storage.list_sync_entities(scopes)?;
-        Ok(manifest_from_records(&self.device_id, scopes, &records))
+        let (records, issues) = self.storage.list_sync_entities_with_issues(scopes)?;
+        Ok(manifest_from_records(
+            &self.device_id,
+            scopes,
+            &records,
+            issues,
+        ))
     }
 
     fn resolve_endpoint(
@@ -3052,6 +3066,7 @@ fn manifest_from_records(
     device_id: &str,
     scopes: &[SyncScope],
     records: &[SyncEntityRecord],
+    issues: Vec<SyncManifestIssue>,
 ) -> SyncManifest {
     SyncManifest {
         protocol_version: PROTOCOL_VERSION.to_owned(),
@@ -3096,6 +3111,7 @@ fn manifest_from_records(
                     .and_then(|value| value.get("chapterCount").and_then(|value| value.as_i64())),
             })
             .collect(),
+        issues,
     }
 }
 
@@ -3598,6 +3614,24 @@ mod tests {
         filter_preview_plan(&mut receive);
         assert_eq!(receive.items.len(), 1);
         assert_eq!(receive.items[0].action, SyncAction::Receive);
+    }
+
+    #[test]
+    fn manifest_carries_catalog_issues_without_making_them_executable() {
+        let issue = SyncManifestIssue {
+            scope: SyncScope::Projects,
+            entity_kind: "project".to_owned(),
+            entity_id: "project-with-missing-blob".to_owned(),
+            name: "损坏项目".to_owned(),
+            code: "SYNC_PROJECT_BLOB_MISSING".to_owned(),
+            message: "project blob abc is missing from the blob store".to_owned(),
+        };
+        let manifest =
+            manifest_from_records("device", &[SyncScope::Projects], &[], vec![issue.clone()]);
+        assert!(manifest.items.is_empty());
+        assert_eq!(manifest.issues, vec![issue]);
+        let encoded = serde_json::to_value(&manifest).expect("manifest JSON");
+        assert_eq!(encoded["issues"][0]["code"], "SYNC_PROJECT_BLOB_MISSING");
     }
 
     #[test]

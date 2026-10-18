@@ -379,6 +379,9 @@
 .renovel-sync-plan p { margin: 14px 0 8px; font-size: 13px; }
  .renovel-sync-plan-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; border-bottom: 1px solid #3a3a3c; color: #d1d1d6; font-size: 12px; overflow-wrap: anywhere; cursor: pointer; }
  .renovel-sync-plan-item input { flex: 0 0 auto; margin-top: 2px; accent-color: #2997ff; }
+.renovel-sync-preview-issues { margin: 10px 0; padding: 10px 12px; border: 1px solid rgba(255, 142, 132, .45); border-radius: 8px; background: rgba(127, 29, 29, .18); color: #ffb4ad; }
+.renovel-sync-preview-issues ul { margin: 6px 0 0; padding-left: 20px; }
+.renovel-sync-preview-issues li { margin: 3px 0; overflow-wrap: anywhere; }
  .renovel-sync-notice { min-height: 20px; margin: 8px 0; color: #71d99a; font-size: 13px; }
  .renovel-sync-notice.is-danger { color: #ff8e84; }
  .renovel-sync-empty { margin: 0; color: #8e8e93; font-size: 13px; }
