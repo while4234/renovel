@@ -158,6 +158,28 @@ function numberValue(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+/**
+ * Build a sync transport request with one authoritative authentication path.
+ * A trusted grant is short lived and already binds the peer endpoint, so old
+ * pairing fields must not be replayed after a refresh or endpoint change.
+ */
+function syncTransportPayload(value: Record<string, unknown>, includePlan = false): Record<string, unknown> {
+  const grantId = stringValue(value.grantId).trim();
+  const payload: Record<string, unknown> = {
+    peerDeviceId: stringValue(value.peerDeviceId).trim() || undefined,
+    grantId: grantId || undefined,
+    direction: stringValue(value.direction) || "send_to_peer",
+    scopes: Array.isArray(value.scopes) ? value.scopes : [],
+  };
+  if (!grantId) {
+    payload.address = stringValue(value.address).trim() || undefined;
+    payload.port = numberValue(value.port) || undefined;
+    payload.code = stringValue(value.code).trim() || undefined;
+  }
+  if (includePlan) payload.plan = value.plan;
+  return payload;
+}
+
 function retryDelayMsFromConfig(config: Record<string, unknown>, fallbackSeconds = 5): number {
   const raw = config.retryDelaySeconds ?? config.retry_delay_seconds ?? config.retryDelay;
   const seconds = typeof raw === "number" && Number.isFinite(raw) ? raw : fallbackSeconds;
@@ -2664,8 +2686,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "sync_connect":
           return result(await options.requestJson("/api/sync/connect", { method: "POST", body: JSON.stringify({
             peerDeviceId: stringValue(value.peerDeviceId),
-            address: stringValue(value.address) || undefined,
-            port: numberValue(value.port) || undefined,
             direction: stringValue(value.direction) || "send_to_peer",
             scopes: Array.isArray(value.scopes) ? value.scopes : [],
           }) }));
@@ -2674,26 +2694,37 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "sync_decide_connection":
           return result(await options.requestJson(`/api/sync/connection-requests/${encodeURIComponent(stringValue(value.requestId))}/decision`, { method: "POST", body: JSON.stringify({ accept: Boolean(value.accept) }) }));
         case "sync_preview":
-          return result(await options.requestJson("/api/sync/preview", { method: "POST", body: JSON.stringify({
-            address: stringValue(value.address),
-            port: numberValue(value.port),
-            code: stringValue(value.code) || undefined,
-            peerDeviceId: stringValue(value.peerDeviceId) || undefined,
-            grantId: stringValue(value.grantId) || undefined,
-            direction: stringValue(value.direction) || "send_to_peer",
-            scopes: Array.isArray(value.scopes) ? value.scopes : [],
-          }) }));
-        case "sync_execute":
-          return result(await options.requestJson("/api/sync/execute", { method: "POST", body: JSON.stringify({
-            address: stringValue(value.address),
-            port: numberValue(value.port),
-            code: stringValue(value.code) || undefined,
-            peerDeviceId: stringValue(value.peerDeviceId) || undefined,
-            grantId: stringValue(value.grantId) || undefined,
-            direction: stringValue(value.direction) || "send_to_peer",
-            scopes: Array.isArray(value.scopes) ? value.scopes : [],
-            plan: value.plan,
-          }) }));
+          return result(await options.requestJson("/api/sync/preview", { method: "POST", body: JSON.stringify(syncTransportPayload(value)) }));
+        case "sync_execute": {
+          const payload = await options.requestJson<Record<string, unknown>>("/api/sync/execute", { method: "POST", body: JSON.stringify(syncTransportPayload(value, true)) });
+          // A completed transfer can add or replace projects on this device.
+          // Drop the short catalog cache immediately so returning to the
+          // project list cannot keep showing the pre-sync zero-project view.
+          readCache.invalidate();
+          return result(payload);
+        }
+        case "sync_transfer_state": {
+          const transferId = encodeURIComponent(stringValue(value.transferId).trim());
+          if (!transferId) throw new Error("缺少同步任务 ID");
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/sync/transfers/${transferId}`);
+          const transfer = record(payload.transfer ?? payload.state ?? payload);
+          const status = stringValue(transfer.status ?? transfer.state ?? transfer.phase).toLowerCase();
+          if (["completed", "complete", "done", "succeeded", "success", "failed", "error", "cancelled", "canceled"].includes(status)) {
+            readCache.invalidate();
+          }
+          return result(payload);
+        }
+        case "sync_transfer_events": {
+          const transferId = encodeURIComponent(stringValue(value.transferId).trim());
+          if (!transferId) throw new Error("缺少同步任务 ID");
+          const afterSeq = Math.max(0, Math.floor(numberValue(value.afterSeq)));
+          return result(await options.requestJson(`/api/sync/transfers/${transferId}/events?afterSeq=${afterSeq}`));
+        }
+        case "sync_transfer_cancel": {
+          const transferId = encodeURIComponent(stringValue(value.transferId).trim());
+          if (!transferId) throw new Error("缺少同步任务 ID");
+          return result(await options.requestJson(`/api/sync/transfers/${transferId}/cancel`, { method: "POST" }));
+        }
         case "sync_cancel":
           if (isAndroidRuntime()) await nativeInvoke("mobile_sync_multicast_lock", { acquire: false });
           return result(await options.requestJson("/api/sync/cancel", { method: "POST" }));

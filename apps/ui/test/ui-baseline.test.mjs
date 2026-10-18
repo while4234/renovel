@@ -71,10 +71,11 @@ test("processing event rows stay visible while static failure lists stay hidden"
     "rewrite summary",
   );
 
-  // Active task rows and their event labels are removed from the rendered
-  // surface. The pipeline store remains an internal source of truth so
-  // retry, pause and recovery flows do not lose their task state.
-  assert.doesNotMatch(progress, /data-renovel-active-task-logs|class:"active-task-logs"|class:"failure-list"/);
+  // Live task rows remain visible so running/queued/failed work is actionable;
+  // the long static failure-list branches are the content removed from the
+  // rendered phase panels.
+  assert.match(progress, /data-renovel-active-task-logs|class:"active-task-logs"/);
+  assert.doesNotMatch(progress, /class:"failure-list"/);
   assert.doesNotMatch(identify, /class:"failure-list"|未完成章节/);
   assert.doesNotMatch(summary, /class:"failure-list"/);
   assert.doesNotMatch(rewrite, /class:"failure-list"/);
@@ -158,6 +159,41 @@ test("sync center is exposed as a rebuildable sibling navigation extension", asy
     assert.match(rustBridge, new RegExp(command));
   }
   assert.match(rustBridge, /peerDeviceId/);
+});
+
+test("sync transfer UI keeps trusted grants authoritative and polls resumable events", async () => {
+  const extension = await read("apps/ui/public/workbench/sync-center.js");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const mobileCss = await read("apps/ui/public/workbench/mobile.css");
+
+  assert.match(extension, /activeGrantId/);
+  assert.match(extension, /function values\(includePairing\)/);
+  assert.match(extension, /if \(includePairing \|\| !activeGrantId\)/);
+  assert.match(extension, /renovel-sync-progress/);
+  assert.match(extension, /role="progressbar"/);
+  assert.match(extension, /renovel-sync-project-progress/);
+  assert.match(extension, /renovel-sync-transfer-log/);
+  assert.match(extension, /renovel-sync-transfer-errors/);
+  assert.match(extension, /sync_transfer_state/);
+  assert.match(extension, /sync_transfer_events/);
+  assert.match(extension, /afterSeq/);
+  assert.match(extension, /sync_transfer_cancel/);
+  assert.match(extension, /retryFailedProjects/);
+  assert.match(extension, /payload\.transferId/);
+  assert.match(extension, /payload\.report/);
+  assert.match(extension, /eventSeq|event\.seq/);
+  assert.match(extension, /aria-busy/);
+
+  assert.match(bridge, /function syncTransportPayload/);
+  assert.match(bridge, /if \(!grantId\)/);
+  assert.match(bridge, /sync_transfer_state/);
+  assert.match(bridge, /sync_transfer_events/);
+  assert.match(bridge, /sync_transfer_cancel/);
+  assert.match(bridge, /transfers\/\$\{transferId\}/);
+  assert.match(bridge, /readCache\.invalidate\(\)/);
+  assert.match(mobileCss, /\.renovel-sync-progress-track/);
+  assert.match(mobileCss, /\.renovel-sync-progress-grid\s*\{[^}]*grid-template-columns/);
+  assert.match(mobileCss, /@media \(max-width: 720px\)[\s\S]*\.renovel-sync-progress-grid\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
 });
 
 test("sync navigation keeps the four text routes available", async () => {
@@ -395,7 +431,10 @@ test("interactive UI exposes labels and keyboard semantics", async () => {
 
 test("native hosts bypass the Web authentication gate", async () => {
   const app = await read("apps/ui/src/App.tsx");
+  const native = await read("apps/ui/src/native.ts");
   assert.match(app, /isNativeRuntime\(\)\s*\?\s*<AuthenticatedApp \/>\s*:\s*<AuthGate>/);
+  assert.match(native, /native api base timed out/);
+  assert.match(native, /apiBasePromise = request\.catch/);
 });
 
 test("template editor exposes the concrete rule tabs and save fields", async () => {

@@ -18,6 +18,14 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub const PROTOCOL_VERSION: &str = "sync.v2";
+/// Monotonic schema version for the framed LAN sync handshake.
+///
+/// Keep this separate from `PROTOCOL_VERSION`: a compatible build may keep
+/// the wire protocol name while adding optional fields, whereas a schema
+/// change must produce an actionable upgrade error.
+pub const PROTOCOL_SCHEMA_VERSION: u32 = 2;
+/// Build identifier advertised by native hosts during the handshake.
+pub const PROTOCOL_BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SERVICE_TYPE: &str = "_renovel-sync._tcp.local.";
 pub const PAIRING_CODE_TTL_SECONDS: i64 = 5 * 60;
 pub const MAX_PAIRING_ATTEMPTS: u32 = 5;
@@ -309,6 +317,35 @@ pub enum SyncError {
     Transport(String),
     #[error("sync storage failed: {0}")]
     Storage(String),
+}
+
+/// A machine-readable error exchanged by native sync peers.
+///
+/// The envelope is intentionally transport-neutral so desktop and Android
+/// clients can display the same actionable error even when the TCP peer has
+/// to close the connection after reporting it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWireError {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+    pub protocol_version: String,
+    pub build_version: String,
+    pub schema_version: u32,
+}
+
+impl SyncWireError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retryable,
+            protocol_version: PROTOCOL_VERSION.to_owned(),
+            build_version: PROTOCOL_BUILD_VERSION.to_owned(),
+            schema_version: PROTOCOL_SCHEMA_VERSION,
+        }
+    }
 }
 
 pub fn compare_manifests(

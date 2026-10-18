@@ -45,13 +45,21 @@ async function nativeApiBase(): Promise<string> {
       // error so the first sync-page load does not poison the session.
       for (let attempt = 0; attempt < 40; attempt += 1) {
         try {
-          const base = await invoke<string>("native_api_base");
+          // A command sent while the Android plugin is still attaching can
+          // remain pending instead of rejecting. Bound that wait so one
+          // early WebView request cannot permanently poison apiBasePromise.
+          const base = await Promise.race([
+            invoke<string>("native_api_base"),
+            new Promise<never>((_, reject) => {
+              setTimeout(() => reject(new Error("native api base timed out")), 1_000);
+            }),
+          ]);
           if (!base) throw new Error("本地运行时地址不可用");
           return base;
         } catch (error) {
           lastError = error;
           const message = error instanceof Error ? error.message : String(error);
-          if (!/state not managed|must call .*manage\(\)/iu.test(message) || attempt === 39) throw error;
+          if (!/state not managed|must call .*manage\(\)|timed out|timeout/iu.test(message) || attempt === 39) throw error;
           await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }

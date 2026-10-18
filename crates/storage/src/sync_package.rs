@@ -89,6 +89,389 @@ struct ProjectPackage {
     blobs: BTreeMap<String, String>,
 }
 
+/// Validate the identity and source-bound parts of a v2 package before any
+/// rows are deleted or inserted.  A package is a logical export, so the
+/// relationship between its rows is part of its integrity contract; SQLite
+/// foreign keys alone cannot catch a source row that points at the wrong
+/// project or a snapshot that points at an old split.
+fn validate_package_integrity(
+    package: &ProjectPackage,
+    entity_project_id: EntityId,
+    decoded_blobs: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), StorageError> {
+    let root_rows = package
+        .tables
+        .get("projects")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if root_rows.len() != 1 {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_ROOT_COUNT",
+            "project package must contain exactly one root",
+        ));
+    }
+    let root_id = required_string(&root_rows[0], "id", "SYNC_PACKAGE_ROOT_ID")?;
+    required_string(&root_rows[0], "name", "SYNC_PACKAGE_ROOT_NAME")?;
+    if root_id != package.project_id {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_ROOT_MISMATCH",
+            format!(
+                "root id {root_id} does not match package project id {}",
+                package.project_id
+            ),
+        ));
+    }
+    EntityId::parse_str(&package.project_id).map_err(|_| {
+        invalid_package_code(
+            "SYNC_PACKAGE_PROJECT_ID",
+            "package project id is not a UUID",
+        )
+    })?;
+    // The entity id is the local id selected by the sync link.  It may differ
+    // from the peer's root id, but must still be a valid project id.
+    if entity_project_id == EntityId::nil() {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_PROJECT_ID",
+            "target project id is nil",
+        ));
+    }
+    if package.sync_key.trim().is_empty() || package.source_hash.is_none() {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_IDENTITY",
+            "project package identity is incomplete",
+        ));
+    }
+
+    let source_rows = package
+        .tables
+        .get("sources")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if source_rows.len() != 1 {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SOURCE_COUNT",
+            "project package must contain exactly one source",
+        ));
+    }
+    let source = &source_rows[0];
+    let source_id = required_string(source, "id", "SYNC_PACKAGE_SOURCE_ID")?;
+    if required_string(source, "project_id", "SYNC_PACKAGE_SOURCE_PROJECT")? != package.project_id {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SOURCE_PROJECT_MISMATCH",
+            "source project_id does not match package root",
+        ));
+    }
+    let current_revision =
+        required_i64(source, "current_revision", "SYNC_PACKAGE_SOURCE_REVISION")?;
+    let current_split = required_i64(
+        source,
+        "current_split_revision",
+        "SYNC_PACKAGE_SOURCE_SPLIT",
+    )?;
+    if current_revision < 1 || current_split < 0 || package.split_revision != Some(current_split) {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SOURCE_STATE_MISMATCH",
+            "source current revision or split revision is incomplete",
+        ));
+    }
+    let current_revision_id = source
+        .get("current_revision_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            invalid_package_code(
+                "SYNC_PACKAGE_SOURCE_REVISION_LINK",
+                "source current_revision_id is missing",
+            )
+        })?;
+    let revisions = package
+        .tables
+        .get("source_revisions")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if !revisions.iter().any(|row| {
+        row.get("id").and_then(Value::as_str) == Some(current_revision_id)
+            && row.get("revision").and_then(Value::as_i64) == Some(current_revision)
+    }) {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SOURCE_REVISION_LINK",
+            "source current_revision_id does not point at current revision",
+        ));
+    }
+
+    let source_revisions = package
+        .tables
+        .get("source_revisions")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let current_source_rows = source_revisions
+        .iter()
+        .filter(|row| row.get("revision").and_then(Value::as_i64) == Some(current_revision))
+        .collect::<Vec<_>>();
+    if current_source_rows.len() != 1 {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SOURCE_REVISION_COUNT",
+            "package must contain exactly one current source revision",
+        ));
+    }
+    for row in source_revisions {
+        if row.get("source_id").and_then(Value::as_str) != Some(source_id.as_str())
+            || row.get("project_id").and_then(Value::as_str) != Some(package.project_id.as_str())
+        {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_SOURCE_ROW_MISMATCH",
+                "source revision is bound to a different project or source",
+            ));
+        }
+        for column in ["blob_hash", "working_blob_hash"] {
+            if let Some(hash) = row.get(column).and_then(Value::as_str) {
+                require_blob(decoded_blobs, hash, "SYNC_PACKAGE_SOURCE_BLOB")?;
+            }
+        }
+    }
+    let current_source_hash = current_source_rows[0]
+        .get("blob_hash")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            invalid_package_code("SYNC_PACKAGE_SOURCE_HASH", "current source hash is missing")
+        })?;
+    if package.source_hash.as_deref() != Some(current_source_hash) {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SOURCE_HASH_MISMATCH",
+            "package source hash does not match current source revision",
+        ));
+    }
+    require_blob(
+        decoded_blobs,
+        current_source_hash,
+        "SYNC_PACKAGE_SOURCE_BLOB",
+    )?;
+
+    let split_rows = package
+        .tables
+        .get("split_revisions")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let current_split_rows = split_rows
+        .iter()
+        .filter(|row| row.get("revision").and_then(Value::as_i64) == Some(current_split))
+        .collect::<Vec<_>>();
+    if current_split > 0 && current_split_rows.len() != 1 {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SPLIT_REVISION_COUNT",
+            "package must contain exactly one current split revision",
+        ));
+    }
+    for row in split_rows {
+        if row.get("source_id").and_then(Value::as_str) != Some(source_id.as_str()) {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_SPLIT_SOURCE_MISMATCH",
+                "split revision is bound to a different source",
+            ));
+        }
+        let node_hash = required_string(row, "node_blob_hash", "SYNC_PACKAGE_SPLIT_BLOB")?;
+        require_blob(decoded_blobs, &node_hash, "SYNC_PACKAGE_SPLIT_BLOB")?;
+        let node_count = required_i64(row, "node_count", "SYNC_PACKAGE_SPLIT_INDEX")?;
+        let chapter_count = required_i64(row, "chapter_count", "SYNC_PACKAGE_SPLIT_INDEX")?;
+        if node_count < 1 || chapter_count < 0 {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_SPLIT_INDEX",
+                "split node or chapter count is out of range",
+            ));
+        }
+        validate_split_blob(
+            decoded_blobs.get(&node_hash).expect("required split blob"),
+            node_count,
+            chapter_count,
+        )?;
+    }
+    if current_split > 0 {
+        let current = current_split_rows[0];
+        if current.get("source_revision").and_then(Value::as_i64) != Some(current_revision) {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_SPLIT_SOURCE_REVISION",
+                "current split revision is bound to an old source revision",
+            ));
+        }
+        if current.get("chapter_count").and_then(Value::as_i64) != Some(package.chapter_count) {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_CHAPTER_COUNT_MISMATCH",
+                "chapter count does not match current split revision",
+            ));
+        }
+        let current_id = source
+            .get("current_split_revision_id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                invalid_package_code(
+                    "SYNC_PACKAGE_SPLIT_REVISION_LINK",
+                    "source current_split_revision_id is missing",
+                )
+            })?;
+        if current.get("id").and_then(Value::as_str) != Some(current_id) {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_SPLIT_REVISION_LINK",
+                "source current_split_revision_id does not point at current split",
+            ));
+        }
+    } else if package.chapter_count != 0 {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_CHAPTER_COUNT_MISMATCH",
+            "a package without a current split cannot contain chapters",
+        ));
+    } else if source
+        .get("current_split_revision_id")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SPLIT_REVISION_LINK",
+            "source points at a split while current_split_revision is zero",
+        ));
+    }
+
+    let snapshots = package
+        .tables
+        .get("project_snapshots")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if snapshots.len() > 1 {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SNAPSHOT_COUNT",
+            "project package contains multiple snapshots",
+        ));
+    }
+    for snapshot in snapshots {
+        let snapshot_project =
+            required_string(snapshot, "project_id", "SYNC_PACKAGE_SNAPSHOT_MISMATCH")?;
+        let snapshot_source =
+            required_string(snapshot, "source_id", "SYNC_PACKAGE_SNAPSHOT_MISMATCH")?;
+        let snapshot_source_revision = required_i64(
+            snapshot,
+            "source_revision",
+            "SYNC_PACKAGE_SNAPSHOT_MISMATCH",
+        )?;
+        let snapshot_split_revision =
+            required_i64(snapshot, "split_revision", "SYNC_PACKAGE_SNAPSHOT_MISMATCH")?;
+        if snapshot_project != package.project_id
+            || snapshot_source != source_id
+            || snapshot_source_revision != current_revision
+            || snapshot_split_revision != current_split
+            || current_split <= 0
+        {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_SNAPSHOT_MISMATCH",
+                "project snapshot is not bound to the current source and split",
+            ));
+        }
+    }
+
+    // Check all explicit blob references before the transaction. This catches
+    // a truncated package before any local project rows are removed.
+    for rows in package.tables.values() {
+        for row in rows {
+            for (column, value) in row {
+                if matches!(
+                    column.as_str(),
+                    "blob_hash"
+                        | "working_blob_hash"
+                        | "node_blob_hash"
+                        | "result_blob_hash"
+                        | "replacement_blob_hash"
+                ) {
+                    if let Some(hash) = value.as_str() {
+                        require_blob(decoded_blobs, hash, "SYNC_PACKAGE_BLOB_REFERENCE")?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn required_string(
+    row: &Map<String, Value>,
+    column: &str,
+    code: &str,
+) -> Result<String, StorageError> {
+    row.get(column)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| invalid_package_code(code, format!("{column} is missing")))
+}
+
+fn required_i64(row: &Map<String, Value>, column: &str, code: &str) -> Result<i64, StorageError> {
+    row.get(column)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| invalid_package_code(code, format!("{column} is missing or invalid")))
+}
+
+fn require_blob(
+    blobs: &BTreeMap<String, Vec<u8>>,
+    hash: &str,
+    code: &str,
+) -> Result<(), StorageError> {
+    if blobs.contains_key(hash) {
+        Ok(())
+    } else {
+        Err(invalid_package_code(
+            code,
+            format!("blob {hash} is missing"),
+        ))
+    }
+}
+
+fn validate_split_blob(
+    bytes: &[u8],
+    node_count: i64,
+    chapter_count: i64,
+) -> Result<(), StorageError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|error| {
+        invalid_package_code(
+            "SYNC_PACKAGE_SPLIT_BLOB",
+            format!("split node blob is invalid JSON: {error}"),
+        )
+    })?;
+    let Some(nodes) = value.get("nodes").and_then(Value::as_array) else {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SPLIT_BLOB",
+            "split node blob must contain a nodes array",
+        ));
+    };
+    if nodes.len() as i64 != node_count {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SPLIT_INDEX",
+            format!(
+                "node count {} does not match split index {node_count}",
+                nodes.len()
+            ),
+        ));
+    }
+    // Older fixtures used scalar placeholder nodes.  For real split nodes,
+    // count chapter entries from the node payload and verify the persisted
+    // chapter count; scalar fixtures still get structural/hash validation.
+    let typed_nodes = nodes
+        .iter()
+        .filter_map(Value::as_object)
+        .collect::<Vec<_>>();
+    if typed_nodes.len() == nodes.len() {
+        let actual_chapters = typed_nodes
+            .iter()
+            .filter(|node| node.get("kind").and_then(Value::as_str) == Some("chapter"))
+            .count() as i64;
+        if actual_chapters != chapter_count {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_CHAPTER_COUNT_MISMATCH",
+                format!(
+                    "split node blob contains {actual_chapters} chapters, expected {chapter_count}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Storage {
     pub(super) fn export_sync_project_package(
         &self,
@@ -193,13 +576,16 @@ impl Storage {
         &self,
         entity: &SyncEntityRecord,
     ) -> Result<(), StorageError> {
-        let payload = entity
-            .payload_json
-            .as_deref()
-            .ok_or_else(|| invalid_package("missing project package"))?;
-        let mut package: ProjectPackage = serde_json::from_str(payload).map_err(invalid_package)?;
+        let payload = entity.payload_json.as_deref().ok_or_else(|| {
+            invalid_package_code("SYNC_PACKAGE_MISSING", "missing project package")
+        })?;
+        let mut package: ProjectPackage = serde_json::from_str(payload)
+            .map_err(|error| invalid_package_code("SYNC_PACKAGE_JSON", error))?;
         if !matches!(package.package_version, 1 | 2) || package.schema_version != SCHEMA_VERSION {
-            return Err(invalid_package("unsupported project package version"));
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "unsupported project package version",
+            ));
         }
         let project_id = EntityId::parse_str(&entity.entity_id).map_err(invalid_package)?;
         let owned_tables = project_tables();
@@ -213,7 +599,10 @@ impl Storage {
             .keys()
             .any(|table| !allowed.contains(table.as_str()))
         {
-            return Err(invalid_package("unexpected project table"));
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_TABLE",
+                "unexpected project table",
+            ));
         }
         if package.package_version >= 2 {
             let source_rows = package
@@ -222,7 +611,8 @@ impl Storage {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             if source_rows.len() != 1 {
-                return Err(invalid_package(
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_SOURCE_COUNT",
                     "project package must contain exactly one source",
                 ));
             }
@@ -239,7 +629,8 @@ impl Storage {
                 || (current_split <= 0 && package.chapter_count > 0)
                 || package.split_revision != Some(current_split)
             {
-                return Err(invalid_package(
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_SOURCE_STATE_MISMATCH",
                     "source current revision or split revision is incomplete",
                 ));
             }
@@ -252,12 +643,10 @@ impl Storage {
                 .and_then(|row| row.get("chapter_count").and_then(Value::as_i64))
                 .unwrap_or(-1);
             if current_split > 0 && split_count != package.chapter_count {
-                return Err(invalid_package(
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_CHAPTER_COUNT_MISMATCH",
                     "chapter count does not match split revision",
                 ));
-            }
-            if package.source_hash.is_none() || package.sync_key.trim().is_empty() {
-                return Err(invalid_package("project package identity is incomplete"));
             }
         }
         if package
@@ -265,24 +654,109 @@ impl Storage {
             .get("projects")
             .is_none_or(|rows| rows.len() != 1)
         {
-            return Err(invalid_package(
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_ROOT_COUNT",
                 "project package must contain exactly one root",
             ));
         }
         // Publish immutable files first. A rollback may leave collectible
         // files, but cannot leave any visible half-project database records.
+        let mut decoded_blobs = BTreeMap::new();
         let mut published = Vec::new();
         for (hash, encoded) in &package.blobs {
-            let bytes = BASE64.decode(encoded).map_err(invalid_package)?;
+            let bytes = BASE64
+                .decode(encoded)
+                .map_err(|error| invalid_package_code("SYNC_PACKAGE_BLOB_ENCODING", error))?;
             if sync_sha256_hex(&bytes) != *hash {
-                return Err(invalid_package("project blob checksum mismatch"));
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_BLOB_CHECKSUM",
+                    format!("project blob checksum mismatch for {hash}"),
+                ));
             }
+            decoded_blobs.insert(hash.clone(), bytes.clone());
             published.push(self.blobs.publish(&bytes)?);
+        }
+        if package.package_version >= 2 {
+            validate_package_integrity(&package, project_id, &decoded_blobs)?;
         }
         let connection = self.lock()?;
         let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
         ensure_project_settings_unlocked_tx(&transaction, project_id)?;
+        if package.package_version >= 2 {
+            let source_id = package
+                .tables
+                .get("sources")
+                .and_then(|rows| rows.first())
+                .and_then(|row| row.get("id"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    invalid_package_code("SYNC_PACKAGE_SOURCE_ID", "source id is missing")
+                })?;
+            let root_name = package
+                .tables
+                .get("projects")
+                .and_then(|rows| rows.first())
+                .map(|row| required_string(row, "name", "SYNC_PACKAGE_ROOT_NAME"))
+                .transpose()?
+                .ok_or_else(|| {
+                    invalid_package_code("SYNC_PACKAGE_ROOT_NAME", "project name is missing")
+                })?;
+            let source_owner: Option<String> = transaction
+                .query_row(
+                    "SELECT project_id FROM sources WHERE id = ?1",
+                    [source_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if source_owner
+                .as_deref()
+                .is_some_and(|owner| owner != project_id.to_string())
+            {
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_SOURCE_ID_CONFLICT",
+                    "source id is already owned by another local project",
+                ));
+            }
+            let sync_key_owner: Option<String> = transaction
+                .query_row(
+                    "SELECT project_id FROM sync_project_keys WHERE sync_key = ?1",
+                    [package.sync_key.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if sync_key_owner
+                .as_deref()
+                .is_some_and(|owner| owner != project_id.to_string())
+            {
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_SYNC_KEY_CONFLICT",
+                    "sync key is already linked to another local project",
+                ));
+            }
+            let target_exists: Option<String> = transaction
+                .query_row(
+                    "SELECT id FROM projects WHERE id = ?1",
+                    [project_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if target_exists.is_none() {
+                let same_name: Option<String> = transaction
+                    .query_row(
+                        "SELECT id FROM projects WHERE lower(trim(name)) = lower(trim(?1)) LIMIT 1",
+                        [root_name.as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if same_name.is_some() {
+                    return Err(invalid_package_code(
+                        "SYNC_PACKAGE_NAME_CONFLICT",
+                        "same-name local project requires an existing sync link",
+                    ));
+                }
+            }
+        }
         ensure_dependency_placeholders(&transaction, &mut package.tables)?;
         // Import dependencies without overwriting independently newer model
         // or prompt catalogs. A unique name association supplies a local ID.
@@ -310,13 +784,46 @@ impl Storage {
                 }
             }
         }
+        // The package was validated against the peer root above.  Once the
+        // peer id is remapped to the local sync-link id, validate the same
+        // relationships again so an old/empty shell cannot silently retain a
+        // source or snapshot belonging to another project.
+        if package.package_version >= 2 {
+            let remapped_root = package
+                .tables
+                .get("projects")
+                .and_then(|rows| rows.first())
+                .and_then(|row| row.get("id"))
+                .and_then(Value::as_str);
+            if remapped_root != Some(project_id.to_string().as_str()) {
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_TARGET_MISMATCH",
+                    "project root did not map to the requested local project",
+                ));
+            }
+            let remapped_source_project = package
+                .tables
+                .get("sources")
+                .and_then(|rows| rows.first())
+                .and_then(|row| row.get("project_id"))
+                .and_then(Value::as_str);
+            if remapped_source_project != Some(project_id.to_string().as_str()) {
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_SOURCE_PROJECT_MISMATCH",
+                    "remapped source does not belong to requested local project",
+                ));
+            }
+        }
         for table in ["pipeline_runs", "summary_runs"] {
             if package.tables.get(table).into_iter().flatten().any(|row| {
                 row.get("status")
                     .and_then(Value::as_str)
                     .is_some_and(|status| matches!(status, "queued" | "running" | "stopping"))
             }) {
-                return Err(invalid_package("running project packages are prohibited"));
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_RUNNING_PROJECT",
+                    "running project packages are prohibited",
+                ));
             }
         }
         for blob in published {
@@ -357,6 +864,10 @@ impl Storage {
                 false,
             )?;
         }
+        // Template snapshots are project-owned rows and are inserted above;
+        // only now can placeholder templates be promoted to the revision that
+        // the imported project actually references.
+        repair_imported_template_revisions(&transaction, project_id)?;
         if package.package_version >= 2 && !package.sync_key.trim().is_empty() {
             transaction.execute(
                 "INSERT INTO sync_project_keys(project_id,sync_key,created_at) VALUES (?1,?2,?3) ON CONFLICT(project_id) DO UPDATE SET sync_key=excluded.sync_key",
@@ -376,7 +887,8 @@ impl Storage {
                 [project_id.to_string()], |row| row.get(0)
             )?;
             if actual_rewrites != package.rewritten_chapter_count {
-                return Err(invalid_package(
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_REWRITTEN_COUNT_MISMATCH",
                     "post-import rewritten chapter count mismatch",
                 ));
             }
@@ -385,8 +897,12 @@ impl Storage {
                 [project_id.to_string()], |row| row.get(0)
             ).optional()?;
             if actual_source_hash != package.source_hash {
-                return Err(invalid_package("post-import source hash mismatch"));
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_SOURCE_HASH_MISMATCH",
+                    "post-import source hash mismatch",
+                ));
             }
+            validate_imported_workspace(&transaction, project_id, &decoded_blobs)?;
         }
         transaction.commit()?;
         Ok(())
@@ -567,6 +1083,68 @@ fn ensure_dependency_placeholders(
             ("deleted_at".to_owned(), Value::Null),
         ]));
     }
+
+    // A project package may intentionally omit the global template catalog.
+    // Project snapshots still retain immutable template snapshots, though,
+    // and the workbench needs a readable template revision when it rebuilds
+    // project settings. Promote each project-local snapshot into a minimal
+    // template revision so a scoped `projects` transfer remains self-contained.
+    // The revision points at the already checksummed snapshot blob; no prompt
+    // or credential is copied into the global catalog.
+    let snapshots = tables
+        .get("template_snapshots")
+        .cloned()
+        .unwrap_or_default();
+    let revisions = tables.entry("template_revisions".to_owned()).or_default();
+    for snapshot in snapshots {
+        let Some(template_id) = snapshot.get("template_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(revision) = snapshot.get("template_revision").and_then(Value::as_i64) else {
+            continue;
+        };
+        let Some(blob_hash) = snapshot.get("blob_hash").and_then(Value::as_str) else {
+            continue;
+        };
+        if revisions.iter().any(|row| {
+            row.get("template_id").and_then(Value::as_str) == Some(template_id)
+                && row.get("revision").and_then(Value::as_i64) == Some(revision)
+        }) {
+            continue;
+        }
+        revisions.push(Map::from_iter([
+            (
+                "id".to_owned(),
+                Value::String(EntityId::new_v4().to_string()),
+            ),
+            (
+                "template_id".to_owned(),
+                Value::String(template_id.to_owned()),
+            ),
+            ("revision".to_owned(), Value::from(revision)),
+            ("blob_hash".to_owned(), Value::String(blob_hash.to_owned())),
+            (
+                "created_at".to_owned(),
+                snapshot
+                    .get("created_at")
+                    .cloned()
+                    .unwrap_or_else(|| Value::from(super::now())),
+            ),
+        ]));
+    }
+    Ok(())
+}
+
+fn repair_imported_template_revisions(
+    transaction: &rusqlite::Transaction<'_>,
+    project_id: EntityId,
+) -> Result<(), StorageError> {
+    // Only repair placeholders or older local revisions. A separately synced
+    // global template with a newer revision remains authoritative.
+    transaction.execute(
+        "UPDATE templates SET current_revision = (SELECT MAX(tr.revision) FROM template_revisions tr JOIN template_snapshots ts ON ts.template_id = tr.template_id AND ts.template_revision = tr.revision WHERE ts.project_id = ?1 AND ts.template_id = templates.id), current_revision_id = (SELECT tr.id FROM template_revisions tr JOIN template_snapshots ts ON ts.template_id = tr.template_id AND ts.template_revision = tr.revision WHERE ts.project_id = ?1 AND ts.template_id = templates.id ORDER BY tr.revision DESC, tr.id DESC LIMIT 1) WHERE id IN (SELECT template_id FROM template_snapshots WHERE project_id = ?1) AND current_revision < (SELECT MAX(ts.template_revision) FROM template_snapshots ts WHERE ts.project_id = ?1 AND ts.template_id = templates.id)",
+        [project_id.to_string()],
+    )?;
     Ok(())
 }
 
@@ -620,6 +1198,99 @@ fn sql_value(value: &Value) -> Result<SqlValue, StorageError> {
     }
 }
 
+fn validate_imported_workspace(
+    transaction: &rusqlite::Transaction<'_>,
+    project_id: EntityId,
+    decoded_blobs: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), StorageError> {
+    let source: Option<(String, i64, i64, Option<String>, Option<String>)> = transaction
+        .query_row(
+            "SELECT id, current_revision, current_split_revision, current_revision_id, current_split_revision_id FROM sources WHERE project_id = ?1",
+            [project_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional()?;
+    let Some((source_id, current_revision, current_split, current_revision_id, current_split_id)) =
+        source
+    else {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_WORKSPACE_MISSING",
+            "imported project has no readable source",
+        ));
+    };
+    let current_source: (String, String, i64) = transaction
+        .query_row(
+            "SELECT id, blob_hash, byte_len FROM source_revisions WHERE source_id = ?1 AND revision = ?2",
+            params![source_id, current_revision],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => invalid_package_code(
+                "SYNC_PACKAGE_WORKSPACE_MISSING",
+                "imported project has no current source revision",
+            ),
+            other => StorageError::Sqlite(other),
+        })?;
+    if current_revision_id.as_deref() != Some(current_source.0.as_str()) {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SOURCE_REVISION_LINK",
+            "imported source current revision link is unreadable",
+        ));
+    }
+    let source_bytes = decoded_blobs.get(&current_source.1).ok_or_else(|| {
+        invalid_package_code(
+            "SYNC_PACKAGE_WORKSPACE_MISSING",
+            "current source blob is missing",
+        )
+    })?;
+    if source_bytes.len() as i64 != current_source.2
+        || sync_sha256_hex(source_bytes) != current_source.1
+    {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SOURCE_BLOB",
+            "current source blob cannot be read or verified",
+        ));
+    }
+    if current_split == 0 {
+        if current_split_id.is_some() {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_SPLIT_REVISION_LINK",
+                "source points at a missing current split",
+            ));
+        }
+        return Ok(());
+    }
+    let split: (String, i64, String, i64, i64) = transaction
+        .query_row(
+            "SELECT id, source_revision, node_blob_hash, node_count, chapter_count FROM split_revisions WHERE source_id = ?1 AND revision = ?2",
+            params![source_id, current_split],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => invalid_package_code(
+                "SYNC_PACKAGE_WORKSPACE_MISSING",
+                "imported project has no current split revision",
+            ),
+            other => StorageError::Sqlite(other),
+        })?;
+    if split.0 != current_split_id.unwrap_or_default() || split.1 != current_revision {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SPLIT_REVISION_LINK",
+            "imported current split is not bound to current source",
+        ));
+    }
+    let split_bytes = decoded_blobs.get(&split.2).ok_or_else(|| {
+        invalid_package_code("SYNC_PACKAGE_SPLIT_BLOB", "current split blob is missing")
+    })?;
+    if sync_sha256_hex(split_bytes) != split.2 {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_SPLIT_BLOB",
+            "current split blob checksum cannot be verified",
+        ));
+    }
+    validate_split_blob(split_bytes, split.3, split.4)
+}
+
 fn remap_value(value: &mut Value, mapping: &BTreeMap<String, String>) {
     match value {
         Value::String(text) => {
@@ -647,4 +1318,8 @@ fn invalid_package(error: impl std::fmt::Display) -> StorageError {
         std::io::ErrorKind::InvalidData,
         error.to_string(),
     ))
+}
+
+fn invalid_package_code(code: &str, error: impl std::fmt::Display) -> StorageError {
+    invalid_package(format!("{code}: {error}"))
 }

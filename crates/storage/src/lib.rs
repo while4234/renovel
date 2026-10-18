@@ -818,6 +818,63 @@ CREATE INDEX IF NOT EXISTS idx_project_snapshots_source
     ON project_snapshots(source_id, source_revision, split_revision);
 "#;
 
+const MIGRATION_23: &str = r#"
+-- Durable, bounded sync progress events.  The event payload is a redacted
+-- JSON object owned by the sync worker; the sequence is allocated inside the
+-- same SQLite transaction as the insert so reconnecting peers can resume
+-- from an event cursor without losing progress.
+CREATE TABLE IF NOT EXISTS sync_transfer_events (
+    transfer_id TEXT NOT NULL REFERENCES sync_transfers(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(transfer_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_transfer_events_created
+    ON sync_transfer_events(transfer_id, created_at, seq);
+"#;
+
+// Runtime rewrite checkpoints are intentionally additive to the logical
+// project package schema.  They survive process and WebView restarts without
+// changing the package schema version used by released desktop/Android
+// clients.  A checkpoint is source-bound, but its generation context is
+// metadata only: a successful scene produced by one model/template remains a
+// valid input when a later retry uses another model/template.
+const MIGRATION_REWRITE_CHECKPOINTS: &str = r#"
+CREATE TABLE IF NOT EXISTS rewrite_checkpoints (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    split_revision INTEGER NOT NULL CHECK (split_revision >= 1),
+    chapter_id TEXT NOT NULL CHECK (length(trim(chapter_id)) > 0),
+    window_id TEXT NOT NULL CHECK (length(trim(window_id)) > 0),
+    kind TEXT NOT NULL CHECK (kind IN ('allocation', 'scene')),
+    status TEXT NOT NULL CHECK (length(trim(status)) > 0),
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    structural_fingerprint TEXT NOT NULL CHECK (length(trim(structural_fingerprint)) > 0),
+    allocation_json TEXT,
+    replacement_blob_hash TEXT REFERENCES blobs(hash),
+    expected_original_hash TEXT,
+    input_hash TEXT,
+    response_hash TEXT,
+    model_id TEXT,
+    model_revision INTEGER,
+    template_id TEXT,
+    template_revision INTEGER,
+    generation_context_json TEXT NOT NULL DEFAULT '{}',
+    error_json TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(project_id, source_id, source_revision, split_revision, chapter_id, window_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_rewrite_checkpoints_scope
+    ON rewrite_checkpoints(project_id, source_id, source_revision, split_revision, chapter_id, kind, window_id);
+"#;
+
+const REWRITE_CHECKPOINT_SELECT: &str = "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, window_id, kind, status, retry_count, structural_fingerprint, allocation_json, replacement_blob_hash, expected_original_hash, input_hash, response_hash, model_id, model_revision, template_id, template_revision, generation_context_json, error_json, created_at, updated_at FROM rewrite_checkpoints WHERE project_id = ?1 AND source_id = ?2 AND source_revision = ?3 AND split_revision = ?4 AND chapter_id = ?5 AND window_id = ?6 AND kind = ?7";
+const REWRITE_CHECKPOINT_SCOPE_SELECT: &str = "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, window_id, kind, status, retry_count, structural_fingerprint, allocation_json, replacement_blob_hash, expected_original_hash, input_hash, response_hash, model_id, model_revision, template_id, template_revision, generation_context_json, error_json, created_at, updated_at FROM rewrite_checkpoints WHERE project_id = ?1 AND source_id = ?2 AND source_revision = ?3 AND split_revision = ?4";
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -938,6 +995,117 @@ pub struct SyncDeviceRecord {
     pub last_port: Option<u16>,
     pub endpoint_updated_at: Option<i64>,
     pub last_connected_at: Option<i64>,
+}
+
+/// Durable transfer state shared by the desktop and Android sync workers.
+/// `completed_chunks_json` is intentionally opaque to storage so protocol
+/// revisions can add counters without requiring another SQLite migration.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTransferRecord {
+    pub id: String,
+    pub peer_device_id: String,
+    pub direction: String,
+    pub state: String,
+    pub manifest_json: String,
+    pub completed_chunks_json: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// A resumable, redacted transfer event.  The payload contains the stable
+/// progress schema (stage/project/chapter/kind/status/counters/error fields)
+/// while storage keeps it opaque to allow additive protocol fields.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTransferEvent {
+    pub transfer_id: String,
+    pub seq: i64,
+    pub payload: serde_json::Value,
+    pub created_at: i64,
+}
+
+/// A durable source-bound rewrite checkpoint.  `kind = "allocation"` stores
+/// the normalized per-window budgets in `allocation`; `kind = "scene"`
+/// stores one validated replacement.  Generation metadata is retained for
+/// auditability and is deliberately not part of the uniqueness key, so a
+/// retry under a different model/template can reuse successful products.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteCheckpoint {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub chapter_id: String,
+    pub window_id: String,
+    pub kind: String,
+    pub status: String,
+    pub retry_count: i64,
+    pub structural_fingerprint: String,
+    pub allocation: Option<serde_json::Value>,
+    pub replacement: Option<String>,
+    pub expected_original_hash: Option<String>,
+    pub input_hash: Option<String>,
+    pub response_hash: Option<String>,
+    pub model_id: Option<String>,
+    pub model_revision: Option<i64>,
+    pub template_id: Option<String>,
+    pub template_revision: Option<i64>,
+    pub generation_context: serde_json::Value,
+    pub error: Option<serde_json::Value>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Input for an idempotent checkpoint upsert.  The source and split identity
+/// are checked against the current project before anything is persisted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteCheckpointUpsert {
+    pub project_id: EntityId,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub chapter_id: String,
+    pub window_id: String,
+    pub kind: String,
+    pub status: String,
+    #[serde(default)]
+    pub retry_count: i64,
+    pub structural_fingerprint: String,
+    #[serde(default)]
+    pub allocation: Option<serde_json::Value>,
+    #[serde(default)]
+    pub replacement: Option<String>,
+    #[serde(default)]
+    pub expected_original_hash: Option<String>,
+    #[serde(default)]
+    pub input_hash: Option<String>,
+    #[serde(default)]
+    pub response_hash: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub model_revision: Option<i64>,
+    #[serde(default)]
+    pub template_id: Option<String>,
+    #[serde(default)]
+    pub template_revision: Option<i64>,
+    #[serde(default)]
+    pub generation_context: serde_json::Value,
+    #[serde(default)]
+    pub error: Option<serde_json::Value>,
+}
+
+#[derive(Debug)]
+struct RewriteCheckpointRow {
+    checkpoint: RewriteCheckpoint,
+    allocation_json: Option<String>,
+    generation_context_json: String,
+    error_json: Option<String>,
+    replacement_blob_hash: Option<String>,
 }
 
 /// A source-bound chapter prepared by the application summary planner.
@@ -1488,6 +1656,200 @@ impl Storage {
                 entity: "sync transfer",
                 id: transfer_id.to_owned(),
             });
+        }
+        Ok(())
+    }
+
+    /// Read one durable transfer record for status polling after a reconnect.
+    pub fn get_sync_transfer(&self, transfer_id: &str) -> Result<SyncTransferRecord, StorageError> {
+        let connection = self.read_lock()?;
+        connection
+            .query_row(
+                "SELECT id, peer_device_id, direction, state, manifest_json, completed_chunks_json, created_at, updated_at FROM sync_transfers WHERE id = ?1",
+                [transfer_id],
+                |row| {
+                    Ok(SyncTransferRecord {
+                        id: row.get(0)?,
+                        peer_device_id: row.get(1)?,
+                        direction: row.get(2)?,
+                        state: row.get(3)?,
+                        manifest_json: row.get(4)?,
+                        completed_chunks_json: row.get(5)?,
+                        created_at: row.get(6)?,
+                        updated_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound {
+                entity: "sync transfer",
+                id: transfer_id.to_owned(),
+            })
+    }
+
+    /// Return the newest transfer for status surfaces.  Missing history is
+    /// represented as `None` so first-run clients can render an empty state.
+    pub fn latest_sync_transfer(&self) -> Result<Option<SyncTransferRecord>, StorageError> {
+        let connection = self.read_lock()?;
+        connection
+            .query_row(
+                "SELECT id, peer_device_id, direction, state, manifest_json, completed_chunks_json, created_at, updated_at FROM sync_transfers ORDER BY updated_at DESC, id DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok(SyncTransferRecord {
+                        id: row.get(0)?,
+                        peer_device_id: row.get(1)?,
+                        direction: row.get(2)?,
+                        state: row.get(3)?,
+                        manifest_json: row.get(4)?,
+                        completed_chunks_json: row.get(5)?,
+                        created_at: row.get(6)?,
+                        updated_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Update the opaque progress/report payload and transfer state in one
+    /// write.  The existing update_sync_transfer method remains available for
+    /// older callers that only track completed chunk IDs.
+    pub fn update_sync_transfer_json(
+        &self,
+        transfer_id: &str,
+        state: &str,
+        payload_json: &str,
+    ) -> Result<(), StorageError> {
+        validate_sync_json(payload_json)?;
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "UPDATE sync_transfers SET state = ?1, completed_chunks_json = ?2, updated_at = ?3 WHERE id = ?4",
+            params![state, payload_json, sync_now_seconds(), transfer_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound {
+                entity: "sync transfer",
+                id: transfer_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Append one progress/error event and return its per-transfer cursor.
+    /// The event payload must already be redacted by the caller; storage never
+    /// accepts raw chapter text, prompts, or credentials as a special field.
+    pub fn append_sync_transfer_event(
+        &self,
+        transfer_id: &str,
+        payload_json: &str,
+    ) -> Result<i64, StorageError> {
+        validate_sync_json(payload_json)?;
+        let payload = serde_json::from_str::<serde_json::Value>(payload_json).map_err(|error| {
+            StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                error.to_string(),
+            ))
+        })?;
+        if !payload.is_object() {
+            return Err(StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sync transfer event payload must be a JSON object",
+            )));
+        }
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let exists: Option<i64> = transaction
+            .query_row(
+                "SELECT 1 FROM sync_transfers WHERE id = ?1",
+                [transfer_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(StorageError::NotFound {
+                entity: "sync transfer",
+                id: transfer_id.to_owned(),
+            });
+        }
+        let seq: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM sync_transfer_events WHERE transfer_id = ?1",
+            [transfer_id],
+            |row| row.get(0),
+        )?;
+        transaction.execute(
+            "INSERT INTO sync_transfer_events(transfer_id, seq, payload_json, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![transfer_id, seq, payload_json, sync_now_seconds()],
+        )?;
+        // Keep durable history bounded while retaining a generous replay
+        // window for disconnected Android clients.  The cursor remains
+        // monotonic after pruning, so a stale cursor simply receives the
+        // oldest retained events.
+        if seq > 10_000 {
+            transaction.execute(
+                "DELETE FROM sync_transfer_events WHERE transfer_id = ?1 AND seq <= ?2",
+                params![transfer_id, seq - 10_000],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(seq)
+    }
+
+    /// Return events after an inclusive cursor boundary.  A bounded limit is
+    /// enforced here so an Android client cannot request unbounded history.
+    pub fn list_sync_transfer_events(
+        &self,
+        transfer_id: &str,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<SyncTransferEvent>, StorageError> {
+        let connection = self.read_lock()?;
+        let limit = limit.clamp(1, 1_000) as i64;
+        let mut statement = connection.prepare(
+            "SELECT transfer_id, seq, payload_json, created_at FROM sync_transfer_events WHERE transfer_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![transfer_id, after_seq.max(0), limit], |row| {
+            let payload_json: String = row.get(2)?;
+            let payload = serde_json::from_str(&payload_json).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok(SyncTransferEvent {
+                transfer_id: row.get(0)?,
+                seq: row.get(1)?,
+                payload,
+                created_at: row.get(3)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Request cancellation without tearing down the listening socket or
+    /// deleting the transfer/event history needed for diagnostics.
+    pub fn cancel_sync_transfer(&self, transfer_id: &str) -> Result<(), StorageError> {
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "UPDATE sync_transfers SET state = 'cancel_requested', updated_at = ?1 WHERE id = ?2 AND state IN ('running', 'previewing')",
+            params![sync_now_seconds(), transfer_id],
+        )?;
+        if changed == 0 {
+            let exists: Option<i64> = connection
+                .query_row(
+                    "SELECT 1 FROM sync_transfers WHERE id = ?1",
+                    [transfer_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(StorageError::NotFound {
+                    entity: "sync transfer",
+                    id: transfer_id.to_owned(),
+                });
+            }
         }
         Ok(())
     }
@@ -2627,9 +2989,8 @@ impl Storage {
                 .as_deref()
                 .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
                 .unwrap_or_else(|| serde_json::json!({}));
-            let strategy_value = |keys: &[&str]| {
-                keys.iter().find_map(|key| strategy.get(*key).cloned())
-            };
+            let strategy_value =
+                |keys: &[&str]| keys.iter().find_map(|key| strategy.get(*key).cloned());
             let snapshot_config = snapshot_config_json
                 .as_deref()
                 .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
@@ -3160,6 +3521,322 @@ impl Storage {
             status: "current".to_owned(),
             ..revision
         })
+    }
+
+    /// Insert or update one source-bound rewrite checkpoint.  The uniqueness
+    /// key is the complete project/source/split/chapter/window/kind tuple, so
+    /// repeating a request is safe after a process restart. A successful
+    /// checkpoint is immutable through this method: a later failed/running
+    /// update is ignored and must be preceded by an explicit checkpoint
+    /// deletion (the user-facing regeneration operation).
+    pub fn upsert_rewrite_checkpoint(
+        &self,
+        input: &RewriteCheckpointUpsert,
+    ) -> Result<RewriteCheckpoint, StorageError> {
+        validate_rewrite_checkpoint_input(input)?;
+        let allocation_json = input
+            .allocation
+            .as_ref()
+            .map(|value| serde_json::to_string(value))
+            .transpose()
+            .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+        let generation_context_json = serde_json::to_string(&input.generation_context)
+            .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+        let error_json = input
+            .error
+            .as_ref()
+            .map(|value| serde_json::to_string(value))
+            .transpose()
+            .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+        let replacement_blob = input
+            .replacement
+            .as_deref()
+            .filter(|replacement| !replacement.is_empty())
+            .map(|replacement| self.publish_and_register_blob(replacement.as_bytes()))
+            .transpose()?;
+        let replacement_hash = replacement_blob.as_ref().map(|blob| blob.hash.clone());
+        let result = (|| -> Result<(RewriteCheckpointRow, Option<String>, bool), StorageError> {
+            let connection = self.lock()?;
+            let transaction = rusqlite::Transaction::new_unchecked(
+                &connection,
+                TransactionBehavior::Immediate,
+            )?;
+            let owner = transaction
+                .query_row(
+                    "SELECT project_id, current_revision, current_split_revision FROM sources WHERE id = ?1",
+                    [input.source_id.to_string()],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((owner, current_revision, current_split_revision)) = owner else {
+                return Err(StorageError::NotFound {
+                    entity: "source",
+                    id: input.source_id.to_string(),
+                });
+            };
+            if parse_id(&owner)? != input.project_id {
+                return Err(StorageError::InvalidPipelineConfig(
+                    "rewrite checkpoint source does not belong to project".to_owned(),
+                ));
+            }
+            if current_revision != input.source_revision {
+                return Err(StorageError::RewriteSourceStale {
+                    source_id: input.source_id,
+                    expected: input.source_revision,
+                    current: current_revision,
+                });
+            }
+            if current_split_revision != input.split_revision {
+                return Err(StorageError::CasConflict {
+                    entity: "rewrite split",
+                    expected: input.split_revision,
+                    current: current_split_revision,
+                });
+            }
+            transaction
+                .query_row(
+                    "SELECT 1 FROM split_revisions WHERE source_id = ?1 AND source_revision = ?2 AND revision = ?3",
+                    params![input.source_id.to_string(), input.source_revision, input.split_revision],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity: "split revision",
+                    id: format!("{}:{}", input.source_id, input.split_revision),
+                })?;
+
+            let existing = transaction
+                .query_row(
+                    "SELECT id, status, replacement_blob_hash FROM rewrite_checkpoints WHERE project_id = ?1 AND source_id = ?2 AND source_revision = ?3 AND split_revision = ?4 AND chapter_id = ?5 AND window_id = ?6 AND kind = ?7",
+                    params![
+                        input.project_id.to_string(),
+                        input.source_id.to_string(),
+                        input.source_revision,
+                        input.split_revision,
+                        input.chapter_id,
+                        input.window_id,
+                        input.kind,
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((_, status, old_hash)) = &existing {
+                if rewrite_checkpoint_status_is_success(status) {
+                    let row = transaction.query_row(
+                        REWRITE_CHECKPOINT_SELECT,
+                        params![
+                            input.project_id.to_string(),
+                            input.source_id.to_string(),
+                            input.source_revision,
+                            input.split_revision,
+                            input.chapter_id,
+                            input.window_id,
+                            input.kind,
+                        ],
+                        rewrite_checkpoint_row_from_row,
+                    )?;
+                    transaction.commit()?;
+                    return Ok((row, old_hash.clone(), false));
+                }
+            }
+
+            let checkpoint_id = existing
+                .as_ref()
+                .map(|(id, _, _)| id.clone())
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+            let created_at = existing.as_ref().map(|_| now());
+            let updated_at = now();
+            transaction.execute(
+                "INSERT INTO rewrite_checkpoints(id, project_id, source_id, source_revision, split_revision, chapter_id, window_id, kind, status, retry_count, structural_fingerprint, allocation_json, replacement_blob_hash, expected_original_hash, input_hash, response_hash, model_id, model_revision, template_id, template_revision, generation_context_json, error_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, COALESCE(?23, ?24), ?24) ON CONFLICT(project_id, source_id, source_revision, split_revision, chapter_id, window_id, kind) DO UPDATE SET status = excluded.status, retry_count = excluded.retry_count, structural_fingerprint = excluded.structural_fingerprint, allocation_json = excluded.allocation_json, replacement_blob_hash = excluded.replacement_blob_hash, expected_original_hash = excluded.expected_original_hash, input_hash = excluded.input_hash, response_hash = excluded.response_hash, model_id = excluded.model_id, model_revision = excluded.model_revision, template_id = excluded.template_id, template_revision = excluded.template_revision, generation_context_json = excluded.generation_context_json, error_json = excluded.error_json, updated_at = excluded.updated_at",
+                params![
+                    checkpoint_id,
+                    input.project_id.to_string(),
+                    input.source_id.to_string(),
+                    input.source_revision,
+                    input.split_revision,
+                    input.chapter_id,
+                    input.window_id,
+                    input.kind,
+                    input.status,
+                    input.retry_count,
+                    input.structural_fingerprint,
+                    allocation_json,
+                    replacement_hash,
+                    input.expected_original_hash,
+                    input.input_hash,
+                    input.response_hash,
+                    input.model_id,
+                    input.model_revision,
+                    input.template_id,
+                    input.template_revision,
+                    generation_context_json,
+                    error_json,
+                    created_at,
+                    updated_at,
+                ],
+            )?;
+            let row = transaction.query_row(
+                REWRITE_CHECKPOINT_SELECT,
+                params![
+                    input.project_id.to_string(),
+                    input.source_id.to_string(),
+                    input.source_revision,
+                    input.split_revision,
+                    input.chapter_id,
+                    input.window_id,
+                    input.kind,
+                ],
+                rewrite_checkpoint_row_from_row,
+            )?;
+            let old_hash = existing.and_then(|(_, _, hash)| hash);
+            transaction.commit()?;
+            Ok((row, old_hash, true))
+        })();
+        match result {
+            Ok((row, old_hash, keep_new_blob)) => {
+                let checkpoint = hydrate_rewrite_checkpoint(self, row)?;
+                if let Some(new_hash) = replacement_hash.as_deref() {
+                    if !keep_new_blob {
+                        self.cleanup_unreferenced_blob(new_hash);
+                    }
+                }
+                if keep_new_blob {
+                    if let Some(old_hash) = old_hash.as_deref() {
+                        if replacement_hash.as_deref() != Some(old_hash) {
+                            self.cleanup_unreferenced_blob(old_hash);
+                        }
+                    }
+                }
+                Ok(checkpoint)
+            }
+            Err(error) => {
+                if let Some(new_hash) = replacement_hash.as_deref() {
+                    self.cleanup_unreferenced_blob(new_hash);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// List durable checkpoints for one source/split. Optional filters make
+    /// the same endpoint useful for project-wide resume and selected chapters.
+    pub fn list_rewrite_checkpoints(
+        &self,
+        project_id: EntityId,
+        source_id: EntityId,
+        source_revision: i64,
+        split_revision: i64,
+        chapter_id: Option<&str>,
+        window_id: Option<&str>,
+        kind: Option<&str>,
+    ) -> Result<Vec<RewriteCheckpoint>, StorageError> {
+        validate_rewrite_checkpoint_scope(
+            project_id,
+            source_id,
+            source_revision,
+            split_revision,
+            chapter_id,
+            window_id,
+            kind,
+        )?;
+        let rows = {
+            let connection = self.read_lock()?;
+            let mut statement = connection.prepare(&format!(
+                "{REWRITE_CHECKPOINT_SCOPE_SELECT} AND (?5 IS NULL OR chapter_id = ?5) AND (?6 IS NULL OR window_id = ?6) AND (?7 IS NULL OR kind = ?7) ORDER BY chapter_id, kind, window_id"
+            ))?;
+            let rows = statement.query_map(
+                params![
+                    project_id.to_string(),
+                    source_id.to_string(),
+                    source_revision,
+                    split_revision,
+                    chapter_id,
+                    window_id,
+                    kind,
+                ],
+                rewrite_checkpoint_row_from_row,
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        rows.into_iter()
+            .map(|row| hydrate_rewrite_checkpoint(self, row))
+            .collect()
+    }
+
+    /// Delete checkpoints explicitly. This is the destructive regeneration
+    /// path; ordinary Start/retry calls should leave successful rows intact.
+    pub fn delete_rewrite_checkpoints(
+        &self,
+        project_id: EntityId,
+        source_id: EntityId,
+        source_revision: i64,
+        split_revision: i64,
+        chapter_id: Option<&str>,
+        window_id: Option<&str>,
+        kind: Option<&str>,
+    ) -> Result<usize, StorageError> {
+        validate_rewrite_checkpoint_scope(
+            project_id,
+            source_id,
+            source_revision,
+            split_revision,
+            chapter_id,
+            window_id,
+            kind,
+        )?;
+        let connection = self.lock()?;
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &connection,
+            TransactionBehavior::Immediate,
+        )?;
+        let hashes = {
+            let mut statement = transaction.prepare(
+                "SELECT replacement_blob_hash FROM rewrite_checkpoints WHERE project_id = ?1 AND source_id = ?2 AND source_revision = ?3 AND split_revision = ?4 AND (?5 IS NULL OR chapter_id = ?5) AND (?6 IS NULL OR window_id = ?6) AND (?7 IS NULL OR kind = ?7)",
+            )?;
+            let rows = statement.query_map(
+                params![
+                    project_id.to_string(),
+                    source_id.to_string(),
+                    source_revision,
+                    split_revision,
+                    chapter_id,
+                    window_id,
+                    kind,
+                ],
+                |row| row.get::<_, Option<String>>(0),
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let deleted = transaction.execute(
+            "DELETE FROM rewrite_checkpoints WHERE project_id = ?1 AND source_id = ?2 AND source_revision = ?3 AND split_revision = ?4 AND (?5 IS NULL OR chapter_id = ?5) AND (?6 IS NULL OR window_id = ?6) AND (?7 IS NULL OR kind = ?7)",
+            params![
+                project_id.to_string(),
+                source_id.to_string(),
+                source_revision,
+                split_revision,
+                chapter_id,
+                window_id,
+                kind,
+            ],
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        for hash in hashes.into_iter().flatten() {
+            self.cleanup_unreferenced_blob(&hash);
+        }
+        Ok(deleted)
     }
 
     /// Cache one validated replacement independently of chapter publication.
@@ -7404,7 +8081,7 @@ impl Storage {
         };
         let references = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_revisions WHERE result_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_window_cache WHERE replacement_blob_hash = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_revisions WHERE result_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_window_cache WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_checkpoints WHERE replacement_blob_hash = ?1)",
                 [hash],
                 |row| row.get::<_, i64>(0),
             )
@@ -7715,10 +8392,10 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                 [],
                 |row| row.get(0),
             )?;
-            if latest > SCHEMA_VERSION {
+            if latest > MAX_SUPPORTED_SCHEMA_VERSION {
                 return Err(StorageError::UnsupportedSchemaVersion {
                     found: latest,
-                    supported: SCHEMA_VERSION,
+                    supported: MAX_SUPPORTED_SCHEMA_VERSION,
                 });
             }
             if latest < 1 {
@@ -8017,6 +8694,12 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     params![22_i64, now()],
                 )?;
             }
+            // Transfer events are additive runtime state rather than part of
+            // the logical project package schema.  Create the table on every
+            // open so databases already at schema 22 gain the event log
+            // without forcing a package-version bump on older peers.
+            transaction.execute_batch(MIGRATION_23)?;
+            transaction.execute_batch(MIGRATION_REWRITE_CHECKPOINTS)?;
             transaction.commit()?;
             Ok(())
         })();
@@ -8604,6 +9287,158 @@ fn rewrite_revision_from_row(row: &Row<'_>) -> rusqlite::Result<RewriteRevision>
         quality_config_change_reason: row.get(16)?,
         created_at: row.get(17)?,
     })
+}
+
+fn rewrite_checkpoint_status_is_success(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "succeeded" | "completed" | "published" | "valid" | "reused"
+    )
+}
+
+fn validate_checkpoint_json_value(
+    value: &serde_json::Value,
+    field: &str,
+) -> Result<(), StorageError> {
+    if contains_secret_key_value(value) {
+        return Err(StorageError::InvalidPipelineConfig(format!(
+            "rewrite checkpoint {field} contains a secret value"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_rewrite_checkpoint_input(
+    input: &RewriteCheckpointUpsert,
+) -> Result<(), StorageError> {
+    if input.source_revision < 1
+        || input.split_revision < 1
+        || input.retry_count < 0
+        || input.chapter_id.trim().is_empty()
+        || input.window_id.trim().is_empty()
+        || input.structural_fingerprint.trim().is_empty()
+        || input.status.trim().is_empty()
+        || !matches!(input.kind.as_str(), "allocation" | "scene")
+    {
+        return Err(StorageError::InvalidPipelineConfig(
+            "rewrite checkpoint requires source, chapter, window, kind, status and structural fingerprint"
+                .to_owned(),
+        ));
+    }
+    if input.kind == "scene"
+        && rewrite_checkpoint_status_is_success(&input.status)
+        && input
+            .replacement
+            .as_deref()
+            .is_none_or(|replacement| replacement.is_empty())
+    {
+        return Err(StorageError::InvalidPipelineConfig(
+            "successful scene checkpoint requires a replacement".to_owned(),
+        ));
+    }
+    if let Some(allocation) = input.allocation.as_ref() {
+        validate_checkpoint_json_value(allocation, "allocation")?;
+    }
+    validate_checkpoint_json_value(&input.generation_context, "generationContext")?;
+    if let Some(error) = input.error.as_ref() {
+        validate_checkpoint_json_value(error, "error")?;
+    }
+    Ok(())
+}
+
+fn validate_rewrite_checkpoint_scope(
+    _project_id: EntityId,
+    _source_id: EntityId,
+    source_revision: i64,
+    split_revision: i64,
+    chapter_id: Option<&str>,
+    window_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<(), StorageError> {
+    if source_revision < 1 || split_revision < 1 {
+        return Err(StorageError::InvalidPipelineConfig(
+            "rewrite checkpoint scope requires positive source and split revisions".to_owned(),
+        ));
+    }
+    if chapter_id.is_some_and(|value| value.trim().is_empty())
+        || window_id.is_some_and(|value| value.trim().is_empty())
+        || kind.is_some_and(|value| !matches!(value, "allocation" | "scene"))
+    {
+        return Err(StorageError::InvalidPipelineConfig(
+            "rewrite checkpoint filters are invalid".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn rewrite_checkpoint_row_from_row(row: &Row<'_>) -> rusqlite::Result<RewriteCheckpointRow> {
+    Ok(RewriteCheckpointRow {
+        checkpoint: RewriteCheckpoint {
+            id: parse_id_value(row.get::<_, String>(0)?)?,
+            project_id: parse_id_value(row.get::<_, String>(1)?)?,
+            source_id: parse_id_value(row.get::<_, String>(2)?)?,
+            source_revision: row.get(3)?,
+            split_revision: row.get(4)?,
+            chapter_id: row.get(5)?,
+            window_id: row.get(6)?,
+            kind: row.get(7)?,
+            status: row.get(8)?,
+            retry_count: row.get(9)?,
+            structural_fingerprint: row.get(10)?,
+            allocation: None,
+            replacement: None,
+            expected_original_hash: row.get(13)?,
+            input_hash: row.get(14)?,
+            response_hash: row.get(15)?,
+            model_id: row.get(16)?,
+            model_revision: row.get(17)?,
+            template_id: row.get(18)?,
+            template_revision: row.get(19)?,
+            generation_context: serde_json::Value::Null,
+            error: None,
+            created_at: row.get(22)?,
+            updated_at: row.get(23)?,
+        },
+        allocation_json: row.get(11)?,
+        replacement_blob_hash: row.get(12)?,
+        generation_context_json: row.get(20)?,
+        error_json: row.get(21)?,
+    })
+}
+
+fn hydrate_rewrite_checkpoint(
+    storage: &Storage,
+    mut row: RewriteCheckpointRow,
+) -> Result<RewriteCheckpoint, StorageError> {
+    row.checkpoint.allocation = row
+        .allocation_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| StorageError::Io(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+    row.checkpoint.generation_context = serde_json::from_str(&row.generation_context_json)
+        .map_err(|error| StorageError::Io(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+    row.checkpoint.error = row
+        .error_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| StorageError::Io(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+    row.checkpoint.replacement = row
+        .replacement_blob_hash
+        .as_deref()
+        .map(|hash| storage.read_blob(hash))
+        .transpose()?
+        .map(|bytes| {
+            String::from_utf8(bytes).map_err(|error| {
+                StorageError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("rewrite checkpoint replacement is not UTF-8: {error}"),
+                ))
+            })
+        })
+        .transpose()?;
+    Ok(row.checkpoint)
 }
 
 fn rewrite_window_cache_from_row(row: &Row<'_>) -> rusqlite::Result<RewriteWindowCacheEntry> {
@@ -9328,6 +10163,281 @@ mod tests {
     }
 
     #[test]
+    fn project_package_preserves_large_chapter_counts_and_content() {
+        for chapter_count in [172_i64, 176_i64] {
+            let (_source_dir, source) = storage();
+            let (_target_dir, target) = storage();
+            let project = source
+                .create_project(&format!("large sync fixture {chapter_count}"))
+                .expect("project");
+            let source_record = source.create_source(project.id).expect("source");
+            source
+                .append_source_revision(
+                    source_record.id,
+                    0,
+                    format!("raw source {chapter_count}").as_bytes(),
+                    "UTF-8",
+                )
+                .expect("source revision");
+            let nodes = (0..chapter_count)
+                .map(|order| {
+                    serde_json::json!({
+                        "kind": "chapter",
+                        "title": format!("第{}章", order + 1),
+                        "text": format!("chapter-{chapter_count}-{order}"),
+                        "chapter_index": order,
+                        "byte_start": order,
+                        "byte_end": order + 1,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let nodes_json =
+                serde_json::to_vec(&serde_json::json!({ "nodes": nodes })).expect("nodes json");
+            source
+                .append_split_revision(
+                    source_record.id,
+                    1,
+                    "large-fixture-input",
+                    "{}",
+                    &nodes_json,
+                    chapter_count,
+                    chapter_count,
+                )
+                .expect("split revision");
+            let entity = source
+                .list_sync_entities(&[SyncScope::Projects])
+                .expect("catalog")
+                .into_iter()
+                .find(|entity| entity.entity_id == project.id.to_string())
+                .expect("package");
+
+            target.apply_sync_entity(&entity).expect("import package");
+            assert_eq!(
+                target.count_project_chapters(project.id).expect("count"),
+                chapter_count
+            );
+            let imported_source = target
+                .get_source_for_project(project.id)
+                .expect("imported source");
+            let split = target
+                .current_split_revision(imported_source.id)
+                .expect("current split")
+                .expect("split");
+            assert_eq!(split.chapter_count, chapter_count);
+            let index = target
+                .split_chapter_index(&split.node_blob_hash)
+                .expect("chapter index");
+            assert_eq!(index.len(), chapter_count as usize);
+            assert_eq!(
+                target
+                    .read_split_chapter_text(&index[chapter_count as usize - 1])
+                    .expect("chapter text"),
+                format!("chapter-{chapter_count}-{}", chapter_count - 1)
+            );
+        }
+    }
+
+    #[test]
+    fn project_package_rejects_corrupt_split_blob_before_mutating_target() {
+        let (_source_dir, source) = storage();
+        let (_target_dir, target) = storage();
+        let project = source.create_project("损坏 split 包").expect("project");
+        let source_record = source.create_source(project.id).expect("source");
+        source
+            .append_source_revision(source_record.id, 0, b"source", "UTF-8")
+            .expect("source revision");
+        source
+            .append_split_revision(
+                source_record.id,
+                1,
+                "corrupt-fixture-input",
+                "{}",
+                br#"{"nodes":[{"kind":"chapter","text":"chapter","chapter_index":0,"byte_start":0,"byte_end":7}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let entity = source
+            .list_sync_entities(&[SyncScope::Projects])
+            .expect("catalog")
+            .into_iter()
+            .find(|entity| entity.entity_id == project.id.to_string())
+            .expect("package");
+        let mut payload: serde_json::Value =
+            serde_json::from_str(entity.payload_json.as_deref().expect("payload")).expect("json");
+        let node_hash = payload["tables"]["split_revisions"][0]["node_blob_hash"]
+            .as_str()
+            .expect("node hash")
+            .to_owned();
+        payload["blobs"][&node_hash] = serde_json::Value::String(BASE64.encode(b"broken"));
+        let mut corrupted = entity.clone();
+        corrupted.payload_json = Some(serde_json::to_string(&payload).expect("payload json"));
+
+        let error = target
+            .apply_sync_entity(&corrupted)
+            .expect_err("corrupt package rejected");
+        assert!(error.to_string().contains("SYNC_PACKAGE_BLOB_CHECKSUM"));
+        assert!(matches!(
+            target.get_project(project.id),
+            Err(StorageError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn project_package_rejects_snapshot_mismatch_and_rolls_back_existing_project() {
+        let (_source_dir, source) = storage();
+        let (_target_dir, target) = storage();
+        let staged_source = source
+            .ensure_wizard_source(Uuid::new_v4())
+            .expect("wizard source");
+        source
+            .append_source_revision(staged_source.id, 0, b"snapshot source", "UTF-8")
+            .expect("source revision");
+        source
+            .append_split_revision(
+                staged_source.id,
+                1,
+                "snapshot-fixture-input",
+                "{}",
+                br#"{"nodes":[{"kind":"chapter","text":"snapshot chapter","chapter_index":0,"byte_start":0,"byte_end":17}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = source
+            .create_model(
+                "mock",
+                "snapshot-fixture-model",
+                "snapshot fixture model",
+                "{}",
+            )
+            .expect("model");
+        let (template, template_revision) = source
+            .create_template_with_revision("snapshot fixture template", None, br#"{}"#)
+            .expect("template");
+        let snapshot = source
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "snapshot fixture".to_owned(),
+                source_id: staged_source.id,
+                source_revision: 1,
+                split_revision: 1,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: template_revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "snapshot-fixture-idempotency".to_owned(),
+            })
+            .expect("snapshot");
+        let entity = source
+            .list_sync_entities(&[SyncScope::Projects])
+            .expect("catalog")
+            .into_iter()
+            .find(|entity| entity.entity_id == snapshot.project_id.to_string())
+            .expect("package");
+
+        let mut payload: serde_json::Value =
+            serde_json::from_str(entity.payload_json.as_deref().expect("payload")).expect("json");
+        payload["tables"]["project_snapshots"][0]["split_revision"] = serde_json::json!(2);
+        let mut mismatched = entity.clone();
+        mismatched.payload_json = Some(serde_json::to_string(&payload).expect("payload json"));
+        let error = target
+            .apply_sync_entity(&mismatched)
+            .expect_err("snapshot mismatch rejected");
+        assert!(error.to_string().contains("SYNC_PACKAGE_SNAPSHOT_MISMATCH"));
+        assert!(matches!(
+            target.get_project(snapshot.project_id),
+            Err(StorageError::NotFound { .. })
+        ));
+
+        // A failure discovered after row insertion must still roll back an
+        // existing sync-linked shell rather than leaving it empty.
+        let shell = target.create_project("snapshot fixture").expect("shell");
+        let shell_source = target.create_source(shell.id).expect("shell source");
+        target
+            .append_source_revision(shell_source.id, 0, b"old shell content", "UTF-8")
+            .expect("shell revision");
+        let mut bad_report: serde_json::Value =
+            serde_json::from_str(entity.payload_json.as_deref().expect("payload")).expect("json");
+        bad_report["rewrittenChapterCount"] = serde_json::json!(1);
+        let mut bad_entity = entity.clone();
+        bad_entity.entity_id = shell.id.to_string();
+        bad_entity.payload_json = Some(serde_json::to_string(&bad_report).expect("payload json"));
+        let error = target
+            .apply_sync_entity(&bad_entity)
+            .expect_err("post-import count mismatch");
+        assert!(
+            error
+                .to_string()
+                .contains("SYNC_PACKAGE_REWRITTEN_COUNT_MISMATCH")
+        );
+        assert_eq!(
+            target
+                .read_source_revision_text(shell_source.id, 1)
+                .expect("shell remains readable"),
+            "old shell content"
+        );
+    }
+
+    #[test]
+    fn sync_transfer_events_are_durable_and_cursored() {
+        let (directory, storage) = storage();
+        let transfer = storage
+            .begin_sync_transfer("peer-events", "send", r#"{"projects":2}"#)
+            .expect("transfer");
+        assert_eq!(
+            storage.get_sync_transfer(&transfer).expect("record").state,
+            "running"
+        );
+        assert_eq!(
+            storage
+                .append_sync_transfer_event(
+                    &transfer,
+                    r#"{"stage":"project","projectId":"p1","status":"running","completed":1,"total":2}"#,
+                )
+                .expect("event 1"),
+            1
+        );
+        assert_eq!(
+            storage
+                .append_sync_transfer_event(
+                    &transfer,
+                    r#"{"stage":"chapter","projectId":"p1","chapterId":"c1","kind":"original","status":"completed"}"#,
+                )
+                .expect("event 2"),
+            2
+        );
+        let events = storage
+            .list_sync_transfer_events(&transfer, 1, 100)
+            .expect("events after cursor");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].seq, 2);
+        assert_eq!(events[0].payload["kind"], "original");
+        storage
+            .update_sync_transfer_json(&transfer, "completed", r#"{"completed":2,"total":2}"#)
+            .expect("complete");
+        assert_eq!(
+            storage.get_sync_transfer(&transfer).expect("record").state,
+            "completed"
+        );
+        drop(storage);
+        let reopened = Storage::open(
+            directory.path().join("renovel.db"),
+            directory.path().join("blobs"),
+        )
+        .expect("reopen");
+        assert_eq!(
+            reopened
+                .list_sync_transfer_events(&transfer, 0, 100)
+                .expect("durable events")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn missing_project_tombstone_is_idempotent() {
         let (_directory, storage) = storage();
         let entity = SyncEntityRecord {
@@ -9492,7 +10602,7 @@ mod tests {
                 .get_template(template.id)
                 .expect("placeholder template")
                 .current_revision,
-            0
+            revision.revision
         );
     }
 
@@ -10303,8 +11413,7 @@ mod tests {
             .expect("recovered reviewed task");
         assert_eq!(reviewed.summary_status, "succeeded");
         assert_eq!(
-            reviewed.identification_status,
-            "succeeded_with_review",
+            reviewed.identification_status, "succeeded_with_review",
             "a reviewed identification result is an executable checkpoint and must not be requeued on Start",
         );
         assert_eq!(reviewed.status, "succeeded_with_review");
@@ -11631,5 +12740,146 @@ mod tests {
                 .expect("replacement"),
             "replacement"
         );
+    }
+
+    #[test]
+    fn rewrite_checkpoints_are_idempotent_and_preserve_success_on_retry() {
+        let (_directory, storage) = storage();
+        let project = storage.create_project("checkpoint book").expect("project");
+        let source = storage.create_source(project.id).expect("source");
+        let revision = storage
+            .append_source_revision(source.id, 0, b"chapter", "utf-8")
+            .expect("source revision");
+        storage
+            .append_split_revision(
+                source.id,
+                revision.revision,
+                "checkpoint-input",
+                "{}",
+                br#"{"nodes":[]}"#,
+                1,
+                0,
+            )
+            .expect("split revision");
+
+        let allocation = RewriteCheckpointUpsert {
+            project_id: project.id,
+            source_id: source.id,
+            source_revision: 1,
+            split_revision: 1,
+            chapter_id: "chapter-1".to_owned(),
+            window_id: "__allocation__".to_owned(),
+            kind: "allocation".to_owned(),
+            status: "succeeded".to_owned(),
+            retry_count: 1,
+            structural_fingerprint: "source-fingerprint".to_owned(),
+            allocation: Some(serde_json::json!({"groups":[{"windowIds":["window-1"],"budgets":[{"targetDelta":100}]}]})),
+            replacement: None,
+            expected_original_hash: None,
+            input_hash: Some("allocation-input".to_owned()),
+            response_hash: Some("allocation-response".to_owned()),
+            model_id: Some("model-a".to_owned()),
+            model_revision: Some(1),
+            template_id: Some("template-a".to_owned()),
+            template_revision: Some(1),
+            generation_context: serde_json::json!({"model":"model-a","template":"template-a"}),
+            error: None,
+        };
+        let saved_allocation = storage
+            .upsert_rewrite_checkpoint(&allocation)
+            .expect("allocation checkpoint");
+        assert_eq!(saved_allocation.kind, "allocation");
+        assert_eq!(saved_allocation.allocation.as_ref().unwrap()["groups"][0]["windowIds"][0], "window-1");
+
+        let scene = RewriteCheckpointUpsert {
+            chapter_id: "chapter-1".to_owned(),
+            window_id: "window-1".to_owned(),
+            kind: "scene".to_owned(),
+            status: "succeeded".to_owned(),
+            retry_count: 1,
+            replacement: Some("model A result".to_owned()),
+            expected_original_hash: Some("original".to_owned()),
+            input_hash: Some("input-a".to_owned()),
+            response_hash: Some("response-a".to_owned()),
+            model_id: Some("model-a".to_owned()),
+            model_revision: Some(1),
+            template_id: Some("template-a".to_owned()),
+            template_revision: Some(1),
+            generation_context: serde_json::json!({"model":"model-a","template":"template-a"}),
+            error: None,
+            ..allocation.clone()
+        };
+        let saved_scene = storage
+            .upsert_rewrite_checkpoint(&scene)
+            .expect("scene checkpoint");
+        assert_eq!(saved_scene.replacement.as_deref(), Some("model A result"));
+
+        // A retry under a different model is not allowed to erase the
+        // already-successful product. The caller must explicitly delete it
+        // for a user-requested regeneration.
+        let failed_retry = RewriteCheckpointUpsert {
+            status: "failed".to_owned(),
+            retry_count: 4,
+            replacement: None,
+            model_id: Some("model-b".to_owned()),
+            model_revision: Some(2),
+            template_id: Some("template-b".to_owned()),
+            template_revision: Some(2),
+            generation_context: serde_json::json!({"model":"model-b","template":"template-b"}),
+            error: Some(serde_json::json!({"code":"provider"})),
+            ..scene.clone()
+        };
+        let preserved = storage
+            .upsert_rewrite_checkpoint(&failed_retry)
+            .expect("preserved scene");
+        assert_eq!(preserved.status, "succeeded");
+        assert_eq!(preserved.replacement.as_deref(), Some("model A result"));
+        assert_eq!(preserved.model_id.as_deref(), Some("model-a"));
+
+        assert_eq!(
+            storage
+                .list_rewrite_checkpoints(
+                    project.id,
+                    source.id,
+                    1,
+                    1,
+                    Some("chapter-1"),
+                    None,
+                    None,
+                )
+                .expect("list checkpoints")
+                .len(),
+            2
+        );
+        assert_eq!(
+            storage
+                .delete_rewrite_checkpoints(
+                    project.id,
+                    source.id,
+                    1,
+                    1,
+                    Some("chapter-1"),
+                    Some("window-1"),
+                    Some("scene"),
+                )
+                .expect("delete scene checkpoint"),
+            1
+        );
+        let model_b = RewriteCheckpointUpsert {
+            status: "succeeded".to_owned(),
+            retry_count: 5,
+            replacement: Some("model B result".to_owned()),
+            model_id: Some("model-b".to_owned()),
+            model_revision: Some(2),
+            template_id: Some("template-b".to_owned()),
+            template_revision: Some(2),
+            generation_context: serde_json::json!({"model":"model-b","template":"template-b"}),
+            ..scene
+        };
+        let replaced = storage
+            .upsert_rewrite_checkpoint(&model_b)
+            .expect("model B scene");
+        assert_eq!(replaced.replacement.as_deref(), Some("model B result"));
+        assert_eq!(replaced.model_id.as_deref(), Some("model-b"));
     }
 }

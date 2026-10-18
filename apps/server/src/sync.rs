@@ -13,18 +13,19 @@ use std::{
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use renovel_providers::{PlatformSecretStore, SecretStore, SecretValue};
-use renovel_storage::{Storage, SyncEntityRecord};
+use renovel_storage::{Storage, SyncEntityRecord, SyncTransferEvent, SyncTransferRecord};
 use renovel_sync::{
-    DeviceAdvertisement, PROTOCOL_VERSION, SERVICE_TYPE, SyncAction, SyncDirection, SyncManifest,
-    SyncManifestItem, SyncPlan, SyncProjectResult, SyncReport, SyncScope, compare_manifests,
-    now_seconds, pairing_code, sha256_hex,
+    DeviceAdvertisement, PROTOCOL_BUILD_VERSION, PROTOCOL_SCHEMA_VERSION, PROTOCOL_VERSION,
+    SERVICE_TYPE, SyncAction, SyncDirection, SyncManifest, SyncManifestItem, SyncPlan,
+    SyncProjectResult, SyncReport, SyncScope, SyncWireError, compare_manifests, now_seconds,
+    pairing_code, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -50,6 +51,8 @@ pub fn sync_identity_reference(device_id: &str) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct SyncStateView {
     pub protocol_version: String,
+    pub build_version: String,
+    pub schema_version: u32,
     pub device_id: String,
     pub display_name: String,
     pub service_type: String,
@@ -62,6 +65,81 @@ pub struct SyncStateView {
     pub nearby_devices: Vec<DeviceAdvertisement>,
     pub pending_connection_requests: Vec<ConnectionRequestView>,
     pub grants: Vec<ConnectionGrantView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_transfer: Option<SyncTransferStatusView>,
+    pub recent_errors: Vec<SyncTransferEventView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTransferStatusView {
+    pub transfer_id: String,
+    pub peer_device_id: String,
+    pub direction: String,
+    pub status: String,
+    pub progress: serde_json::Value,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTransferEventView {
+    pub transfer_id: String,
+    pub seq: i64,
+    pub created_at: i64,
+    #[serde(flatten)]
+    pub payload: serde_json::Map<String, serde_json::Value>,
+}
+
+fn parse_transfer_payload(value: &str) -> serde_json::Value {
+    serde_json::from_str(value).unwrap_or_else(|_| json!({}))
+}
+
+fn sync_transfer_event_view(event: SyncTransferEvent) -> SyncTransferEventView {
+    let payload = event.payload.as_object().cloned().unwrap_or_default();
+    SyncTransferEventView {
+        transfer_id: event.transfer_id,
+        seq: event.seq,
+        created_at: event.created_at,
+        payload,
+    }
+}
+
+fn sync_transfer_payload(record: SyncTransferRecord) -> serde_json::Value {
+    let mut payload = match parse_transfer_payload(&record.completed_chunks_json) {
+        serde_json::Value::Object(value) => value,
+        _ => serde_json::Map::new(),
+    };
+    let transfer_id = record.id.clone();
+    payload.insert("id".to_owned(), json!(transfer_id));
+    if payload
+        .get("transferId")
+        .and_then(serde_json::Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        payload.insert("transferId".to_owned(), json!(record.id));
+    }
+    payload.insert("peerDeviceId".to_owned(), json!(record.peer_device_id));
+    payload.insert("direction".to_owned(), json!(record.direction));
+    payload.insert("status".to_owned(), json!(record.state));
+    payload.insert("createdAt".to_owned(), json!(record.created_at));
+    payload.insert("updatedAt".to_owned(), json!(record.updated_at));
+    serde_json::Value::Object(payload)
+}
+
+fn sync_project_progress_value(project: &SyncProjectResult) -> serde_json::Value {
+    json!({
+        "projectId": project.project_id,
+        "projectName": project.project_name,
+        "status": project.status,
+        "chapterCount": project.chapter_count,
+        "rewrittenChapterCount": project.rewritten_chapter_count,
+        "completedChapters": if project.status == "failed" { 0 } else { project.chapter_count },
+        "totalChapters": project.chapter_count,
+        "phase": if project.status == "failed" { "failed" } else { "completed" },
+        "errorCode": project.error_code,
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -169,7 +247,10 @@ pub struct SyncPreviewResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SyncExecuteResponse {
     pub peer: DeviceAdvertisement,
-    pub report: SyncReport,
+    pub transfer_id: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<SyncReport>,
 }
 
 pub struct SyncCoordinator {
@@ -200,6 +281,20 @@ struct CoordinatorState {
 struct PendingConnectionRequest {
     view: ConnectionRequestView,
     decision: oneshot::Sender<bool>,
+}
+
+#[derive(Debug, Clone)]
+struct TransferTask {
+    transfer_id: String,
+    peer: DeviceAdvertisement,
+    address: String,
+    port: u16,
+    code: String,
+    peer_device_id: Option<String>,
+    grant_id: Option<String>,
+    direction: SyncDirection,
+    scopes: Vec<SyncScope>,
+    actions: Vec<renovel_sync::SyncPlanItem>,
 }
 
 impl SyncCoordinator {
@@ -272,8 +367,46 @@ impl SyncCoordinator {
             .listener
             .map(|address| (Some(address.ip().to_string()), Some(address.port())))
             .unwrap_or((None, None));
+        let latest = self
+            .storage
+            .latest_sync_transfer()
+            .map_err(|e| e.to_string())?;
+        let (current_transfer, recent_errors) = if let Some(record) = latest {
+            let progress = parse_transfer_payload(&record.completed_chunks_json);
+            let current_transfer =
+                (!matches!(record.state.as_str(), "completed" | "failed" | "cancelled")).then(
+                    || SyncTransferStatusView {
+                        transfer_id: record.id.clone(),
+                        peer_device_id: record.peer_device_id.clone(),
+                        direction: record.direction.clone(),
+                        status: record.state.clone(),
+                        progress,
+                        created_at: record.created_at,
+                        updated_at: record.updated_at,
+                    },
+                );
+            let recent_errors = self
+                .storage
+                .list_sync_transfer_events(&record.id, 0, 50)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|event| {
+                    event
+                        .payload
+                        .get("errorCode")
+                        .or_else(|| event.payload.get("error"))
+                        .is_some()
+                })
+                .map(sync_transfer_event_view)
+                .collect();
+            (current_transfer, recent_errors)
+        } else {
+            (None, Vec::new())
+        };
         Ok(SyncStateView {
             protocol_version: PROTOCOL_VERSION.to_owned(),
+            build_version: PROTOCOL_BUILD_VERSION.to_owned(),
+            schema_version: PROTOCOL_SCHEMA_VERSION,
             device_id: self.device_id.clone(),
             display_name: self.display_name.clone(),
             service_type: SERVICE_TYPE.to_owned(),
@@ -290,6 +423,8 @@ impl SyncCoordinator {
                 .map(|item| item.view.clone())
                 .collect(),
             grants: state.grants.values().cloned().collect(),
+            current_transfer,
+            recent_errors,
         })
     }
 
@@ -436,11 +571,15 @@ impl SyncCoordinator {
                     && device.revoked_at.is_none()
             })
             .ok_or_else(|| "selected sync device is not trusted".to_owned())?;
+        // A trusted device's last confirmed endpoint is authoritative.  The
+        // sync page may still contain the address/port used during the first
+        // pairing; preferring that stale form value was the source of the
+        // intermittent 10054 reconnect failures.  Explicit values remain a
+        // fallback for first pairing or when the stored endpoint is absent.
         let mut endpoints = Vec::new();
-        if let (Some(host), Some(port)) = (
-            request.address.clone().or(device.last_host),
-            request.port.or(device.last_port),
-        ) {
+        if let (Some(host), Some(port)) = (device.last_host.clone(), device.last_port) {
+            endpoints.push((host, port));
+        } else if let (Some(host), Some(port)) = (request.address.clone(), request.port) {
             endpoints.push((host, port));
         }
         let message = WireMessage::ConnectionRequest {
@@ -634,7 +773,7 @@ impl SyncCoordinator {
     }
 
     pub async fn execute(
-        &self,
+        self: &Arc<Self>,
         request: &SyncExecuteRequest,
     ) -> Result<SyncExecuteResponse, String> {
         let (address, port) = self.resolve_endpoint(
@@ -671,6 +810,7 @@ impl SyncCoordinator {
                 }
                 _ => false,
             })
+            .cloned()
             .collect::<Vec<_>>();
         let manifest_json =
             serde_json::to_string(&request.plan).map_err(|error| error.to_string())?;
@@ -678,14 +818,70 @@ impl SyncCoordinator {
             .storage
             .begin_sync_transfer(&peer.device_id, request.direction.as_str(), &manifest_json)
             .map_err(|error| error.to_string())?;
-        let outcome: Result<SyncReport, String> = match request.direction {
+        self.record_transfer_event(
+            &transfer_id,
+            json!({
+                "time": now_seconds(),
+                "phase": "transfer",
+                "status": "running",
+                "completed": 0,
+                "total": actions.len().saturating_mul(4),
+                "message": "同步任务已启动"
+            }),
+        );
+        self.update_transfer_progress(&transfer_id, 0, actions.len().saturating_mul(4).max(1));
+        let task = TransferTask {
+            transfer_id: transfer_id.clone(),
+            peer,
+            address,
+            port,
+            code: code.to_owned(),
+            peer_device_id: request.peer_device_id.clone(),
+            grant_id: request.grant_id.clone(),
+            direction: request.direction,
+            scopes,
+            actions,
+        };
+        let response_peer = task.peer.clone();
+        let coordinator = Arc::clone(self);
+        if cfg!(test) {
+            // Keep the coordinator's Rust integration tests deterministic;
+            // production HTTP callers use the background worker below and
+            // receive the transfer id immediately.
+            coordinator.run_transfer(task).await;
+        } else {
+            tokio::spawn(async move {
+                coordinator.run_transfer(task).await;
+            });
+        }
+        Ok(SyncExecuteResponse {
+            peer: response_peer,
+            transfer_id,
+            status: "running".to_owned(),
+            report: None,
+        })
+    }
+
+    async fn run_transfer(&self, task: TransferTask) {
+        let transfer_id = task.transfer_id.clone();
+        if self.transfer_cancel_requested(&transfer_id) {
+            self.finish_transfer(&transfer_id, "cancelled", None, Some("同步任务已取消"));
+            return;
+        }
+        self.emit_plan_progress(
+            &transfer_id,
+            &task.actions,
+            task.actions.len().saturating_mul(4).max(1),
+        );
+        let outcome: Result<SyncReport, String> = match task.direction {
             SyncDirection::SendToPeer => {
                 async {
                     let local = self
                         .storage
-                        .list_sync_entities(&scopes)
+                        .list_sync_entities(&task.scopes)
                         .map_err(|error| error.to_string())?;
-                    let ids = actions
+                    let ids = task
+                        .actions
                         .iter()
                         .map(|item| {
                             (
@@ -713,7 +909,7 @@ impl SyncCoordinator {
                             // remains visible to the user.
                             if entity.scope == SyncScope::Projects
                                 && entity.entity_kind == "project"
-                                && let Some(item) = actions.iter().find(|item| {
+                                && let Some(item) = task.actions.iter().find(|item| {
                                     item.scope == entity.scope
                                         && item.entity_kind == entity.entity_kind
                                         && item.entity_id == entity.entity_id
@@ -725,21 +921,30 @@ impl SyncCoordinator {
                             entity
                         })
                         .collect::<Vec<_>>();
-                    self.send_apply(
-                        &address,
-                        port,
-                        code,
-                        request.peer_device_id.as_deref(),
-                        request.grant_id.as_deref(),
-                        entities,
-                    )
-                    .await
+                    self.emit_entity_progress(
+                        &transfer_id,
+                        &entities,
+                        false,
+                        task.actions.len().saturating_mul(4).max(1),
+                    );
+                    let report = self
+                        .send_apply(
+                            &task.address,
+                            task.port,
+                            &task.code,
+                            task.peer_device_id.as_deref(),
+                            task.grant_id.as_deref(),
+                            entities,
+                        )
+                        .await?;
+                    Ok(report)
                 }
                 .await
             }
             SyncDirection::ReceiveFromPeer => {
                 async {
-                    let keys = actions
+                    let keys = task
+                        .actions
                         .iter()
                         .map(|item| RemoteEntityKey {
                             scope: item.scope,
@@ -752,17 +957,17 @@ impl SyncCoordinator {
                         .collect::<Vec<_>>();
                     let (entities, secrets) = self
                         .request_entities(
-                            &address,
-                            port,
-                            code,
-                            request.peer_device_id.as_deref(),
-                            request.grant_id.as_deref(),
+                            &task.address,
+                            task.port,
+                            &task.code,
+                            task.peer_device_id.as_deref(),
+                            task.grant_id.as_deref(),
                             keys,
                         )
                         .await?;
                     let mut entities = entities;
                     for entity in &mut entities {
-                        if let Some(item) = actions.iter().find(|item| {
+                        if let Some(item) = task.actions.iter().find(|item| {
                             item.scope == entity.scope
                                 && item.entity_kind == entity.entity_kind
                                 && item.peer_entity_id.as_deref() == Some(entity.entity_id.as_str())
@@ -775,20 +980,281 @@ impl SyncCoordinator {
                 .await
             }
         };
-        let mut report = match outcome {
-            Ok(report) => report,
-            Err(error) => {
-                let _ =
-                    self.storage
-                        .update_sync_transfer(&transfer_id, "failed", r#"{"chunks":[]}"#);
-                return Err(error);
+        if self.transfer_cancel_requested(&transfer_id) {
+            self.finish_transfer(&transfer_id, "cancelled", None, Some("同步任务已取消"));
+            return;
+        }
+        match outcome {
+            Ok(mut report) => {
+                report.transfer_id = Some(transfer_id.clone());
+                let failed = !report.errors.is_empty()
+                    || report
+                        .projects
+                        .iter()
+                        .any(|project| project.status == "failed");
+                let status = if failed { "failed" } else { "completed" };
+                self.emit_report_progress(&transfer_id, &report, status == "completed");
+                if status == "completed" {
+                    self.update_transfer_progress(
+                        &transfer_id,
+                        task.actions.len().saturating_mul(4).max(1),
+                        task.actions.len().saturating_mul(4).max(1),
+                    );
+                }
+                self.finish_transfer(&transfer_id, status, Some(report), None);
             }
-        };
-        report.transfer_id = Some(transfer_id.clone());
+            Err(error) => {
+                self.emit_error_progress(&transfer_id, &task.actions, &error);
+                self.finish_transfer(&transfer_id, "failed", None, Some(&error));
+            }
+        }
+    }
+
+    fn record_transfer_event(&self, transfer_id: &str, mut payload: serde_json::Value) {
+        if let Some(object) = payload.as_object_mut() {
+            object
+                .entry("durationMs".to_owned())
+                .or_insert_with(|| serde_json::Value::from(0));
+        }
+        if let Ok(encoded) = serde_json::to_string(&payload) {
+            let _ = self
+                .storage
+                .append_sync_transfer_event(transfer_id, &encoded);
+        }
+    }
+
+    fn transfer_cancel_requested(&self, transfer_id: &str) -> bool {
         self.storage
-            .update_sync_transfer(&transfer_id, "completed", r#"{"chunks":[]}"#)
-            .map_err(|error| error.to_string())?;
-        Ok(SyncExecuteResponse { peer, report })
+            .get_sync_transfer(transfer_id)
+            .map(|record| record.state == "cancel_requested")
+            .unwrap_or(false)
+    }
+
+    fn finish_transfer(
+        &self,
+        transfer_id: &str,
+        status: &str,
+        report: Option<SyncReport>,
+        error: Option<&str>,
+    ) {
+        let current = self
+            .storage
+            .get_sync_transfer(transfer_id)
+            .ok()
+            .map(|record| parse_transfer_payload(&record.completed_chunks_json))
+            .unwrap_or_else(|| json!({}));
+        let current_progress = current
+            .get("progress")
+            .cloned()
+            .unwrap_or_else(|| json!({ "completed": 0, "total": 1 }));
+        let mut payload = json!({
+            "transferId": transfer_id,
+            "status": status,
+            "progress": if status == "completed" { json!({ "completed": 1, "total": 1 }) } else { current_progress },
+            "projects": report.as_ref().map(|value| value.projects.iter().map(sync_project_progress_value).collect::<Vec<_>>()).unwrap_or_default(),
+        });
+        if let Some(error) = error {
+            let redacted = error
+                .lines()
+                .next()
+                .unwrap_or(error)
+                .chars()
+                .take(512)
+                .collect::<String>();
+            if let Some(object) = payload.as_object_mut() {
+                object.insert("errors".to_owned(), json!([redacted]));
+                object.insert(
+                    "errorCode".to_owned(),
+                    json!(error_code_from_message(error)),
+                );
+                object.insert("errorMessage".to_owned(), json!(redacted));
+            }
+        }
+        if let Some(report) = report {
+            if let Some(object) = payload.as_object_mut() {
+                object.insert("sent".to_owned(), json!(report.sent));
+                object.insert("received".to_owned(), json!(report.received));
+                object.insert("deleted".to_owned(), json!(report.deleted));
+                object.insert(
+                    "missingCredentials".to_owned(),
+                    json!(report.missing_credentials),
+                );
+                object.insert("errors".to_owned(), json!(report.errors.clone()));
+                object.insert(
+                    "report".to_owned(),
+                    serde_json::to_value(report).unwrap_or_else(|_| json!({})),
+                );
+            }
+        }
+        let encoded = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
+        let _ = self
+            .storage
+            .update_sync_transfer_json(transfer_id, status, &encoded);
+        self.record_transfer_event(
+            transfer_id,
+            json!({
+                "time": now_seconds(),
+                "phase": "transfer",
+                "status": status,
+                "completed": if status == "completed" { 1 } else { 0 },
+                "total": 1,
+                "errorCode": error.map(error_code_from_message),
+                "message": error.map(|value| value.lines().next().unwrap_or(value).chars().take(512).collect::<String>())
+            }),
+        );
+    }
+
+    fn update_transfer_progress(&self, transfer_id: &str, completed: usize, total: usize) {
+        let Ok(record) = self.storage.get_sync_transfer(transfer_id) else {
+            return;
+        };
+        let mut payload = match parse_transfer_payload(&record.completed_chunks_json) {
+            serde_json::Value::Object(value) => value,
+            _ => serde_json::Map::new(),
+        };
+        payload.insert(
+            "progress".to_owned(),
+            json!({ "completed": completed.min(total), "total": total.max(1) }),
+        );
+        let encoded = serde_json::Value::Object(payload).to_string();
+        let _ = self
+            .storage
+            .update_sync_transfer_json(transfer_id, &record.state, &encoded);
+    }
+
+    fn emit_entity_progress(
+        &self,
+        transfer_id: &str,
+        entities: &[SyncEntityRecord],
+        completed: bool,
+        total_units: usize,
+    ) {
+        for entity in entities
+            .iter()
+            .filter(|entity| entity.scope == SyncScope::Projects && entity.entity_kind == "project")
+        {
+            let metadata = entity
+                .payload_json
+                .as_deref()
+                .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
+            let project_id = entity.entity_id.clone();
+            let project_name = entity.name.clone();
+            let chapter_count = metadata
+                .as_ref()
+                .and_then(|value| value.get("chapterCount"))
+                .and_then(|value| value.as_i64())
+                .unwrap_or(0);
+            for data_type in ["original", "summary", "scene", "rewrite"] {
+                self.record_transfer_event(
+                    transfer_id,
+                    json!({
+                        "time": now_seconds(),
+                        "phase": "project",
+                        "projectId": project_id,
+                        "projectName": project_name,
+                        "chapter": null,
+                        "dataType": data_type,
+                        "status": if completed { "completed" } else { "running" },
+                        "completed": if completed { chapter_count } else { 0 },
+                        "total": chapter_count,
+                        "errorCode": null
+                    }),
+                );
+            }
+        }
+        self.update_transfer_progress(
+            transfer_id,
+            if completed {
+                total_units
+            } else {
+                (total_units / 4).max(1)
+            },
+            total_units.max(1),
+        );
+    }
+
+    fn emit_plan_progress(
+        &self,
+        transfer_id: &str,
+        actions: &[renovel_sync::SyncPlanItem],
+        total_units: usize,
+    ) {
+        for item in actions
+            .iter()
+            .filter(|item| item.scope == SyncScope::Projects && item.entity_kind == "project")
+        {
+            for data_type in ["original", "summary", "scene", "rewrite"] {
+                self.record_transfer_event(
+                    transfer_id,
+                    json!({
+                        "time": now_seconds(),
+                        "phase": "project",
+                        "projectId": item.entity_id,
+                        "projectName": item.name,
+                        "dataType": data_type,
+                        "status": "queued",
+                        "completed": 0,
+                        "total": null,
+                        "errorCode": null
+                    }),
+                );
+            }
+        }
+        self.update_transfer_progress(transfer_id, 0, total_units.max(1));
+    }
+
+    fn emit_report_progress(&self, transfer_id: &str, report: &SyncReport, completed: bool) {
+        for project in &report.projects {
+            for data_type in ["original", "summary", "scene", "rewrite"] {
+                self.record_transfer_event(transfer_id, json!({
+                    "time": now_seconds(),
+                    "phase": "project",
+                    "projectId": project.project_id,
+                    "projectName": project.project_name,
+                    "dataType": data_type,
+                    "status": if completed && project.status != "failed" { "completed" } else { "failed" },
+                    "completed": if completed { project.chapter_count } else { 0 },
+                    "total": project.chapter_count,
+                    "errorCode": project.error_code,
+                }));
+            }
+        }
+    }
+
+    fn emit_error_progress(
+        &self,
+        transfer_id: &str,
+        actions: &[renovel_sync::SyncPlanItem],
+        error: &str,
+    ) {
+        let error_code = error_code_from_message(error);
+        let message = error
+            .lines()
+            .next()
+            .unwrap_or(error)
+            .chars()
+            .take(512)
+            .collect::<String>();
+        for item in actions
+            .iter()
+            .filter(|item| item.scope == SyncScope::Projects && item.entity_kind == "project")
+        {
+            self.record_transfer_event(
+                transfer_id,
+                json!({
+                    "time": now_seconds(),
+                    "phase": "project",
+                    "projectId": item.entity_id,
+                    "projectName": item.name,
+                    "dataType": "project",
+                    "status": "failed",
+                    "completed": 0,
+                    "total": null,
+                    "errorCode": error_code,
+                    "message": message,
+                }),
+            );
+        }
     }
 
     fn manifest(
@@ -805,32 +1271,33 @@ impl SyncCoordinator {
         address: &str,
         port: u16,
     ) -> Result<(String, u16), String> {
-        if !address.trim().is_empty() && port != 0 {
-            return Ok((address.to_owned(), port));
-        }
-        let peer = peer_device_id
-            .ok_or_else(|| "peer device is required when no endpoint is supplied".to_owned())?;
-        let device = self
-            .storage
-            .list_sync_devices()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find(|item| item.device_id == peer)
-            .ok_or_else(|| "trusted device endpoint is unavailable".to_owned())?;
-        match (device.last_host, device.last_port) {
-            (Some(host), Some(port)) => Ok((host, port)),
-            _ => self
+        if let Some(peer) = peer_device_id.filter(|value| !value.trim().is_empty()) {
+            let device = self
+                .storage
+                .list_sync_devices()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|item| item.device_id == peer)
+                .ok_or_else(|| "trusted device endpoint is unavailable".to_owned())?;
+            if let (Some(host), Some(port)) = (device.last_host, device.last_port) {
+                return Ok((host, port));
+            }
+            if let Some(endpoint) = self
                 .state
                 .lock()
                 .map_err(|_| "sync state unavailable".to_owned())?
                 .nearby_devices
                 .iter()
-                .find(|item| item.device_id == peer)
+                .find(|item| item.device_id == peer && item.protocol_version == PROTOCOL_VERSION)
                 .map(|item| (item.host.clone(), item.port))
-                .ok_or_else(|| {
-                    "trusted device endpoint is unavailable; discover it or pair again".to_owned()
-                }),
+            {
+                return Ok(endpoint);
+            }
         }
+        if !address.trim().is_empty() && port != 0 {
+            return Ok((address.to_owned(), port));
+        }
+        Err("trusted device endpoint is unavailable; discover it or pair again".to_owned())
     }
 
     fn ensure_projects_stopped(&self, manifest: &SyncManifest) -> Result<(), String> {
@@ -886,30 +1353,57 @@ impl SyncCoordinator {
     }
 
     async fn handle_connection(&self, stream: TcpStream) -> Result<(), String> {
+        let mut stream = stream;
+        match self.handle_connection_inner(&mut stream).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                // Keep the connection diagnostic useful to older desktop
+                // builds as well: the envelope is sent as a framed JSON
+                // response before the socket is closed.  New clients parse it
+                // before attempting Noise decryption.
+                let _ = write_wire_error(&mut stream, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn handle_connection_inner(&self, stream: &mut TcpStream) -> Result<(), String> {
         let remote_host = stream
             .peer_addr()
             .map_err(|e| e.to_string())?
             .ip()
             .to_string();
-        let mut stream = stream;
-        let preamble = serde_json::from_slice::<WirePreamble>(&read_frame(&mut stream).await?)
+        let preamble = serde_json::from_slice::<WirePreamble>(&read_frame(stream).await?)
             .map_err(|error| error.to_string())?;
         if preamble.protocol_version != PROTOCOL_VERSION {
-            write_frame(
-                &mut stream,
-                b"SYNC_UPGRADE_REQUIRED: both devices must upgrade to sync.v2",
-            )
-            .await?;
-            return Err("SYNC_UPGRADE_REQUIRED".to_owned());
+            return Err(format!(
+                "PROTOCOL_UPGRADE_REQUIRED: both devices must upgrade to {PROTOCOL_VERSION}"
+            ));
         }
-        self.validate_pairing_code(&preamble.code, Some(&preamble.device_id), None)?;
-        let psk = if preamble.code.is_empty() {
+        if preamble.schema_version != PROTOCOL_SCHEMA_VERSION
+            || preamble.build_version.trim().is_empty()
+        {
+            return Err(format!(
+                "CAPABILITY_MISMATCH: peer schema/build is incompatible with {PROTOCOL_VERSION}"
+            ));
+        }
+        self.validate_pairing_code(
+            &preamble.code,
+            Some(&preamble.device_id),
+            preamble.grant_id.as_deref(),
+        )?;
+        let psk = if preamble
+            .grant_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+            || preamble.code.is_empty()
+        {
             trusted_psk(&self.device_id, &preamble.device_id, &self.storage)?
         } else {
             pairing_psk(&preamble.code)
         };
         let mut noise = self.build_responder_psk(&psk)?;
-        let first = read_frame(&mut stream).await?;
+        let first = read_frame(stream).await?;
         let mut payload = vec![0_u8; MAX_FRAME_BYTES.min(65_535)];
         noise
             .read_message(&first, &mut payload)
@@ -918,8 +1412,8 @@ impl SyncCoordinator {
         let length = noise
             .write_message(&[], &mut handshake_frame)
             .map_err(|error| format!("noise handshake: {error}"))?;
-        write_frame(&mut stream, &handshake_frame[..length]).await?;
-        let third = read_frame(&mut stream).await?;
+        write_frame(stream, &handshake_frame[..length]).await?;
+        let third = read_frame(stream).await?;
         noise
             .read_message(&third, &mut payload)
             .map_err(|error| format!("noise handshake: {error}"))?;
@@ -931,7 +1425,7 @@ impl SyncCoordinator {
         let mut transport = noise
             .into_transport_mode()
             .map_err(|error| format!("noise transport: {error}"))?;
-        let encrypted = read_frame(&mut stream).await?;
+        let encrypted = read_frame(stream).await?;
         let length = transport
             .read_message(&encrypted, &mut payload)
             .map_err(|error| format!("noise frame: {error}"))?;
@@ -942,7 +1436,12 @@ impl SyncCoordinator {
         if peer_device_id != preamble.device_id || peer_device_id == self.device_id {
             return Err("sync message identity does not match authenticated peer".into());
         }
-        if preamble.code.is_empty() {
+        let trusted_handshake = preamble.code.is_empty()
+            || preamble
+                .grant_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty());
+        if trusted_handshake {
             let known = self
                 .storage
                 .list_sync_devices()
@@ -1070,7 +1569,7 @@ impl SyncCoordinator {
                     Some(&peer_device_id),
                     preamble.grant_id.as_deref(),
                 )?;
-                if !code.is_empty() {
+                if !trusted_handshake && !code.is_empty() {
                     self.storage
                         .trust_sync_device(&peer_device_id)
                         .map_err(|error| error.to_string())?;
@@ -1084,7 +1583,7 @@ impl SyncCoordinator {
                     Some(&peer_device_id),
                     preamble.grant_id.as_deref(),
                 )?;
-                if !code.is_empty() {
+                if !trusted_handshake && !code.is_empty() {
                     self.storage
                         .trust_sync_device(&peer_device_id)
                         .map_err(|error| error.to_string())?;
@@ -1105,7 +1604,7 @@ impl SyncCoordinator {
                     Some(&peer_device_id),
                     preamble.grant_id.as_deref(),
                 )?;
-                if !code.is_empty() {
+                if !trusted_handshake && !code.is_empty() {
                     self.storage
                         .trust_sync_device(&peer_device_id)
                         .map_err(|error| error.to_string())?;
@@ -1119,7 +1618,7 @@ impl SyncCoordinator {
                     Some(&peer_device_id),
                     preamble.grant_id.as_deref(),
                 )?;
-                if !code.is_empty() {
+                if !trusted_handshake && !code.is_empty() {
                     self.storage
                         .trust_sync_device(&peer_device_id)
                         .map_err(|error| error.to_string())?;
@@ -1148,8 +1647,14 @@ impl SyncCoordinator {
                         ))
                     })
                     .collect::<Vec<_>>();
-                self.send_entity_chunks(&mut stream, &mut transport, &code, entities)
-                    .await?;
+                self.send_entity_chunks(
+                    stream,
+                    &mut transport,
+                    &code,
+                    preamble.grant_id.as_deref(),
+                    entities,
+                )
+                .await?;
                 return Ok(());
             }
             WireMessage::ApplyChunk {
@@ -1160,7 +1665,7 @@ impl SyncCoordinator {
                     Some(&peer_device_id),
                     preamble.grant_id.as_deref(),
                 )?;
-                if !code.is_empty() {
+                if !trusted_handshake && !code.is_empty() {
                     self.storage
                         .trust_sync_device(&peer_device_id)
                         .map_err(|error| error.to_string())?;
@@ -1172,7 +1677,7 @@ impl SyncCoordinator {
                     if message_identity(&current).0 != peer_device_id {
                         return Err("chunk identity mismatch".into());
                     }
-                    if preamble.code.is_empty() {
+                    if trusted_handshake {
                         self.authorize_message(
                             &peer_device_id,
                             preamble.grant_id.as_deref(),
@@ -1241,7 +1746,7 @@ impl SyncCoordinator {
                         }
                         _ => return Err("unexpected message during sync chunk transfer".to_owned()),
                     }
-                    let encrypted = read_frame(&mut stream).await?;
+                    let encrypted = read_frame(stream).await?;
                     let length = transport
                         .read_message(&encrypted, &mut payload)
                         .map_err(|error| format!("noise frame: {error}"))?;
@@ -1271,7 +1776,7 @@ impl SyncCoordinator {
         let length = transport
             .write_message(&response, &mut encrypted)
             .map_err(|error| format!("noise frame: {error}"))?;
-        write_frame(&mut stream, &encrypted[..length]).await?;
+        write_frame(stream, &encrypted[..length]).await?;
         Ok(())
     }
 
@@ -1361,9 +1866,12 @@ impl SyncCoordinator {
         let mut transport = self
             .open_initiator(&mut stream, code, peer_device_id, grant_id)
             .await?;
-        self.send_entity_chunks(&mut stream, &mut transport, code, entities)
+        self.send_entity_chunks(&mut stream, &mut transport, code, grant_id, entities)
             .await?;
         let encrypted = read_frame(&mut stream).await?;
+        if let Some(error) = decode_wire_error(&encrypted) {
+            return Err(format_wire_error(&error));
+        }
         let mut payload = vec![0_u8; 65_535];
         let length = transport
             .read_message(&encrypted, &mut payload)
@@ -1382,8 +1890,10 @@ impl SyncCoordinator {
         stream: &mut TcpStream,
         transport: &mut snow::TransportState,
         code: &str,
+        grant_id: Option<&str>,
         entities: Vec<SyncEntityRecord>,
     ) -> Result<(), String> {
+        let code = effective_wire_code(code, grant_id);
         let secrets = self.collect_sync_secrets(&entities).await;
         let transfer_id = Uuid::new_v4().to_string();
         for entity in entities {
@@ -1467,15 +1977,18 @@ impl SyncCoordinator {
         peer_device_id: Option<&str>,
         grant_id: Option<&str>,
     ) -> Result<snow::TransportState, String> {
+        let code = effective_wire_code(code, grant_id);
         let preamble = serde_json::to_vec(&WirePreamble {
             protocol_version: PROTOCOL_VERSION.to_owned(),
+            build_version: PROTOCOL_BUILD_VERSION.to_owned(),
+            schema_version: PROTOCOL_SCHEMA_VERSION,
             device_id: self.device_id.clone(),
             code: code.to_owned(),
             grant_id: grant_id.map(str::to_owned),
         })
         .map_err(|error| error.to_string())?;
         write_frame(stream, &preamble).await?;
-        let psk = self.connection_psk(code, peer_device_id)?;
+        let psk = self.connection_psk(code, peer_device_id, grant_id)?;
         let mut noise = self.build_initiator_psk(&psk)?;
         let mut frame = vec![0_u8; 65_535];
         let length = noise
@@ -1483,6 +1996,9 @@ impl SyncCoordinator {
             .map_err(|error| format!("noise handshake: {error}"))?;
         write_frame(stream, &frame[..length]).await?;
         let response = read_frame(stream).await?;
+        if let Some(error) = decode_wire_error(&response) {
+            return Err(format_wire_error(&error));
+        }
         if response.starts_with(b"SYNC_UPGRADE_REQUIRED") {
             return Err("双方需要升级到 sync.v2".to_owned());
         }
@@ -1515,7 +2031,26 @@ impl SyncCoordinator {
             .map_err(|error| format!("noise transport: {error}"))
     }
 
-    fn connection_psk(&self, code: &str, peer_device_id: Option<&str>) -> Result<[u8; 32], String> {
+    fn connection_psk(
+        &self,
+        code: &str,
+        peer_device_id: Option<&str>,
+        grant_id: Option<&str>,
+    ) -> Result<[u8; 32], String> {
+        if let Some(grant_id) = grant_id.filter(|value| !value.is_empty()) {
+            let state = self.state.lock().map_err(|error| error.to_string())?;
+            let grant = state
+                .grants
+                .get(grant_id)
+                .filter(|grant| grant.expires_at > now_seconds())
+                .ok_or_else(|| "GRANT_EXPIRED: trusted connection grant expired".to_owned())?;
+            if let Some(peer_device_id) = peer_device_id {
+                if grant.peer_device_id != peer_device_id {
+                    return Err("GRANT_PEER_MISMATCH: grant belongs to another device".to_owned());
+                }
+            }
+            return Ok(trusted_pairing_psk(&self.device_id, &grant.peer_device_id));
+        }
         if !code.is_empty() {
             return Ok(pairing_psk(code));
         }
@@ -1588,7 +2123,7 @@ impl SyncCoordinator {
             &mut transport,
             &WireMessage::Fetch {
                 device_id: self.device_id.clone(),
-                code: code.to_owned(),
+                code: effective_wire_code(code, grant_id).to_owned(),
                 keys,
             },
         )
@@ -1597,6 +2132,9 @@ impl SyncCoordinator {
         let mut transfer = None;
         loop {
             let encrypted = read_frame(&mut stream).await?;
+            if let Some(error) = decode_wire_error(&encrypted) {
+                return Err(format_wire_error(&error));
+            }
             let mut payload = vec![0_u8; 65_535];
             let length = transport
                 .read_message(&encrypted, &mut payload)
@@ -1680,9 +2218,13 @@ impl SyncCoordinator {
         let mut transport = self
             .open_initiator(&mut stream, code, peer_device_id, grant_id)
             .await?;
+        let message = sanitize_wire_message_code(message, grant_id);
         self.send_encrypted(&mut stream, &mut transport, &message)
             .await?;
         let encrypted = read_frame(&mut stream).await?;
+        if let Some(error) = decode_wire_error(&encrypted) {
+            return Err(format_wire_error(&error));
+        }
         let mut payload = vec![0_u8; 65_535];
         let length = transport
             .read_message(&encrypted, &mut payload)
@@ -1756,17 +2298,21 @@ impl SyncCoordinator {
             .state
             .lock()
             .map_err(|_| "sync state unavailable".to_owned())?;
-        if code.is_empty() {
-            if let (Some(grant_id), Some(peer_device_id)) =
-                (grant_id.filter(|id| !id.is_empty()), peer_device_id)
-            {
-                let valid = state.grants.get(grant_id).is_some_and(|grant| {
-                    grant.peer_device_id == peer_device_id && grant.expires_at > now_seconds()
-                });
-                if valid {
-                    return Ok(());
-                }
+        // A grant is the result of the explicit phone approval flow and is
+        // always authoritative.  Ignore any stale pairing code that a UI
+        // form may have kept around; falling back to it would make a trusted
+        // reconnect depend on an expired pairing session.
+        if let Some(grant_id) = grant_id.filter(|id| !id.is_empty()) {
+            let valid = state.grants.get(grant_id).is_some_and(|grant| {
+                grant.expires_at > now_seconds()
+                    && peer_device_id.is_none_or(|peer| grant.peer_device_id == peer)
+            });
+            if valid {
+                return Ok(());
             }
+            return Err("GRANT_EXPIRED: trusted connection grant is invalid or expired".to_owned());
+        }
+        if code.is_empty() {
             let trusted = peer_device_id
                 .and_then(|device_id| {
                     self.storage
@@ -1776,7 +2322,7 @@ impl SyncCoordinator {
                         .find(|device| device.device_id == device_id)
                 })
                 .is_some_and(|device| device.trusted && device.revoked_at.is_none());
-            if trusted && grant_id.is_none() {
+            if trusted {
                 return Ok(());
             }
             return Err("pairing code is required for an untrusted device".to_owned());
@@ -1814,7 +2360,7 @@ impl SyncCoordinator {
         let grant = grant_id
             .and_then(|id| state.grants.get(id))
             .filter(|grant| grant.peer_device_id == peer && grant.expires_at > now_seconds())
-            .ok_or("CONNECTION_REQUIRED: 请点击连接并等待对端确认")?;
+            .ok_or("GRANT_EXPIRED: trusted connection grant is invalid or expired")?;
         let allowed = match message {
             WireMessage::Hello { .. } => true,
             WireMessage::ManifestRequest { scopes, .. } => normalized_scopes(scopes)
@@ -2020,6 +2566,10 @@ struct SyncSecretEnvelope {
 struct WirePreamble {
     #[serde(default)]
     protocol_version: String,
+    #[serde(default)]
+    build_version: String,
+    #[serde(default)]
+    schema_version: u32,
     device_id: String,
     code: String,
     #[serde(default)]
@@ -2231,6 +2781,109 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> Res
         .write_all(bytes)
         .await
         .map_err(|error| error.to_string())
+}
+
+fn effective_wire_code<'a>(code: &'a str, grant_id: Option<&str>) -> &'a str {
+    if grant_id.is_some_and(|id| !id.is_empty()) {
+        ""
+    } else {
+        code
+    }
+}
+
+fn sanitize_wire_message_code(mut message: WireMessage, grant_id: Option<&str>) -> WireMessage {
+    if grant_id.is_some_and(|id| !id.is_empty()) {
+        match &mut message {
+            WireMessage::Hello { code, .. }
+            | WireMessage::ManifestRequest { code, .. }
+            | WireMessage::Apply { code, .. }
+            | WireMessage::Fetch { code, .. }
+            | WireMessage::ApplyChunk { code, .. }
+            | WireMessage::ApplyEnd { code, .. } => code.clear(),
+            _ => {}
+        }
+    }
+    message
+}
+
+fn wire_error_from_message(message: &str) -> SyncWireError {
+    let (explicit_code, explicit_detail) = message
+        .split_once(':')
+        .map(|(code, detail)| (code.trim(), detail.trim()))
+        .filter(|(code, _)| {
+            code.chars()
+                .all(|character| character.is_ascii_uppercase() || character == '_')
+                && code.len() >= 3
+        })
+        .map_or((None, message.trim()), |(code, detail)| {
+            (Some(code), detail)
+        });
+    let (code, detail) = if let Some(code) = explicit_code {
+        (code, explicit_detail)
+    } else {
+        let lower = message.to_ascii_lowercase();
+        let code = if lower.contains("protocol") || lower.contains("upgrade") {
+            "PROTOCOL_UPGRADE_REQUIRED"
+        } else if lower.contains("capability") || lower.contains("schema") {
+            "CAPABILITY_MISMATCH"
+        } else if lower.contains("grant") {
+            "GRANT_INVALID"
+        } else if lower.contains("pairing code") {
+            "PAIRING_CODE_INVALID"
+        } else if lower.contains("not trusted") || lower.contains("untrusted") {
+            "UNTRUSTED_DEVICE"
+        } else if lower.contains("identity") || lower.contains("public key") {
+            "IDENTITY_MISMATCH"
+        } else if lower.contains("noise") {
+            "NOISE_HANDSHAKE_FAILED"
+        } else {
+            "SYNC_TRANSPORT_ERROR"
+        };
+        (code, message.trim())
+    };
+    let retryable = matches!(
+        code,
+        "DEVICE_OFFLINE"
+            | "CONNECTION_REQUIRED"
+            | "SYNC_TRANSPORT_ERROR"
+            | "NOISE_HANDSHAKE_FAILED"
+    );
+    SyncWireError::new(code, detail, retryable)
+}
+
+fn error_code_from_message(message: &str) -> String {
+    message
+        .split_once(':')
+        .map(|(code, _)| code.trim())
+        .filter(|code| {
+            code.len() >= 3
+                && code
+                    .chars()
+                    .all(|character| character.is_ascii_uppercase() || character == '_')
+        })
+        .unwrap_or("SYNC_ERROR")
+        .to_owned()
+}
+
+async fn write_wire_error<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    message: &str,
+) -> Result<(), String> {
+    let envelope = wire_error_from_message(message);
+    let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
+    write_frame(writer, &bytes).await
+}
+
+fn decode_wire_error(bytes: &[u8]) -> Option<SyncWireError> {
+    let envelope = serde_json::from_slice::<SyncWireError>(bytes).ok()?;
+    if envelope.code.trim().is_empty() || envelope.message.trim().is_empty() {
+        return None;
+    }
+    Some(envelope)
+}
+
+fn format_wire_error(error: &SyncWireError) -> String {
+    format!("{}: {}", error.code, error.message)
 }
 
 async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Vec<u8>, String> {
@@ -2504,6 +3157,18 @@ fn apply_entities(
             });
         }
     }
+    if let Some(error) = report.errors.first() {
+        let code = report
+            .projects
+            .iter()
+            .find(|project| project.status == "failed")
+            .and_then(|project| project.error_code.as_deref())
+            .unwrap_or("SYNC_IMPORT_FAILED");
+        return Err(format!(
+            "{code}: {}",
+            error.chars().take(512).collect::<String>()
+        ));
+    }
     Ok(report)
 }
 
@@ -2695,6 +3360,129 @@ pub async fn sync_execute(
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTransferEventsQuery {
+    #[serde(default)]
+    pub after_seq: i64,
+}
+
+pub async fn sync_transfer_state(
+    State(state): State<crate::AppState>,
+    Path(transfer_id): Path<String>,
+) -> impl IntoResponse {
+    let Some(coordinator) = state.sync else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "LAN sync is only available on native hosts"})),
+        )
+            .into_response();
+    };
+    match coordinator.storage.get_sync_transfer(&transfer_id) {
+        Ok(record) => (StatusCode::OK, Json(sync_transfer_payload(record))).into_response(),
+        Err(renovel_storage::StorageError::NotFound { .. }) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "sync transfer not found", "errorCode": "TRANSFER_NOT_FOUND"})),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": error.to_string(), "errorCode": "TRANSFER_STATE_FAILED"})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn sync_transfer_events(
+    State(state): State<crate::AppState>,
+    Path(transfer_id): Path<String>,
+    Query(query): Query<SyncTransferEventsQuery>,
+) -> impl IntoResponse {
+    let Some(coordinator) = state.sync else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "LAN sync is only available on native hosts"})),
+        )
+            .into_response();
+    };
+    match coordinator
+        .storage
+        .list_sync_transfer_events(&transfer_id, query.after_seq, 250)
+    {
+        Ok(events) => {
+            let next_seq = events
+                .last()
+                .map(|event| event.seq)
+                .unwrap_or(query.after_seq.max(0));
+            let events = events
+                .into_iter()
+                .map(sync_transfer_event_view)
+                .collect::<Vec<_>>();
+            (
+                StatusCode::OK,
+                Json(json!({"events": events, "nextSeq": next_seq})),
+            )
+                .into_response()
+        }
+        Err(renovel_storage::StorageError::NotFound { .. }) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "sync transfer not found", "errorCode": "TRANSFER_NOT_FOUND"})),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": error.to_string(), "errorCode": "TRANSFER_EVENTS_FAILED"})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn sync_transfer_cancel(
+    State(state): State<crate::AppState>,
+    Path(transfer_id): Path<String>,
+) -> impl IntoResponse {
+    let Some(coordinator) = state.sync else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "LAN sync is only available on native hosts"})),
+        )
+            .into_response();
+    };
+    match coordinator.storage.cancel_sync_transfer(&transfer_id) {
+        Ok(()) => {
+            coordinator.record_transfer_event(
+                &transfer_id,
+                json!({
+                    "time": now_seconds(),
+                    "phase": "transfer",
+                    "status": "cancel_requested",
+                    "completed": 0,
+                    "total": 1,
+                    "message": "已请求取消同步任务"
+                }),
+            );
+            match coordinator.storage.get_sync_transfer(&transfer_id) {
+                Ok(record) => (StatusCode::OK, Json(sync_transfer_payload(record))).into_response(),
+                Err(error) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": error.to_string(), "errorCode": "TRANSFER_STATE_FAILED"})),
+                )
+                    .into_response(),
+            }
+        }
+        Err(renovel_storage::StorageError::NotFound { .. }) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "sync transfer not found", "errorCode": "TRANSFER_NOT_FOUND"})),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::CONFLICT,
+            Json(json!({"error": error.to_string(), "errorCode": "TRANSFER_CANCEL_FAILED"})),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn sync_revoke(
     State(state): State<crate::AppState>,
     Path(device_id): Path<String>,
@@ -2746,11 +3534,33 @@ mod tests {
             .upsert_sync_device("peer-b", "Android B", "public-b", "fingerprint-b", true)
             .expect("peer b");
 
-        assert!(coordinator.connection_psk("", None).is_err());
-        assert!(coordinator.connection_psk("", Some("peer-b")).is_ok());
+        assert!(coordinator.connection_psk("", None, None).is_err());
+        assert!(coordinator.connection_psk("", Some("peer-b"), None).is_ok());
 
         storage.revoke_sync_device("peer-b").expect("revoke peer b");
-        assert!(coordinator.connection_psk("", Some("peer-b")).is_err());
+        assert!(
+            coordinator
+                .connection_psk("", Some("peer-b"), None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn trusted_endpoint_precedes_stale_manual_endpoint() {
+        let (_directory, storage) = storage();
+        let coordinator = SyncCoordinator::new(storage.clone(), "Desktop").expect("coordinator");
+        storage
+            .upsert_sync_device("peer", "Android", "public", "fingerprint", true)
+            .expect("peer");
+        storage
+            .update_sync_endpoint("peer", "10.0.0.12", 43447)
+            .expect("endpoint");
+        assert_eq!(
+            coordinator
+                .resolve_endpoint(Some("peer"), "192.0.2.99", 9)
+                .expect("endpoint"),
+            ("10.0.0.12".to_owned(), 43447)
+        );
     }
 
     #[test]
@@ -3294,6 +4104,96 @@ mod tests {
             Some(right_port)
         );
         assert_eq!(left_device_id.len(), 32);
+    }
+
+    #[tokio::test]
+    async fn trusted_grant_ignores_stale_pairing_form_and_reuses_endpoint() {
+        let (_left_dir, left_storage) = storage();
+        let (_right_dir, right_storage) = storage();
+        let left = Arc::new(SyncCoordinator::new(left_storage.clone(), "Desktop").expect("left"));
+        let right =
+            Arc::new(SyncCoordinator::new(right_storage.clone(), "Android").expect("right"));
+        left.start().await.expect("left start");
+        right.start().await.expect("right start");
+        let right_state = right.state().expect("right state");
+        let right_port = right_state.port.expect("right port");
+        left.pair(&SyncPairRequest {
+            address: "127.0.0.1".into(),
+            port: right_port,
+            code: right_state.pairing_code.expect("right code"),
+        })
+        .await
+        .expect("pair left");
+        let left_state = left.state().expect("left state");
+        right
+            .pair(&SyncPairRequest {
+                address: "127.0.0.1".into(),
+                port: left_state.port.expect("left port"),
+                code: left_state.pairing_code.expect("left code"),
+            })
+            .await
+            .expect("pair right");
+
+        let peer_device_id = right.state().expect("right state").device_id;
+        let request = SyncConnectRequest {
+            peer_device_id: peer_device_id.clone(),
+            address: Some("192.0.2.99".into()),
+            port: Some(9),
+            direction: SyncDirection::SendToPeer,
+            scopes: vec![SyncScope::Projects],
+        };
+        let pending = tokio::spawn({
+            let left = Arc::clone(&left);
+            async move { left.connect(&request).await }
+        });
+        let request_id = loop {
+            if let Some(request) = right
+                .state()
+                .expect("state")
+                .pending_connection_requests
+                .first()
+            {
+                break request.request_id.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        right.decide_connection(&request_id, true).expect("allow");
+        let response = pending.await.expect("join").expect("connect");
+        let grant_id = response.grant_id.expect("grant");
+
+        for _ in 0..2 {
+            let preview = left
+                .preview(&SyncPreviewRequest {
+                    // These values are intentionally stale.  The trusted
+                    // endpoint and grant must win over the form contents.
+                    address: "192.0.2.99".into(),
+                    port: 9,
+                    code: Some("000000".into()),
+                    peer_device_id: Some(peer_device_id.clone()),
+                    grant_id: Some(grant_id.clone()),
+                    direction: SyncDirection::SendToPeer,
+                    scopes: vec![SyncScope::Projects],
+                })
+                .await
+                .expect("trusted preview");
+            assert_eq!(preview.peer.device_id, peer_device_id);
+        }
+        left.stop().expect("left stop");
+        right.stop().expect("right stop");
+    }
+
+    #[test]
+    fn structured_transport_errors_are_actionable_and_round_trip() {
+        let error = wire_error_from_message("GRANT_SCOPE_MISMATCH: 方向或范围已改变，请重新连接");
+        assert_eq!(error.code, "GRANT_SCOPE_MISMATCH");
+        assert!(!error.retryable);
+        assert_eq!(error.protocol_version, PROTOCOL_VERSION);
+        let encoded = serde_json::to_vec(&error).expect("error json");
+        let decoded = decode_wire_error(&encoded).expect("error envelope");
+        assert_eq!(
+            format_wire_error(&decoded),
+            "GRANT_SCOPE_MISMATCH: 方向或范围已改变，请重新连接"
+        );
     }
 
     #[tokio::test]

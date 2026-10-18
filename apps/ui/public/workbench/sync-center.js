@@ -12,7 +12,17 @@
   var selectedPeerStorageKey = "renovel.sync.selectedPeerDeviceId";
   var selectedPlanKeys = Object.create(null);
   var activeGrantId = "";
+  var activeGrantExpiresAt = 0;
+  var activeGrantPeerDeviceId = "";
+  var activeGrantDirection = "";
   var handledConnectionRequests = Object.create(null);
+  var activeTransferId = "";
+  var transferState = null;
+  var transferEvents = [];
+  var transferEventSeq = 0;
+  var transferPollTimer = null;
+  var transferPollInFlight = false;
+  var lastExecuteRequest = null;
 
   function loadSelectedPeerDevice() {
     try {
@@ -136,16 +146,21 @@
     return /Android/i.test(String(navigator.userAgent || "")) ? "receive_from_peer" : "send_to_peer";
   }
 
-  function values() {
-    return {
-      address: String(document.querySelector("#renovel-sync-address") && document.querySelector("#renovel-sync-address").value || "").trim(),
-      port: Number(document.querySelector("#renovel-sync-port") && document.querySelector("#renovel-sync-port").value || 0),
-      code: String(document.querySelector("#renovel-sync-code") && document.querySelector("#renovel-sync-code").value || "").trim(),
+  function values(includePairing) {
+    var payload = {
       peerDeviceId: selectedPeerDeviceId || undefined,
       direction: String(document.querySelector("#renovel-sync-direction") && document.querySelector("#renovel-sync-direction").value || defaultDirection()),
       scopes: selectedScopes(),
       grantId: activeGrantId || undefined,
     };
+    // A trusted grant binds the endpoint and pairing identity. Do not replay
+    // stale form fields after a refresh or when the peer receives a new port.
+    if (includePairing || !activeGrantId) {
+      payload.address = String(document.querySelector("#renovel-sync-address") && document.querySelector("#renovel-sync-address").value || "").trim();
+      payload.port = Number(document.querySelector("#renovel-sync-port") && document.querySelector("#renovel-sync-port").value || 0);
+      payload.code = String(document.querySelector("#renovel-sync-code") && document.querySelector("#renovel-sync-code").value || "").trim();
+    }
+    return payload;
   }
 
   function planItemKey(item, index) {
@@ -207,6 +222,176 @@
     node.className = "renovel-sync-notice" + (danger ? " is-danger" : "");
   }
 
+  function transferRecord(payload) {
+    if (!payload || typeof payload !== "object") return {};
+    if (payload.transfer && typeof payload.transfer === "object") return payload.transfer;
+    if (payload.state && typeof payload.state === "object") return payload.state;
+    return payload;
+  }
+
+  function transferStatus(payload) {
+    var status = String((payload || {}).status || (payload || {}).state || (payload || {}).phase || "").toLowerCase();
+    if (["done", "complete", "completed", "success", "succeeded"].indexOf(status) >= 0) return "completed";
+    if (["cancelled", "canceled", "aborted"].indexOf(status) >= 0) return "cancelled";
+    if (["failed", "error", "rejected"].indexOf(status) >= 0) return "failed";
+    return status || "running";
+  }
+
+  function transferTerminal(payload) {
+    return ["completed", "failed", "cancelled"].indexOf(transferStatus(payload)) >= 0;
+  }
+
+  function numericProgress(payload) {
+    var source = transferRecord(payload);
+    var direct = Number(source.progress);
+    if (Number.isFinite(direct)) return direct <= 1 ? direct * 100 : Math.max(0, Math.min(100, direct));
+    var progress = source.progress && typeof source.progress === "object" ? source.progress : {};
+    var completed = Number(progress.completed ?? progress.done ?? source.completed ?? source.completedUnits ?? source.completedChapters);
+    var total = Number(progress.total ?? source.total ?? source.totalUnits ?? source.totalChapters);
+    if (Number.isFinite(completed) && Number.isFinite(total) && total > 0) return Math.max(0, Math.min(100, completed / total * 100));
+    return transferStatus(source) === "completed" ? 100 : 0;
+  }
+
+  function transferProjects(payload) {
+    var source = transferRecord(payload);
+    var rows = source.projects || source.projectProgress || source.projectStatuses || source.items || [];
+    if (Array.isArray(rows)) return rows;
+    if (!rows || typeof rows !== "object") return [];
+    return Object.keys(rows).map(function (key) {
+      var row = rows[key];
+      return row && typeof row === "object" ? Object.assign({ projectId: key }, row) : { projectId: key, status: row };
+    });
+  }
+
+  function rowProgress(row) {
+    var progress = numericProgress(row);
+    if (progress > 0) return progress;
+    var chapters = row && (row.chapters || row.chapterProgress || row.chapterCounts);
+    if (chapters && typeof chapters === "object") {
+      var completed = Number(chapters.completed ?? chapters.done ?? row.completedChapters);
+      var total = Number(chapters.total ?? row.totalChapters);
+      if (Number.isFinite(completed) && Number.isFinite(total) && total > 0) return completed / total * 100;
+    }
+    return progress;
+  }
+
+  function transferLabel(status) {
+    return ({ running: "同步中", completed: "已完成", failed: "失败", cancelled: "已取消" })[status] || status || "同步中";
+  }
+
+  function eventRows(payload) {
+    if (Array.isArray(payload)) return payload;
+    if (!payload || typeof payload !== "object") return [];
+    return Array.isArray(payload.events) ? payload.events : (Array.isArray(payload.items) ? payload.items : []);
+  }
+
+  function updateTransferControls() {
+    var status = transferStatus(transferState || {});
+    var active = Boolean(activeTransferId) && !transferTerminal(transferState || {});
+    var cancelButton = document.querySelector("#renovel-sync-transfer-cancel");
+    var retryButton = document.querySelector("#renovel-sync-transfer-retry");
+    if (cancelButton) cancelButton.disabled = !active;
+    if (retryButton) retryButton.disabled = !transferState || status === "running" || !failedProjectRows().length;
+    var progress = document.querySelector("#renovel-sync-progress");
+    if (progress) progress.setAttribute("aria-busy", active ? "true" : "false");
+  }
+
+  function failedProjectRows() {
+    return transferProjects(transferState).filter(function (row) {
+      var status = String(row && row.status || "").toLowerCase();
+      return row && (row.failed || row.error || ["failed", "error", "rejected"].indexOf(status) >= 0);
+    });
+  }
+
+  function renderTransfer() {
+    var panel = document.querySelector("#renovel-sync-progress");
+    if (!panel) return;
+    var source = transferRecord(transferState || {});
+    var status = transferStatus(source);
+    var percent = numericProgress(source);
+    var bar = document.querySelector("#renovel-sync-progress-bar");
+    var value = document.querySelector("#renovel-sync-progress-value");
+    var label = document.querySelector("#renovel-sync-progress-status");
+    var idNode = document.querySelector("#renovel-sync-transfer-id");
+    var summary = document.querySelector("#renovel-sync-transfer-summary");
+    if (bar) {
+      bar.style.width = percent.toFixed(1) + "%";
+      bar.setAttribute("aria-valuenow", String(Math.round(percent)));
+    }
+    if (value) value.textContent = Math.round(percent) + "%";
+    if (label) {
+      label.textContent = transferLabel(status);
+      label.className = "renovel-sync-progress-status" + (status === "failed" ? " is-danger" : status === "completed" ? " is-success" : "");
+    }
+    if (idNode) idNode.textContent = activeTransferId || source.transferId || "—";
+    if (summary) {
+      var completed = source.completed ?? source.completedUnits ?? source.completedChapters ?? (source.progress && source.progress.completed);
+      var total = source.total ?? source.totalUnits ?? source.totalChapters ?? (source.progress && source.progress.total);
+      var phase = source.phase || source.currentPhase || source.stage || "";
+      summary.textContent = (Number.isFinite(Number(completed)) && Number.isFinite(Number(total)) ? "已完成 " + completed + " / " + total : "") + (phase ? " · 当前阶段：" + phase : "");
+    }
+    var projects = document.querySelector("#renovel-sync-project-progress");
+    if (projects) {
+      projects.innerHTML = "";
+      var rows = transferProjects(source);
+      rows.forEach(function (row) {
+        var item = document.createElement("div");
+        item.className = "renovel-sync-project-progress-row";
+        item.setAttribute("data-project-id", String(row.projectId || row.id || ""));
+        var title = document.createElement("strong");
+        title.textContent = row.projectName || row.name || row.projectId || row.id || "未命名项目";
+        var detail = document.createElement("span");
+        var chapter = row.currentChapter || row.chapter || row.chapterTitle || "";
+        var phase = row.phase || row.stage || row.currentPhase || "";
+        var chapters = row.chapters || row.chapterProgress || {};
+        var counts = Number.isFinite(Number(chapters.completed)) ? Number(chapters.completed) + "/" + (Number(chapters.total) || "?") : (row.completedChapters !== undefined ? String(row.completedChapters) + "/" + (row.totalChapters || "?") : "");
+        detail.textContent = [counts ? "章节 " + counts : "", phase ? "阶段 " + phase : "", chapter ? "当前 " + chapter : "", row.error || ""].filter(Boolean).join(" · ");
+        var rowBar = document.createElement("div");
+        rowBar.className = "renovel-sync-project-progress-track";
+        var rowFill = document.createElement("span");
+        rowFill.style.width = Math.max(0, Math.min(100, rowProgress(row))) + "%";
+        rowBar.appendChild(rowFill);
+        item.appendChild(title);
+        item.appendChild(detail);
+        item.appendChild(rowBar);
+        projects.appendChild(item);
+      });
+      if (!rows.length) projects.innerHTML = '<p class="renovel-sync-empty">等待项目进度事件…</p>';
+    }
+    var log = document.querySelector("#renovel-sync-transfer-log");
+    if (log) {
+      log.innerHTML = "";
+      transferEvents.slice(-200).forEach(function (event) {
+        var line = document.createElement("li");
+        line.className = "renovel-sync-log-row" + (event.errorCode || event.error ? " is-danger" : "");
+        var seq = event.seq !== undefined ? "#" + event.seq + " " : "";
+        var type = event.dataType || event.data_type || "";
+        var title = event.projectName || event.projectId || event.chapterTitle || event.chapterId || "同步";
+        var detail = event.message || event.errorMessage || event.error || event.phase || event.stage || "";
+        line.textContent = seq + title + (type ? " · " + type : "") + (detail ? " · " + detail : "");
+        log.appendChild(line);
+      });
+      if (!log.children.length) log.innerHTML = '<li class="renovel-sync-empty">暂无同步日志</li>';
+    }
+    var errors = document.querySelector("#renovel-sync-transfer-errors");
+    if (errors) {
+      errors.innerHTML = "";
+      var errorItems = [];
+      var sourceErrors = source.errors || source.errorSummary || [];
+      if (!Array.isArray(sourceErrors)) sourceErrors = [sourceErrors];
+      sourceErrors.concat(transferEvents.filter(function (event) { return event.errorCode || event.error; })).forEach(function (error) {
+        if (!error) return;
+        var item = document.createElement("li");
+        item.textContent = typeof error === "string" ? error : [error.code || error.errorCode || "SYNC_ERROR", error.projectName || error.projectId || "", error.chapterTitle || error.chapterId || "", error.message || error.errorMessage || error.error || ""].filter(Boolean).join(" · ");
+        errors.appendChild(item);
+        errorItems.push(item);
+      });
+      if (!errorItems.length) errors.innerHTML = '<li class="renovel-sync-empty">没有错误</li>';
+    }
+    panel.hidden = !transferState && !transferEvents.length;
+    updateTransferControls();
+  }
+
   function render() {
     var root = ensureMount();
     root.innerHTML = '<div class="renovel-sync-shell">'
@@ -215,14 +400,20 @@
       + '<section class="renovel-sync-card renovel-sync-connection"><div class="renovel-sync-card-heading"><div><h2>局域网连接</h2><p>打开等待连接后，设备会在本地网络公布临时端口和配对码。</p></div><div class="renovel-sync-actions"><button class="renovel-sync-button primary" id="renovel-sync-start">等待连接</button><button class="renovel-sync-button ghost" id="renovel-sync-stop">停止监听</button></div></div><dl class="renovel-sync-details"><div><dt>设备 ID</dt><dd id="renovel-sync-device">—</dd></div><div><dt>监听地址</dt><dd id="renovel-sync-listener">—</dd></div><div><dt>配对码</dt><dd class="renovel-sync-code" id="renovel-sync-pairing-code">—</dd></div><div><dt>有效期</dt><dd id="renovel-sync-expires">—</dd></div></dl></section>'
       + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>首次配对 / 重新配对</h2><p>仅首次配对或端点失效时填写地址、端口和 6 位配对码。</p></div><button class="renovel-sync-button ghost" id="renovel-sync-refresh">刷新</button></div><div class="renovel-sync-form"><label>地址<input id="renovel-sync-address" placeholder="例如 192.168.1.20"></label><label>端口<input id="renovel-sync-port" type="number" min="1" max="65535" placeholder="对端监听端口"></label><label>6 位配对码<input id="renovel-sync-code" inputmode="numeric" maxlength="6" placeholder="等待对端显示"></label><button class="renovel-sync-button secondary" id="renovel-sync-pair">配对并信任</button></div><div id="renovel-sync-devices" class="renovel-sync-devices"></div></section>'
       + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>同步范围</h2><p>项目默认同步；预览只显示当前存在且本端更适合覆盖的项目，可逐项勾选。工程模板和模型配置只有勾选后才会传输。完整项目必须处于停止状态。</p></div></div><div class="renovel-sync-form"><label>方向<select id="renovel-sync-direction"><option value="send_to_peer">发送到对端</option><option value="receive_from_peer">从对端接收</option></select></label></div><div class="renovel-sync-scopes"><label><input class="renovel-sync-scope" type="checkbox" value="projects" checked>完整项目</label><label><input class="renovel-sync-scope" type="checkbox" value="project_templates">工程模板</label><label><input class="renovel-sync-scope" type="checkbox" value="models">模型配置</label></div><div class="renovel-sync-actions"><button class="renovel-sync-button secondary" id="renovel-sync-preview">预览同步</button><button class="renovel-sync-button primary" id="renovel-sync-execute" disabled>确认同步</button><button class="renovel-sync-button ghost" id="renovel-sync-cancel" disabled>取消</button></div><div id="renovel-sync-plan" class="renovel-sync-plan"></div></section>'
+      + '<section class="renovel-sync-card renovel-sync-progress-card" id="renovel-sync-progress" aria-live="polite" aria-busy="false" hidden><div class="renovel-sync-card-heading"><div><h2>同步进度</h2><p>任务会持续记录项目、章节、阶段和数据类型；断线后可按事件序号继续查看。</p></div><div class="renovel-sync-actions"><button class="renovel-sync-button ghost" id="renovel-sync-transfer-retry" disabled>重试失败项目</button><button class="renovel-sync-button ghost" id="renovel-sync-transfer-cancel" disabled>取消任务</button></div></div><div class="renovel-sync-progress-meta"><span id="renovel-sync-progress-status" role="status">等待同步</span><strong id="renovel-sync-progress-value">0%</strong><code id="renovel-sync-transfer-id">—</code></div><div class="renovel-sync-progress-track" role="progressbar" aria-label="同步总体进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="renovel-sync-progress-bar"></span></div><p id="renovel-sync-transfer-summary" class="renovel-sync-progress-summary"></p><div class="renovel-sync-progress-grid"><div><h3>项目与章节</h3><div id="renovel-sync-project-progress"></div></div><div><h3>同步日志</h3><ol id="renovel-sync-transfer-log" class="renovel-sync-transfer-log" role="log" aria-live="polite"></ol><h3>错误</h3><ul id="renovel-sync-transfer-errors" class="renovel-sync-transfer-errors" aria-live="assertive"></ul></div></div></section>'
       + '<section class="renovel-sync-card"><div class="renovel-sync-card-heading"><div><h2>已信任设备</h2><p>点击连接后，手机端确认一次即可建立短期同步授权；地址和端口从首次配对记录自动解析。</p></div></div><div id="renovel-sync-trusted" class="renovel-sync-devices"></div></section>'
       + '</div>';
     bind();
     loadSelectedPeerDevice();
     var direction = document.querySelector("#renovel-sync-direction");
     if (direction) direction.value = defaultDirection();
+    renderTransfer();
     void refresh();
-    if (!window.__RENOVEL_SYNC_POLL__) window.__RENOVEL_SYNC_POLL__ = window.setInterval(function () { if (routeActive() && !busy) void refresh(); }, 1000);
+    if (!window.__RENOVEL_SYNC_POLL__) window.__RENOVEL_SYNC_POLL__ = window.setInterval(function () {
+      if (!routeActive()) return;
+      if (!busy) void refresh();
+      if (activeTransferId) void pollTransfer();
+    }, 1000);
   }
 
   function bind() {
@@ -233,6 +424,8 @@
     document.querySelector("#renovel-sync-preview").onclick = function () { void preview(); };
     document.querySelector("#renovel-sync-execute").onclick = function () { void execute(); };
     document.querySelector("#renovel-sync-cancel").onclick = function () { void cancel(); };
+    document.querySelector("#renovel-sync-transfer-cancel").onclick = function () { void cancelTransfer(); };
+    document.querySelector("#renovel-sync-transfer-retry").onclick = function () { void retryFailedProjects(); };
   }
 
   function setBusy(value) {
@@ -247,10 +440,6 @@
   function updateState(next) {
     state = next || {};
     var direction = String(document.querySelector("#renovel-sync-direction") && document.querySelector("#renovel-sync-direction").value || defaultDirection());
-    var currentGrant = (state.grants || []).find(function (grant) {
-      return grant.peerDeviceId === selectedPeerDeviceId && grant.direction === direction && Number(grant.expiresAt || 0) > Math.floor(Date.now() / 1000);
-    });
-    activeGrantId = currentGrant ? currentGrant.grantId : "";
     handleConnectionRequests(state);
     var status = document.querySelector("#renovel-sync-status");
     if (!status) return;
@@ -268,6 +457,22 @@
     }
     if (!selectedPeerDeviceId && trustedDevices.length === 1) {
       selectPeerDevice(trustedDevices[0].deviceId);
+    }
+    var currentGrant = (state.grants || []).find(function (grant) {
+      return (grant.peerDeviceId || grant.peer_device_id) === selectedPeerDeviceId && (grant.direction || grant.syncDirection) === direction && Number(grant.expiresAt || grant.expires_at || 0) > Math.floor(Date.now() / 1000);
+    });
+    // Keep an already approved grant across state refreshes when the server
+    // omits expired/remote grant details from a compact state response.
+    if (currentGrant && (currentGrant.grantId || currentGrant.grant_id)) {
+      activeGrantId = currentGrant.grantId || currentGrant.grant_id;
+      activeGrantExpiresAt = Number(currentGrant.expiresAt || currentGrant.expires_at || 0);
+      activeGrantPeerDeviceId = selectedPeerDeviceId;
+      activeGrantDirection = direction;
+    } else if (!activeGrantId || activeGrantPeerDeviceId !== selectedPeerDeviceId || activeGrantDirection !== direction || (activeGrantExpiresAt && activeGrantExpiresAt <= Math.floor(Date.now() / 1000))) {
+      activeGrantId = "";
+      activeGrantExpiresAt = 0;
+      activeGrantPeerDeviceId = "";
+      activeGrantDirection = "";
     }
     var renderDevices = function (list, target, trustedList) {
       target.innerHTML = "";
@@ -313,7 +518,72 @@
   }
 
   function refresh() {
-    return call("sync_state").then(updateState).catch(function (error) { setNotice(error.message || String(error), true); });
+    return call("sync_state").then(function (next) {
+      updateState(next);
+      var current = next && (next.currentTransfer || next.transfer);
+      if (current && (current.transferId || current.id)) adoptTransfer(current);
+      return activeTransferId ? pollTransfer() : next;
+    }).catch(function (error) { setNotice(error.message || String(error), true); });
+  }
+
+  function adoptTransfer(payload) {
+    var source = transferRecord(payload);
+    var transferId = String(source.transferId || source.id || "").trim();
+    if (!transferId) return;
+    if (activeTransferId !== transferId) {
+      activeTransferId = transferId;
+      transferEventSeq = 0;
+      transferEvents = [];
+    }
+    transferState = Object.assign({}, transferState || {}, source, { transferId: activeTransferId });
+    renderTransfer();
+    if (transferTerminal(transferState)) stopTransferPolling();
+    else startTransferPolling();
+  }
+
+  function stopTransferPolling() {
+    if (transferPollTimer) window.clearInterval(transferPollTimer);
+    transferPollTimer = null;
+  }
+
+  function startTransferPolling() {
+    if (!activeTransferId || transferPollTimer) return;
+    transferPollTimer = window.setInterval(function () { void pollTransfer(); }, 700);
+    void pollTransfer();
+  }
+
+  function pollTransfer() {
+    if (!activeTransferId || transferPollInFlight) return Promise.resolve();
+    transferPollInFlight = true;
+    return Promise.all([
+      call("sync_transfer_state", { transferId: activeTransferId }),
+      call("sync_transfer_events", { transferId: activeTransferId, afterSeq: transferEventSeq }),
+    ]).then(function (responses) {
+      var next = transferRecord(responses[0]);
+      transferState = Object.assign({}, transferState || {}, next, { transferId: activeTransferId });
+      var eventPayload = responses[1];
+      var rows = eventRows(eventPayload);
+      rows.forEach(function (event) {
+        var sequence = Number(event && (event.seq ?? event.eventSeq ?? event.event_seq));
+        if (Number.isFinite(sequence)) transferEventSeq = Math.max(transferEventSeq, sequence);
+        transferEvents.push(event);
+      });
+      if (eventPayload && typeof eventPayload === "object") {
+        var nextSeq = Number(eventPayload.nextSeq ?? eventPayload.next_seq ?? eventPayload.cursor);
+        if (Number.isFinite(nextSeq)) transferEventSeq = Math.max(transferEventSeq, nextSeq);
+      }
+      if (transferEvents.length > 200) transferEvents = transferEvents.slice(-200);
+      renderTransfer();
+      if (transferTerminal(transferState)) {
+        stopTransferPolling();
+        setBusy(false);
+        setNotice(transferStatus(transferState) === "completed" ? "同步完成，已记录全部项目和章节进度" : "同步任务" + transferLabel(transferStatus(transferState)), transferStatus(transferState) === "failed");
+      }
+      return transferState;
+    }).catch(function (error) {
+      setNotice(error.message || String(error), true);
+      renderTransfer();
+    }).finally(function () { transferPollInFlight = false; });
   }
 
   function connect(device) {
@@ -351,7 +621,7 @@
   }
 
   function pair() {
-    var value = values();
+    var value = values(true);
     if (!value.address || !value.port || !value.code) { setNotice("请填写对端地址、端口和 6 位配对码", true); return Promise.resolve(); }
     setBusy(true);
     return call("sync_pair", value).then(function (payload) {
@@ -387,7 +657,18 @@
     var value = values();
     setBusy(true);
     var selectedPlan = Object.assign({}, plan, { items: items });
-    return call("sync_execute", Object.assign({}, value, { plan: selectedPlan })).then(function (payload) {
+    lastExecuteRequest = Object.assign({}, value, { plan: selectedPlan });
+    return call("sync_execute", lastExecuteRequest).then(function (payload) {
+      if (payload && (payload.transferId || payload.transfer || payload.status === "running")) {
+        adoptTransfer(payload);
+        startTransferPolling();
+        plan = null;
+        selectedPlanKeys = Object.create(null);
+        var asyncPlanNode = document.querySelector("#renovel-sync-plan");
+        if (asyncPlanNode) asyncPlanNode.innerHTML = "";
+        setNotice("同步任务已启动，正在接收项目和章节进度");
+        return payload;
+      }
       var report = payload.report || {};
       plan = null;
       selectedPlanKeys = Object.create(null);
@@ -400,7 +681,44 @@
   }
 
   function cancel() {
+    if (activeTransferId && !transferTerminal(transferState || {})) return cancelTransfer();
     return call("sync_cancel").then(function () { plan = null; selectedPlanKeys = Object.create(null); renderPlan(); updateExecuteButton(); setNotice("同步已取消"); }).catch(function (error) { setNotice(error.message || String(error), true); });
+  }
+
+  function cancelTransfer() {
+    if (!activeTransferId) return Promise.resolve();
+    return call("sync_transfer_cancel", { transferId: activeTransferId }).then(function (payload) {
+      transferState = Object.assign({}, transferState || {}, transferRecord(payload), { status: "cancelled", transferId: activeTransferId });
+      stopTransferPolling();
+      renderTransfer();
+      setNotice("同步任务已取消");
+    }).catch(function (error) { setNotice(error.message || String(error), true); });
+  }
+
+  function retryFailedProjects() {
+    if (!lastExecuteRequest || !transferState || transferStatus(transferState) === "running") return Promise.resolve();
+    var failed = failedProjectRows().map(function (row) { return String(row.projectId || row.id || row.projectName || row.name || ""); }).filter(Boolean);
+    var originalPlan = lastExecuteRequest.plan || {};
+    var originalItems = Array.isArray(originalPlan.items) ? originalPlan.items : [];
+    var items = originalItems.filter(function (item) {
+      if (!failed.length) return true;
+      var id = String(item.projectId || item.entityId || item.id || item.name || "");
+      return failed.indexOf(id) >= 0;
+    });
+    if (!items.length) { setNotice("没有可重试的失败项目", true); return Promise.resolve(); }
+    var request = Object.assign({}, lastExecuteRequest, { plan: Object.assign({}, originalPlan, { items: items }) });
+    setBusy(true);
+    return call("sync_execute", request).then(function (payload) {
+      lastExecuteRequest = request;
+      if (payload && (payload.transferId || payload.transfer || payload.status === "running")) {
+        adoptTransfer(payload);
+        startTransferPolling();
+        setNotice("失败项目已重新提交");
+      } else {
+        setNotice("失败项目重试完成");
+      }
+      return payload;
+    }).catch(function (error) { setNotice(error.message || String(error), true); }).finally(function () { setBusy(false); });
   }
 
   function revoke(deviceId) {
