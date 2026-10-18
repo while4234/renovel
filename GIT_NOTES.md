@@ -1,3 +1,9 @@
+## 2026-10-18 15:53 +08:00 — Resume approved rewrites before identification
+
+- Root cause: automatic resume entered the identification branch before applying durable approved-scene authorization; the scalar `chapterIds=` candidate request also returned HTTP 400, leaving the rewrite queue empty while identification filled the provider slots. Start recovery additionally requeued `succeeded_with_review` chapters.
+- Fix: approved rewrite-ready chapters bypass stale identification gating, automatic candidate reads fetch the full list and filter locally per poll, and storage recovery preserves `succeeded_with_review` checkpoints.
+- Validation: execution 49/49, workbench 52/52, renovel-storage 52/52, UI typecheck/build and desktop release build passed. Real Windows acceptance after pause→start showed AI rewrite first, no identification rows, exactly 3 running rewrite events with at most 3 queued, then pause cleared live rows.
+- Implementation commit: `faa5661` (`fix: prioritize approved rewrites on resume`).
 ## 2026-10-18 14:50 +08:00 — Automatic provider-slot event alignment
 
 - Root cause: a local rewrite plan and post-provider validation/publication shared the same transient task lifecycle, so the event panel could show more than the configured provider concurrency or show fewer rows while ready rewrite work was available.
