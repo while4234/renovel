@@ -22,7 +22,7 @@ Status: done
 ## Validation
 - UI typecheck passed; UI unit suite 154/154 passed.
 - `cargo test -p renovel-storage` passed: 56/56; targeted server workspace route test passed.
-- Desktop 21-chapter strict probe: `.codex/desktop-pagination-final-correction/state.json`; 1280x800, 21 chapters, 10/page, 1/3 and 3/3 boundary states, jump button, no horizontal overflow.
+- Desktop final EXE 21-chapter strict probe: `.codex/desktop-pagination-final-release/state.json`; an earlier correction build probe is `.codex/desktop-pagination-final-correction/state.json`. 1280x800, 21 chapters, 10/page, 1/3 and 3/3 boundary states, jump button, no horizontal overflow.
 - Desktop old project strict probe: `.codex/desktop-old-schema23-final/state.json`; 176 chapters, 18 pages, schema 23 opened successfully. Stage checks: summary 176/175, identification 176/172, rewrite 84/14; selected chapter summary/identification/rewrite content loaded; static failure-list count 0.
 - Final Android release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `76FE28C463D0A604A9FD1725E61EB60876E7FC174A0294B3ADCFFC13930EFD31`; APK v2 signature verified.
 - Final Android strict probe: `.codex/android-pagination-final-release/state.json`; emulator 411x914, 21 chapters, 10/page, page/jump/boundary checks passed, no horizontal overflow. Screenshot: `.codex/android-pagination-final-release/jump-last.png`.

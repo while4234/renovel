@@ -1246,3 +1246,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI 154/154, storage 56/56, targeted server route, desktop build, Android release build and APK v2 verification.
 - Final Android APK SHA-256: 76FE28C463D0A604A9FD1725E61EB60876E7FC174A0294B3ADCFFC13930EFD31.
 - Sync changes from the other computer remain unstaged and untouched.
+
+
+## 2026-10-18 — Final release desktop probe
+
+- Rebuilt desktop after schema 23 compatibility and reran the 21-chapter project probe against the final EXE: `.codex/desktop-pagination-final-release/state.json`; strict pass at 1280x800 with 10/page, jump, disabled first/last boundaries, and no horizontal overflow.
+- Restored the schema 23 user data directory afterward; database hash matches the protected backup.
