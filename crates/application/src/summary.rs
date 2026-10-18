@@ -552,22 +552,20 @@ impl SummaryService {
             .or_else(|| snapshot.get("processingMode"))
             .and_then(Value::as_str)
             .is_some_and(|value| matches!(value, "automatic" | "auto"));
-        // Automatic mode reserves one slot for the rewrite lane. The bridge
-        // dispatches one rewrite worker, so summary and rewrite calls share
-        // the configured project pool while a ready rewrite can start before
-        // the next summary batch is filled.
+        // The desktop automatic scheduler owns the shared priority pool for
+        // summary, identification, and rewrite requests.  A direct/full
+        // summary request must still honor the configured project limit; it
+        // cannot unconditionally reserve a rewrite slot because there may be
+        // no ready rewrite chapter (and older callers do not share the bridge
+        // pool).  Reserving one here made an automatic run with concurrency 3
+        // look permanently capped at two workers.
         // Concurrency is a scheduling limit, not part of the immutable model
         // input. A paused run keeps its source/model/template snapshot, but
         // its next worker pool must use the project's latest saved limit.
         // Read only this project's strategy so another project's settings or
         // active workers cannot change this run's pool.
         let configured_concurrency = project_concurrency(&self.storage, run.project_id, &snapshot);
-        let summary_concurrency =
-            if automatic_mode && chapter_ids.is_empty() && configured_concurrency > 1 {
-                configured_concurrency - 1
-            } else {
-                configured_concurrency
-            };
+        let summary_concurrency = configured_concurrency;
         // Semi-automatic runs retain the existing project-wide operation lock.
         // Automatic runs are fenced by the durable summary run and settings
         // lock, while rewrite publication takes short-lived chapter locks so

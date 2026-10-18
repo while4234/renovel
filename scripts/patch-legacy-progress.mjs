@@ -903,8 +903,12 @@ for (const [patchIndex, [original, replacement]] of activeTaskPatches.entries())
   // The monotonic task setter below is a newer migration of the same
   // active-task patch. Treat it as already applied when rerunning the build.
   if (!pipeline.includes(original)) {
-    if (patchIndex === 2 && pipeline.includes("this.activeTaskLogsByProject[t]||[]")) continue;
-    throw new Error("legacy pipeline asset is not at the expected revision (active task logs)");
+    if (patchIndex === 1 && pipeline.includes("activeTaskLogsForProject:t=>e=>t.activeTaskLogsByProject[e]||[],chapterStageStatusForProject")) continue;
+    if (patchIndex === 2 && (pipeline.includes("setProjectActiveChapterTitlesFromTasks") || pipeline.includes("this.activeTaskLogsByProject[t]||[]"))) continue;
+    if (patchIndex === 4 && pipeline.includes("setProjectActiveChapterTitlesFromTasks")) continue;
+    if (patchIndex === 7 && pipeline.includes("chapterStageStatusesByProject={},this.chapterStageStatusSequence=0")) continue;
+    if (patchIndex === 8 && pipeline.includes("const n={...this.chapterStageStatusesByProject}")) continue;
+    throw new Error(`legacy pipeline asset is not at the expected revision (active task logs ${patchIndex})`);
   }
   pipeline = pipeline.replace(original, replacement);
   activeTasksChanged = true;
@@ -954,6 +958,76 @@ if (pipeline.includes(startTaskClearMarker) && !pipeline.includes(startTaskClear
 }
 if (activeTasksChanged) await writeFile(pipelineAssetPath, pipeline, "utf8");
 
+// A progress frame can contain several chapters at once.  The legacy store
+// previously exposed only `lastChapterStageStatus`, so concurrent frames for
+// another chapter could overwrite the selected chapter's event before the
+// detail view reacted.  Keep one status per project and chapter, while
+// retaining the old field as inert compatibility state for older consumers.
+const chapterStatusStateMarker = "lastChapterStageStatus:null,activeChapterTitles:";
+const chapterStatusStateReplacement = "lastChapterStageStatus:null,chapterStageStatusesByProject:{},chapterStageStatusSequence:0,activeChapterTitles:";
+if (!pipeline.includes("chapterStageStatusesByProject:{}")) {
+  if (!pipeline.includes(chapterStatusStateMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (chapter status state)");
+  }
+  pipeline = pipeline.replace(chapterStatusStateMarker, chapterStatusStateReplacement);
+}
+
+const chapterStatusGetterMarker = "activeTaskLogsForProject:t=>e=>t.activeTaskLogsByProject[e]||[],recentLogs:";
+const chapterStatusGetterReplacement = "activeTaskLogsForProject:t=>e=>t.activeTaskLogsByProject[e]||[],chapterStageStatusForProject:t=>e=>t.chapterStageStatusesByProject[e]||{},recentLogs:";
+if (!pipeline.includes("chapterStageStatusForProject:t=>e=>")) {
+  if (!pipeline.includes(chapterStatusGetterMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (chapter status getter)");
+  }
+  pipeline = pipeline.replace(chapterStatusGetterMarker, chapterStatusGetterReplacement);
+}
+
+const chapterStatusActionMarker = "updateChapterStageStatus(t){this.lastChapterStageStatus=t}";
+const chapterStatusActionReplacement = "updateChapterStageStatus(t){if(!t?.projectId)return;const e=t.projectId,s=t.chapterId||`__stage:${t.stage??\"\"}`,n=(this.chapterStageStatusSequence||0)+1,o={...t,sequence:n},a={...this.chapterStageStatusesByProject[e]||{},[s]:o};this.chapterStageStatusSequence=n,this.chapterStageStatusesByProject={...this.chapterStageStatusesByProject,[e]:a}}";
+if (!pipeline.includes(chapterStatusActionReplacement)) {
+  if (!pipeline.includes(chapterStatusActionMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (chapter status action)");
+  }
+  pipeline = pipeline.replace(chapterStatusActionMarker, chapterStatusActionReplacement);
+}
+
+const visibleChapterTitlesActionMarker = "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs";
+const visibleChapterTitlesActionReplacement = "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveChapterTitlesFromTasks(t,e,s,n){if(!t)return;const o=Array.isArray(e)?e:[],c=o.length?o.filter(a=>{const i=a?.status;return i===\"running\"||i===\"queued\"||i==null&&n===\"running\"}):[],d=[...c.filter(a=>a?.status!==\"queued\"),...c.filter(a=>a?.status===\"queued\").slice(0,3)],i=[],r=new Set;for(const a of d){const l=a?.chapterId||a?.chapterTitle;if(!l||r.has(l))continue;r.add(l),i.push(a.chapterTitle||String(l))}this.setProjectActiveChapterTitles(t,o.length?i:Array.isArray(s)?[...new Set(s.filter(Boolean))]:[])},setProjectActiveTaskLogs";
+if (!pipeline.includes("setProjectActiveChapterTitlesFromTasks")) {
+  if (!pipeline.includes(visibleChapterTitlesActionMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (visible chapter titles)");
+  }
+  pipeline = pipeline.replace(visibleChapterTitlesActionMarker, visibleChapterTitlesActionReplacement);
+}
+
+const progressTitleSetterMarker = "this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectActiveTaskLogs(e.payload.projectId,e.payload.activeTaskLogs);";
+const progressTitleSetterReplacement = "this.setProjectActiveTaskLogs(e.payload.projectId,e.payload.activeTaskLogs);this.setProjectActiveChapterTitlesFromTasks(e.payload.projectId,e.payload.activeTaskLogs,d,c);";
+if (!pipeline.includes(progressTitleSetterReplacement)) {
+  if (!pipeline.includes(progressTitleSetterMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (progress title projection)");
+  }
+  pipeline = pipeline.replace(progressTitleSetterMarker, progressTitleSetterReplacement);
+}
+
+const clearChapterStatusMarker = "this.lastChapterStageStatus=null,this.activeChapterTitles=[],this.activeChapterTitlesByProject={},this.activeTaskLogsByProject={},this.lastStageStart=";
+const clearChapterStatusReplacement = "this.lastChapterStageStatus=null,this.chapterStageStatusesByProject={},this.chapterStageStatusSequence=0,this.activeChapterTitles=[],this.activeChapterTitlesByProject={},this.activeTaskLogsByProject={},this.lastStageStart=";
+if (!pipeline.includes(clearChapterStatusReplacement)) {
+  if (!pipeline.includes(clearChapterStatusMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (clear chapter statuses)");
+  }
+  pipeline = pipeline.replace(clearChapterStatusMarker, clearChapterStatusReplacement);
+}
+
+const clearProjectStatusMarker = "delete e[t];this.activeChapterTitlesByProject=e;const s={...this.activeTaskLogsByProject};delete s[t];this.activeTaskLogsByProject=s;this.runningProjectIds=";
+const clearProjectStatusReplacement = "delete e[t];this.activeChapterTitlesByProject=e;const s={...this.activeTaskLogsByProject};delete s[t];this.activeTaskLogsByProject=s;const n={...this.chapterStageStatusesByProject};delete n[t];this.chapterStageStatusesByProject=n;this.runningProjectIds=";
+if (!pipeline.includes(clearProjectStatusReplacement)) {
+  if (!pipeline.includes(clearProjectStatusMarker)) {
+    throw new Error("legacy pipeline asset is not at the expected revision (clear project statuses)");
+  }
+  pipeline = pipeline.replace(clearProjectStatusMarker, clearProjectStatusReplacement);
+}
+
+await writeFile(pipelineAssetPath, pipeline, "utf8");
+
 // A retryable automatic error is still an active project. Preserve the
 // running status when the project store records its error so the footer keeps
 // showing Pause and the active event log instead of exposing Start.
@@ -995,3 +1069,39 @@ ${activeTaskCssMarker}
 }
 
 await import("./patch-legacy-read-model.mjs");
+
+// The selected chapter detail must react to its own event even when other
+// chapters finish at the same time.  The read-model migration above keeps the
+// compact route watcher compatible with older bundles; replace the remaining
+// single-value watcher after that migration with the per-project aggregate.
+let hydratedProgress = await readFile(assetPath, "utf8");
+const legacySelectedChapterWatcher = "q(()=>E.lastChapterStageStatus,async M=>{";
+const selectedChapterWatcherEnd = "}),q(()=>E.lastPipelineComplete";
+const selectedChapterWatcherStart = hydratedProgress.indexOf(legacySelectedChapterWatcher);
+const selectedChapterWatcherStop = selectedChapterWatcherStart < 0
+  ? -1
+  : hydratedProgress.indexOf(selectedChapterWatcherEnd, selectedChapterWatcherStart);
+const selectedChapterWatcherReplacement = "q(()=>E.chapterStageStatusesByProject?.[l.value]||{},async M=>{let V=null;for(const ae of Object.values(M||{}))ae?.chapterId===f.value&&(!V||Number(ae.sequence||0)>Number(V.sequence||0))&&(V=ae);if(!V)return;const ae=V.chapterId,ve=Re.value.length>500?2e3:500;De&&clearTimeout(De),De=setTimeout(async()=>{await ye(),De=null},ve),ae&&ae===f.value&&setTimeout(async()=>{await _();if(!h.value)try{const loaded=await Z(\"get_chapter\",{id:ae,projectId:l.value}),position=m.currentChapters.findIndex(chapter=>chapter.id===ae);loaded?.success&&position>=0&&(m.currentChapters[position]={...m.currentChapters[position],...loaded.data})}catch(error){console.error(\"刷新改写章节详情失败\",error)}},500)}),q(()=>E.lastPipelineComplete";
+if (!hydratedProgress.includes("q(()=>E.chapterStageStatusesByProject?.[l.value]||{},async M=>{")) {
+  if (selectedChapterWatcherStart < 0 || selectedChapterWatcherStop < selectedChapterWatcherStart) {
+    throw new Error("legacy Progress asset is not at the expected revision (selected chapter status watcher)");
+  }
+  hydratedProgress = hydratedProgress.slice(0, selectedChapterWatcherStart)
+    + selectedChapterWatcherReplacement
+    + hydratedProgress.slice(selectedChapterWatcherStop + selectedChapterWatcherEnd.length);
+  await writeFile(assetPath, hydratedProgress, "utf8");
+}
+
+// ChapterNavigation used the same single event field for its local list.  It
+// now consumes the newest sequence in the current project's aggregate, so a
+// completion for chapter N cannot be lost behind a completion for chapter N+1.
+hydratedProgress = await readFile(assetPath, "utf8");
+const legacyNavigationWatcher = "q(()=>s.lastChapterStageStatus,v=>{v&&R(v)})";
+const navigationWatcherReplacement = "q(()=>s.chapterStageStatusesByProject?.[m.projectId]||{},v=>{let C=null;for(const B of Object.values(v||{}))C&&Number(C.sequence||0)>=Number(B?.sequence||0)||(C=B);C&&R(C)})";
+if (!hydratedProgress.includes(navigationWatcherReplacement)) {
+  if (!hydratedProgress.includes(legacyNavigationWatcher)) {
+    throw new Error("legacy Progress asset is not at the expected revision (chapter navigation watcher)");
+  }
+  hydratedProgress = hydratedProgress.replace(legacyNavigationWatcher, navigationWatcherReplacement);
+  await writeFile(assetPath, hydratedProgress, "utf8");
+}

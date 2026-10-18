@@ -104,6 +104,11 @@ test("legacy stage rollback clears execution fences and can advance after a back
   // Restarting from a previously reached merge checkpoint must pin stage 4
   // before the first refresh/provider request, not only after completion.
   assert.match(bridge, /case "start_rewrite_stage": \{[\s\S]*?projectStageOverrides\.set\(projectId, 4\);[\s\S]*?projectStatusOverrides\.set\(projectId, "running"\)/);
+  // Automatic pause/resume keeps the durable rewrite stage and the already
+  // admitted chapter order instead of rebuilding a fresh front-of-queue batch.
+  assert.match(bridge, /initialAutomaticStage/);
+  assert.match(bridge, /automaticRewriteQueueOrder/);
+  assert.match(bridge, /persistAutomaticRewriteQueueOrder/);
 });
 
 test("legacy identification stage waits for the explicit Continue action", async () => {
@@ -546,6 +551,94 @@ test("active task store deduplicates repeated chapter rows by operation", async 
   );
 });
 
+test("pipeline chapter status events stay isolated per project and chapter", async () => {
+  const source = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const listeners = new Map();
+  const context = {
+    u: (_name, definition) => definition,
+    r: async (event, callback) => { listeners.set(event, callback); return () => undefined; },
+    l: async () => ({ success: true }),
+    n: { EXTRACT_BOOK: 1 },
+    p: { RUNNING: "running", PENDING: "pending", COMPLETED: "completed", ERROR: "error" },
+    i: { RUNNING: "running", PENDING: "pending" },
+    o: () => ({ updateProjectStatus: () => undefined }),
+    Date,
+    Set,
+    Object,
+    Number,
+    console,
+  };
+  const definition = runInNewContext(
+    `${source.replace(/^import.*?;import.*?;/, "").replace(/export\{g as usePipelineStore\};/, "")}\ng;`,
+    context,
+  );
+  const store = { ...definition.state(), ...definition.actions };
+  await store.initEventListeners();
+  const progress = listeners.get("pipeline-progress");
+  progress({ payload: { projectId: "project-a", chapterId: "chapter-1", status: "running", stage: 4, activeTaskLogs: [] } });
+  progress({ payload: { projectId: "project-a", chapterId: "chapter-2", status: "running", stage: 4, activeTaskLogs: [] } });
+  progress({ payload: { projectId: "project-b", chapterId: "chapter-1", status: "error", stage: 4, activeTaskLogs: [] } });
+
+  assert.equal(store.lastChapterStageStatus, null, "the aggregate must be the source of truth");
+  assert.equal(store.chapterStageStatusesByProject["project-a"]["chapter-1"].status, "running");
+  assert.equal(store.chapterStageStatusesByProject["project-a"]["chapter-2"].status, "running");
+  assert.equal(store.chapterStageStatusesByProject["project-b"]["chapter-1"].status, "error");
+  assert.ok(
+    store.chapterStageStatusesByProject["project-b"]["chapter-1"].sequence
+      > store.chapterStageStatusesByProject["project-a"]["chapter-2"].sequence,
+  );
+});
+
+test("active chapter titles exclude terminal history and expose only the first three queued chapters", async () => {
+  const source = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const listeners = new Map();
+  const context = {
+    u: (_name, definition) => definition,
+    r: async (event, callback) => { listeners.set(event, callback); return () => undefined; },
+    l: async () => ({ success: true }),
+    n: { EXTRACT_BOOK: 1 },
+    p: { RUNNING: "running", PENDING: "pending", COMPLETED: "completed", ERROR: "error" },
+    i: { RUNNING: "running", PENDING: "pending" },
+    o: () => ({ updateProjectStatus: () => undefined }),
+    Date,
+    Set,
+    Object,
+    Number,
+    console,
+  };
+  const definition = runInNewContext(
+    `${source.replace(/^import.*?;import.*?;/, "").replace(/export\{g as usePipelineStore\};/, "")}\ng;`,
+    context,
+  );
+  const store = { ...definition.state(), ...definition.actions };
+  await store.initEventListeners();
+  listeners.get("pipeline-progress")({ payload: {
+    projectId: "project-a",
+    status: "running",
+    activeChapterTitles: ["历史终态章节", "过期标题"],
+    activeTaskLogs: [
+      { stage: 4, operation: "rewrite", chapterId: "running", chapterTitle: "运行章节", status: "running" },
+      { stage: 4, operation: "rewrite", chapterId: "done", chapterTitle: "完成章节", status: "completed" },
+      { stage: 4, operation: "rewrite", chapterId: "failed", chapterTitle: "失败章节", status: "error" },
+      { stage: 4, operation: "rewrite", chapterId: "queued-1", chapterTitle: "排队一", status: "queued" },
+      { stage: 4, operation: "rewrite", chapterId: "queued-2", chapterTitle: "排队二", status: "queued" },
+      { stage: 4, operation: "rewrite", chapterId: "queued-3", chapterTitle: "排队三", status: "queued" },
+      { stage: 4, operation: "rewrite", chapterId: "queued-4", chapterTitle: "排队四", status: "queued" },
+      { stage: 4, operation: "rewrite", chapterId: "queued-1", chapterTitle: "排队一", taskId: "scene-2", status: "queued" },
+    ],
+  } });
+
+  assert.deepEqual(Array.from(store.activeChapterTitlesByProject["project-a"]), ["运行章节", "排队一", "排队二", "排队三"]);
+});
+
+test("rewrite details hydrate the selected compact chapter from the per-chapter event map", async () => {
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  assert.match(progress, /chapterStageStatusesByProject\?\.\[l\.value\]/);
+  assert.match(progress, /刷新改写章节详情失败/);
+  assert.match(progress, /Z\("get_chapter",\{id:ae,projectId:l\.value\}/);
+  assert.doesNotMatch(progress, /lastChapterStageStatus/);
+});
+
 test("rewrite progress listeners are ready before route reads and do not regress running rows", async () => {
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
@@ -572,7 +665,7 @@ test("technical retry excludes too-short rewrite results", async () => {
 test("legacy update_chapter cannot authorize a chapter without source-bound scenes", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /case "update_chapter"/);
-  assert.match(bridge, /scene-candidates\?chapterIds%5B%5D=/);
+  assert.match(bridge, /scene-candidates\?chapterIds=/);
   assert.match(bridge, /NO_APPROVED_SCENE/);
 });
 
@@ -768,12 +861,15 @@ test("automatic concurrency refreshes after pause and shares the project pool ac
   const summary = await read("crates/application/src/summary.rs");
   assert.match(bridge, /const initialBatch = batch\.slice\(0, slots\)/);
   assert.match(bridge, /execution\.queuedRewrite\.add\(key\)/);
-  assert.match(bridge, /while \(slots > 0 && manualRewriteTasks\.length === 0 && retryRewriteTasks\.length === 0 && rewriteTasks\.length === 0\)/);
+  assert.match(bridge, /const rewriteHasPendingWork = Boolean\(/);
+  assert.match(bridge, /while \(slots > 0[\s\S]*!rewriteHasPendingWork/);
   assert.match(bridge, /let rewriteExecution = rewriteExecutions\.get\(projectId\)/);
   assert.match(bridge, /onChapterStarted/);
   assert.match(bridge, /onChapterSettled/);
   assert.match(bridge, /execution\.retryReadyAt\.has\(key\)/);
-  assert.match(bridge, /configuredConcurrency - execution\.activeTasks\.size - execution\.queuedRewrite\.size/);
+  assert.match(bridge, /activeSummaryTaskCount/);
+  assert.match(bridge, /activeRewriteReservationCount/);
+  assert.match(bridge, /queuedRewrite/);
   assert.match(bridge, /chapterIds: \[chapterId\]/);
   assert.match(bridge, /readProjectSettings\(options\.requestJson, projectId\)/);
   assert.match(bridge, /strategy\.concurrency \?\? strategy\.maxConcurrency/);

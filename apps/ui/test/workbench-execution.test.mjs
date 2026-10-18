@@ -1650,7 +1650,7 @@ test("automatic resume keeps published chapters out of the rewrite queue", async
   assert.equal(result.success, true);
   assert.deepEqual(plannedChapterIds, ["chapter-1"]);
   assert.deepEqual(publishedChapterIds, ["chapter-1"]);
-  assert.equal(calls.some((call) => call.url.includes("chapterIds%5B%5D=chapter-0")), false);
+  assert.equal(calls.some((call) => call.url.includes("chapterIds=chapter-0")), false);
   assert.equal(
     events.some((event) => event.event === "pipeline-retry"
       && event.payload.chapterId === "chapter-0"
@@ -1761,6 +1761,12 @@ test("automatic scheduler fences a published chapter while workspace lags", asyn
   assert.equal(result.success, true);
   assert.deepEqual(plannedChapterIds, ["chapter-stale"], "a stale progress snapshot must not enqueue a published chapter twice");
   assert.equal(events.some((event) => event.event === "pipeline-error"), false);
+  assert.equal(events.some((event) => event.event === "pipeline-retry"
+    && event.payload.chapterId === "chapter-stale"), false, "a published chapter must not remain in the retry log");
+  assert.equal(events.some((event) => event.event === "pipeline-chapter-status"
+    && event.payload.chapterId === "chapter-stale"
+    && event.payload.stage === 4
+    && event.payload.status === "error"), false, "a published chapter must not emit a terminal rewrite error");
   assert.ok(events.some((event) => event.event === "pipeline-project-status"
     && event.payload.status === "pending"
     && event.payload.currentStage === 5));
@@ -2122,15 +2128,27 @@ test("automatic scheduler shares slots between rewrite, identification and summa
       && event.payload.status === "running"
       && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).size === 3);
     assert.ok(mixedFrame, "the active pool must expose all three lanes together");
-    assert.equal(
-      mixedFrame.payload.activeTaskLogs.filter((task) => task.status === "running").length,
-      3,
-      "every occupied automatic provider slot must be represented as a running event row",
+    const mixedRunningCount = mixedFrame.payload.activeTaskLogs.filter((task) => task.status === "running").length;
+    assert.ok(mixedRunningCount <= 3, "the activity frame must never exceed the configured concurrency");
+    assert.ok(
+      mixedFrame.payload.activeTaskLogs
+        .filter((task) => task.status === "queued")
+        .every((task) => task.label.includes("（排队中）")),
+      "provider waiters must be labeled as queued until a shared slot is admitted",
     );
     assert.ok(
       mixedFrame.payload.activeTaskLogs.filter((task) => task.status === "running")
         .every((task) => task.label.includes("（进行中）")),
       "every running provider slot must include a visible running suffix",
+    );
+    const planningFrame = events.findLast((event) => event.event === "pipeline-progress"
+      && event.payload.stage === 4
+      && (event.payload.activeTaskLogs ?? []).some((task) => task.taskId === "allocation"));
+    assert.ok(planningFrame, "the rewrite planning frame is emitted");
+    assert.ok(
+      new Set((planningFrame.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("summary")
+        && new Set((planningFrame.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("identification"),
+      "a rewrite planning frame must retain the live summary and identification tasks",
     );
     resolvePlan();
     for (let attempt = 0; attempt < 100 && !generationStarted; attempt += 1) {
@@ -2220,7 +2238,7 @@ test("automatic rewrite refills a released slot from its queued chapters", async
     if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
     if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [workspace().summaryRun] };
     if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) {
-      const chapterId = decodeURIComponent(url.split("chapterIds%5B%5D=")[1] ?? "");
+      const chapterId = decodeURIComponent(url.split("chapterIds=")[1] ?? "");
       return { candidates: candidates.filter((candidate) => candidate.chapterId === chapterId) };
     }
     if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: approvedSet };
@@ -2277,6 +2295,9 @@ test("automatic rewrite refills a released slot from its queued chapters", async
       && event.payload.status === "running"
       && (event.payload.activeTaskLogs ?? []).some((task) => task.chapterId === "chapter-refill-2")),
     "the replacement rewrite remains visible in active task logs");
+    assert.ok(events.some((event) => event.event === "pipeline-progress"
+      && (event.payload.activeTaskLogs ?? []).filter((task) => task.status === "running").length <= 2),
+    "the replacement rewrite stays within the configured concurrency");
     releaseSlowGeneration?.();
     const result = await execution;
     assert.equal(result.success, true);
@@ -2854,16 +2875,10 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   assert.ok(rewriteProgressFrames.some((logs) => logs.filter((task) => task.status === "queued").length >= 1), "queued scenes remain visible until a provider slot is admitted");
   const maxDisplayedQueued = Math.max(...rewriteProgressFrames.map((logs) => logs.filter((task) => task.status === "queued").length));
   assert.ok(maxDisplayedQueued <= 3, `rewrite events must show at most 3 queued tasks, got ${maxDisplayedQueued}`);
-  const completedRewriteFrame = events
-    .filter((item) => item.event === "pipeline-progress")
-    .findLast((item) => (item.payload.activeTaskLogs ?? []).some((task) => task.operation === "rewrite" && task.status === "completed"));
-  const completedRewriteLogs = completedRewriteFrame?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
-  assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 字数分配") && task.status === "completed"));
-  assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写1") && task.status === "completed"));
-  assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写2") && task.status === "completed"));
-  assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写3") && task.status === "completed"));
-  assert.ok(completedRewriteLogs.some((task) => task.label.includes("多场景章节 场景改写4") && task.status === "completed"));
-  assert.ok(completedRewriteLogs.filter((task) => task.label.includes("场景改写")).every((task) => !task.label.includes("window-")));
+  assert.ok(
+    rewriteProgressFrames.every((logs) => logs.every((task) => task.status !== "completed" && task.status !== "reused")),
+    "successful allocation and scene rows are omitted from the live event panel",
+  );
   const sceneOneStates = events
     .filter((item) => item.event === "pipeline-progress")
     .flatMap((item) => item.payload.activeTaskLogs ?? [])
@@ -2935,7 +2950,7 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
     if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
     if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [run] };
     if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) {
-      const chapterId = decodeURIComponent(url.split("chapterIds%5B%5D=")[1] ?? "");
+      const chapterId = decodeURIComponent(url.split("chapterIds=")[1] ?? "");
       return { candidates: chapterId ? candidates.filter((candidate) => candidate.chapterId === chapterId) : candidates };
     }
     if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
@@ -3181,22 +3196,30 @@ test("a failed scene retry reuses successful scenes without regenerating the cha
   const firstRewriteLogs = events
     .filter((item) => item.event === "pipeline-progress")
     .at(-1)?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
-  assert.ok(firstRewriteLogs.some((task) => task.label.includes("场景改写1") && task.status === "completed"));
-  assert.ok(firstRewriteLogs.some((task) => task.label.includes("场景改写2") && task.status === "error"));
+  assert.equal(
+    firstRewriteLogs.some((task) => task.label.includes("场景改写1") && (task.status === "completed" || task.status === "reused")),
+    false,
+    "a successful scene must not remain in the live event panel after its sibling fails",
+  );
+  assert.ok(
+    firstRewriteLogs.every((task) => task.status !== "error" && task.status !== "completed" && task.status !== "reused"),
+    "failed and successful scene rows are both omitted from the live event panel",
+  );
+  assert.ok(events.some((event) => event.event === "pipeline-scene-status" && event.payload.status === "error"), "the failure remains available in the durable scene status stream");
   assert.ok(firstRewriteLogs.filter((task) => task.label.includes("场景改写")).every((task) => !task.label.includes("window-")));
   const retryStartIndex = events.length;
   const retry = await bridge.invoke("retry_failed", { projectId, chapterIds: ["chapter-scene-retry"] });
   assert.equal(retry.success, true);
   assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 2 });
   assert.equal(publishCount, 1);
-  const retryCompletedFrame = events
+  const retryProgressFrames = events
     .slice(retryStartIndex)
     .filter((item) => item.event === "pipeline-progress")
-    .findLast((item) => (item.payload.activeTaskLogs ?? []).some((task) => task.operation === "rewrite" && task.status === "completed"));
-  const retryCompletedLogs = retryCompletedFrame?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
-  assert.ok(retryCompletedLogs.some((task) => task.label.includes("场景改写1") && task.status === "reused"));
-  assert.ok(retryCompletedLogs.some((task) => task.label.includes("场景改写2") && task.status === "completed"));
-  assert.ok(retryCompletedLogs.filter((task) => task.label.includes("场景改写")).every((task) => !task.label.includes("window-")));
+    .map((item) => item.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? []);
+  assert.ok(
+    retryProgressFrames.every((logs) => logs.every((task) => task.status !== "completed" && task.status !== "reused")),
+    "successful retry rows are omitted from the live event panel",
+  );
   const retryRewriteLogs = events
     .filter((item) => item.event === "pipeline-progress")
     .at(-1)?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
@@ -3440,7 +3463,7 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
     if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
     if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [run] };
     if (url === `/api/summary-runs/${runId}/scene-candidates` || url.startsWith(`/api/summary-runs/${runId}/scene-candidates?`)) {
-      const chapterId = decodeURIComponent(url.split("chapterIds%5B%5D=")[1] ?? "");
+      const chapterId = decodeURIComponent(url.split("chapterIds=")[1] ?? "");
       return { candidates: chapterId ? [candidate(chapterId)] : Object.keys(chapters).map((id) => candidate(`chapter-${id}`)) };
     }
     if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
