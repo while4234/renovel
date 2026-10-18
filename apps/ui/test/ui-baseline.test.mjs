@@ -7,6 +7,14 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (file) => readFile(path.join(root, file), "utf8");
 
+function componentSource(bundle, startMarker, endMarker, label) {
+  const start = bundle.indexOf(startMarker);
+  const end = bundle.indexOf(endMarker, start);
+  assert.ok(start >= 0, `the legacy bundle still contains ${label}`);
+  assert.ok(end > start, `the ${label} component has a bounded bundle section`);
+  return bundle.slice(start, end);
+}
+
 test("design tokens cover light, dark, focus and status states", async () => {
   const css = await read("apps/ui/src/styles.css");
   for (const token of ["--color-background", "--color-surface", "--color-text", "--color-accent", "--focus-ring", "--color-success", "--color-warning", "--color-danger"]) {
@@ -34,6 +42,59 @@ test("the novel workbench keeps Android navigation reachable", async () => {
   assert.match(mobileCss, /href="#\/model-management"/);
   assert.match(mobileCss, /href="#\/prompt-management"/);
   assert.match(mobileCss, /arco-trigger-popup\.arco-tooltip/);
+});
+
+test("processing event rows stay hidden while stage summaries remain available", async () => {
+  const [progress, pipeline, patchScript, projectAsset, bridgeSource] = await Promise.all([
+    read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js"),
+    read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js"),
+    read("scripts/patch-legacy-progress.mjs"),
+    read("apps/ui/public/workbench/assets/project-CxYZdS6r.js"),
+    read("apps/ui/src/workbench-bridge.ts"),
+  ]);
+  const identify = componentSource(
+    progress,
+    'Bo=ie({__name:"StagePanelIdentify"',
+    "zo=le(Bo",
+    "scene identification summary",
+  );
+  const summary = componentSource(
+    progress,
+    'So=ie({__name:"StagePanelSummary"',
+    "bo=le(So",
+    "summary panel",
+  );
+  const rewrite = componentSource(
+    progress,
+    'qo=ie({__name:"StagePanelRewrite"',
+    "ei=le(qo",
+    "rewrite summary",
+  );
+
+  // Active task rows and their event labels are removed from the rendered
+  // surface. The pipeline store remains an internal source of truth so
+  // retry, pause and recovery flows do not lose their task state.
+  assert.doesNotMatch(progress, /data-renovel-active-task-logs|class:"active-task-logs"|class:"failure-list"/);
+  assert.doesNotMatch(identify, /class:"failure-list"|未完成章节/);
+  assert.doesNotMatch(summary, /class:"failure-list"/);
+  assert.doesNotMatch(rewrite, /class:"failure-list"/);
+  assert.match(pipeline, /activeTaskLogsByProject/);
+  assert.match(pipeline, /setProjectActiveTaskLogs/);
+
+  for (const label of ["总结统计", "识别统计", "改写统计", "总结进度", "识别进度", "改写进度"]) {
+    assert.match(`${summary}\n${identify}\n${rewrite}`, new RegExp(label));
+  }
+
+  // The legacy patcher must remain safe to run repeatedly while no longer
+  // injecting the event footer into the generated component.
+  assert.match(patchScript, /patched\.includes\(patch\.replacement\)/);
+  assert.doesNotMatch(patchScript, /name:\s*["']active task logs in processing footer["']/);
+  assert.doesNotMatch(patchScript, /compiledActiveTaskLogRender|activeTaskCssMarker/);
+  assert.match(progress, /getChapterPage\(m\.projectId/);
+  assert.match(progress, /pageSize/);
+  assert.match(projectAsset, /getChapterPage\(r,t=\{\}\)/);
+  assert.match(bridgeSource, /case "get_chapter_page"/);
+  assert.match(bridgeSource, /query\.set\("page"/);
 });
 
 test("the novel workbench uses protocol-specific custom provider labels", async () => {

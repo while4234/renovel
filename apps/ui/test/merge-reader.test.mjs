@@ -16,6 +16,30 @@ function mergeStageSource(progressBundle) {
   return progressBundle.slice(start, end);
 }
 
+function chapterNavigationSource(progressBundle) {
+  const start = progressBundle.indexOf('Jn=ie({__name:"ChapterNavigation"');
+  const end = progressBundle.indexOf("Zn=le(Jn", start);
+  assert.ok(start >= 0, "the legacy progress bundle still contains chapter navigation");
+  assert.ok(end > start, "the chapter navigation component has a bounded bundle section");
+  return progressBundle.slice(start, end);
+}
+
+function expectedChapterPage(totalItems, rawPage) {
+  const pageCount = Math.max(1, Math.ceil(totalItems / 10));
+  const numericPage = Number(rawPage);
+  const page = Number.isFinite(numericPage)
+    ? Math.min(pageCount, Math.max(1, Math.trunc(numericPage)))
+    : 1;
+  const firstIndex = (page - 1) * 10;
+  return {
+    page,
+    pageCount,
+    visibleCount: Math.max(0, Math.min(10, totalItems - firstIndex)),
+    canPrevious: page > 1,
+    canNext: page < pageCount,
+  };
+}
+
 function annotationHookSource(bridge) {
   const start = bridge.indexOf("function addSceneAnnotations");
   const end = bridge.indexOf("var annotationTimer", start);
@@ -172,6 +196,56 @@ test("merge chapter navigation keeps boundary and keyboard semantics", async () 
   assert.match(navigation, /aria-label/);
   assert.match(navigation, /disabled/);
   assert.match(navigation, /(?:index|first|last|chapter|selected|current)/i);
+});
+
+test("chapter navigation paginates ten chapters with accessible boundary and jump controls", async () => {
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const navigation = chapterNavigationSource(progress);
+
+  // The chapter list is intentionally bounded. These data markers are the
+  // cross-platform contract used by desktop and Android acceptance checks.
+  for (const marker of [
+    /data-renovel-chapter-pagination/,
+    /data-renovel-page-items/,
+    /data-renovel-page-prev/,
+    /data-renovel-page-next/,
+    /data-renovel-page-input/,
+    /data-renovel-page-jump-button/,
+    /chapter-page-.*currentPage/,
+  ]) {
+    assert.match(navigation, marker);
+  }
+  assert.match(navigation, /上一页/);
+  assert.match(navigation, /下一页/);
+  assert.match(navigation, /type\s*[:=]\s*["']button["']/);
+  assert.match(navigation, /aria-label/);
+  assert.match(navigation, /disabled/);
+  assert.match(navigation, /(?:currentPage|pageIndex|pageNumber|totalPages|pageCount)/i);
+  assert.match(navigation, /(?:slice|Math\.ceil|ceil)/);
+  assert.match(navigation, /(?:pageSize|itemsPerPage|perPage|pageLimit)[^0-9]{0,32}10|10[^a-zA-Z]{0,32}(?:pageSize|itemsPerPage|perPage|pageLimit)/i);
+  assert.match(navigation, /(?:inputmode|type\s*[:=]\s*["']number["'])/i);
+  assert.match(navigation, /(?:jump|goToPage|pageInput|page-input|跳转|change|keydown)/i);
+  assert.match(navigation, /(?:Math\.max|Math\.min|clamp|\?\?)/);
+});
+
+test("chapter pagination contract covers one, ten, eleven, last-page and invalid jumps", () => {
+  const cases = [
+    { total: 1, input: 1, page: 1, pageCount: 1, visibleCount: 1, canPrevious: false, canNext: false },
+    { total: 10, input: 1, page: 1, pageCount: 1, visibleCount: 10, canPrevious: false, canNext: false },
+    { total: 11, input: 1, page: 1, pageCount: 2, visibleCount: 10, canPrevious: false, canNext: true },
+    { total: 11, input: 2, page: 2, pageCount: 2, visibleCount: 1, canPrevious: true, canNext: false },
+    { total: 23, input: 99, page: 3, pageCount: 3, visibleCount: 3, canPrevious: true, canNext: false },
+    { total: 23, input: "invalid", page: 1, pageCount: 3, visibleCount: 10, canPrevious: false, canNext: true },
+  ];
+  for (const expected of cases) {
+    assert.deepEqual(expectedChapterPage(expected.total, expected.input), {
+      page: expected.page,
+      pageCount: expected.pageCount,
+      visibleCount: expected.visibleCount,
+      canPrevious: expected.canPrevious,
+      canNext: expected.canNext,
+    }, `unexpected pagination result for ${expected.total} chapters and input ${expected.input}`);
+  }
 });
 
 test("merge reader loads a deterministic original-or-rewrite body through the parent bridge", async () => {

@@ -547,6 +547,39 @@ struct WorkspaceQuery {
     /// Restrict the read model to one chapter.  Chapter refreshes triggered by
     /// the legacy progress panel use this form after each terminal task event.
     chapter_id: Option<String>,
+    /// Return only one page of chapter index metadata.  Omitting both values
+    /// preserves the legacy full-list workspace response.
+    #[serde(default)]
+    page: Option<usize>,
+    #[serde(default)]
+    page_size: Option<usize>,
+    /// Optional stage-aware filtering for paged chapter navigation.  The
+    /// legacy bridge sends these values so the server can count and slice the
+    /// filtered set without transferring every chapter to the WebView.
+    #[serde(default)]
+    stage: Option<u8>,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+const WORKSPACE_PAGE_SIZE_DEFAULT: usize = 10;
+const WORKSPACE_PAGE_SIZE_MAX: usize = 100;
+
+fn normalize_workspace_page_size(value: Option<usize>) -> usize {
+    value
+        .unwrap_or(WORKSPACE_PAGE_SIZE_DEFAULT)
+        .clamp(1, WORKSPACE_PAGE_SIZE_MAX)
+}
+
+fn summary_status_is_complete(status: &str) -> bool {
+    matches!(status.to_ascii_lowercase().as_str(), "completed" | "succeeded")
+}
+
+fn rewrite_status_is_complete(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "completed" | "succeeded" | "passed" | "current"
+    )
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -3770,7 +3803,11 @@ fn build_project_workspace(
                     .as_deref()
                     .map(str::trim)
                     .filter(|id| !id.is_empty());
-                let index_view = query.view.as_deref() == Some("index");
+                let page_requested = (query.page.is_some() || query.page_size.is_some())
+                    && requested_chapter_id.is_none();
+                let page_size = normalize_workspace_page_size(query.page_size);
+                let requested_page = query.page.unwrap_or(1).max(1);
+                let index_view = query.view.as_deref() == Some("index") || page_requested;
                 let compact_workspace = (query.summary_only || query.progress_only || index_view)
                     && requested_chapter_id.is_none();
                 let current_rewrites = storage
@@ -3779,9 +3816,99 @@ fn build_project_workspace(
                     .into_iter()
                     .map(|revision| (revision.chapter_id.clone(), revision))
                     .collect::<HashMap<_, _>>();
-                let chapters = index.iter()
-                    .filter(|chapter| requested_chapter_id.is_none_or(|id| chapter.id == id))
-                    .map(|node| {
+                let summary_by_chapter = summary_chapters
+                    .iter()
+                    .map(|task| (task.chapter_id.as_str(), task))
+                    .collect::<HashMap<_, _>>();
+                let filtered_index = index
+                    .iter()
+                    .filter(|chapter| {
+                        if let Some(chapter_id) = requested_chapter_id {
+                            if chapter.id != chapter_id {
+                                return false;
+                            }
+                        }
+                        let Some(stage) = query.stage else {
+                            return true;
+                        };
+                        if matches!(stage, 1 | 2 | 3 | 5) {
+                            return true;
+                        }
+                        let task = summary_by_chapter.get(chapter.id.as_str()).copied();
+                        let needs_rewrite = task
+                            .and_then(|task| summary_availability.get(&task.id))
+                            .map(|availability| availability.2)
+                            .unwrap_or(false);
+                        match stage {
+                            // Summary and identification are review surfaces:
+                            // keep every chapter in the navigation so an
+                            // older project's completed results remain
+                            // reachable.
+                            2 | 3 => true,
+                            // Rewrite navigation is scoped to chapters marked
+                            // by scene identification. Keep terminal rewrite
+                            // rows in the result so an older project's
+                            // completed output remains visible and reviewable.
+                            4 => needs_rewrite,
+                            _ => true,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let chapter_count = filtered_index.len();
+                let completed_count = query.stage.filter(|stage| matches!(stage, 2 | 3 | 4)).map(|stage| {
+                    filtered_index
+                        .iter()
+                        .filter(|chapter| match stage {
+                            1 => true,
+                            2 => summary_by_chapter
+                                .get(chapter.id.as_str())
+                                .map(|task| summary_status_is_complete(&task.summary_status))
+                                .unwrap_or(false),
+                            3 => summary_by_chapter
+                                .get(chapter.id.as_str())
+                                .map(|task| {
+                                    summary_status_is_complete(&task.identification_status)
+                                })
+                                .unwrap_or(false),
+                            4 => current_rewrites
+                                .get(&chapter.id)
+                                .map(|revision| rewrite_status_is_complete(&revision.status))
+                                .unwrap_or(false),
+                            5 => true,
+                            _ => false,
+                        })
+                        .count()
+                });
+                let total_pages = if page_requested {
+                    chapter_count.max(1).div_ceil(page_size)
+                } else {
+                    1
+                };
+                let page = if page_requested {
+                    requested_page.min(total_pages)
+                } else {
+                    1
+                };
+                let mut page_info = json!({
+                    "page": page,
+                    "pageSize": page_size,
+                    "total": chapter_count,
+                    "totalPages": total_pages,
+                    "dynamic": true,
+                });
+                if let Some(completed) = completed_count {
+                    page_info["completed"] = json!(completed);
+                }
+                let chapter_nodes = if page_requested {
+                    filtered_index
+                        .into_iter()
+                        .skip((page - 1) * page_size)
+                        .take(page_size)
+                        .collect::<Vec<_>>()
+                } else {
+                    filtered_index
+                };
+                let chapters = chapter_nodes.into_iter().map(|node| {
                         let chapter_id = node.id.clone();
                         let original = if query.progress_only || index_view { String::new() } else { storage.read_split_chapter_text(node).unwrap_or_default() };
                         let current = current_rewrites.get(&chapter_id)
@@ -3864,11 +3991,9 @@ fn build_project_workspace(
                             }
                             payload
                         });
-                        let summary = summary_chapters
-                            .iter()
-                            .find(|chapter| {
-                                chapter.chapter_id == chapter_id
-                            })
+                        let summary = summary_by_chapter
+                            .get(chapter_id.as_str())
+                            .copied()
                             .map(|chapter| {
                                 if index_view {
                                     summary_chapter_index_payload(chapter, summary_availability.get(&chapter.id).copied().unwrap_or_default())
@@ -3969,6 +4094,11 @@ fn build_project_workspace(
                         "summarySkipChapterIds": skipped_chapters,
                         "workbenchCheckpoint": workbench_checkpoint,
                         "chapters": chapters,
+                        "pageInfo": if page_requested {
+                            page_info
+                        } else {
+                            serde_json::Value::Null
+                        },
                         "workspace": {"stage": durable_summary_stage, "reopenable": true},
                     })),
                 )
@@ -8043,6 +8173,31 @@ mod tests {
         );
         assert_eq!(index["chapters"][0]["rewriteHistory"], json!([]));
         assert!(index["snapshot"].get("modelConfigJson").is_none());
+
+        let paged = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/workspace?view=index&page=2&pageSize=1&stage=1",
+                        snapshot.project_id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(paged.status(), StatusCode::OK);
+        let paged: serde_json::Value =
+            serde_json::from_slice(&to_bytes(paged.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(paged["chapters"].as_array().unwrap().len(), 1);
+        assert_eq!(paged["chapters"][0]["id"], "chapter-1");
+        assert_eq!(paged["pageInfo"]["page"], 2);
+        assert_eq!(paged["pageInfo"]["pageSize"], 1);
+        assert_eq!(paged["pageInfo"]["total"], 2);
+        assert_eq!(paged["pageInfo"]["totalPages"], 2);
+        assert_eq!(paged["pageInfo"]["dynamic"], true);
         for (chapter_id, query, expected, source_type) in [
             ("chapter-0", "", rewritten_text, "rewrite"),
             (

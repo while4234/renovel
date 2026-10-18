@@ -1050,9 +1050,60 @@
     }) || null;
   }
 
-  function mergeReaderScrollToChapter(index) {
+  var mergeReaderChapterPageSize = 10;
+
+  function mergeReaderChapterPaginationRoot() {
+    var navigation = document.querySelector(".chapter-navigation");
+    if (!navigation) return null;
+    var marker = navigation.querySelector("[data-renovel-chapter-pagination], [data-renovel-page-items]");
+    if (marker) return marker;
+    return navigation.hasAttribute("data-renovel-chapter-pagination") || navigation.hasAttribute("data-renovel-page-items")
+      ? navigation
+      : null;
+  }
+
+  function mergeReaderChapterPage(index) {
+    return Math.floor(Number(index) / mergeReaderChapterPageSize) + 1;
+  }
+
+  function mergeReaderDispatchChapterGoTo(index, title, chapterId) {
+    var pagination = mergeReaderChapterPaginationRoot();
+    if (!pagination || !Number.isFinite(Number(index)) || Number(index) < 0) return false;
+    var chapterIndex = Math.floor(Number(index));
+    var page = mergeReaderChapterPage(chapterIndex);
+    var detail = {
+      index: chapterIndex,
+      chapterIndex: chapterIndex,
+      page: page,
+      pageNumber: page,
+      pageSize: mergeReaderChapterPageSize,
+      title: String(title || ""),
+      chapterId: String(chapterId || ""),
+    };
+    var event = null;
+    try {
+      if (typeof CustomEvent === "function") {
+        event = new CustomEvent("renovel:chapter-go-to", { bubbles: true, composed: true, detail: detail });
+      } else if (document.createEvent) {
+        event = document.createEvent("CustomEvent");
+        event.initCustomEvent("renovel:chapter-go-to", true, false, detail);
+      }
+      if (!event || typeof pagination.dispatchEvent !== "function") return false;
+      pagination.dispatchEvent(event);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function mergeReaderScrollToChapter(index, title, chapterId) {
+    // Paged ChapterNavigation instances expose a stable DOM marker and handle
+    // this event by switching pages. Dispatching on the marked element lets
+    // Vue, document-level, and window-level listeners all receive the same
+    // request through normal event bubbling.
+    if (mergeReaderDispatchChapterGoTo(index, title, chapterId)) return true;
     var scroller = document.querySelector(".chapter-navigation .chapter-list");
-    if (!scroller || index < 0) return;
+    if (!scroller || index < 0) return false;
     var component = scroller.__vueParentComponent;
     var candidates = [];
     while (component && candidates.length < 4) {
@@ -1077,6 +1128,7 @@
         scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
       } catch (_) {}
     }
+    return moved;
   }
 
   function mergeReaderResetContentScroll() {
@@ -1258,12 +1310,18 @@
   }
 
   function mergeReaderRevealAndClick(index, title, chapterId) {
-    mergeReaderScrollToChapter(index);
+    var moved = mergeReaderScrollToChapter(index, title, chapterId);
     var attempts = 0;
     var find = function () {
       if (mergeReaderClickChapter(title, chapterId)) return;
       attempts += 1;
-      if (attempts < 12) window.setTimeout(find, 35);
+      if (attempts < 30) {
+        // The paged component renders its ten rows asynchronously after the
+        // event. The virtual-list fallback also benefits from a second wake-up
+        // when a recycled row has not appeared yet.
+        if (!moved) mergeReaderScrollToChapter(index, title, chapterId);
+        window.setTimeout(find, 40);
+      }
     };
     find();
   }

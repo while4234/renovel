@@ -2919,17 +2919,28 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             exportFormat: normalizeExportFormat(config.exportFormat),
           });
         }
-        case "list_chapters": {
+        case "list_chapters":
+        case "get_chapter_page": {
           const projectId = stringValue(value.projectId);
           currentProjectId = projectId;
-          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
+          const query = new URLSearchParams({ view: "index" });
+          const page = numberValue(value.page);
+          const pageSize = numberValue(value.pageSize ?? value.page_size);
+          if (Number.isInteger(page) && page > 0) query.set("page", String(page));
+          if (Number.isInteger(pageSize) && pageSize > 0) query.set("pageSize", String(pageSize));
+          const stage = numberValue(value.stage);
+          if (Number.isInteger(stage) && stage > 0) query.set("stage", String(stage));
+          const mode = stringValue(value.mode).trim();
+          if (mode) query.set("mode", mode);
+          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?${query.toString()}`);
           const skippedChapterIds = summarySkipChapterIdsFromWorkspace(payload);
           const chapters = (Array.isArray(payload.chapters) ? payload.chapters : []).map((chapter) => projectChapter(projectId, payload, record(chapter), [], skippedChapterIds));
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
             rememberChapterProject(chapterId, projectId);
           }
-          return result({ chapters });
+          const pageInfo = record(payload.pageInfo ?? payload.page_info);
+          return result({ chapters, ...(Object.keys(pageInfo).length > 0 ? { pageInfo } : {}) });
         }
         case "get_chapter": {
           const chapterId = stringValue(value.id ?? value.chapterId);

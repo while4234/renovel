@@ -138,7 +138,7 @@ test("automatic paused workspaces keep identification and rewrite navigation ava
   const patcher = await read("scripts/patch-legacy-progress.mjs");
   assert.match(progress, /h\.project\?\.defaultMode==="auto"&&a\.value!==Y\.RUNNING&&s\.value>=k\.SUMMARIZE&&u\.stage<k\.MERGE_BOOK/);
   assert.match(progress, /n=S\(\(\)=>r\.isManualMode\|\|r\.selectedStage===k\.REWRITE\|\|r\.currentStage===k\.REWRITE\)/);
-  assert.match(progress, /key:`\$\{R\.operation\}:\$\{R\.chapterId\}:\$\{R\.taskId\|\|R\.windowId\|\|R\.sceneIndex\|\|""\}:\$\{R\.status\|\|""\}`/);
+  assert.doesNotMatch(progress, /activeTaskLogsByProject|active-task-log|data-renovel-active-task-logs/);
   assert.doesNotMatch(progress, /c\.isRunning&&t\.activeTaskLogsByProject/);
   assert.match(pipeline, /a\.currentStage!==4/);
   assert.match(pipeline, /a\.taskId\|\|a\.windowId\|\|a\.sceneIndex/);
@@ -231,8 +231,8 @@ test("legacy summary recovery stays stage-aware after a cold restart", async () 
   assert.match(progress, /activeStage=S\(\(\)=>identifyView\.value\?k\.IDENTIFY:k\.SUMMARIZE\)/);
   assert.match(progress, /visibleFailures=S\(\(\)=>v\.value\)/);
   assert.match(progress, /stageStatus\?\.\[activeStage\.value\]\?\.status===x\.ERROR/);
-  assert.match(progress, /visibleFailures\.value\.length>0\?\(p\(\),w\("div",\{key:3,class:"failure-list"/);
-  assert.doesNotMatch(progress, /v\.value\.length>0\?\(p\(\),w\("div",\{key:3,class:"failure-list"/);
+  assert.doesNotMatch(progress, /class:"failure-list"/);
+  assert.match(patchScript, /summaryFailureMarker/);
 
   // Detail retry actions use the stage-specific status, command payload, and
   // wording for both summary and scene identification recovery.
@@ -459,7 +459,7 @@ test("summary retries publish the active chapter and clear it in finally", async
   assert.match(bridge, /projectStageOverrides\.set\(projectId, nextStage\)/);
 });
 
-test("automatic processing exposes separate chapter rewrite task logs for every lane", async () => {
+test("automatic processing keeps separate chapter task logs internally while the progress surface stays summary-only", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
@@ -473,15 +473,10 @@ test("automatic processing exposes separate chapter rewrite task logs for every 
   assert.match(bridge, /activeTaskLogs,/);
   assert.match(pipeline, /activeTaskLogsByProject/);
   assert.match(pipeline, /setProjectActiveTaskLogs/);
-  assert.match(progress, /data-renovel-active-task-logs/);
-  assert.match(progress, /activeTaskLogsByProject/);
+  assert.doesNotMatch(progress, /data-renovel-active-task-logs|class:"active-task-logs"/);
   assert.match(progress, /刷新改写章节详情失败/);
-  // The conditional log subtree must use the compiler's block helpers. A
-  // hand-built element here makes the pause transition misalign dynamic
-  // children and drops the settings button's click handler in WebView.
-  assert.match(progress, /activeTaskLogsByProject\?\.\[c\.projectId\]\?\.length\?\(p\(\),w\("div",\{key:0,class:"active-task-logs"/);
-  assert.match(patchScript, /compiledActiveTaskLogRender/);
-  assert.match(patchScript, /active processing tasks/);
+  assert.doesNotMatch(patchScript, /compiledActiveTaskLogRender|active processing tasks/);
+  assert.match(patchScript, /patched\.includes\(patch\.replacement\)/);
 });
 
 test("active task logs stay project-scoped and are cleared when that project stops", async () => {
@@ -647,7 +642,7 @@ test("rewrite progress listeners are ready before route reads and do not regress
   assert.match(pipeline, /if\(this\.listenersPromise\)return this\.listenersPromise/);
   assert.match(pipeline, /o\?\.status==="running"&&a\.status==="queued"\?s\.push\(o\)/);
   assert.match(progress, /await E\.initEventListeners\(\);if\(l\.value\)\{await F\(\);await ye\(\);\}/);
-  assert.match(progress, /key:`\$\{R\.operation\}:\$\{R\.chapterId\}:\$\{R\.taskId\|\|R\.windowId\|\|R\.sceneIndex\|\|""\}:\$\{R\.status\|\|""\}`/);
+  assert.doesNotMatch(progress, /activeTaskLogsByProject|active-task-log|data-renovel-active-task-logs/);
   assert.match(patchScript, /listener single-flight/);
   assert.match(patchScript, /monotonic running state/);
 });

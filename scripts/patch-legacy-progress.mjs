@@ -133,23 +133,6 @@ const patches = [
     original: "onClick:J=>P(W)}",
     replacement: 'onClick:J=>P(W),"data-chapter-id":W.id}',
   },
-  {
-    name: "active task logs in processing footer",
-    alreadyPatched: '"data-renovel-active-task-logs":"processing"',
-    original: 'e("div",pc,[e("div",{class:te(["progress-bar",{"is-running":c.isRunning,"is-completed":P.value===100}])},[e("div",{class:"progress-fill",style:Ie({width:P.value+"%"})},null,4)],2)]),e("div",_c,',
-    replacement: 'e("div",pc,[e("div",{class:te(["progress-bar",{"is-running":c.isRunning,"is-completed":P.value===100}])},[e("div",{class:"progress-fill",style:Ie({width:P.value+"%"})},null,4)],2)]),c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?e("div",{class:"active-task-logs","data-renovel-active-task-logs":"processing",role:"status","aria-live":"polite"},t.activeTaskLogsByProject[c.projectId].map(R=>e("div",{class:"active-task-log",key:`${R.operation}:${R.chapterId}`},[e("span",{class:"active-task-log-label"},R.label||`${R.stageName}：${R.chapterTitle}`)]))):U("",!0),e("div",_c,',
-  },
-  {
-    name: "active task logs keep rewrite subtasks distinct",
-    alreadyPatched: 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}:${R.status||""}`',
-    original: 'key:`${R.operation}:${R.chapterId}`',
-    replacement: 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}`',
-  },
-  {
-    name: "rewrite task logs remain visible after failure",
-    original: 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?',
-    replacement: 't.activeTaskLogsByProject?.[c.projectId]?.length?',
-  },
 ];
 
 let patched = source;
@@ -165,15 +148,6 @@ for (const patch of patches) {
     throw new Error(`legacy Progress asset is not at the expected revision (${patch.name})`);
   }
   patched = patched.replace(patch.original, patch.replacement);
-  changed = true;
-}
-
-// The active-task footer should remain visible after a rewrite failure so the
-// scene rows explain which calls succeeded and which one needs a retry.
-const runningActiveTaskLogGuard = 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?';
-const retainedActiveTaskLogGuard = 't.activeTaskLogsByProject?.[c.projectId]?.length?';
-if (patched.includes(runningActiveTaskLogGuard)) {
-  patched = patched.replace(runningActiveTaskLogGuard, retainedActiveTaskLogGuard);
   changed = true;
 }
 
@@ -585,29 +559,6 @@ if (!patched.includes('aria-label":"项目设置"') && patched.includes(settings
   changed = true;
 }
 
-// The first active-task-log patch created ordinary VNodes directly from the
-// render function. That bypasses Vue's block tracking; when pause removes the
-// conditional node, patchBlockChildren can then misalign the following footer
-// subtree and drop its click listeners. Migrate that older shape to the same
-// openBlock/createElementBlock/renderList form emitted by the compiler.
-const legacyActiveTaskLogRender = 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?e("div",{class:"active-task-logs","data-renovel-active-task-logs":"processing",role:"status","aria-live":"polite"},t.activeTaskLogsByProject[c.projectId].map(R=>e("div",{class:"active-task-log",key:`${R.operation}:${R.chapterId}`},[e("span",{class:"active-task-log-label"},R.label||`${R.stageName}：${R.chapterTitle}`)]))):U("",!0)';
-const compiledActiveTaskLogRender = 'c.isRunning&&t.activeTaskLogsByProject?.[c.projectId]?.length?(p(),w("div",{key:0,class:"active-task-logs","data-renovel-active-task-logs":"processing",role:"status","aria-live":"polite"},[(p(!0),w(ne,null,de(t.activeTaskLogsByProject[c.projectId],R=>(p(),w("div",{key:`${R.operation}:${R.chapterId}`,class:"active-task-log"},[e("span",{class:"active-task-log-label"},R.label||`${R.stageName}：${R.chapterTitle}`)]))),128))])):U("",!0)';
-if (!patched.includes(compiledActiveTaskLogRender) && patched.includes(legacyActiveTaskLogRender)) {
-  patched = patched.replace(legacyActiveTaskLogRender, compiledActiveTaskLogRender);
-  changed = true;
-}
-
-// Vue reuses a row when its key contains only the task identity.  A queued
-// scene therefore keeps the old text after the same task is admitted and its
-// label changes to “进行中”. Include the status in the key so the visible row
-// is replaced at the queued -> running -> terminal transitions.
-const statusBlindActiveTaskKey = 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}`';
-const statusAwareActiveTaskKey = 'key:`${R.operation}:${R.chapterId}:${R.taskId||R.windowId||R.sceneIndex||""}:${R.status||""}`';
-if (patched.includes(statusBlindActiveTaskKey) && !patched.includes(statusAwareActiveTaskKey)) {
-  patched = patched.replace(statusBlindActiveTaskKey, statusAwareActiveTaskKey);
-  changed = true;
-}
-
 // A rewrite completion updates the chapter list first, while the selected
 // chapter object can still be the compact index row without rewritten text.
 // Hydrate that selected chapter immediately after its terminal event so the
@@ -637,6 +588,177 @@ if (patched.includes(lateProjectRouteInit)) {
   changed = true;
 }
 
+// Keep the chapter navigator compact for large projects. The legacy bundle
+// uses a virtual scroller, but a 964-chapter list still forces users to drag
+// through an enormous sidebar. Page the already-filtered stage list in fixed
+// groups of ten while preserving the existing chapter-list/chapter-item DOM
+// classes used by the reader bridge and desktop/Android CSS.
+{
+  const navigationMarker = 'Jn=ie({__name:"ChapterNavigation"';
+  const navigationStart = patched.indexOf(navigationMarker);
+  const navigationEnd = navigationStart < 0 ? -1 : patched.indexOf('}),Zn=le(Jn', navigationStart);
+  if (navigationStart < 0 || navigationEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (chapter pagination)");
+  }
+  let navigation = patched.slice(navigationStart, navigationEnd);
+  // Summary and identification pages are review surfaces and therefore keep
+  // every chapter in the list. Rewrite stays focused on chapters marked for
+  // rewriting, including terminal rows from older projects.
+  const chapterFilterStart = navigation.indexOf('d=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=i.value');
+  const chapterFilterEnd = chapterFilterStart < 0 ? -1 : navigation.indexOf('}),f=S(()=>', chapterFilterStart);
+  if (chapterFilterStart >= 0 && chapterFilterEnd >= 0 && !navigation.includes('return v===k.REWRITE?C.filter(J=>J.needsRewrite===!0||J.needsRewrite===1):C})')) {
+    const chapterFilterReplacement = 'd=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=i.value;return v===k.REWRITE?C.filter(J=>J.needsRewrite===!0||J.needsRewrite===1):C})';
+    navigation = `${navigation.slice(0, chapterFilterStart)}${chapterFilterReplacement}${navigation.slice(chapterFilterEnd + 2)}`;
+    changed = true;
+  }
+  const navigationStateMarker = 'l=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=v!==k.EXTRACT_BOOK&&v!==k.MERGE_BOOK;return d.value.filter(B=>C&&b(B,v)?!1:B.stageStatus?.[v]?.status===x.COMPLETED).length}),$=async()=>';
+  const navigationStateReplacement = 'l=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=v!==k.EXTRACT_BOOK&&v!==k.MERGE_BOOK;return d.value.filter(B=>C&&b(B,v)?!1:B.stageStatus?.[v]?.status===x.COMPLETED).length}),pageSize=10,currentPage=K(1),pageMeta=K(null),pageLoading=K(!1),pageError=K(""),pageInput=K("1"),pageInputInvalid=K(!1),pageApiAvailable=S(()=>typeof t.getChapterPage==="function"),pageTotal=S(()=>{const v=pageMeta.value;return Number(v?.total??v?.totalCount??v?.totalChapters??v?.pagination?.total??0)||0}),totalPages=S(()=>Math.max(1,Math.ceil((pageApiAvailable.value&&!m.isManualMode&&pageTotal.value>0?pageTotal.value:d.value.length)/pageSize))),pageItems=S(()=>pageApiAvailable.value&&!m.isManualMode?d.value:d.value.slice((currentPage.value-1)*pageSize,currentPage.value*pageSize)),setPage=v=>{const C=String(v??"").trim(),B=/^[1-9]\\d*$/.test(C)?Number(C):NaN;if(!Number.isInteger(B)||B<1||B>totalPages.value){pageInputInvalid.value=!0,pageInput.value=String(currentPage.value);return}pageInputInvalid.value=!1,currentPage.value=B,pageInput.value=String(B)},goPrevious=()=>setPage(currentPage.value-1),goNext=()=>setPage(currentPage.value+1),onPageInput=v=>{pageInputInvalid.value=!1,pageInput.value=String(v?.target?.value??"")},onPageKeydown=v=>{v.key==="Enter"&&(v.preventDefault(),setPage(pageInput.value))},onPageBlur=()=>setPage(pageInput.value),$=async()=>';
+  if (!navigation.includes('pageItems=S(()=>')) {
+    if (!navigation.includes(navigationStateMarker)) {
+      throw new Error("legacy Progress asset is not at the expected revision (chapter pagination state)");
+    }
+    navigation = navigation.replace(navigationStateMarker, navigationStateReplacement);
+    changed = true;
+  }
+  const legacyPageItemsState = 'pageItems=S(()=>pageApiAvailable.value?d.value:d.value.slice((currentPage.value-1)*pageSize,currentPage.value*pageSize))';
+  const manualAwarePageItemsState = 'pageItems=S(()=>pageApiAvailable.value&&!m.isManualMode?d.value:d.value.slice((currentPage.value-1)*pageSize,currentPage.value*pageSize))';
+  if (navigation.includes(legacyPageItemsState)) {
+    navigation = navigation.replace(legacyPageItemsState, manualAwarePageItemsState);
+    changed = true;
+  }
+  const pageBlurMarker = 'onPageBlur=()=>setPage(pageInput.value),';
+  if (navigation.includes(pageBlurMarker) && !navigation.includes('jumpPage=()=>setPage(pageInput.value)')) {
+    navigation = navigation.replace(pageBlurMarker, `${pageBlurMarker}jumpPage=()=>setPage(pageInput.value),`);
+    changed = true;
+  }
+
+  const navigationWatcherMarker = 'q(()=>n.chapters,v=>{m.isManualMode&&v&&v.length>0&&(i.value=v.map(C=>({id:C.id,index:C.index,title:C.title,wordCount:C.wordCount,status:"active",needsRewrite:!1,ignored:!1,rewrittenContent:C.content,stageStatus:{}})))},{deep:!0}),q(()=>s.lastStageComplete';
+  const navigationWatcherReplacement = 'q(()=>n.chapters,v=>{m.isManualMode&&v&&v.length>0&&(i.value=v.map(C=>({id:C.id,index:C.index,title:C.title,wordCount:C.wordCount,status:"active",needsRewrite:!1,ignored:!1,rewrittenContent:C.content,stageStatus:{}})))},{deep:!0}),q(()=>[m.projectId,m.currentStage],()=>{currentPage.value=1,pageInput.value="1"}),q(()=>totalPages.value,v=>{currentPage.value=Math.min(Math.max(currentPage.value,1),v),pageInput.value=String(currentPage.value)}),q(()=>s.lastStageComplete';
+  if (!navigation.includes('q(()=>[m.projectId,m.currentStage],()=>{currentPage.value=1')) {
+    if (!navigation.includes(navigationWatcherMarker)) {
+      throw new Error("legacy Progress asset is not at the expected revision (chapter pagination watcher)");
+    }
+    navigation = navigation.replace(navigationWatcherMarker, navigationWatcherReplacement);
+    changed = true;
+  }
+
+  if (navigation.includes('items:d.value')) {
+    navigation = navigation.replace('items:d.value', 'items:pageItems.value');
+    changed = true;
+  }
+  if (navigation.includes('class:"chapter-list",items:pageItems.value') && !navigation.includes('data-renovel-page-items')) {
+    navigation = navigation.replace('class:"chapter-list",items:pageItems.value', 'class:"chapter-list","data-renovel-page-items":"true",key:"chapter-page-"+currentPage.value,items:pageItems.value');
+    changed = true;
+  } else if (navigation.includes('data-renovel-page-items') && !navigation.includes('key:"chapter-page-"+currentPage.value')) {
+    navigation = navigation.replace('"data-renovel-page-items":"true",items:pageItems.value', '"data-renovel-page-items":"true",key:"chapter-page-"+currentPage.value,items:pageItems.value');
+    changed = true;
+  }
+
+  const navigationStatsMarker = 'f=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK;return v===k.EXTRACT_BOOK||v===k.MERGE_BOOK?d.value.length:d.value.filter(C=>!b(C,v)).length}),l=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=v!==k.EXTRACT_BOOK&&v!==k.MERGE_BOOK;return d.value.filter(B=>C&&b(B,v)?!1:B.stageStatus?.[v]?.status===x.COMPLETED).length})';
+  const navigationStatsReplacement = 'f=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK;return pageApiAvailable.value&&pageTotal.value>0?pageTotal.value:v===k.EXTRACT_BOOK||v===k.MERGE_BOOK?d.value.length:d.value.filter(C=>!b(C,v)).length}),l=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=Number(pageMeta.value?.completed??pageMeta.value?.completedCount??NaN);return pageApiAvailable.value&&Number.isFinite(C)?C:d.value.filter(B=>v!==k.EXTRACT_BOOK&&v!==k.MERGE_BOOK&&b(B,v)?!1:B.stageStatus?.[v]?.status===x.COMPLETED).length})';
+  if (navigation.includes(navigationStatsMarker)) {
+    navigation = navigation.replace(navigationStatsMarker, navigationStatsReplacement);
+    changed = true;
+  }
+
+  // Prefer the paginated bridge/store API for pipeline projects. Manual mode
+  // keeps its local chapter source because it is already loaded in memory.
+  if (!navigation.includes('pageLoad=async')) {
+    const loadStart = navigation.indexOf('$=async()=>{try{');
+    const loadEnd = loadStart < 0 ? -1 : navigation.indexOf('},g=v=>', loadStart);
+    if (loadStart < 0 || loadEnd < 0) throw new Error("legacy Progress asset is not at the expected revision (chapter page loader)");
+    const pageLoader = 'pageLoad=async(C=currentPage.value)=>{pageLoading.value=!0,pageError.value="";try{if(m.isManualMode){i.value=n.chapters.map(v=>({id:v.id,index:v.index,title:v.title,wordCount:v.wordCount,status:"active",needsRewrite:!1,ignored:!1,rewrittenContent:v.content,stageStatus:{}})),pageMeta.value={total:i.value.length}}else if(pageApiAvailable.value){const B=await t.getChapterPage(m.projectId,{includeIgnored:!0,page:C,pageSize,stage:m.currentStage,mode:"pipeline"}),W=B?.data??B;i.value=Array.isArray(W)?W:Array.isArray(W?.chapters)?W.chapters:Array.isArray(W?.items)?W.items:[],pageMeta.value=W?.pageInfo??W?.pagination??W??null}else{pageError.value="分页接口不可用",i.value=[],pageMeta.value={total:0}}}catch(B){pageError.value=B instanceof Error?B.message:"加载失败",console.error("加载章节列表失败:",B)}finally{pageLoading.value=!1}},$=async()=>pageLoad(currentPage.value),';
+    navigation = `${navigation.slice(0, loadStart)}${pageLoader}${navigation.slice(loadEnd + 2)}`;
+    changed = true;
+  }
+  const malformedPageLoaderBoundary = '$=async()=>pageLoad(currentPage.value)g=v=>';
+  if (navigation.includes(malformedPageLoaderBoundary)) {
+    navigation = navigation.replace(malformedPageLoaderBoundary, '$=async()=>pageLoad(currentPage.value),g=v=>');
+    changed = true;
+  }
+  const fullListFallback = 'else{const B=await t.getChapters(m.projectId,!0);i.value=Array.isArray(B)?B:[],pageMeta.value={total:i.value.length}}';
+  if (navigation.includes(fullListFallback)) {
+    navigation = navigation.replace(fullListFallback, 'else{pageError.value="分页接口不可用",i.value=[],pageMeta.value={total:0}}');
+    changed = true;
+  }
+
+  const pageWatcherMarker = 'q(()=>[m.projectId,m.currentStage],()=>{currentPage.value=1,pageInput.value="1"}),q(()=>totalPages.value,v=>{currentPage.value=Math.min(Math.max(currentPage.value,1),v),pageInput.value=String(currentPage.value)}),';
+  const pageWatcherReplacement = 'q(()=>[m.projectId,m.currentStage],()=>{currentPage.value=1,pageInput.value="1",pageInputInvalid.value=!1,pageLoad(1)}),q(()=>currentPage.value,v=>{pageApiAvailable.value&&!m.isManualMode&&pageLoad(v)}),q(()=>totalPages.value,v=>{currentPage.value=Math.min(Math.max(currentPage.value,1),v),pageInput.value=String(currentPage.value)}),';
+  if (navigation.includes(pageWatcherMarker)) {
+    navigation = navigation.replace(pageWatcherMarker, pageWatcherReplacement);
+    changed = true;
+  }
+  const legacyPageWatcher = 'q(()=>currentPage.value,v=>{pageApiAvailable.value&&pageLoad(v)})';
+  const manualAwarePageWatcher = 'q(()=>currentPage.value,v=>{pageApiAvailable.value&&!m.isManualMode&&pageLoad(v)})';
+  if (navigation.includes(legacyPageWatcher)) {
+    navigation = navigation.replace(legacyPageWatcher, manualAwarePageWatcher);
+    changed = true;
+  }
+
+  const previousLabel = String.fromCharCode(19978, 19968, 39029);
+  const nextLabel = String.fromCharCode(19979, 19968, 39029);
+  const pageInputLabel = String.fromCharCode(36755, 20837, 39029, 30721);
+  const jumpLabel = String.fromCharCode(36339, 36716);
+  const paginationFooter = `e("div",{class:"nav-footer chapter-pagination","data-renovel-chapter-pagination":"true"},[e("button",{type:"button",class:"page-btn page-btn-prev","data-renovel-page-prev":"true",disabled:currentPage.value<=1,"aria-label":"${previousLabel}",onClick:goPrevious},[re("${previousLabel}")],8,["disabled"]),e("div",{class:"page-center"},[e("span",{class:"page-indicator","data-renovel-page":"true"},[e("span",{class:"page-current"},O(currentPage.value),1),re(" / "),e("span",{class:"page-count","data-renovel-page-count":"true"},O(totalPages.value),1)]),e("input",{type:"number",class:"page-input","data-renovel-page-input":"true","data-renovel-page-jump":"enter",min:1,max:totalPages.value,value:pageInput.value,"aria-invalid":pageInputInvalid.value,"aria-label":"${pageInputLabel}",onInput:onPageInput,onKeydown:onPageKeydown,onBlur:onPageBlur},null,40,["max","value","aria-invalid"]),e("button",{type:"button",class:"page-btn page-jump","data-renovel-page-jump-button":"true",disabled:pageLoading.value,"aria-label":"${jumpLabel}",onClick:jumpPage},[re("${jumpLabel}")],8,["disabled"])]),e("button",{type:"button",class:"page-btn page-btn-next","data-renovel-page-next":"true",disabled:currentPage.value>=totalPages.value,"aria-label":"${nextLabel}",onClick:goNext},[re("${nextLabel}")],8,["disabled"])])`;
+  if (!navigation.includes('data-renovel-page-jump-button')) {
+    const footerStart = navigation.indexOf('e("div",{class:"nav-footer chapter-pagination"');
+    const footerEnd = footerStart < 0 ? -1 : navigation.indexOf('])])}}', footerStart);
+    if (footerStart < 0 || footerEnd < footerStart) {
+      throw new Error("legacy Progress asset is not at the expected revision (chapter pagination footer)");
+    }
+    navigation = `${navigation.slice(0, footerStart)}${paginationFooter}${navigation.slice(footerEnd + 2)}`;
+    changed = true;
+  }
+
+  if (navigation !== patched.slice(navigationStart, navigationEnd)) {
+    patched = `${patched.slice(0, navigationStart)}${navigation}${patched.slice(navigationEnd)}`;
+  }
+}
+
+// The phase panels retain counts, progress, and retry/skip actions, but their
+// per-chapter failure/pending rows make long projects unreadably tall. Remove
+// the full VNode branches while keeping the computed lists available to the
+// retry/skip actions above.
+{
+  const summaryFailureMarker = 'visibleFailures.value.length>0?(p(),w("div",{key:3,class:"failure-list"';
+  if (patched.includes(summaryFailureMarker)) {
+    const nextSummaryBranch = '(i.value>0||pending.value>0)?';
+    const summaryStart = patched.indexOf(summaryFailureMarker);
+    const summaryEnd = patched.indexOf(nextSummaryBranch, summaryStart);
+    if (summaryStart < 0 || summaryEnd < 1) throw new Error("legacy Progress asset is not at the expected revision (summary failure render)");
+    // Keep the separator that belongs to the preceding VNode child. Starting
+    // one character earlier would leave two commas in the compiled children
+    // array, which Vue treats as an undefined VNode and crashes during patch.
+    patched = `${patched.slice(0, summaryStart)}${patched.slice(summaryEnd)}`;
+    changed = true;
+  }
+  const identifyFailureMarker = 'i.value.length>0?(p(),w("div",{key:2,class:"failure-list"';
+  if (patched.includes(identifyFailureMarker)) {
+    const nextIdentifyBranch = 'f.value.length>0?(p(),w("div",{key:4,class:"action-section"';
+    const identifyStart = patched.indexOf(identifyFailureMarker);
+    const identifyEnd = patched.indexOf(nextIdentifyBranch, identifyStart);
+    if (identifyStart < 0 || identifyEnd < 1) throw new Error("legacy Progress asset is not at the expected revision (identify failure render)");
+    // See the summary branch above: remove the branch from its first token so
+    // the surrounding VNode children array keeps exactly one separator.
+    patched = `${patched.slice(0, identifyStart)}${patched.slice(identifyEnd)}`;
+    changed = true;
+  }
+}
+
+// Active task rows are still published to the pipeline store for progress,
+// retries, and diagnostics, but they are no longer rendered in the footer.
+// Remove the compiled branch structurally so the legacy bundle contains no
+// stale event-list DOM markers.
+const activeTaskRenderMarker = 't.activeTaskLogsByProject?.[c.projectId]?.length?';
+if (patched.includes(activeTaskRenderMarker)) {
+  const activeTaskRenderStart = patched.indexOf(activeTaskRenderMarker);
+  const activeTaskRenderEndMarker = ':U("",!0),e("div",_c,[';
+  const activeTaskRenderEnd = patched.indexOf(activeTaskRenderEndMarker, activeTaskRenderStart);
+  if (activeTaskRenderEnd < 0) throw new Error("legacy Progress asset is not at the expected revision (active task render)");
+  patched = `${patched.slice(0, activeTaskRenderStart)}${patched.slice(activeTaskRenderEnd + ':U("",!0),'.length)}`;
+  changed = true;
+}
+
 if (changed) await writeFile(assetPath, patched, "utf8");
 
 // Opening project settings immediately after Pause used to re-lock the dialog
@@ -663,6 +785,11 @@ if (!projectDialog.includes(dialogLockReplacement)) {
 // shared mobile compatibility layer.
 const mobileTimelineMarker = "/* RENovel Android portrait progress timeline */";
 let css = await readFile(cssAssetPath, "utf8");
+const legacyTaskRowCssPattern = /\.active-task-logs\{[^}]*\}\.active-task-log\{[^}]*\}\.active-task-log-label\{[^}]*\}\s*/g;
+if (legacyTaskRowCssPattern.test(css)) {
+  css = css.replace(legacyTaskRowCssPattern, "");
+  await writeFile(cssAssetPath, css, "utf8");
+}
 if (!css.includes(mobileTimelineMarker)) {
   if (!css.includes(".progress-stage-indicator[data-v-926598be]")) {
     throw new Error("legacy Progress CSS is not at the expected revision (portrait timeline)");
@@ -694,6 +821,126 @@ ${mobileTimelineMarker}
 
   .stages-wrapper[data-v-926598be] {
     height: 64px !important;
+  }
+}
+`;
+  await writeFile(cssAssetPath, css, "utf8");
+}
+
+const chapterPaginationCssMarker = "/* RENovel chapter pagination */";
+if (!css.includes(chapterPaginationCssMarker)) {
+  css += `
+
+${chapterPaginationCssMarker}
+.chapter-pagination[data-v-6260c4e7] {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+}
+.chapter-pagination[data-v-6260c4e7] .page-btn {
+  width: 52px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 4px;
+  border: 1px solid var(--border-color, rgba(255,255,255,.14));
+  border-radius: 8px;
+  background: var(--bg-elevated, rgba(255,255,255,.04));
+  color: var(--text-primary, #f5f7fa);
+  cursor: pointer;
+  font-size: 11px;
+  transition: background .16s ease, border-color .16s ease, opacity .16s ease;
+}
+.chapter-pagination[data-v-6260c4e7] .page-btn-prev {
+  justify-self: start;
+}
+.chapter-pagination[data-v-6260c4e7] .page-btn-next {
+  justify-self: end;
+}
+.chapter-pagination[data-v-6260c4e7] .page-center {
+  display: grid;
+  grid-template-columns: auto 30px 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+.chapter-pagination[data-v-6260c4e7] .page-btn:hover:not(:disabled) {
+  background: var(--bg-hover, rgba(255,255,255,.1));
+  border-color: var(--color-primary, #4b89ff);
+}
+.chapter-pagination[data-v-6260c4e7] .page-btn:disabled {
+  cursor: not-allowed;
+  opacity: .4;
+}
+.chapter-pagination[data-v-6260c4e7] .page-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--text-secondary, #aab2c0);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.chapter-pagination[data-v-6260c4e7] .page-current,
+.chapter-pagination[data-v-6260c4e7] .page-count {
+  color: var(--text-primary, #f5f7fa);
+  font-variant-numeric: tabular-nums;
+}
+.chapter-pagination[data-v-6260c4e7] .page-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid var(--border-color, rgba(255,255,255,.14));
+  border-radius: 7px;
+  background: var(--bg-input, rgba(0,0,0,.2));
+  color: var(--text-primary, #f5f7fa);
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.chapter-pagination[data-v-6260c4e7] .page-jump {
+  width: 100%;
+  min-width: 0;
+  padding: 0 4px;
+  color: var(--color-primary, #8db5ff);
+}
+.chapter-pagination[data-v-6260c4e7] .page-input[aria-invalid="true"] {
+  border-color: var(--color-danger, #ef6b73);
+  box-shadow: 0 0 0 2px rgba(239,107,115,.18);
+}
+@media (max-width: 768px) {
+  .chapter-pagination[data-v-6260c4e7] {
+    grid-template-columns: 52px minmax(0, 1fr) 52px;
+    gap: 6px;
+    padding: 10px 8px;
+  }
+  .chapter-pagination[data-v-6260c4e7] .page-btn {
+    width: 52px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 4px;
+    font-size: 11px;
+  }
+  .chapter-pagination[data-v-6260c4e7] .page-indicator {
+    font-size: 11px;
+  }
+  .chapter-pagination[data-v-6260c4e7] .page-center {
+    grid-template-columns: auto 30px 42px;
+    gap: 4px;
+  }
+  .chapter-pagination[data-v-6260c4e7] .page-input {
+    width: 100%;
+    min-height: 44px;
+    font-size: 13px;
+  }
+  .chapter-pagination[data-v-6260c4e7] .page-jump {
+    width: 100%;
+    min-width: 0;
+    padding: 0 6px;
   }
 }
 `;
@@ -1037,36 +1284,18 @@ const projectErrorReplacement = 'updateProjectError(r,t,e,a){const s={message:t,
 if (!project.includes(projectErrorReplacement)) {
   if (!project.includes(projectErrorMarker)) throw new Error("legacy project asset is not at the expected revision (automatic error status)");
   project = project.replace(projectErrorMarker, projectErrorReplacement);
-  await writeFile(projectAssetPath, project, "utf8");
 }
 
-const activeTaskCssMarker = "/* RENovel active processing tasks */";
-if (!css.includes(activeTaskCssMarker)) {
-  css += `
-
-${activeTaskCssMarker}
-.active-task-logs {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 10px 0;
-  min-width: 0;
+// Page-aware chapter loading is kept as a separate store action so existing
+// callers of getChapters() continue to receive the legacy array response.
+// Progress uses this action to request only the ten rows for the active page.
+const getChaptersMarker = 'async getChapters(r,t=!1){try{const e=await o("list_chapters",{projectId:r,includeIgnored:t});if(e.success&&e.data){const s=e.data.chapters||[];return this.currentProject?.id===r&&(this.currentChapters=s),s}return[]}catch(e){return console.error("获取章节列表失败:",e),[]}}';
+const getChapterPageMethod = 'async getChapterPage(r,t={}){try{const e=await o("list_chapters",{projectId:r,...t});return e}catch(e){return console.error("获取章节分页失败:",e),{success:!1,error:{message:e instanceof Error?e.message:"获取章节分页失败"}}}}';
+if (!project.includes('async getChapterPage(')) {
+  if (!project.includes(getChaptersMarker)) throw new Error("legacy project asset is not at the expected revision (chapter page store)");
+  project = project.replace(getChaptersMarker, `${getChaptersMarker},${getChapterPageMethod}`);
 }
-.active-task-log {
-  border-left: 2px solid var(--color-primary, #4b89ff);
-  padding-left: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.active-task-log-label {
-  display: block;
-  white-space: normal;
-}
-`;
-  await writeFile(cssAssetPath, css, "utf8");
-}
+await writeFile(projectAssetPath, project, "utf8");
 
 await import("./patch-legacy-read-model.mjs");
 
