@@ -1,49 +1,47 @@
 # Project Handoff
 
-Last updated: 2026-10-18 15:52 +08:00
+Last updated: 2026-10-18 16:06 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
 Status: ready_for_review
 
 ## Current Goal
-修复并验收自动模式暂停后点击开始时的恢复排序：已有审批场景且需要改写的章节必须优先进入 AI 改写，不能被滞后的场景识别状态抢占；并发 3 时事件面板要显示 3 个进行中事件。
+完成自动模式恢复排序与三槽位事件修复后的 Android arm64 release 重建，并提交、推送当前 main 分支代码。
 
 ## Current Position
-目标项目 `eaf276ac-6b7c-4fe8-8355-ed695e6c2e91` 已用最新 release EXE 真实复核，当前再次保持暂停。暂停后点击右下角开始，首批阶段直接为 AI 改写，没有场景识别事件；随后观察到 3 个 `（进行中）` 改写事件和最多 3 个 `（排队中）` 事件。暂停后约 2.2 秒进行中列表清空。
+自动模式修复已在 Windows release EXE 中真实复核并保持暂停：暂停后开始直接进入 AI 改写，未先进入场景识别；并发 3 时显示 3 个进行中事件、最多 3 个排队事件。Android release APK 已重新构建并通过项目脚本校验。
 
 ## Recent Actions
-- 修复 `runAutomatic` 的恢复门控：已批准场景、需要改写且没有可复用发布结果的章节，即使识别状态仍为 pending/running/`succeeded_with_review`，也直接进入改写队列；未批准章节仍遵守总结→识别依赖。
-- 修正自动改写、动态计划和 `update_chapter` 的候选读取，改为无 query 拉取后按章节本地过滤，规避后端对单值 `chapterIds=` 的 Vec 反序列化 400；候选全量缓存限制在单轮轮询内。
-- 修复 storage 恢复 SQL：`succeeded_with_review` 不再因 Start 的 `reset_retries` 被重置为待识别。
-- 保留 provider 租约释放、章节 admission handoff、epoch owner guard 和实时事件过滤，确保进行中数量与实际 provider 并发一致。
+- 保留并验证 approved rewrite resume gating、候选全量拉取本地过滤、`succeeded_with_review` 恢复状态、provider 租约释放、章节 admission handoff 和 epoch owner guard。
+- 执行 `npm.cmd run build:android:release`，使用项目内 Android SDK/NDK 和固定 debug signer 构建 arm64 release APK。
+- APK 通过 arm64 原生库完整性校验、applicationId/网络策略校验和 APK v2 签名验证。
 
 ## Changed / Relevant Files
 - `apps/ui/src/workbench-bridge.ts`: 自动恢复优先级、候选查询、provider 槽位和实时事件面板。
 - `apps/ui/test/workbench-execution.test.mjs`: approved pending/review 状态、混合识别/改写优先级和三槽位回归。
 - `apps/ui/test/workbench.test.mjs`: 候选查询契约回归。
 - `crates/storage/src/lib.rs`: `succeeded_with_review` 恢复状态回归。
-- `.codex/HANDOFF.md`: 当前验收状态。
+- `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`: 本次 release 构建产物（被忽略，不提交）。
 
 ## Validation
 - `node --test apps/ui/test/workbench-execution.test.mjs` -> 49/49 passed。
 - `node --test apps/ui/test/workbench.test.mjs` -> 52/52 passed。
 - `cargo test -p renovel-storage --lib` -> 52/52 passed。
-- `npm --prefix apps/ui run typecheck` -> passed。
-- `npm.cmd run build:desktop` -> passed; release EXE rebuilt at `target/release/renovel-native.exe`。
-- 真实桌面复核 -> 新 EXE 启动暂停项目，点右下角开始后首批为 AI 改写；没有识别事件；事件面板观察到进行中数量为 3、排队最多 3；暂停后进行中事件清空。
-- 之前的 10 分钟基线监控已记录旧版并发显示/状态问题；本轮修复后的真实窗口为短时回归采样，没有宣称额外 30 分钟持续窗口。
+- `npm.cmd run build:android:release` -> passed。
+- APK size -> 31,366,562 bytes。
+- APK SHA-256 -> `DB2E9D9A0749EADFE9F3F36AA948D868D72E4B87621F2F56752BE893C0524E01`。
+- arm64 native library -> 29,102,688 bytes; SHA-256 `684EF31EE95F5310A83490B57D33E9808620E33F434D6C94C4FED761BDF0C176`。
+- `apksigner verify --verbose --print-certs` -> v2 true; signer certificate SHA-256 `9BD96C4A9F3540C540E7049B98F6D49DBE4644EC97F1FFC241F299074B819FB7`。
 
 ## Blockers / Risks
-- 中转站人为构造的 provider 失败仍是外部依赖；本次真实复核出现的 1 个失败属于该外部响应，未改变恢复优先级和槽位契约。
-- durable `summary-runs` 聚合状态在旧 run 上可能仍显示 `processStage=identification/running`，但桥接已依据审批场景和本地恢复队列把 UI/实际自动请求切到改写；后续可单独清理聚合状态展示，不阻塞本次恢复排序修复。
-- `.codex` 临时日志、数据库、截图、小说源文件和运行时凭据未纳入提交。
+- 中转站人为构造的 provider 失败仍是外部依赖；Android 构建本身通过。
+- APK、target、dist 和 `.codex` 临时验收文件保持未跟踪/忽略，不纳入 Git。
 
 ## Next Steps
-1. 提交本轮桥接、测试和 storage 修改，保留临时验收产物不入库。
-2. 如需发布前复核，可再次从暂停状态点击右下角开始，确认首批事件仍是改写且进行中=3。
-3. 手动审核页仍可能存在单值 `chapterIds=` 参数风险；当前自动模式路径已绕过该问题，若要全局统一再单独改 API 查询契约。
+1. 提交本次 handoff 和 Android 构建记录。
+2. 推送 main 到 origin。
+3. 推送后确认远端与本地提交一致，工作树无 tracked 改动。
 
 ## Notes For Next Session
 - 右下角“开始/暂停”是自动流水线入口；章节内“开始改写”是单章节独立入口。
-- “进行中”数量的契约是实时 provider 租约数量；本地字数分配计划和发布/持久化阶段不额外占用显示槽位。
-- 章节按小说顺序进入改写队列；改写优先级高于场景识别和内容总结；同一章节的场景仅在该章节字数分配成功后启动。
+- Android release 构建使用 `npm.cmd run build:android:release`，脚本会检查固定签名、原生库大小、APK manifest 和 v2 签名。
