@@ -1260,3 +1260,14 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: `node --check apps/ui/public/workbench/bridge.js`; `node --test apps/ui/test/merge-reader.test.mjs` (10/10); `node --test apps/ui/test/ui-baseline.test.mjs apps/ui/test/workbench.test.mjs` (84/84).
 
 - Follow-up: preserve legacy pages that expose no active navigation row on first annotation load while still rejecting a resolved chapter ID mismatch when the current row is available.
+
+## 2026-10-18 — LAN sync stability, imported workspace integrity, and Android startup recovery
+
+- Commit 1c5ca1c adds trusted-grant-first transport requests, structured transfer errors, durable transfer state/events/cancel endpoints, project/chapter/data-type progress UI, and bounded Android sync polling.
+- Project package import now validates source/split/snapshot/template revision bindings and rolls back atomically on mismatch or corrupt content. Project-only imports synthesize the template revision rows required by workspace reads.
+- The workbench catalog cache is invalidated after transfer completion. Android native_api_base calls have a timeout and retry path so a first WebView command cannot leave the project list permanently loading.
+- The stage progress aggregate uses the full chapter index, fixing the split UI from 10/176 to 176/176.
+- Validation: storage 57/57, server sync 9/9, sync crate 6/6, UI baseline 32/32, UI typecheck, contract checks, Android release build, APK v2 verification, and emulator acceptance all passed.
+- Final APK SHA-256: 1F81B4E83B778CC9F166616B5C42AF8B19F56A69E22C66349BA49AB1986DF90E. Desktop acceptance EXE SHA-256: 2EBB033D7466E52DE0C5AEB8441536B75B45B6B6F084FE9FAE8284D001442406.
+- Acceptance covered clean pairing, two previews, first processed and second unsynced project transfers, reconnect after Android restart without re-pairing, two 176-chapter projects on Android, workspace/readers returning 200, and processed-project summary, scene, rewrite, and original content.
+- Original desktop data was restored from the protected hold directory. Isolated acceptance data remains under .codex/acceptance-isolated-live-final. Unrelated navigation/rewrite changes from the other window remain unstaged.
