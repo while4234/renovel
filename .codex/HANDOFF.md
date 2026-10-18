@@ -3,7 +3,7 @@
 Last updated: 2026-10-18 18:36 +0800
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 完成工作台阶段事件隐藏、动态章节分页和桌面/Android 窄布局修复，同时确保旧项目数据与已完成结果仍可访问。
@@ -43,9 +43,10 @@ Status: ready_for_review
 - Android cold start may take several seconds to hydrate a large local project catalog; after hydration the workbench and pagination probe are stable.
 
 ## Next Steps
-1. Review the staged pagination/event-display commit.
-2. Keep the unrelated synchronization changes in their current unstaged state.
+1. Keep the unrelated synchronization changes in their current unstaged state.
+2. Future releases can reuse the validated desktop and Android build commands.
 
 ## Notes For Next Session
+- Feature commit: `2d0cdbb` (`fix: add dynamic chapter pagination and hide task events`).
 - The desktop acceptance database was restored from its preserved pre-test copy after validation.
 - Do not reset or stage `apps/server/src/sync.rs`, sync-center/mobile sync files, or storage/sync changes from the other computer.

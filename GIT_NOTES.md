@@ -1,3 +1,11 @@
+# 2026-10-18 — Dynamic chapter pagination and summary-only stage surfaces
+
+- Added server-backed page/pageSize workspace reads with a ten-chapter page limit, direct page jump, and disabled boundary controls. Summary and identification retain all chapters; rewrite retains chapters marked for rewrite, including terminal results.
+- Removed active processing event rows from the legacy Progress surface while retaining stage summaries and statistics. Fixed the generated Vue VNode hole that caused the workbench black screen.
+- Validation: UI typecheck; UI unit suite 154/154; targeted server workspace test; desktop and Android arm64 release builds; strict desktop and Android 21-chapter pagination probes; old-project stage probe.
+- Artifacts: desktop evidence `.codex/desktop-pagination-final5/`, Android evidence `.codex/android-pagination-final5/`, old-project evidence `.codex/old-stages-final.json`; Android APK SHA-256 `E62228857800D13E25D3FFAC112C2ED710EE67AC6EC3A4FAF18CA6E96A76EEE2`.
+- Implementation commit: `2d0cdbb` (`fix: add dynamic chapter pagination and hide task events`).
+
 ## 2026-10-18 16:06 +08:00 — Android arm64 release rebuild
 
 - Rebuilt the Android arm64 release APK with `npm.cmd run build:android:release` using the project-local SDK/NDK and fixed signer.
