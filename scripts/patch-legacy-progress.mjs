@@ -745,19 +745,9 @@ if (patched.includes(lateProjectRouteInit)) {
   }
 }
 
-// Active task rows are still published to the pipeline store for progress,
-// retries, and diagnostics, but they are no longer rendered in the footer.
-// Remove the compiled branch structurally so the legacy bundle contains no
-// stale event-list DOM markers.
-const activeTaskRenderMarker = 't.activeTaskLogsByProject?.[c.projectId]?.length?';
-if (patched.includes(activeTaskRenderMarker)) {
-  const activeTaskRenderStart = patched.indexOf(activeTaskRenderMarker);
-  const activeTaskRenderEndMarker = ':U("",!0),e("div",_c,[';
-  const activeTaskRenderEnd = patched.indexOf(activeTaskRenderEndMarker, activeTaskRenderStart);
-  if (activeTaskRenderEnd < 0) throw new Error("legacy Progress asset is not at the expected revision (active task render)");
-  patched = `${patched.slice(0, activeTaskRenderStart)}${patched.slice(activeTaskRenderEnd + ':U("",!0),'.length)}`;
-  changed = true;
-}
+// Keep the real-time processing rows. They are the live status surface for
+// running, queued, and failed work; only the static failure-list branches
+// above are removed to keep long projects compact.
 
 if (changed) await writeFile(assetPath, patched, "utf8");
 
@@ -785,11 +775,8 @@ if (!projectDialog.includes(dialogLockReplacement)) {
 // shared mobile compatibility layer.
 const mobileTimelineMarker = "/* RENovel Android portrait progress timeline */";
 let css = await readFile(cssAssetPath, "utf8");
-const legacyTaskRowCssPattern = /\.active-task-logs\{[^}]*\}\.active-task-log\{[^}]*\}\.active-task-log-label\{[^}]*\}\s*/g;
-if (legacyTaskRowCssPattern.test(css)) {
-  css = css.replace(legacyTaskRowCssPattern, "");
-  await writeFile(cssAssetPath, css, "utf8");
-}
+// The active task rows are intentionally styled in the legacy chunk and must
+// remain visible on desktop and Android.
 if (!css.includes(mobileTimelineMarker)) {
   if (!css.includes(".progress-stage-indicator[data-v-926598be]")) {
     throw new Error("legacy Progress CSS is not at the expected revision (portrait timeline)");
@@ -860,7 +847,7 @@ ${chapterPaginationCssMarker}
 }
 .chapter-pagination[data-v-6260c4e7] .page-center {
   display: grid;
-  grid-template-columns: auto 30px 42px;
+  grid-template-columns: auto 40px 44px;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -929,7 +916,7 @@ ${chapterPaginationCssMarker}
     font-size: 11px;
   }
   .chapter-pagination[data-v-6260c4e7] .page-center {
-    grid-template-columns: auto 30px 42px;
+    grid-template-columns: auto 40px 44px;
     gap: 4px;
   }
   .chapter-pagination[data-v-6260c4e7] .page-input {

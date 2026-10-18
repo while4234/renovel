@@ -30,7 +30,13 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+// The logical project package schema remains 22 for compatibility with
+// released desktop/Android databases. Transfer events are additive and are
+// created below without changing the package row schema version. A newer
+// desktop may already have recorded that additive change as marker 23, so
+// opening such a database must remain a read-compatible operation.
 const SCHEMA_VERSION: i64 = 22;
+const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 23;
 mod chapter_index;
 mod sync_package;
 mod workbench;

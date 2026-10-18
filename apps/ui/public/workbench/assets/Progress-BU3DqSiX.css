@@ -109,6 +109,7 @@
 
 
 /* RENovel active processing tasks */
+.active-task-logs{display:flex;flex-direction:column;gap:6px;margin:10px 0;min-width:0}.active-task-log{border-left:2px solid var(--color-primary,#4b89ff);padding-left:8px;color:var(--text-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}.active-task-log-label{display:block;white-space:normal}
 /* RENovel chapter pagination */
 .chapter-pagination[data-v-6260c4e7] {
   display: grid;
@@ -138,7 +139,7 @@
 }
 .chapter-pagination[data-v-6260c4e7] .page-center {
   display: grid;
-  grid-template-columns: auto 30px 42px;
+  grid-template-columns: auto 40px 44px;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -207,7 +208,7 @@
     font-size: 11px;
   }
   .chapter-pagination[data-v-6260c4e7] .page-center {
-    grid-template-columns: auto 30px 42px;
+    grid-template-columns: auto 40px 44px;
     gap: 4px;
   }
   .chapter-pagination[data-v-6260c4e7] .page-input {

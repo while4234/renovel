@@ -1,52 +1,36 @@
 # Project Handoff
 
-Last updated: 2026-10-18 18:36 +0800
+Last updated: 2026-10-18 20:00 +0800
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-完成工作台阶段事件隐藏、动态章节分页和桌面/Android 窄布局修复，同时确保旧项目数据与已完成结果仍可访问。
+完成工作台静态阶段事件列表清理、动态章节分页、桌面/Android 窄布局和旧项目兼容，同时保留实时运行事件与另一台电脑的同步改动。
 
 ## Current Position
-分页导航已按服务端 page/pageSize 动态读取，每页最多 10 章；总结和识别阶段保留全部章节，AI 改写阶段保留需改写章节（含已完成结果）。活动事件行从展示层移除，阶段统计与摘要仍保留。分页底部为对齐的上一页、页码输入、跳转、下一页控件，边界按钮正确禁用。
+总结和识别阶段通过服务端动态分页展示全部章节；AI 改写阶段展示需改写章节（包含已完成结果）。每页最多 10 章，上一页/页码输入/跳转/下一页对齐，边界按钮正确禁用。静态“未完成章节/失败列表”已从阶段面板移除；实时运行、排队、失败事件恢复为原始 Progress 渲染分支和样式。
+
+数据库 schema 23（同步增量标记）现在可由桌面/Android 核心兼容打开，避免旧项目初始化黑屏；逻辑项目包版本仍保持 22。旧项目数据和 blobs 已恢复，验收临时数据均已清理/恢复。
 
 ## Recent Actions
-- 修复 Progress 生成包删除事件列表后残留 VNode 空洞导致的 Vue 黑屏。
-- 修复窄侧栏分页三列宽度与间距，避免“跳转”覆盖“下一页”。
-- 完成桌面 21 章分页验收和旧项目四阶段验收。
-- 构建并安装最终 Android arm64 APK，完成模拟器 21 章分页验收。
-- 验收结束后恢复桌面原始数据库副本，未把测试项目留在用户数据中。
-
-## Changed / Relevant Files
-- `apps/server/src/lib.rs`: 动态 workspace 分页、阶段筛选、pageInfo 和契约测试。
-- `apps/ui/src/workbench-bridge.ts`: get_chapter_page bridge 参数与 pageInfo 返回。
-- `scripts/patch-legacy-progress.mjs`: 事件展示删除、分页组件、阶段过滤和 CSS 生成。
-- `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js`: 生成后的 Progress 分页/摘要展示。
-- `apps/ui/public/workbench/assets/Progress-BU3DqSiX.css`: 桌面与移动分页布局。
-- `apps/ui/public/workbench/bridge.js`, `project-CxYZdS6r.js`: 旧工作台 bridge 分页契约。
-- `apps/ui/test/merge-reader.test.mjs`, `apps/ui/test/ui-baseline.test.mjs`, `apps/ui/test/workbench.test.mjs`: 回归契约。
-- `apps/server/src/sync.rs` 及同步相关文件：另一台电脑的同步工作，保持未提交、未回退。
+- 恢复原始实时任务事件渲染，删除静态阶段失败列表，修复 Vue VNode 黑屏回归。
+- 完成动态分页、直接跳转按钮和移动端宽度布局；重新构建桌面 EXE 与 Android arm64 APK。
+- 解决 schema 23 旧数据库启动退出问题，并验收旧项目摘要、识别、改写正文。
+- 保留另一台电脑的 sync/storage 工作区改动为未暂存状态，未回退、未提交。
 
 ## Validation
-- `npm.cmd --prefix apps/ui run typecheck` -> passed.
-- `npm.cmd --prefix apps/ui run test:unit` -> 154/154 passed.
-- `cargo test -p renovel-server --lib tests::workspace_route_returns_source_bound_chapters_and_revision_metadata -- --exact` -> passed.
-- `npm.cmd run build:desktop` -> passed; final EXE `target/release/renovel-native.exe`.
-- Desktop strict probe `.codex/desktop-pagination-final5/state.json` -> 21 chapters, 10/page, first/last boundary states correct, event rows 0, horizontal overflow false.
-- Desktop old-project probe `.codex/old-stages-final.json` -> summary 176/175, identify 176/172, rewrite 84/14, merge 176/0; all event rows hidden.
-- `npm.cmd run build:android:release` -> passed; APK SHA-256 `E62228857800D13E25D3FFAC112C2ED710EE67AC6EC3A4FAF18CA6E96A76EEE2`, v2 signature verified.
-- Android strict probe `.codex/android-pagination-final5/state.json` -> viewport 411x914, 21 chapters, 10/page, boundary states correct, event rows 0, horizontal overflow false; screenshot `.codex/android-pagination-final5/jump-last.png`.
+- UI typecheck passed; UI unit suite 154/154 passed.
+- `cargo test -p renovel-storage` passed: 56/56; targeted server workspace route test passed.
+- Desktop 21-chapter strict probe: `.codex/desktop-pagination-final-correction/state.json`; 1280x800, 21 chapters, 10/page, 1/3 and 3/3 boundary states, jump button, no horizontal overflow.
+- Desktop old project strict probe: `.codex/desktop-old-schema23-final/state.json`; 176 chapters, 18 pages, schema 23 opened successfully. Stage checks: summary 176/175, identification 176/172, rewrite 84/14; selected chapter summary/identification/rewrite content loaded; static failure-list count 0.
+- Final Android release APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `76FE28C463D0A604A9FD1725E61EB60876E7FC174A0294B3ADCFFC13930EFD31`; APK v2 signature verified.
+- Final Android strict probe: `.codex/android-pagination-final-release/state.json`; emulator 411x914, 21 chapters, 10/page, page/jump/boundary checks passed, no horizontal overflow. Screenshot: `.codex/android-pagination-final-release/jump-last.png`.
 
-## Blockers / Risks
-- Existing unrelated sync/storage changes remain in the working tree and are intentionally not included in the pagination commit.
-- Android cold start may take several seconds to hydrate a large local project catalog; after hydration the workbench and pagination probe are stable.
+## Data Safety
+- Desktop live DB restored from `.codex/live-data-final-correction-backup`; SHA-256 matches and schema version is 23.
+- Android emulator DB restored from `.codex/android-live-data-final-correction-backup`; SHA-256 matches and schema version is 20.
+- Do not stage or reset `apps/server/src/sync.rs`, `apps/ui/public/workbench/mobile.css`, `apps/ui/public/workbench/sync-center.js`, `apps/ui/src/workbench-bridge.ts` sync hunks, `crates/storage/src/sync_package.rs`, or `crates/sync/src/lib.rs`.
 
 ## Next Steps
-1. Keep the unrelated synchronization changes in their current unstaged state.
-2. Future releases can reuse the validated desktop and Android build commands.
-
-## Notes For Next Session
-- Feature commit: `2d0cdbb` (`fix: add dynamic chapter pagination and hide task events`).
-- The desktop acceptance database was restored from its preserved pre-test copy after validation.
-- Do not reset or stage `apps/server/src/sync.rs`, sync-center/mobile sync files, or storage/sync changes from the other computer.
+No required implementation work remains. Keep the unrelated synchronization changes in their current unstaged state for the other computer.

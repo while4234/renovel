@@ -138,8 +138,9 @@ test("automatic paused workspaces keep identification and rewrite navigation ava
   const patcher = await read("scripts/patch-legacy-progress.mjs");
   assert.match(progress, /h\.project\?\.defaultMode==="auto"&&a\.value!==Y\.RUNNING&&s\.value>=k\.SUMMARIZE&&u\.stage<k\.MERGE_BOOK/);
   assert.match(progress, /n=S\(\(\)=>r\.isManualMode\|\|r\.selectedStage===k\.REWRITE\|\|r\.currentStage===k\.REWRITE\)/);
-  assert.doesNotMatch(progress, /activeTaskLogsByProject|active-task-log|data-renovel-active-task-logs/);
-  assert.doesNotMatch(progress, /c\.isRunning&&t\.activeTaskLogsByProject/);
+  // Live processing rows remain visible; only the static stage failure list is removed.
+  assert.match(progress, /data-renovel-active-task-logs|class:"active-task-logs"/);
+  assert.doesNotMatch(progress, /class:"failure-list"/);
   assert.match(pipeline, /a\.currentStage!==4/);
   assert.match(pipeline, /a\.taskId\|\|a\.windowId\|\|a\.sceneIndex/);
   assert.match(patcher, /automatic paused stages remain navigable/);
@@ -459,7 +460,7 @@ test("summary retries publish the active chapter and clear it in finally", async
   assert.match(bridge, /projectStageOverrides\.set\(projectId, nextStage\)/);
 });
 
-test("automatic processing keeps separate chapter task logs internally while the progress surface stays summary-only", async () => {
+test("automatic processing keeps separate chapter task logs internally and renders live rows", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
@@ -473,7 +474,8 @@ test("automatic processing keeps separate chapter task logs internally while the
   assert.match(bridge, /activeTaskLogs,/);
   assert.match(pipeline, /activeTaskLogsByProject/);
   assert.match(pipeline, /setProjectActiveTaskLogs/);
-  assert.doesNotMatch(progress, /data-renovel-active-task-logs|class:"active-task-logs"/);
+  assert.match(progress, /data-renovel-active-task-logs|class:"active-task-logs"/);
+  assert.doesNotMatch(progress, /class:"failure-list"/);
   assert.match(progress, /刷新改写章节详情失败/);
   assert.doesNotMatch(patchScript, /compiledActiveTaskLogRender|active processing tasks/);
   assert.match(patchScript, /patched\.includes\(patch\.replacement\)/);
@@ -642,7 +644,7 @@ test("rewrite progress listeners are ready before route reads and do not regress
   assert.match(pipeline, /if\(this\.listenersPromise\)return this\.listenersPromise/);
   assert.match(pipeline, /o\?\.status==="running"&&a\.status==="queued"\?s\.push\(o\)/);
   assert.match(progress, /await E\.initEventListeners\(\);if\(l\.value\)\{await F\(\);await ye\(\);\}/);
-  assert.doesNotMatch(progress, /activeTaskLogsByProject|active-task-log|data-renovel-active-task-logs/);
+  assert.match(progress, /data-renovel-active-task-logs|class:"active-task-logs"/);
   assert.match(patchScript, /listener single-flight/);
   assert.match(patchScript, /monotonic running state/);
 });

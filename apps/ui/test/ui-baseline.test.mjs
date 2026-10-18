@@ -44,7 +44,7 @@ test("the novel workbench keeps Android navigation reachable", async () => {
   assert.match(mobileCss, /arco-trigger-popup\.arco-tooltip/);
 });
 
-test("processing event rows stay hidden while stage summaries remain available", async () => {
+test("processing event rows stay visible while static failure lists stay hidden", async () => {
   const [progress, pipeline, patchScript, projectAsset, bridgeSource] = await Promise.all([
     read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js"),
     read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js"),

@@ -1235,3 +1235,14 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Rebuilt release artifacts: Android arm64 APK SHA-256 `EF43F3423665F88BDDC1A71F9ADEB636631F377BB2CE67C71A563319036AA83A`; Windows EXE `25E466E29CDF25129BA98A0CC8AEF7A5A415D949619531FC9F2BC60AA71FDC41`; MSI `06D758AB74DB71B7C3617F1534501419FAA37316C46067CF4D5545F6EE009B4A`; NSIS `AECEAFAAB5A6DB48BA5F6E96945C3034A29E8BDAFD72E40DC11E51A514A55FA5`.
 - Android real acceptance used fresh project `bbcc51eb-76f3-4b98-9d16-7f25ea8c860e` and evidence `.codex/android-real-retry-acceptance.json`: allocation and scene rows showed live `（进行中）`/`（排队中）` transitions; the retry event recorded `attempt: 1`, `maxRetries: 3`; final chapter quality was `passed/current` with two scenes.
 - Runtime evidence and mock providers remain under `.codex/` and are intentionally excluded from Git.
+
+
+## 2026-10-18 — Dynamic pagination, original live events, and schema 23 compatibility
+
+- Restored the original legacy Progress active-task render/style branch so live running, queued, and failed rows remain visible. Only static stage failure/unfinished lists are removed.
+- Final desktop and Android strict probes passed with a 21-chapter project: 10 chapters/page, direct jump, aligned controls, correct first/last disabled boundaries, and no horizontal overflow.
+- Desktop opened the real schema 23 old project and verified 176-chapter summary/identification navigation, 84-chapter rewrite navigation, selected summary/identification/rewrite content, and preserved completed counts.
+- Added a read-compatible max schema marker of 23 while keeping logical package schema 22, preventing old sync databases from black-screening at native startup.
+- Validation: UI 154/154, storage 56/56, targeted server route, desktop build, Android release build and APK v2 verification.
+- Final Android APK SHA-256: 76FE28C463D0A604A9FD1725E61EB60876E7FC174A0294B3ADCFFC13930EFD31.
+- Sync changes from the other computer remain unstaged and untouched.
