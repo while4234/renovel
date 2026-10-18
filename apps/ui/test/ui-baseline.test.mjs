@@ -379,6 +379,7 @@ test("Android project settings prompt dialog owns vertical touch scrolling", asy
   assert.match(mobileCss, /\.custom-modal-container \.ped-body[\s\S]*touch-action:\s*pan-y\s*!important/);
   assert.match(mobileCss, /\.custom-modal-container \.prompt-pane[\s\S]*height:\s*auto\s*!important/);
   assert.match(mobileCss, /\.arco-tabs-content-item:not\(\.arco-tabs-content-item-active\)[\s\S]*display:\s*none\s*!important/);
+  assert.match(mobileCss, /\.custom-modal-container \.ped-tabs \.arco-tabs-content-list[\s\S]*margin-left:\s*0\s*!important/);
 });
 test("legacy pipeline events keep running state and active chapter titles per project", async () => {
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
@@ -473,6 +474,8 @@ test("project prompt edits stay in the project settings copy", async () => {
   assert.match(bridge, /const projectTemplateDocument = record\(/);
   assert.match(bridge, /customPromptsFromDocument\(projectTemplateDocument\)/);
   assert.match(bridge, /customPrompts: projectCustomPrompts/);
+  assert.match(bridge, /customPromptsId: projectId/);
+  assert.match(bridge, /readProjectSettings\(options\.requestJson, projectId\)/);
   assert.match(bridge, /case "update_project"/);
 });
 

@@ -1297,3 +1297,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: storage 59/59, sync 6/6, server sync 10/10, runtime fault matrix/release flow 4/4, UI baseline 32/32, typecheck/contracts/UI build, Android arm64 release build, Windows release build, APK v2 verification, and emulator cold-start smoke.
 - Android APK SHA-256: BEB9670251A8ABC06A8E0C5B0EC906DF8F6AEBB574F533AAE1BB65518DC8628B.
 - Physical phone was not connected to ADB in this session; final real-device preview remains the user's install-time acceptance step.
+
+## 2026-10-18 — Android project prompt tabs visible
+
+- Root cause: project prompt data was present, but mobile Arco Tabs kept the active pane at margin-left: -100% after inactive panes were hidden, so scene and rewrite editors rendered off-screen.
+- Project catalog hydration now reads each project's immutable strategy document and supplies custom prompt data to the legacy dialog; a project ID fallback remains for older rows.
+- Android mobile CSS resets the prompt tab content list margin to zero. Regression coverage checks both hydration and the CSS reset.
+- Validation: UI typecheck, UI baseline 32/32, Android arm64 release build, APK v2 signature verification, emulator project prompt acceptance with 21 scene rules and 21 rewrite rules.
+- Final APK SHA-256: 42AFC57108EB83FBC7FD032BEAB53702F0C0AB1F65326AD27B2E42FEF114FBB2.
+- Evidence: .codex/prompt-fix3-eaf-scene.png, .codex/prompt-fix3-eaf-rewrite.png.

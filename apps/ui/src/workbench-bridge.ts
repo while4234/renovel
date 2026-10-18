@@ -637,6 +637,7 @@ function legacyProject(
   const effectiveRewriteTemplateRevision = numberValue(effectiveConfig.rewriteTemplateRevision, effectiveTemplateRevision);
   const effectiveSummaryTemplateRevision = numberValue(effectiveConfig.summaryTemplateRevision, effectiveRewriteTemplateRevision);
   const strategy = settings ? parseJson(settings.strategyJson) : {};
+  const projectId = stringValue(project.id);
   // The legacy project dialog reads `project.customPrompts` before it asks
   // the global template catalog for a document.  A synced project keeps its
   // immutable prompt copy in project settings, so expose that copy here;
@@ -697,7 +698,14 @@ function legacyProject(
     defaultMode,
     processingMode,
     autoRetryCount: Math.max(0, Math.min(10, numberValue(frozenSnapshot.autoRetryCount, numberValue(project.autoRetryCount ?? project.auto_retry_count, numberValue(effectiveConfig.autoRetryCount, 3))))),
-    ...(projectCustomPrompts ? { customPrompts: projectCustomPrompts } : {}),
+    // The project list is intentionally compact and does not fetch settings
+    // for every row.  The legacy dialog knows how to hydrate this marker by
+    // calling get_project once it opens, so its scene categories and rewrite
+    // rules come from the project's immutable settings copy instead of the
+    // global template catalog.
+    ...(projectCustomPrompts
+      ? { customPrompts: projectCustomPrompts }
+      : (projectId ? { customPromptsId: projectId } : {})),
     // The workbench UI reads these legacy names directly. Keep the
     // frozen project values visible so its quality badge and progress panel
     // use the same target that the rewrite bridge sends to the server.
@@ -2996,15 +3004,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "list_projects": {
           if (!projectCatalogLoading) {
             projectCatalogLoading = options.requestJson<{ projects?: unknown[] }>("/api/projects/catalog")
-              .then((payload) => {
-                const projects = (payload.projects ?? []).map((rawProject) => {
+              .then(async (payload) => {
+                const projects = await Promise.all((payload.projects ?? []).map(async (rawProject) => {
                   const project = record(rawProject);
                   const projectId = stringValue(project.id);
+                  const settings = projectId
+                    ? await readProjectSettings(options.requestJson, projectId).catch(() => undefined)
+                    : undefined;
                   const normalized = legacyProject(project, undefined, {
                     title: stringValue(project.name),
                     totalChapters: numberValue(project.chapterCount ?? project.chapter_count),
                     totalWords: numberValue(project.totalWords ?? project.total_words),
-                  });
+                  }, settings);
                   return withProjectOverrides({
                     ...normalized,
                     status: Boolean(project.hasRunningTask) ? "running" : project.runStatus === "paused" ? "paused" : "pending",
@@ -3014,7 +3025,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     identificationCompletedCount: numberValue(project.identificationCompletedCount ?? project.identification_completed_count),
                     hasRunningTask: Boolean(project.hasRunningTask ?? project.has_running_task),
                   });
-                });
+                }));
                 return projects;
               })
               .catch(async () => {

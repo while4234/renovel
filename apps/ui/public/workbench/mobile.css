@@ -1504,6 +1504,7 @@
 
   .custom-modal-container .ped-tabs .arco-tabs-content-list {
     display: block !important;
+    margin-left: 0 !important;
     transform: none !important;
   }
 
