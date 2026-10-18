@@ -3,7 +3,7 @@
 - Root cause: a local rewrite plan and post-provider validation/publication shared the same transient task lifecycle, so the event panel could show more than the configured provider concurrency or show fewer rows while ready rewrite work was available.
 - Fix: mark local planning as non-provider work, release provider leases before response validation/publication, hand off chapter admission to refill released capacity, keep automatic execution mutations epoch-owned, and hide terminal/retry-history rows from the live panel.
 - Validation: `node --test apps/ui/test/workbench-execution.test.mjs` 49/49; `node --test apps/ui/test/workbench.test.mjs` 52/52; `cargo test -p runtime-core --lib` 92/92; desktop build passed; final desktop sample showed exactly 3 running rewrite events with at most 3 queued and pause cleared them.
-- Implementation commit: `f8c749a` (`fix: enforce automatic rewrite provider event slots`).
+- Implementation commit: `e32c507` (`fix: enforce automatic rewrite provider event slots`).
 ## 2026-10-18 — Local single-scene planning and published-retry fence
 
 - Root cause: the deterministic `/api/rewrite/plan` call was admitted through the provider pool even though it never calls a model. A publication that had already committed could also leave a stale retry snapshot in the automatic worker, allowing a completed chapter to remain queued or be planned again.
