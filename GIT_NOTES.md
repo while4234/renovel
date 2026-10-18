@@ -4,6 +4,7 @@
 - Artifact: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`, 31,366,562 bytes, SHA-256 `DB2E9D9A0749EADFE9F3F36AA948D868D72E4B87621F2F56752BE893C0524E01`.
 - Validation: 29,102,688-byte arm64 native library, manifest/network checks, and APK v2 signature verification passed; signer certificate SHA-256 `9BD96C4A9F3540C540E7049B98F6D49DBE4644EC97F1FFC241F299074B819FB7`.
 - Source baseline: `e8b7401` (`docs: record resume priority acceptance`); Android artifact is ignored and not committed.
+- Documentation/build record commit: d14c59 (docs: record Android release rebuild); pushed to origin/main.
 ## 2026-10-18 15:53 +08:00 — Resume approved rewrites before identification
 
 - Root cause: automatic resume entered the identification branch before applying durable approved-scene authorization; the scalar `chapterIds=` candidate request also returned HTTP 400, leaving the rewrite queue empty while identification filled the provider slots. Start recovery additionally requeued `succeeded_with_review` chapters.

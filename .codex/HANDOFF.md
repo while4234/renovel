@@ -3,7 +3,7 @@
 Last updated: 2026-10-18 16:06 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 完成自动模式恢复排序与三槽位事件修复后的 Android arm64 release 重建，并提交、推送当前 main 分支代码。
@@ -42,6 +42,6 @@ Status: ready_for_review
 2. 推送 main 到 origin。
 3. 推送后确认远端与本地提交一致，工作树无 tracked 改动。
 
-## Notes For Next Session
+- 推送完成：`origin/main` 与本地 `main` 已同步，最后一次构建记录提交为 `ed14c59`。`r`n`r`n## Notes For Next Session
 - 右下角“开始/暂停”是自动流水线入口；章节内“开始改写”是单章节独立入口。
 - Android release 构建使用 `npm.cmd run build:android:release`，脚本会检查固定签名、原生库大小、APK manifest 和 v2 签名。
