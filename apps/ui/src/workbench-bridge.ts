@@ -1653,13 +1653,32 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // published atomically. A retry then regenerates only failed scenes; the
   // source binding prevents stale output crossing a source or split revision.
   type RewriteChapterAttempt = {
+    // Structural identity determines whether a plan, allocation, or scene
+    // product can be resumed.  Provider model/template settings belong to
+    // generationContext and must not invalidate successful scene products.
     binding: string;
+    generationContext?: string;
     plan?: Record<string, unknown>;
     windows?: Record<string, unknown>[];
     allocationGroups?: RewriteAllocationGroup[];
     replacements: Map<string, string>;
+    sceneGenerationContexts: Map<string, string>;
+    retryCounts: Map<string, number>;
+  };
+  type DurableRewriteCheckpoint = {
+    chapterId: string;
+    windowId: string;
+    kind: "allocation" | "scene";
+    status: string;
+    retryCount: number;
+    structuralFingerprint: string;
+    allocation?: unknown;
+    replacement?: string;
+    expectedOriginalHash?: string;
+    generationContext?: Record<string, unknown>;
   };
   const rewriteSceneResults = new Map<string, Map<string, RewriteChapterAttempt>>();
+  const durableRewriteCheckpoints = new Map<string, Map<string, DurableRewriteCheckpoint>>();
   // Scene responses are valid source-bound work products even before the
   // chapter can be published atomically. Keep them in WebView storage so a
   // pause, route reload, or native resume can continue the failed chapter
@@ -1672,6 +1691,31 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // source-bound plans and scene products remain in the existing resume record.
   const automaticRewriteQueueOrder = new Map<string, string[]>();
   const rewriteResumeStorageKey = (projectId: string): string => `renovel.rewrite-resume.v1.${projectId}`;
+  const normalizeRewriteBinding = (binding: string): string => {
+    try {
+      const parsed = record(JSON.parse(binding));
+      // v1 stored the full execution snapshot in `binding`. Preserve only
+      // the source-bound fields when reading that record so a model/template
+      // switch can reuse already validated products.
+      const snapshot = record(parsed.snapshot);
+      const targetCharacters = numberValue(
+        parsed.targetCharacters
+          ?? parsed.target_characters
+          ?? snapshot.targetCharacters
+          ?? snapshot.target_characters,
+        1000,
+      );
+      return JSON.stringify({
+        source: record(parsed.source),
+        split: record(parsed.split),
+        targetCharacters,
+        chapter: record(parsed.chapter),
+        scenes: Array.isArray(parsed.scenes) ? parsed.scenes.map(record) : [],
+      });
+    } catch {
+      return binding;
+    }
+  };
   const rewriteResumeStorage = (): Storage | null => {
     try {
       return typeof window !== "undefined" ? window.localStorage : null;
@@ -1745,7 +1789,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       for (const raw of Array.isArray(parsed.attempts) ? parsed.attempts : []) {
         const item = record(raw);
         const chapterId = stringValue(item.chapterId);
-        const binding = stringValue(item.binding);
+        const binding = normalizeRewriteBinding(stringValue(item.binding ?? item.structuralBinding));
         if (!chapterId || !binding) continue;
         const replacements = new Map<string, string>();
         for (const rawReplacement of Array.isArray(item.replacements) ? item.replacements : []) {
@@ -1754,12 +1798,29 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const replacement = stringValue(pair[1]);
           if (windowId && replacement) replacements.set(windowId, replacement);
         }
+        const sceneGenerationContexts = new Map<string, string>();
+        for (const rawContext of Array.isArray(item.sceneGenerationContexts) ? item.sceneGenerationContexts : []) {
+          const pair = Array.isArray(rawContext) ? rawContext : [];
+          const windowId = stringValue(pair[0]);
+          const context = stringValue(pair[1]);
+          if (windowId && context) sceneGenerationContexts.set(windowId, context);
+        }
+        const retryCounts = new Map<string, number>();
+        for (const rawRetry of Array.isArray(item.retryCounts) ? item.retryCounts : []) {
+          const pair = Array.isArray(rawRetry) ? rawRetry : [];
+          const retryKey = stringValue(pair[0]);
+          const retryCount = numberValue(pair[1], 0);
+          if (retryKey && retryCount > 0) retryCounts.set(retryKey, retryCount);
+        }
         attempts.set(chapterId, {
           binding,
+          ...(stringValue(item.generationContext) ? { generationContext: stringValue(item.generationContext) } : {}),
           ...(Object.keys(record(item.plan)).length ? { plan: record(item.plan) } : {}),
           ...(Array.isArray(item.windows) ? { windows: item.windows.map(record) } : {}),
           ...(Array.isArray(item.allocationGroups) ? { allocationGroups: item.allocationGroups.map(record) as RewriteAllocationGroup[] } : {}),
           replacements,
+          sceneGenerationContexts,
+          retryCounts,
         });
       }
       const outcomes = new Map<string, Record<string, unknown>>();
@@ -1788,14 +1849,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const attempts = [...(rewriteSceneResults.get(projectId)?.entries() ?? [])].map(([chapterId, attempt]) => ({
         chapterId,
         binding: attempt.binding,
+        generationContext: attempt.generationContext,
         plan: attempt.plan,
         windows: attempt.windows,
         allocationGroups: attempt.allocationGroups,
         replacements: [...attempt.replacements.entries()],
+        sceneGenerationContexts: [...attempt.sceneGenerationContexts.entries()],
+        retryCounts: [...attempt.retryCounts.entries()],
       }));
       const outcomes = [...(rewriteChapterOutcomes.get(projectId)?.entries() ?? [])];
       storage.setItem(rewriteResumeStorageKey(projectId), JSON.stringify({
-        version: 1,
+        version: 2,
         attempts,
         outcomes,
         automaticRewriteQueue: automaticRewriteQueueOrder.get(projectId) ?? [],
@@ -1811,6 +1875,61 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     automaticRewriteQueueOrder.delete(projectId);
     rewriteResumeStorageHydrated.add(projectId);
     try { rewriteResumeStorage()?.removeItem(rewriteResumeStorageKey(projectId)); } catch { /* best effort */ }
+  };
+  const clearRewriteRetryCounts = (projectId: string, chapterIds?: Set<string>): void => {
+    const attempts = rewriteSceneResults.get(projectId);
+    if (!attempts) return;
+    let changed = false;
+    for (const [chapterId, attempt] of attempts) {
+      if (chapterIds && !chapterIds.has(chapterId)) continue;
+      if (!attempt.retryCounts.size) continue;
+      attempt.retryCounts.clear();
+      changed = true;
+    }
+    if (changed) persistRewriteResumeState(projectId);
+  };
+  const rewriteFailureStatuses = new Set(["error", "failed", "cancelled", "stale"]);
+  const resetRewriteFailureState = (projectId: string, chapterIds?: Set<string>): void => {
+    const outcomes = rewriteChapterOutcomes.get(projectId);
+    if (!outcomes) return;
+    let changed = false;
+    for (const [chapterId, outcome] of outcomes) {
+      if (chapterIds && !chapterIds.has(chapterId)) continue;
+      if (!rewriteFailureStatuses.has(stringValue(outcome.status).toLowerCase())) continue;
+      const next: Record<string, unknown> = { ...outcome, status: "pending" };
+      delete next.retryExhausted;
+      delete next.failedWindowIds;
+      delete next.retryCount;
+      delete next.message;
+      outcomes.set(chapterId, next);
+      changed = true;
+    }
+    if (changed) persistRewriteResumeState(projectId);
+  };
+  const clearDurableRewriteCheckpoints = async (projectId: string, chapterIds?: Set<string>): Promise<void> => {
+    try {
+      const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
+      const source = record(workspace.source);
+      const split = record(workspace.split);
+      const sourceId = stringValue(source.id).trim();
+      const sourceRevision = numberValue(source.revision);
+      const splitRevision = numberValue(split.revision);
+      if (!sourceId || !sourceRevision || !splitRevision) return;
+      const targets = chapterIds?.size ? [...chapterIds] : [undefined];
+      await Promise.all(targets.map(async (chapterId) => {
+        const query = new URLSearchParams({
+          projectId,
+          sourceId,
+          sourceRevision: String(sourceRevision),
+          splitRevision: String(splitRevision),
+        });
+        if (chapterId) query.set("chapterId", chapterId);
+        await options.requestJson(`/api/rewrite/checkpoints?${query.toString()}`, { method: "DELETE" });
+      }));
+      durableRewriteCheckpoints.delete(projectId);
+    } catch {
+      // Older hosts do not expose the optional durable checkpoint endpoint.
+    }
   };
   // A rewrite batch is terminal after every scheduled job has settled, even
   // when one or more jobs failed or produced a too-short result.  Keep this
@@ -3642,6 +3761,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // runRewrite checks their source/settings binding before use.
           if (preservedRewriteResults) rewriteSceneResults.set(projectId, preservedRewriteResults);
           if (preservedRewriteOutcomes) rewriteChapterOutcomes.set(projectId, preservedRewriteOutcomes);
+          // Start is a fresh retry boundary for unfinished work. Preserve
+          // successful plans, allocations, and scenes while resetting only
+          // the persisted retry counters used by pending tasks.
+          clearRewriteRetryCounts(projectId);
+          resetRewriteFailureState(projectId);
           // A new explicit Start owns the next execution epoch. Do not let a
           // previous provider error remain visible after the durable recovery
           // transaction has reopened the selected stage.
@@ -3816,6 +3940,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 manual: true,
               }, false, automaticExecution.epoch);
             }
+            await clearDurableRewriteCheckpoints(projectId, requestedIds);
             persistRewriteResumeState(projectId);
             automaticExecution.wakeScheduler?.();
             return result({ queued: true, chapterIds: [...requestedIds], priority: "user" });
@@ -3885,6 +4010,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const outcomes = rewriteChapterOutcomes.get(projectId);
             if (requestedIds.size) requestedIds.forEach((chapterId) => outcomes?.delete(chapterId));
             else rewriteChapterOutcomes.delete(projectId);
+            await clearDurableRewriteCheckpoints(projectId, requestedIds.size ? requestedIds : undefined);
             persistRewriteResumeState(projectId);
           }
           // The legacy "重试失败章节" action is the technical-failure lane.
@@ -3917,6 +4043,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (value.rewriteOnly === true && requestedIds.size === 0) {
             return failure("没有可重试的改写章节，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
           }
+          // Technical retry starts a new independent retry budget for the
+          // selected unfinished chapters while retaining their successful
+          // scene products and allocation checkpoint.
+          clearRewriteRetryCounts(projectId, requestedIds.size ? requestedIds : undefined);
           projectStatusOverrides.set(projectId, "running");
           projectStageOverrides.set(projectId, 4);
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
@@ -4832,6 +4962,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // provider-pool slot. Keep this bit explicit so a planning transition
     // cannot be mistaken for one of the configured concurrent model calls.
     consumesProviderSlot?: boolean;
+    // Visibility is a presentation decision, independent from provider-pool
+    // accounting. Model-backed allocation remains visible after its lease is
+    // released; only local deterministic planning opts out explicitly.
+    visibleInTaskLog?: boolean;
   };
 
   const activeTaskLogKey = (task: Pick<ActiveTaskLog, "operation" | "chapterId" | "taskId">): string => (
@@ -4883,7 +5017,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const currentRewriteLogs = [...rewriteLogs];
     const rewriteTaskChapterIds = new Set(
       currentRewriteLogs
-        .filter((task) => task.consumesProviderSlot !== false)
+        .filter((task) => task.visibleInTaskLog !== false)
         .map((task) => task.chapterId)
         .filter(Boolean),
     );
@@ -4891,9 +5025,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const add = (task: ActiveTaskLog): void => {
       if (!task.chapterId) return;
       // Local /api/rewrite/plan work is useful to the worker internally, but
-      // it is not an active provider event. Omitting it here keeps the live
-      // event count aligned with the actual shared model pool.
-      if (task.consumesProviderSlot === false) return;
+      // it is not a user-facing model event. Provider-slot accounting and
+      // task-log visibility are deliberately independent.
+      if (task.visibleInTaskLog === false) return;
       byKey.set(activeTaskLogKey(task), task);
     };
 
@@ -4950,6 +5084,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     status: ActiveTaskLog["status"],
     detail = "",
     consumesProviderSlot = true,
+    visibleInTaskLog = consumesProviderSlot,
   ): ActiveTaskLog => {
     const statusLabel = rewriteTaskStatusLabel(status);
     // Window IDs are provider-facing implementation details. Scene rows are
@@ -4962,6 +5097,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       taskId,
       status,
       ...(consumesProviderSlot ? {} : { consumesProviderSlot: false }),
+      ...(visibleInTaskLog ? {} : { visibleInTaskLog: false }),
       label: `AI改写：${chapterTitle} ${taskName}${detailLabel ? `（${detailLabel}）` : ""}`,
     };
   };
@@ -4982,13 +5118,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           : 4;
       const chapterId = stringValue(item.chapterId ?? item.chapter_id).trim();
       if (!chapterId) continue;
-      if (item.consumesProviderSlot === false) continue;
+      if (item.visibleInTaskLog === false) continue;
       const chapterTitle = stringValue(item.chapterTitle ?? item.chapter_title, chapterId);
       const taskId = stringValue(item.taskId ?? item.task_id ?? item.windowId ?? item.window_id ?? item.sceneId ?? item.scene_id).trim();
       const normalized = {
         ...activeTaskLog(stage, chapterId, chapterTitle),
         ...(taskId ? { taskId } : {}),
         ...(stringValue(item.status) ? { status: stringValue(item.status) as ActiveTaskLog["status"] } : {}),
+        ...(item.visibleInTaskLog === false ? { visibleInTaskLog: false } : {}),
         ...(stringValue(item.label) ? { label: stringValue(item.label) } : {}),
       } satisfies ActiveTaskLog;
       const key = activeTaskLogKey(normalized);
@@ -6192,6 +6329,164 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     };
     const taskLogs = execution.taskLogs ?? new Map<string, ActiveTaskLog>();
     execution.taskLogs = taskLogs;
+    let activeChapterAttempts: Map<string, RewriteChapterAttempt> | undefined;
+    const durableCheckpointKey = (chapterId: string, kind: DurableRewriteCheckpoint["kind"], windowId: string): string => (
+      `${chapterId}:${kind}:${windowId}`
+    );
+    const hydrateDurableRewriteCheckpoints = async (
+      source: Record<string, unknown>,
+      split: Record<string, unknown>,
+    ): Promise<void> => {
+      const sourceId = stringValue(source.id).trim();
+      const sourceRevision = numberValue(source.revision);
+      const splitRevision = numberValue(split.revision);
+      if (!sourceId || !sourceRevision || !splitRevision) return;
+      try {
+        const payload = await request<{ checkpoints?: unknown[] }>(
+          `/api/rewrite/checkpoints?projectId=${encodeURIComponent(projectId)}&sourceId=${encodeURIComponent(sourceId)}&sourceRevision=${sourceRevision}&splitRevision=${splitRevision}`,
+        );
+        const checkpoints = new Map<string, DurableRewriteCheckpoint>();
+        for (const raw of payload.checkpoints ?? []) {
+          const item = record(raw);
+          const chapterId = stringValue(item.chapterId ?? item.chapter_id).trim();
+          const windowId = stringValue(item.windowId ?? item.window_id).trim();
+          const kind = stringValue(item.kind).toLowerCase();
+          if (!chapterId || !windowId || (kind !== "allocation" && kind !== "scene")) continue;
+          checkpoints.set(durableCheckpointKey(chapterId, kind, windowId), {
+            chapterId,
+            windowId,
+            kind,
+            status: stringValue(item.status).toLowerCase(),
+            retryCount: numberValue(item.retryCount ?? item.retry_count),
+            structuralFingerprint: stringValue(item.structuralFingerprint ?? item.structural_fingerprint),
+            ...(item.allocation !== undefined ? { allocation: item.allocation } : {}),
+            ...(stringValue(item.replacement) ? { replacement: stringValue(item.replacement) } : {}),
+            ...(stringValue(item.expectedOriginalHash ?? item.expected_original_hash)
+              ? { expectedOriginalHash: stringValue(item.expectedOriginalHash ?? item.expected_original_hash) }
+              : {}),
+            ...(Object.keys(record(item.generationContext ?? item.generation_context)).length
+              ? { generationContext: record(item.generationContext ?? item.generation_context) }
+              : {}),
+          });
+        }
+        durableRewriteCheckpoints.set(projectId, checkpoints);
+      } catch {
+        // Older servers do not expose rewrite checkpoints. LocalStorage and
+        // the in-memory attempt remain valid fallbacks for that deployment.
+      }
+    };
+    const persistDurableRewriteCheckpoint = async ({
+      source,
+      split,
+      chapterId,
+      windowId,
+      kind,
+      status,
+      structuralFingerprint,
+      retryCount = 0,
+      allocation,
+      replacement,
+      expectedOriginalHash,
+      generationContext,
+      error,
+    }: {
+      source: Record<string, unknown>;
+      split: Record<string, unknown>;
+      chapterId: string;
+      windowId: string;
+      kind: DurableRewriteCheckpoint["kind"];
+      status: string;
+      structuralFingerprint: string;
+      retryCount?: number;
+      allocation?: unknown;
+      replacement?: string;
+      expectedOriginalHash?: string;
+      generationContext?: Record<string, unknown>;
+      error?: unknown;
+    }): Promise<void> => {
+      const sourceId = stringValue(source.id).trim();
+      const sourceRevision = numberValue(source.revision);
+      const splitRevision = numberValue(split.revision);
+      if (!sourceId || !sourceRevision || !splitRevision || !chapterId || !windowId) return;
+      const context = generationContext ?? {};
+      const contextRecord = record(context);
+      const checkpoint: Record<string, unknown> = {
+        projectId,
+        sourceId,
+        sourceRevision,
+        splitRevision,
+        chapterId,
+        windowId,
+        kind,
+        status,
+        retryCount: Math.max(0, Math.floor(retryCount)),
+        structuralFingerprint,
+        generationContext: contextRecord,
+        ...(allocation !== undefined ? { allocation } : {}),
+        ...(replacement !== undefined ? { replacement } : {}),
+        ...(expectedOriginalHash ? { expectedOriginalHash } : {}),
+        ...(stringValue(contextRecord.modelId) ? { modelId: stringValue(contextRecord.modelId) } : {}),
+        ...(Number.isFinite(numberValue(contextRecord.modelRevision, Number.NaN)) ? { modelRevision: numberValue(contextRecord.modelRevision) } : {}),
+        ...(stringValue(contextRecord.templateId) ? { templateId: stringValue(contextRecord.templateId) } : {}),
+        ...(Number.isFinite(numberValue(contextRecord.templateRevision, Number.NaN)) ? { templateRevision: numberValue(contextRecord.templateRevision) } : {}),
+        ...(error !== undefined ? { error: { message: error instanceof Error ? error.message : String(error) } } : {}),
+      };
+      try {
+        const response = await request<{ checkpoint?: unknown }>("/api/rewrite/checkpoints", {
+          method: "POST",
+          body: JSON.stringify(checkpoint),
+        });
+        const saved = record(response.checkpoint);
+        const stored = durableRewriteCheckpoints.get(projectId) ?? new Map<string, DurableRewriteCheckpoint>();
+        durableRewriteCheckpoints.set(projectId, stored);
+        stored.set(durableCheckpointKey(chapterId, kind, windowId), {
+          chapterId,
+          windowId,
+          kind,
+          status,
+          retryCount,
+          structuralFingerprint,
+          ...(allocation !== undefined ? { allocation } : {}),
+          ...(replacement !== undefined ? { replacement } : {}),
+          ...(expectedOriginalHash ? { expectedOriginalHash } : {}),
+          ...(Object.keys(contextRecord).length ? { generationContext: contextRecord } : {}),
+          ...(Object.keys(saved).length ? { status: stringValue(saved.status, status) } : {}),
+        });
+      } catch {
+        // Checkpoint persistence is additive and must not turn a successful
+        // provider response into a failed rewrite on older hosts.
+      }
+    };
+    const mergeDurableAttempt = (
+      chapterId: string,
+      binding: string,
+      attempt: RewriteChapterAttempt,
+      windows: Record<string, unknown>[],
+    ): void => {
+      const checkpoints = durableRewriteCheckpoints.get(projectId);
+      if (!checkpoints) return;
+      const windowIds = new Set(windows.map((window) => stringValue(window.windowId)));
+      for (const checkpoint of checkpoints.values()) {
+        if (checkpoint.chapterId !== chapterId
+          || checkpoint.structuralFingerprint !== binding
+          || !["succeeded", "completed", "published", "valid", "reused"].includes(checkpoint.status)) continue;
+        if (checkpoint.kind === "allocation" && checkpoint.allocation !== undefined) {
+          try {
+            const groups = Array.isArray(checkpoint.allocation)
+              ? checkpoint.allocation
+              : record(checkpoint.allocation).groups;
+            if (Array.isArray(groups)) attempt.allocationGroups = groups.map(record) as RewriteAllocationGroup[];
+          } catch {
+            // Ignore a malformed optional allocation checkpoint.
+          }
+          continue;
+        }
+        if (checkpoint.kind === "scene" && checkpoint.replacement && windowIds.has(checkpoint.windowId)) {
+          attempt.replacements.set(checkpoint.windowId, checkpoint.replacement);
+          attempt.sceneGenerationContexts.set(checkpoint.windowId, JSON.stringify(checkpoint.generationContext ?? {}));
+        }
+      }
+    };
     const isPublishedRewriteFence = (chapterId: string): boolean => {
       if (!execution.automatic || !chapterId) return false;
       // Resume outcomes are browser-local hints. They can survive a provider
@@ -6211,12 +6506,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       status: ActiveTaskLog["status"],
       detail = "",
       consumesProviderSlot = true,
+      visibleInTaskLog = consumesProviderSlot,
     ): void => {
       if (isPublishedRewriteFence(chapterId)) {
         clearRewriteTaskLogs(chapterId);
         return;
       }
-      const task = rewriteTaskLog(chapterId, chapterTitle, taskId, taskName, status, detail, consumesProviderSlot);
+      const task = rewriteTaskLog(chapterId, chapterTitle, taskId, taskName, status, detail, consumesProviderSlot, visibleInTaskLog);
       taskLogs.set(`${chapterId}:${taskId}`, task);
       // Keep the footer useful on long books while retaining enough recent
       // scene outcomes to explain a failed chapter and its next retry.
@@ -6313,6 +6609,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         try {
           return await operation();
         } catch (error) {
+          const chapterAttempt = context.chapterId ? activeChapterAttempts?.get(context.chapterId) : undefined;
+          if (!isAbort(error) && isRetryableAutomaticError(error) && chapterAttempt) {
+            const retryKey = stage === "rewrite" && context.windowId
+              ? `scene:${context.windowId}`
+              : stage;
+            // Count the failed call itself even when the current execution
+            // has no in-process retry left. Automatic allocation/publication
+            // may be requeued by the chapter scheduler, and a later Start
+            // must be able to reset that independent durable counter.
+            chapterAttempt.retryCounts.set(retryKey, attempt + 1);
+            persistRewriteResumeState(projectId);
+          }
           if (isAbort(error) || !isRetryableAutomaticError(error) || attempt >= stageRetryLimit) throw error;
           lastError = error;
           const delayMs = stage === "allocation" ? allocationRetryDelayMs : execution.retryDelayMs ?? 5_000;
@@ -6381,6 +6689,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
       const source = record(workspace.source);
       const split = record(workspace.split);
+      await hydrateDurableRewriteCheckpoints(source, split);
       const runs = await request<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
       const run = record((runs.runs ?? []).at(-1));
       if (!stringValue(run.id)) throw new Error("请先完成内容总结");
@@ -6507,10 +6816,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // server-side fence cannot poison the next retry of the same chapter.
       const rewriteRunNonce = id();
       const approvedScenes = (Array.isArray(approvedSet.scenes) ? approvedSet.scenes : []).map(record);
-      const jobs: Array<{ chapterId: string; title: string; chapter: Record<string, unknown>; plan: Record<string, unknown>; windows: Record<string, unknown>[]; binding: string }> = [];
+      const jobs: Array<{ chapterId: string; title: string; chapter: Record<string, unknown>; plan: Record<string, unknown>; windows: Record<string, unknown>[]; binding: string; generationContext: string }> = [];
       hydrateRewriteResumeState(projectId);
       const chapterAttempts = rewriteSceneResults.get(projectId) ?? new Map<string, RewriteChapterAttempt>();
       rewriteSceneResults.set(projectId, chapterAttempts);
+      activeChapterAttempts = chapterAttempts;
       const pendingChapters = execution.pendingChapters ?? new Map<string, Record<string, unknown>>();
       execution.pendingChapters = pendingChapters;
       const concurrency = Math.max(1, Math.min(64, execution.maxConcurrency ?? numberValue(snapshot.concurrency, 3)));
@@ -6553,10 +6863,32 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         if (!chapterScenes.length) return undefined;
         const chapterApprovedSet = { ...approvedSet, scenes: chapterScenes };
         const chapterTitle = stringValue(chapter.title, chapterId);
+        const generationConfig = parseJson(snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig);
+        const generationContext = JSON.stringify({
+          modelId: stringValue(
+            snapshot.rewriteModelId
+              ?? snapshot.rewrite_model_id
+              ?? snapshot.modelId
+              ?? snapshot.model_id
+              ?? generationConfig.rewriteModelId
+              ?? generationConfig.modelId,
+          ),
+          modelRevision: numberValue(snapshot.rewriteModelRevision ?? snapshot.modelRevision ?? generationConfig.rewriteModelRevision, 0),
+          templateId: stringValue(
+            snapshot.rewriteTemplateId
+              ?? snapshot.rewrite_template_id
+              ?? snapshot.templateId
+              ?? snapshot.template_id
+              ?? generationConfig.rewriteTemplateId
+              ?? generationConfig.templateId,
+          ),
+          templateRevision: numberValue(snapshot.rewriteTemplateRevision ?? snapshot.templateRevision ?? generationConfig.rewriteTemplateRevision ?? generationConfig.templateRevision, 0),
+          config: generationConfig,
+        });
         const binding = JSON.stringify({
           source,
           split,
-          snapshot,
+          targetCharacters,
           chapter: chapterPayload(chapter),
           scenes: chapterScenes.map((scene) => ({
             id: stringValue(scene.id),
@@ -6565,7 +6897,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           })),
         });
         const cachedAttempt = chapterAttempts.get(chapterId);
-        if (cachedAttempt?.binding === binding && cachedAttempt.plan && cachedAttempt.windows?.length) {
+        const cachedBinding = cachedAttempt ? normalizeRewriteBinding(cachedAttempt.binding) : "";
+        if (cachedAttempt && cachedBinding === binding && cachedAttempt.plan && cachedAttempt.windows?.length) {
+          cachedAttempt.binding = binding;
+          cachedAttempt.generationContext = generationContext;
+          cachedAttempt.sceneGenerationContexts ??= new Map();
+          cachedAttempt.retryCounts ??= new Map();
+          mergeDurableAttempt(chapterId, binding, cachedAttempt, cachedAttempt.windows);
+          persistRewriteResumeState(projectId);
           setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "reused", "", false);
           emitPlanTaskProgress();
           return {
@@ -6575,6 +6914,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             plan: cachedAttempt.plan,
             windows: cachedAttempt.windows,
             binding,
+            generationContext,
           };
         }
         setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "queued", "", false);
@@ -6624,19 +6964,31 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return undefined;
         }
         const previousAttempt = chapterAttempts.get(chapterId);
+        const reusableAttempt = previousAttempt && normalizeRewriteBinding(previousAttempt.binding) === binding
+          ? previousAttempt
+          : undefined;
         chapterAttempts.set(chapterId, {
           binding,
+          generationContext,
           plan,
           windows,
-          replacements: previousAttempt?.binding === binding ? previousAttempt.replacements : new Map(),
-          ...(previousAttempt?.binding === binding && previousAttempt.allocationGroups
-            ? { allocationGroups: previousAttempt.allocationGroups }
+          replacements: reusableAttempt ? reusableAttempt.replacements : new Map(),
+          sceneGenerationContexts: reusableAttempt
+            ? (reusableAttempt.sceneGenerationContexts ?? new Map())
+            : new Map(),
+          retryCounts: reusableAttempt
+            ? (reusableAttempt.retryCounts ?? new Map())
+            : new Map(),
+          ...(reusableAttempt?.allocationGroups
+            ? { allocationGroups: reusableAttempt.allocationGroups }
             : {}),
         });
+        const resumedAttempt = chapterAttempts.get(chapterId);
+        if (resumedAttempt) mergeDurableAttempt(chapterId, binding, resumedAttempt, windows);
         persistRewriteResumeState(projectId);
         setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "completed", "", false);
         emitPlanTaskProgress();
-        return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows, binding };
+        return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows, binding, generationContext };
       };
       for (const chapter of chapters) {
         const job = await planChapter(chapter);
@@ -6808,13 +7160,25 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
           emitProgress();
           try {
-            // Include generation configuration and chapter context, not just
-            // source coordinates. Settings changes must invalidate old output.
+            // The binding is source/plan structure. Model and template
+            // changes are recorded as generation context and must preserve
+            // already validated scene products.
             const binding = job.binding;
             let attempt = chapterAttempts.get(job.chapterId);
-            if (!attempt || attempt.binding !== binding) {
-              attempt = { binding, replacements: new Map() };
+            if (!attempt || normalizeRewriteBinding(attempt.binding) !== binding) {
+              attempt = {
+                binding,
+                generationContext: job.generationContext,
+                replacements: new Map(),
+                sceneGenerationContexts: new Map(),
+                retryCounts: new Map(),
+              };
               chapterAttempts.set(job.chapterId, attempt);
+            } else {
+              attempt.binding = binding;
+              attempt.generationContext = job.generationContext;
+              attempt.sceneGenerationContexts ??= new Map();
+              attempt.retryCounts ??= new Map();
             }
             // Multi-window chapters get one short planning call first.  It may
             // merge only overlapping/directly adjacent continuous windows and
@@ -6857,7 +7221,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                         // after the shared lease is released. Hide this row
                         // before another provider waiter is admitted so the
                         // footer never counts both phases as running.
-                        setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "queued", "", false);
+                        setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "queued", "", false, true);
                         emitProgress();
                       },
                     );
@@ -6873,6 +7237,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                   // unconfirmed budget.
                   ensureActive();
                   setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "error");
+                  await persistDurableRewriteCheckpoint({
+                    source,
+                    split,
+                    chapterId: job.chapterId,
+                    windowId: "__allocation__",
+                    kind: "allocation",
+                    status: "failed",
+                    retryCount: attempt.retryCounts.get("allocation") ?? 0,
+                    structuralFingerprint: binding,
+                    generationContext: record(parseJson(attempt.generationContext ?? "{}")),
+                    error,
+                  });
                   throw error;
                 }
               } finally {
@@ -6882,6 +7258,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
             attempt.allocationGroups = allocationGroups;
             persistRewriteResumeState(projectId);
+            await persistDurableRewriteCheckpoint({
+              source,
+              split,
+              chapterId: job.chapterId,
+              windowId: "__allocation__",
+              kind: "allocation",
+              status: "succeeded",
+              retryCount: attempt.retryCounts.get("allocation") ?? 0,
+              structuralFingerprint: binding,
+              allocation: allocationGroups,
+              generationContext: record(parseJson(attempt.generationContext ?? "{}")),
+            });
             const windowsById = new Map<string, Record<string, unknown>>(
               job.windows.map((window) => [stringValue(window.windowId), window as Record<string, unknown>]),
             );
@@ -6963,7 +7351,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                       // scene from the provider-running set at that boundary;
                       // the next queued scene may then become running without
                       // making the panel show four (or more) running rows.
-                      setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "queued", windowId, false);
+                      setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "queued", windowId, false, true);
                       emitProgress();
                     },
                   );
@@ -6978,7 +7366,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 }, { chapterId: job.chapterId, windowId });
                 ensureActive();
                 sceneResults.set(windowId, result);
+                attempt.sceneGenerationContexts.set(windowId, attempt.generationContext ?? "");
                 persistRewriteResumeState(projectId);
+                await persistDurableRewriteCheckpoint({
+                  source,
+                  split,
+                  chapterId: job.chapterId,
+                  windowId,
+                  kind: "scene",
+                  status: "succeeded",
+                  retryCount: attempt.retryCounts.get(`scene:${windowId}`) ?? 0,
+                  structuralFingerprint: binding,
+                  replacement: result,
+                  expectedOriginalHash: stringValue(window.expectedOriginalHash ?? window.expected_original_hash),
+                  generationContext: record(parseJson(attempt.generationContext ?? "{}")),
+                });
                 setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "completed", windowId);
                 executionEmit("pipeline-scene-status", {
                   projectId,
@@ -6999,6 +7401,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     automaticExecution.terminalRewriteSceneFailures.set(job.chapterId, failedScenes);
                   }
                 }
+                await persistDurableRewriteCheckpoint({
+                  source,
+                  split,
+                  chapterId: job.chapterId,
+                  windowId,
+                  kind: "scene",
+                  status: "failed",
+                  retryCount: attempt.retryCounts.get(`scene:${windowId}`) ?? 0,
+                  structuralFingerprint: binding,
+                  expectedOriginalHash: stringValue(window.expectedOriginalHash ?? window.expected_original_hash),
+                  generationContext: record(parseJson(attempt.generationContext ?? "{}")),
+                  error,
+                });
                 setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "error", windowId);
                 executionEmit("pipeline-scene-status", {
                   projectId,

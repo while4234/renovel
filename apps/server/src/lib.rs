@@ -24,7 +24,7 @@ use renovel_providers::{
     Message, MessageRole, PlatformSecretStore, Protocol, ProviderClient, ProviderConfig,
     ProviderError, ProviderRequest, ReasoningEffort, SecretStore, SecretValue,
 };
-use renovel_storage::Storage;
+use renovel_storage::{RewriteCheckpointUpsert, Storage};
 use renovel_templates::{
     ConflictStrategy, TemplateDocument, TemplateError, TemplateFormat, TemplateManager,
     parse_template,
@@ -209,7 +209,10 @@ fn base_router() -> Router<AppState> {
         )
         .route("/api/sync/preview", post(sync_preview))
         .route("/api/sync/execute", post(sync_execute))
-        .route("/api/sync/transfers/{transfer_id}", get(sync_transfer_state))
+        .route(
+            "/api/sync/transfers/{transfer_id}",
+            get(sync_transfer_state),
+        )
         .route(
             "/api/sync/transfers/{transfer_id}/events",
             get(sync_transfer_events),
@@ -312,6 +315,21 @@ fn base_router() -> Router<AppState> {
         .route("/api/rewrite/allocate", post(allocate_rewrite))
         .route("/api/rewrite/generate", post(generate_rewrite))
         .route("/api/rewrite/publish", post(publish_rewrite))
+        // Durable per-window rewrite checkpoints. The project-scoped alias
+        // is used by the workbench; the shorter route keeps integrations
+        // that already group rewrite operations under /api/rewrite working.
+        .route(
+            "/api/projects/{project_id}/rewrite-checkpoints",
+            get(get_project_rewrite_checkpoints)
+                .post(save_project_rewrite_checkpoint)
+                .delete(delete_project_rewrite_checkpoints),
+        )
+        .route(
+            "/api/rewrite/checkpoints",
+            get(get_rewrite_checkpoints)
+                .post(save_rewrite_checkpoint)
+                .delete(delete_rewrite_checkpoints),
+        )
         .route(
             "/api/rewrite/technical-retry",
             post(retry_rewrite_technical),
@@ -582,7 +600,10 @@ fn normalize_workspace_page_size(value: Option<usize>) -> usize {
 }
 
 fn summary_status_is_complete(status: &str) -> bool {
-    matches!(status.to_ascii_lowercase().as_str(), "completed" | "succeeded")
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "completed" | "succeeded"
+    )
 }
 
 fn rewrite_status_is_complete(status: &str) -> bool {
@@ -2479,6 +2500,157 @@ async fn save_workbench_checkpoint(
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RewriteCheckpointQuery {
+    #[serde(default)]
+    project_id: Option<EntityId>,
+    source_id: EntityId,
+    source_revision: i64,
+    split_revision: i64,
+    #[serde(default)]
+    chapter_id: Option<String>,
+    #[serde(default)]
+    window_id: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+fn rewrite_checkpoint_scope_error(message: impl Into<String>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": message.into()})),
+    )
+        .into_response()
+}
+
+fn read_rewrite_checkpoints(
+    state: &AppState,
+    project_id: EntityId,
+    query: RewriteCheckpointQuery,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        )
+            .into_response();
+    };
+    match wizard.storage().list_rewrite_checkpoints(
+        project_id,
+        query.source_id,
+        query.source_revision,
+        query.split_revision,
+        query.chapter_id.as_deref(),
+        query.window_id.as_deref(),
+        query.kind.as_deref(),
+    ) {
+        Ok(checkpoints) => (StatusCode::OK, Json(json!({"checkpoints": checkpoints}))).into_response(),
+        Err(error) => storage_error_response(error).into_response(),
+    }
+}
+
+async fn get_rewrite_checkpoints(
+    State(state): State<AppState>,
+    Query(query): Query<RewriteCheckpointQuery>,
+) -> Response {
+    let Some(project_id) = query.project_id else {
+        return rewrite_checkpoint_scope_error("projectId is required");
+    };
+    read_rewrite_checkpoints(&state, project_id, query)
+}
+
+async fn get_project_rewrite_checkpoints(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Query(mut query): Query<RewriteCheckpointQuery>,
+) -> Response {
+    query.project_id = Some(project_id);
+    read_rewrite_checkpoints(&state, project_id, query)
+}
+
+fn save_rewrite_checkpoint_inner(
+    state: &AppState,
+    project_id: EntityId,
+    mut request: RewriteCheckpointUpsert,
+) -> Response {
+    if request.project_id != project_id {
+        return rewrite_checkpoint_scope_error("projectId does not match the request path");
+    }
+    request.project_id = project_id;
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        )
+            .into_response();
+    };
+    match wizard.storage().upsert_rewrite_checkpoint(&request) {
+        Ok(checkpoint) => (StatusCode::OK, Json(json!({"checkpoint": checkpoint}))).into_response(),
+        Err(error) => storage_error_response(error).into_response(),
+    }
+}
+
+async fn save_rewrite_checkpoint(
+    State(state): State<AppState>,
+    Json(request): Json<RewriteCheckpointUpsert>,
+) -> Response {
+    save_rewrite_checkpoint_inner(&state, request.project_id, request)
+}
+
+async fn save_project_rewrite_checkpoint(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(request): Json<RewriteCheckpointUpsert>,
+) -> Response {
+    save_rewrite_checkpoint_inner(&state, project_id, request)
+}
+
+fn delete_rewrite_checkpoints_inner(
+    state: &AppState,
+    project_id: EntityId,
+    query: RewriteCheckpointQuery,
+) -> Response {
+    let Some(wizard) = state.service.wizard() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "project storage is not configured"})),
+        )
+            .into_response();
+    };
+    match wizard.storage().delete_rewrite_checkpoints(
+        project_id,
+        query.source_id,
+        query.source_revision,
+        query.split_revision,
+        query.chapter_id.as_deref(),
+        query.window_id.as_deref(),
+        query.kind.as_deref(),
+    ) {
+        Ok(deleted) => (StatusCode::OK, Json(json!({"deleted": deleted}))).into_response(),
+        Err(error) => storage_error_response(error).into_response(),
+    }
+}
+
+async fn delete_rewrite_checkpoints(
+    State(state): State<AppState>,
+    Query(query): Query<RewriteCheckpointQuery>,
+) -> Response {
+    let Some(project_id) = query.project_id else {
+        return rewrite_checkpoint_scope_error("projectId is required");
+    };
+    delete_rewrite_checkpoints_inner(&state, project_id, query)
+}
+
+async fn delete_project_rewrite_checkpoints(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Query(mut query): Query<RewriteCheckpointQuery>,
+) -> Response {
+    query.project_id = Some(project_id);
+    delete_rewrite_checkpoints_inner(&state, project_id, query)
+}
+
 async fn get_pipeline_run(
     State(state): State<AppState>,
     Path(run_id): Path<EntityId>,
@@ -3871,30 +4043,38 @@ fn build_project_workspace(
                 // rows.  Keeping this aggregate outside the requested page
                 // prevents the progress header from reporting only 10/176
                 // when the navigation is paged.
-                let completed_count = query.stage.filter(|stage| matches!(stage, 1..=5)).map(|stage| {
-                    filtered_index
-                        .iter()
-                        .filter(|chapter| match stage {
-                            1 => true,
-                            2 => summary_by_chapter
-                                .get(chapter.id.as_str())
-                                .map(|task| summary_status_is_complete(&task.summary_status))
-                                .unwrap_or(false),
-                            3 => summary_by_chapter
-                                .get(chapter.id.as_str())
-                                .map(|task| {
-                                    summary_status_is_complete(&task.identification_status)
+                let completed_count =
+                    query
+                        .stage
+                        .filter(|stage| matches!(stage, 1..=5))
+                        .map(|stage| {
+                            filtered_index
+                                .iter()
+                                .filter(|chapter| match stage {
+                                    1 => true,
+                                    2 => summary_by_chapter
+                                        .get(chapter.id.as_str())
+                                        .map(|task| {
+                                            summary_status_is_complete(&task.summary_status)
+                                        })
+                                        .unwrap_or(false),
+                                    3 => summary_by_chapter
+                                        .get(chapter.id.as_str())
+                                        .map(|task| {
+                                            summary_status_is_complete(&task.identification_status)
+                                        })
+                                        .unwrap_or(false),
+                                    4 => current_rewrites
+                                        .get(&chapter.id)
+                                        .map(|revision| {
+                                            rewrite_status_is_complete(&revision.status)
+                                        })
+                                        .unwrap_or(false),
+                                    5 => true,
+                                    _ => false,
                                 })
-                                .unwrap_or(false),
-                            4 => current_rewrites
-                                .get(&chapter.id)
-                                .map(|revision| rewrite_status_is_complete(&revision.status))
-                                .unwrap_or(false),
-                            5 => true,
-                            _ => false,
-                        })
-                        .count()
-                });
+                                .count()
+                        });
                 let total_pages = if page_requested {
                     chapter_count.max(1).div_ceil(page_size)
                 } else {
@@ -8216,8 +8396,7 @@ mod tests {
         assert_eq!(paged["pageInfo"]["totalPages"], 2);
         assert_eq!(paged["pageInfo"]["dynamic"], true);
         assert_eq!(
-            paged["pageInfo"]["completed"],
-            2,
+            paged["pageInfo"]["completed"], 2,
             "split-stage progress must aggregate all pages"
         );
         for (chapter_id, query, expected, source_type) in [
