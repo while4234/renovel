@@ -2143,8 +2143,13 @@ test("automatic scheduler shares slots between rewrite, identification and summa
     );
     const planningFrame = events.findLast((event) => event.event === "pipeline-progress"
       && event.payload.stage === 4
-      && (event.payload.activeTaskLogs ?? []).some((task) => task.taskId === "allocation"));
+      && new Set((event.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("summary"));
     assert.ok(planningFrame, "the rewrite planning frame is emitted");
+    assert.equal(
+      planningFrame.payload.activeTaskLogs.some((task) => task.taskId === "allocation" && task.status === "running"),
+      false,
+      "the local rewrite plan must not be reported as a running provider allocation",
+    );
     assert.ok(
       new Set((planningFrame.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("summary")
         && new Set((planningFrame.payload.activeTaskLogs ?? []).map((task) => task.operation)).has("identification"),
@@ -2177,6 +2182,170 @@ test("automatic scheduler shares slots between rewrite, identification and summa
   } finally {
     releaseProcesses();
     resolvePlan?.();
+    await execution.catch(() => undefined);
+  }
+});
+
+test("automatic ready chapters fill all three visible rewrite slots after a resume", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-auto-three-ready-rewrites";
+  const runId = "run-auto-three-ready-rewrites";
+  const chapterIds = ["chapter-ready-1", "chapter-ready-2", "chapter-ready-3"];
+  const events = [];
+  const generationCalls = [];
+  const pendingGenerations = new Set();
+  const published = new Set();
+  let activeGenerations = 0;
+  let maxActiveGenerations = 0;
+  const candidates = chapterIds.map((chapterId, index) => ({
+    id: `scene-ready-${index + 1}`,
+    chapterId,
+    reviewRequired: false,
+    source: {
+      categoryId: "literary_scene",
+      startParagraphId: `p${index + 1}`,
+      endParagraphId: `p${index + 1}`,
+      startQuote: "原文",
+    },
+  }));
+  const chapters = chapterIds.map((chapterId, index) => ({
+    id: chapterId,
+    title: `就绪章节${index + 1}`,
+    order: index,
+    text: `原文${index + 1}`,
+    needsRewrite: true,
+    summary: {
+      summaryStatus: "succeeded",
+      identificationStatus: "succeeded",
+      summaryJson: JSON.stringify({ plot: "已总结" }),
+      identificationJson: JSON.stringify({ scenes: [{}] }),
+    },
+    rewriteReason: { scenes: [{ id: candidates[index].id }] },
+  }));
+  const run = {
+    id: runId,
+    status: "completed",
+    sourceId: "source-auto-three-ready-rewrites",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const snapshot = {
+    id: "snapshot-auto-three-ready-rewrites",
+    mode: "automatic",
+    processingMode: "automatic",
+    concurrency: 3,
+    targetCharacters: 500,
+    configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+  };
+  const workspace = () => ({
+    project: { id: projectId, name: "自动恢复三槽位回归", status: "pending", currentStage: 4 },
+    snapshot,
+    source: { id: run.sourceId, revision: 1, hash: "source-hash" },
+    split: { id: "split-auto-three-ready-rewrites", revision: 1 },
+    summaryRun: run,
+    chapters: chapters.map((chapter) => ({
+      ...chapter,
+      ...(published.has(chapter.id)
+        ? { currentRewrite: { status: "current", text: "改写正文", qualityStatus: "passed" } }
+        : {}),
+    })),
+  });
+  const approvedSet = { scenes: candidates, categoryRules: [] };
+  const releaseAll = () => {
+    for (const release of [...pendingGenerations]) release();
+  };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) {
+      return {
+        settings: {
+          ...settings(),
+          strategyJson: JSON.stringify({ concurrency: 3, autoRetryCount: 0, templateDocument: { name: "自动恢复模板", identification: { categories: [] } } }),
+        },
+      };
+    }
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [run] };
+    if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) {
+      const chapterId = decodeURIComponent(url.split("chapterIds=")[1] ?? "");
+      return { candidates: candidates.filter((candidate) => !chapterId || candidate.chapterId === chapterId) };
+    }
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
+      return { set: approvedSet };
+    }
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      return {
+        plan: {
+          planId: `plan-${chapterId}`,
+          targetDelta: 500,
+          totalTargetDelta: 500,
+          skipped: false,
+          windows: [{
+            windowId: `window-${chapterId}`,
+            targetDelta: 500,
+            startByte: 0,
+            endByte: 10,
+            expectedOriginalHash: "source-hash",
+            originalText: "原文",
+          }],
+        },
+      };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      const chapterId = body.chapters?.[0]?.chapterId;
+      const windowId = body.plan?.windows?.[0]?.windowId;
+      generationCalls.push(chapterId);
+      activeGenerations += 1;
+      maxActiveGenerations = Math.max(maxActiveGenerations, activeGenerations);
+      return new Promise((resolve) => {
+        const release = () => {
+          if (!pendingGenerations.delete(release)) return;
+          activeGenerations -= 1;
+          resolve({ replacements: [{ windowId, replacement: `改写-${chapterId}` }] });
+        };
+        pendingGenerations.add(release);
+      });
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      published.add(chapterId);
+      return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected automatic three-slot request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const execution = bridge.invoke("start_pipeline", { request: { projectId } });
+  try {
+    for (let attempt = 0; attempt < 200 && generationCalls.length < 3; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(generationCalls.length, 3, "three ready rewrite chapters must occupy all three configured slots");
+    assert.equal(new Set(generationCalls).size, 3, "each admitted rewrite slot must belong to a distinct ready chapter");
+    assert.equal(maxActiveGenerations, 3, "the provider pool must admit three ready rewrite requests");
+    assert.ok(events.some((event) => event.event === "pipeline-progress"
+      && event.payload.stage === 4
+      && (event.payload.activeTaskLogs ?? []).filter((task) => task.status === "running").length === 3
+      && (event.payload.activeTaskLogs ?? []).filter((task) => task.operation === "rewrite").length === 3),
+    "the live event panel must expose all three admitted rewrite events");
+    assert.equal(events.some((event) => event.event === "pipeline-progress"
+      && event.payload.stage === 4
+      && (event.payload.activeTaskLogs ?? []).some((task) => task.operation === "summary" || task.operation === "identification")), false,
+    "ready rewrite work must not be replaced by lower-priority summary or identification rows");
+    releaseAll();
+    const result = await execution;
+    assert.equal(result.success, true);
+  } finally {
+    releaseAll();
     await execution.catch(() => undefined);
   }
 });
@@ -2305,6 +2474,295 @@ test("automatic rewrite refills a released slot from its queued chapters", async
     releaseSlowGeneration?.();
     await execution.catch(() => undefined);
   }
+});
+
+test("automatic provider lease releases after generation while publication is still pending", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-auto-provider-lease";
+  const runId = "run-auto-provider-lease";
+  const chapterIds = Array.from({ length: 7 }, (_, index) => `chapter-lease-${index + 1}`);
+  const events = [];
+  const generationCalls = [];
+  const published = new Set();
+  let activeGenerations = 0;
+  let maxActiveGenerations = 0;
+  let firstPublishStarted = false;
+  let firstPublishResolved = false;
+  let releaseFirstPublish;
+  const candidates = chapterIds.map((chapterId, index) => ({
+    id: `scene-lease-${index + 1}`,
+    chapterId,
+    reviewRequired: false,
+    source: {
+      categoryId: "literary_scene",
+      startParagraphId: `p${index + 1}`,
+      endParagraphId: `p${index + 1}`,
+      startQuote: "原文",
+    },
+  }));
+  const chapters = chapterIds.map((chapterId, index) => ({
+    id: chapterId,
+    title: `租约章节${index + 1}`,
+    order: index,
+    text: `原文${index + 1}`,
+    needsRewrite: true,
+    summary: {
+      summaryStatus: "succeeded",
+      identificationStatus: "succeeded",
+      summaryJson: JSON.stringify({ plot: "已总结" }),
+      identificationJson: JSON.stringify({ scenes: [{}] }),
+    },
+    rewriteReason: { scenes: [{ id: candidates[index].id }] },
+  }));
+  const run = {
+    id: runId,
+    status: "completed",
+    sourceId: "source-auto-provider-lease",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const snapshot = {
+    id: "snapshot-auto-provider-lease",
+    mode: "automatic",
+    processingMode: "automatic",
+    concurrency: 3,
+    targetCharacters: 500,
+    configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+  };
+  const workspace = () => ({
+    project: { id: projectId, name: "改写租约回归", status: "pending", currentStage: 4 },
+    snapshot,
+    source: { id: run.sourceId, revision: 1, hash: "source-hash" },
+    split: { id: "split-auto-provider-lease", revision: 1 },
+    summaryRun: run,
+    chapters: chapters.map((chapter) => ({
+      ...chapter,
+      ...(published.has(chapter.id)
+        ? { currentRewrite: { status: "current", text: "改写正文", qualityStatus: "passed" } }
+        : {}),
+    })),
+  });
+  const settingsPayload = {
+    ...settings(),
+    strategyJson: JSON.stringify({ concurrency: 3, autoRetryCount: 0 }),
+  };
+  const publicationResult = (chapterId) => ({
+    result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] },
+  });
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settingsPayload };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [run] };
+    if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) {
+      const chapterId = decodeURIComponent(url.split("chapterIds=")[1] ?? "");
+      return { candidates: candidates.filter((candidate) => !chapterId || candidate.chapterId === chapterId) };
+    }
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
+      return { set: { scenes: candidates, categoryRules: [] } };
+    }
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      return {
+        plan: {
+          planId: `plan-${chapterId}`,
+          targetDelta: 500,
+          totalTargetDelta: 500,
+          skipped: false,
+          windows: [{
+            windowId: `window-${chapterId}`,
+            targetDelta: 500,
+            startByte: 0,
+            endByte: 10,
+            expectedOriginalHash: "source-hash",
+            originalText: "原文",
+          }],
+        },
+      };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      const chapterId = body.chapters?.[0]?.chapterId;
+      const windowId = body.plan?.windows?.[0]?.windowId;
+      generationCalls.push(chapterId);
+      activeGenerations += 1;
+      maxActiveGenerations = Math.max(maxActiveGenerations, activeGenerations);
+      // Leave enough time for the bridge to publish an admitted running frame;
+      // the provider lease should end when this request settles, even though
+      // the chapter's serialized publication is intentionally still blocked.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      activeGenerations -= 1;
+      return { replacements: [{ windowId, replacement: `改写-${chapterId}` }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      const chapterId = body.chapters?.[0]?.chapterId;
+      if (!firstPublishStarted) {
+        firstPublishStarted = true;
+        return new Promise((resolve) => {
+          releaseFirstPublish = () => {
+            if (firstPublishResolved) return;
+            firstPublishResolved = true;
+            published.add(chapterId);
+            resolve(publicationResult(chapterId));
+          };
+        });
+      }
+      published.add(chapterId);
+      return publicationResult(chapterId);
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected provider lease request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const execution = bridge.invoke("start_pipeline", { request: { projectId } });
+  try {
+    for (let attempt = 0; attempt < 500 && (!firstPublishStarted || generationCalls.length < 6); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(firstPublishStarted, true, "the first chapter must reach serialized publication");
+    assert.equal(firstPublishResolved, false, "publication remains pending while later provider work is admitted");
+    assert.ok(generationCalls.length >= 6, "released generation leases must admit the next ready chapters before publication settles");
+    assert.equal(maxActiveGenerations, 3, "provider generation requests must still respect concurrency three");
+
+    const liveFrames = events
+      .filter((event) => event.event === "pipeline-progress" && event.payload.status === "running")
+      .filter((event) => event.payload.stage === 4);
+    assert.ok(liveFrames.some((event) => {
+      const logs = event.payload.activeTaskLogs ?? [];
+      return logs.filter((task) => task.status === "running").length === 3
+        && logs.filter((task) => task.status === "queued").length <= 3;
+    }), "a ready backlog must expose three running provider events while later rows remain capped at three queued");
+    assert.ok(liveFrames.every((event) => {
+      const logs = event.payload.activeTaskLogs ?? [];
+      return logs.filter((task) => task.status === "running").length <= 3
+        && logs.filter((task) => task.status === "queued").length <= 3;
+    }), "lease transitions must never over-count running or queued rows");
+    releaseFirstPublish?.();
+    const result = await execution;
+    assert.equal(result.success, true);
+  } finally {
+    releaseFirstPublish?.();
+    await execution.catch(() => undefined);
+  }
+});
+
+test("automatic rewrite failure backoff never renders the failed scene as running", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-auto-rewrite-backoff";
+  const runId = "run-auto-rewrite-backoff";
+  const chapterId = "chapter-rewrite-backoff";
+  const scene = {
+    id: "scene-rewrite-backoff",
+    chapterId,
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文" },
+  };
+  const events = [];
+  let published = false;
+  let generationCalls = 0;
+  const run = { id: runId, status: "completed", sourceId: "source-rewrite-backoff", sourceRevision: 1, splitRevision: 1 };
+  const snapshot = {
+    id: "snapshot-rewrite-backoff",
+    mode: "automatic",
+    processingMode: "automatic",
+    concurrency: 1,
+    targetCharacters: 500,
+    configJson: JSON.stringify({
+      mode: "automatic",
+      processingMode: "automatic",
+      autoRetryCount: 1,
+      rewriteModelConfig: { retryDelaySeconds: 0.05 },
+    }),
+  };
+  const workspace = () => ({
+    project: { id: projectId, name: "改写失败退避回归", status: "pending", currentStage: 4 },
+    snapshot,
+    source: { id: run.sourceId, revision: 1, hash: "source-hash" },
+    split: { id: "split-rewrite-backoff", revision: 1 },
+    summaryRun: run,
+    chapters: [{
+      id: chapterId,
+      title: "失败退避章节",
+      order: 0,
+      text: "原文",
+      needsRewrite: true,
+      summary: {
+        summaryStatus: "succeeded",
+        identificationStatus: "succeeded",
+        summaryJson: JSON.stringify({ plot: "已总结" }),
+        identificationJson: JSON.stringify({ scenes: [{}] }),
+      },
+      rewriteReason: { scenes: [{ id: scene.id }] },
+      ...(published ? { currentRewrite: { status: "current", text: "改写正文", qualityStatus: "passed" } } : {}),
+    }],
+  });
+  const settingsPayload = {
+    ...settings(),
+    strategyJson: JSON.stringify({ concurrency: 1, autoRetryCount: 1 }),
+  };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settingsPayload };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [run] };
+    if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) return { candidates: [scene] };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
+      return { set: { scenes: [scene], categoryRules: [] } };
+    }
+    if (url === "/api/rewrite/plan" && method === "POST") return {
+      plan: {
+        planId: "plan-rewrite-backoff",
+        targetDelta: 500,
+        totalTargetDelta: 500,
+        skipped: false,
+        windows: [{ windowId: "window-rewrite-backoff", targetDelta: 500, startByte: 0, endByte: 10, expectedOriginalHash: "source-hash", originalText: "原文" }],
+      },
+    };
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      generationCalls += 1;
+      if (generationCalls === 1) throw new Error("simulated provider failure");
+      const body = JSON.parse(init.body ?? "{}");
+      return { replacements: [{ windowId: body.plan?.windows?.[0]?.windowId, replacement: "改写成功" }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      published = true;
+      return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected rewrite backoff request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const result = await bridge.invoke("start_pipeline", { request: { projectId } });
+  assert.equal(result.success, true);
+  assert.equal(generationCalls, 2, "one configured scene retry should follow the initial provider failure");
+  const retryIndex = events.findIndex((event) => event.event === "pipeline-retry" && event.payload.retryStage === "rewrite");
+  assert.ok(retryIndex >= 0, "the provider failure must enter the retry backoff lane");
+  const nextRunningIndex = events.findIndex((event, index) => index > retryIndex
+    && event.event === "pipeline-scene-status"
+    && event.payload.chapterId === chapterId
+    && event.payload.status === "running");
+  assert.ok(nextRunningIndex > retryIndex, "the retry provider request should be admitted after the backoff");
+  const backoffFrames = events.slice(retryIndex + 1, nextRunningIndex)
+    .filter((event) => event.event === "pipeline-progress");
+  assert.ok(backoffFrames.every((event) => {
+    const logs = event.payload.activeTaskLogs ?? [];
+    return logs.every((task) => !(task.chapterId === chapterId && task.status === "running"));
+  }), "a failed scene waiting for retry must not remain visible as a running event");
 });
 
 test("automatic mode waits for summary lanes before accepting a published rewrite checkpoint", async () => {
@@ -2809,8 +3267,12 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
   const generationCalls = [];
   let activeGenerations = 0;
   let maxActiveGenerations = 0;
+  const progressSnapshots = [];
   const candidate = (id) => ({ id, chapterId: "chapter-multi-scene", reviewRequired: false, source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" } });
-  const candidates = [candidate("scene-a"), candidate("scene-b"), candidate("scene-c"), candidate("scene-d")];
+  // Six calls exercise the hand-off repeatedly: three provider leases are
+  // admitted first, then three more are admitted while the earlier responses
+  // are still crossing the validation/publication boundary.
+  const candidates = ["a", "b", "c", "d", "e", "f"].map((suffix) => candidate(`scene-${suffix}`));
   const summaryRun = { id: runId, status: "completed", sourceId: "source-multi-scene", sourceRevision: 1, splitRevision: 1 };
   const workspace = {
     project: { id: projectId, name: "多场景并行验收", status: "pending", currentStage: 4 },
@@ -2828,8 +3290,8 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
     if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [summaryRun] };
     if (url === `/api/summary-runs/${runId}/scene-candidates`) return { candidates };
     if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: { scenes: candidates, categoryRules: [] } };
-    if (url === "/api/rewrite/plan" && method === "POST") return { plan: { planId: "plan-multi-scene", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: ["a", "b", "c", "d"].map((suffix, index) => ({ windowId: `window-${suffix}`, targetDelta: 125, startByte: index * 5, endByte: (index + 1) * 5, expectedOriginalHash: "source-hash", originalText: "原文" })) } };
-    if (url === "/api/rewrite/allocate" && method === "POST") return { groups: ["a", "b", "c", "d"].map((suffix) => ({ windowIds: [`window-${suffix}`], budgets: [{ windowId: `window-${suffix}`, targetDelta: 125 }] })) };
+    if (url === "/api/rewrite/plan" && method === "POST") return { plan: { planId: "plan-multi-scene", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: [84, 84, 84, 84, 82, 82].map((targetDelta, index) => ({ windowId: `window-${["a", "b", "c", "d", "e", "f"][index]}`, targetDelta, startByte: index * 5, endByte: (index + 1) * 5, expectedOriginalHash: "source-hash", originalText: "原文" })) } };
+    if (url === "/api/rewrite/allocate" && method === "POST") return { groups: [84, 84, 84, 84, 82, 82].map((targetDelta, index) => ({ windowIds: [`window-${["a", "b", "c", "d", "e", "f"][index]}`], budgets: [{ windowId: `window-${["a", "b", "c", "d", "e", "f"][index]}`, targetDelta }] })) };
     if (url === "/api/rewrite/generate" && method === "POST") {
       const body = JSON.parse(init.body);
       const windowId = body.plan.windows[0].windowId;
@@ -2842,17 +3304,30 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
     }
     if (url === "/api/rewrite/publish" && method === "POST") {
       const body = JSON.parse(init.body);
-      assert.equal(body.plan.windows.length, 4);
-      assert.deepEqual(JSON.parse(body.responseJson).replacements.map((item) => item.windowId), ["window-a", "window-b", "window-c", "window-d"]);
+      assert.equal(body.plan.windows.length, 6);
+      assert.deepEqual(JSON.parse(body.responseJson).replacements.map((item) => item.windowId), ["window-a", "window-b", "window-c", "window-d", "window-e", "window-f"]);
       return { result: { quality: [{ chapterId: "chapter-multi-scene", evaluation: { status: "passed", actualDelta: 500 } }] } };
     }
     if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
     throw new Error(`unexpected multi-scene request: ${method} ${url}`);
   };
-  const bridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }) });
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => {
+      events.push(message);
+      if (message.event === "pipeline-progress") {
+        progressSnapshots.push({
+          generationCalls: generationCalls.length,
+          activeGenerations,
+          running: (message.payload.activeTaskLogs ?? []).filter((task) => task.status === "running").length,
+        });
+      }
+    } } }),
+  });
   const result = await bridge.invoke("start_rewrite_stage", { projectId });
   assert.equal(result.success, true);
-  assert.deepEqual(generationCalls.sort(), ["window-a", "window-b", "window-c", "window-d"]);
+  assert.deepEqual(generationCalls.sort(), ["window-a", "window-b", "window-c", "window-d", "window-e", "window-f"]);
   assert.equal(maxActiveGenerations, 3, "the configured provider concurrency must be enforced");
   const rewriteProgressFrames = events
     .filter((item) => item.event === "pipeline-progress")
@@ -2886,6 +3361,16 @@ test("multi-scene chapters generate each scene in parallel and publish one chapt
     .map((task) => task.status);
   assert.ok(sceneOneStates.includes("queued"), "a scene must be visible while waiting for a provider slot");
   assert.ok(sceneOneStates.includes("running"), "a scene must transition to the running state after admission");
+  // The provider lease can settle before response validation finishes. The
+  // released scene must leave the running set before the next queued scene is
+  // admitted, otherwise the desktop footer briefly reports more than the
+  // configured three concurrent events.
+  const leaseReleaseFrame = progressSnapshots.find((snapshot) => (
+    snapshot.generationCalls === 3 && snapshot.activeGenerations === 0 && snapshot.running === 2
+  ));
+  assert.ok(leaseReleaseFrame, "the provider lease release boundary must publish a progress frame");
+  assert.ok(leaseReleaseFrame.running <= 2, "released provider scenes must not remain running during response validation");
+  assert.ok(progressSnapshots.every((snapshot) => snapshot.running <= 3), "the live event panel must never exceed configured provider concurrency");
   const finalRewriteLogs = events
     .filter((item) => item.event === "pipeline-progress")
     .at(-1)?.payload.activeTaskLogs?.filter((task) => task.operation === "rewrite") ?? [];
@@ -3005,6 +3490,9 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
     assert.equal(generationCalls.some((call) => call.chapterId === chapterIds[1]), false, "the next chapter must wait behind the first chapter scene batch");
     assert.ok(events.some((event) => event.event === "pipeline-progress"
       && (event.payload.activeTaskLogs ?? []).some((task) => task.label.includes("场景改写") && task.status === "running")), "the running scene rows must be visible during the gate");
+    assert.ok(events.some((event) => event.event === "pipeline-progress"
+      && (event.payload.activeTaskLogs ?? []).filter((task) => task.status === "running").length === 3),
+    "three ready scene calls must expose exactly the configured three running events");
     releaseByChapter.get(chapterIds[0]).splice(0).forEach((release) => release());
     for (let attempt = 0; attempt < 200 && (releaseByChapter.get(chapterIds[1])?.length ?? 0) < 3; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));

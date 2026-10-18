@@ -889,6 +889,17 @@ test("automatic pause and resume fences stale command completions by execution e
   assert.match(bridge, /nextProjectExecutionEpoch\(projectId\);\s*projectCancellationFences\.add\(projectId\)/);
 });
 
+test("late rewrite callbacks cannot mutate a newer automatic execution", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /const currentAutomaticExecution = \(\): AutomaticExecution \| undefined/);
+  assert.match(bridge, /return current\?\.epoch === execution\.epoch \? current : undefined/);
+  assert.match(bridge, /currentAutomaticExecution\(\)\?\.publishedRewriteSeen/);
+  assert.match(bridge, /currentAutomaticExecution\(\)\?\.queuedRewrite\.delete/);
+  assert.match(bridge, /const automaticExecution = currentAutomaticExecution\(\);\s*if \(automaticExecution\) \{[\s\S]*?terminalRewriteSceneFailures/);
+  assert.match(bridge, /const published = await retryAutomatic\("publication"[\s\S]*?ensureActive\(\);\s*chapterAttempts\.delete/);
+  assert.match(bridge, /if \(automaticExecution\) \{\s*removeAutomaticRewriteQueueChapter\(projectId, job\.chapterId\);/);
+});
+
 
 test("merge export uses one configured format and reconciles fallback statistics", async () => {
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
