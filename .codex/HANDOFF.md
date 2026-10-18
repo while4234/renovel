@@ -1,39 +1,51 @@
 # Project Handoff
 
-Last updated: 2026-10-18
+Last updated: 2026-10-18 22:00 +0800
 Project root: D:/workspace/reNovel
 Branch: main
-Status: sync implementation and emulator acceptance complete
+Status: ready_for_review
 
 ## Current Goal
-稳定 RENovel 局域网 sync.v2 的授权、预览、项目导入和可观测进度，并确保 Android 冷启动后能进入项目工作台查看正文、总结、场景识别和改写结果。
+完成改写阶段的可恢复执行：模型或模板切换后保留成功场景，分配和场景拥有独立 checkpoint 与重试状态，进度事件完整显示，章节批注按选中章节隔离。
 
 ## Current Position
-- Trusted grant 优先于旧配对表单地址/端口；预览和执行返回结构化传输错误。
-- 同步执行使用持久 transfer、事件序号、项目/章节/数据类型进度、失败摘要和取消接口。
-- 项目包导入校验 source/split/snapshot/template revision；失败回滚并报告明确错误。
-- 项目导入后会刷新项目目录缓存。Android native_api_base 有超时与重试，避免首次 WebView 调用挂起导致项目列表永久 loading。
-- 工作台阶段计数按完整章节集合聚合，书籍拆分完成显示 176/176，不再只显示当前分页的 10 章。
+- 结构绑定已从模型/模板生成上下文中拆出；已有成功场景可在新模型/模板下复用。
+- 服务端 `rewrite_checkpoints` 表和 GET/POST/DELETE API 已接入 UI；场景成功、失败和字数分配都会幂等保存。
+- Start 会清理未完成任务的失败状态和重试计数；retry_failed 只重试未完成场景；regenerate_rewrite 清除章节全部 checkpoint。
+- 进度日志把 provider 槽位占用和显示可见性分离，多窗口字数分配事件在自动和半自动模式可见。
+- 场景批注通过 chapterId 加载、过滤和竞态校验，避免同标题或迟到请求串章。
 
 ## Recent Actions
-- Commit 1c5ca1c: fix: stabilize LAN sync and imported workspaces.
-- Rebuilt Android arm64 APK and desktop acceptance EXE.
-- Restored the original desktop data directory after acceptance; isolated acceptance data is preserved at .codex/acceptance-isolated-live-final.
-- Another window's navigation/rewrite changes remain unstaged and were not reverted or included in the sync commit.
+- 完成执行核心、服务端 checkpoint、事件显示、章节批注四条并行开发线并合并。
+- 增加模型/模板切换、冷恢复、独立重试、字数分配事件和双章节批注测试。
+- 更新 UI 单测脚本，纳入 `rewrite-events.test.mjs`。
+- 提交 `c073ce7`；批注修复提交为 `5be2f78`、`c342ae2`；已有同步基础提交保留在历史中。
+
+## Changed / Relevant Files
+- `apps/ui/src/workbench-bridge.ts`: 结构绑定、checkpoint 恢复/写入、重试清理和事件可见性。
+- `apps/server/src/lib.rs`: 改写 checkpoint HTTP 路由。
+- `crates/storage/src/lib.rs`: `rewrite_checkpoints` 存储、幂等保护和测试，已在前序同步提交中。
+- `apps/ui/public/workbench/bridge.js`: chapterId 批注筛选和异步竞态保护。
+- `apps/ui/test/workbench-execution.test.mjs`: 执行恢复、模型切换和服务端 checkpoint 交互测试。
+- `apps/ui/test/merge-reader.test.mjs`: 双章节批注隔离与迟到响应测试。
+- `apps/ui/test/rewrite-events.test.mjs`: 事件可见性契约测试。
 
 ## Validation
-- cargo test -p renovel-storage --lib --offline: 57/57.
-- cargo test -p renovel-server sync::tests:: --offline: 9/9.
-- cargo test -p renovel-sync --offline: 6/6.
-- node --test apps/ui/test/ui-baseline.test.mjs: 32/32.
-- UI typecheck and npm run test:contracts: passed.
-- Android APK build and APK v2 signature verification: passed. APK SHA-256: 1F81B4E83B778CC9F166616B5C42AF8B19F56A69E22C66349BA49AB1986DF90E.
-- Desktop acceptance EXE SHA-256: 2EBB033D7466E52DE0C5AEB8441536B75B45B6B6F084FE9FAE8284D001442406.
-- Emulator acceptance: clean pairing, preview twice, first processed project and second unsynced project transfer; reconnect after app restart without re-pairing; Android catalog contains two 176-chapter projects; workspace/readers return 200; processed project exposes summary, scenes, rewrite, and original text; second project exposes original text.
-- Final Android cold start screenshot: .codex/final-apk-screen.png; workbench detail screenshot: .codex/final-apk-real-workbench-detail.png.
+- `npm --prefix apps/ui run typecheck` -> passed.
+- `npm --prefix apps/ui run test:unit` -> 160/160 passed.
+- `cargo test -p renovel-storage --lib` -> 57/57 passed.
+- `cargo check -p renovel-server` -> passed with existing dead-code warnings.
+- `git diff --check` -> passed.
 
 ## Blockers / Risks
-- None for the sync scope. The working tree still contains unrelated navigation/rewrite changes from another window; do not reset or stage those files.
+- Working tree still contains pre-existing `.codex` artifacts and unrelated native/sync files; do not reset or stage them.
+- Android/desktop release build and live device acceptance have not been rerun for this change.
 
 ## Next Steps
-- If continuing sync work, use commit 1c5ca1c as the baseline and keep the other window's unstaged files isolated.
+1. Review `c073ce7` and the two annotation commits together.
+2. If release packaging is required, rebuild desktop and Android assets and run the device acceptance for model switch, restart, event display, and chapter selection.
+3. Keep unrelated sync/native dirty files isolated.
+
+## Notes For Next Session
+- The server checkpoint API uses `/api/rewrite/checkpoints` with `projectId`, `sourceId`, `sourceRevision`, `splitRevision`; allocation uses `windowId: "__allocation__"`.
+- Existing successful checkpoint rows are protected from ordinary failed updates; explicit regeneration deletes them first.

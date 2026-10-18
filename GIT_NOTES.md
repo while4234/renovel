@@ -1271,3 +1271,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Final APK SHA-256: 1F81B4E83B778CC9F166616B5C42AF8B19F56A69E22C66349BA49AB1986DF90E. Desktop acceptance EXE SHA-256: 2EBB033D7466E52DE0C5AEB8441536B75B45B6B6F084FE9FAE8284D001442406.
 - Acceptance covered clean pairing, two previews, first processed and second unsynced project transfers, reconnect after Android restart without re-pairing, two 176-chapter projects on Android, workspace/readers returning 200, and processed-project summary, scene, rewrite, and original content.
 - Original desktop data was restored from the protected hold directory. Isolated acceptance data remains under .codex/acceptance-isolated-live-final. Unrelated navigation/rewrite changes from the other window remain unstaged.
+# 2026-10-18 — Preserve rewrite products across model switches and isolate chapter annotations
+
+- Split structural rewrite bindings from model/template generation context. Switching models or templates now preserves successful scene products, plans, and allocation groups; `retry_failed` regenerates only unfinished scenes, while `regenerate_rewrite` clears the selected chapter explicitly.
+- Added durable per-window rewrite checkpoints and server routes backed by the existing storage migration. Checkpoints keep allocation, scene replacement text, independent retry counters, source fingerprints, and generation metadata; successful products survive a WebView cache loss and can be reused under a new model/template.
+- Decoupled provider-slot accounting from event visibility. Multi-window model allocation remains visible in automatic and semi-automatic progress events after its provider lease is released; local deterministic planning stays hidden.
+- Scoped scene annotations by chapter ID, filtered mixed marker payloads, and fenced late responses after chapter changes.
+- Validation: `npm --prefix apps/ui run typecheck`; UI unit suite 160/160; `cargo test -p renovel-storage --lib` 57/57; `cargo check -p renovel-server`; `git diff --check`.
+- Implementation commit: `c073ce7` (`feat: persist rewrite checkpoints across model switches`). Annotation commits: `5be2f78`, `c342ae2`.
+
