@@ -4,7 +4,7 @@
 - Added the internal `PromptBundle` boundary, removed duplicated rewrite output instructions from user prompts, preserved V1/V2 template fields and provider wire contracts, and updated the template editor hint.
 - Validation: `cargo test --workspace --exclude renovel-native --no-fail-fast` passed; `cargo test -p renovel-server --lib` 48/48; provider 13/13; templates 12/12; UI typecheck and `node --test apps/ui/test/ui-baseline.test.mjs` 32/32; targeted server prompt tests 10/10.
 - Working tree also contains pre-existing `.codex/` artifacts and an unrelated formatting hunk in `apps/server/src/lib.rs`; those remain outside this change.
-- Implementation commit: `ac06e7d` (`feat: separate prompt rules from dynamic context`).
+- Implementation commit: `d1c3fa6` (`feat: separate prompt rules from dynamic context`).
 
 # 2026-10-18 — Dynamic chapter pagination and summary-only stage surfaces
 
