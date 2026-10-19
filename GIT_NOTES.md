@@ -1,3 +1,11 @@
+# 2026-10-19 13:47 +08:00 — Desktop and Android release rebuild
+
+- Rebuilt the Windows desktop release with `npm.cmd run build:desktop:installer`; EXE, MSI, and NSIS installer generation all passed.
+- Rebuilt the Android arm64 release with `npm.cmd run build:android:release`; APK generation and the built-in `apksigner` verification passed with APK Signature Scheme v2.
+- Artifacts: EXE `25,889,280` bytes, SHA-256 `559C7087106A47C5CC372151491492280100F2ED97E42B9DC030941E3B6D392A`; MSI `10,764,288` bytes, SHA-256 `43EBF72EB8491283193B68C1DE428DD80D33678E50A19EB27BF074A7A1D9432F`; NSIS `6,854,725` bytes, SHA-256 `5D8996E62FF6ED6A8BEC5C1CD888B3B7706299A9E1A74EFC0ECBC1774ABFF29E`; Android APK `32,067,138` bytes, SHA-256 `208836CACFE3B01F7A2CD438759A243505AEB44107F929AFF4F056CBBE793133`.
+- APK signer is the configured local Android Debug certificate; certificate SHA-256 `9BD96C4A9F3540C540E7049B98F6D49DBE4644EC97F1FFC241F299074B819FB7`.
+- Existing prompt-role implementation and test baseline remain unchanged; the unrelated server formatting hunk and ignored `.codex/` artifacts remain outside this build record.
+
 # 2026-10-19 — Unify prompt roles across summary, identification, and rewrite
 
 - Moved stable task rules, schemas, identification conditions, rewrite protocols, and `systemPromptAfter` into the provider system channel; kept chapter text, summaries, scene evidence, window plans, budgets, and validation errors in user data.
