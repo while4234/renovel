@@ -1151,8 +1151,7 @@ const FLESHOUT_REWRITE_CORE: &str = r#"你是一名专业的小说定点扩写�
 ## 输出要求
 只输出一个 JSON 对象，不要 Markdown 或前言：
 {"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}
-每个 windowId 必须来自已批准窗口且只出现一次；replacement 必须是该窗口的完整替换内容，窗口外正文由程序逐字保留。
-用户消息中的 source-bound 窗口计划提供本次调用的净增目标；遵守这些目标，但不得修改窗口 ID、范围或固定事实。"#;
+每个 windowId 必须来自已批准窗口且只出现一次；replacement 必须是该窗口的完整替换内容，窗口外正文由程序逐字保留。"#;
 
 /// Some imported FleshOut templates still contain the old `anchor/expanded`
 /// response contract.  reNovel publishes source-bound `replacements[]`
@@ -1169,14 +1168,7 @@ const RENOVEL_REWRITE_OUTPUT_OVERRIDE: &str = r#"【reNovel 输出协议覆盖�
 const REWRITE_ALLOCATION_CORE: &str = r#"本次只做改写规划，不写正文。仅对已批准窗口分组：重叠、端点相接且属于同一连续事件的窗口才可合并，其余保持独立。窗口预算已经由本地 source-bound 规划器按原文非空字素权重确定，模型不得重新分配、修改或合并预算；只需原样返回每个窗口的预算。每个 windowId 必须恰好出现一次，每个预算必须为正整数。"#;
 
 const RENOVEL_ALLOCATION_OUTPUT_OVERRIDE: &str = r#"【reNovel 分组协议覆盖】
-targetDelta 是调用方已经冻结的预算。请逐字复制每个窗口给出的 targetDelta，只决定 groups/windowIds 的分组；不得为了分组而改变任何 targetDelta，不得省略窗口。
-只输出一个合法 JSON 对象，不要 Markdown 或解释：{"groups":[{"windowIds":["窗口 ID"],"budgets":[{"windowId":"窗口 ID","targetDelta":整数}]}]}。每个窗口 ID 必须恰好出现一次，每个预算必须覆盖所属分组的全部窗口。"#;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PromptBundle {
-    system: String,
-    user: String,
-}
+targetDelta 是调用方已经冻结的预算。请逐字复制每个窗口给出的 targetDelta，只决定 groups/windowIds 的分组；不得为了分组而改变任何 targetDelta，不得省略窗口。"#;
 
 /// Plan multi-window chapters with one short provider call.  The response is
 /// validated against the immutable deterministic plan before the UI can use
@@ -1623,9 +1615,8 @@ fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationCh
                 .collect::<Vec<_>>()
                 .join("\n");
             format!(
-                "窗口 ID：{}\ntargetDelta（冻结净增预算）：{}\n字节范围：{}-{}\n原文窗口：\n{}\n前文上下文：\n{}\n后文上下文：\n{}\n场景分类：{}\n场景规则：\n{}",
+                "窗口 ID：{}\n字节范围：{}-{}\n原文窗口：\n{}\n前文上下文：\n{}\n后文上下文：\n{}\n场景分类：{}\n场景规则：\n{}",
                 window.window_id,
-                window.target_delta,
                 window.start_byte,
                 window.end_byte,
                 window.original_text,
@@ -1638,7 +1629,7 @@ fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationCh
         .collect::<Vec<_>>()
         .join("\n\n--- WINDOW ---\n\n");
     format!(
-        "## 改写分组请求数据（只读）\n本章总净增目标：{}\n\n## 章节上下文（只读数据）\n{}\n\n## 已批准窗口计划（只读数据）\n{}",
+        "这是一次只做规划的章节调用，不要写改写正文。\n\n本章总净增目标：{}\n\n## 章节上下文\n{}\n\n## 已批准窗口\n{}\n\n## 输出协议\n只输出合法 JSON，不要 Markdown 或解释：{{\"groups\":[{{\"windowIds\":[\"窗口 ID\"],\"budgets\":[{{\"windowId\":\"窗口 ID\",\"targetDelta\":整数}}]}}]}}。所有窗口 ID 必须恰好出现一次；每个 budgets 必须覆盖所属 group 的全部窗口；所有 targetDelta 必须为正整数且总和必须等于本章目标。",
         plan.total_target_delta, chapter_context, windows,
     )
 }
@@ -1889,7 +1880,7 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
         .collect::<Vec<_>>()
         .join("\n\n--- WINDOW ---\n\n");
     format!(
-        "## 改写请求数据（只读）\n本次请求总净增目标：{target_delta}\n\n## 章节级只读上下文\n{chapter_context}\n\n## 待改写场景窗口计划（只读数据）\n{windows}",
+        "这是一次定点扩写调用，只处理下面列出的已批准窗口，不要整体重写章节；本次请求中的每个窗口都必须返回一个 replacement，最终由程序按窗口合并。请按照系统中的项目模板规则和通用定点扩写协议完成小说改写。\n\n## 字数要求\n所有列出 replacement 合并并替换回本章原文后，本章相对原文的净增字符必须至少达到 {target_delta} 个；当本次只列出一个窗口时，该目标就是这个窗口本次调用的最低净增目标。请在不删减窗口事实的前提下，围绕列出的窗口充分扩写，确保达到目标。\n\n## 输出协议\n只输出合法 JSON，格式必须是 {{\"replacements\":[{{\"windowId\":\"窗口 ID\",\"replacement\":\"完整替换文本\"}}]}}，不得输出 Markdown、解释、坐标或其它字段。每个列出的窗口都必须返回且只能返回一个非空 replacement。replacement 是该窗口的完整替换正文；窗口外正文由程序逐字保留。保留事实、人物、叙事顺序和场景边界。\n\n## 章节级只读上下文\n{chapter_context}\n\n## 待改写场景窗口\n{windows}",
         target_delta = target_delta,
         chapter_context = chapter_context,
         windows = windows,
@@ -3299,13 +3290,13 @@ impl SummaryModel for ProviderSummaryModel {
             .map_err(|error| {
                 SummaryModelError::Transport(format!("summary template is unavailable: {error}"))
             })?;
-        let prompts = summary_prompt(&template, input);
+        let (system, user) = summary_prompt(&template, input);
         let request = ProviderRequest {
             model: self.model_name.clone(),
-            system: Some(prompts.system),
+            system: Some(system),
             messages: vec![Message {
                 role: MessageRole::User,
-                content: prompts.user,
+                content: user,
             }],
             max_tokens: Some(self.max_tokens),
             // AI2API and several reasoning-compatible gateways reject an
@@ -3472,7 +3463,7 @@ fn load_snapshot_template_for_role(
         .map_err(|error| error.to_string())
 }
 
-fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> PromptBundle {
+fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (String, String) {
     // Some older imported templates describe an earlier identification shape
     // (categoryName/expandDescription only).  The application cannot locate
     // those records safely; it needs paragraph and quote anchors.  Keep this
@@ -3515,6 +3506,11 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> Pro
             .collect::<Vec<_>>()
             .join("\n"),
     };
+    let repair = input
+        .validation_error
+        .as_deref()
+        .map(|error| format!("\n上一次输出校验失败，请修复：{error}"))
+        .unwrap_or_default();
     let identification_protocol = match input.task {
         SummaryTaskKind::Identification => {
             format!(
@@ -3533,49 +3529,21 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> Pro
         }
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => String::new(),
     };
-
-    let mut system_sections = Vec::new();
-    if !template.system_prompt.trim().is_empty() {
-        system_sections.push(template.system_prompt.trim().to_owned());
-    }
-    system_sections.push(format!(
-        "## 当前任务\n任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。"
-    ));
-    system_sections.push(format!("## 输出格式\n{schema}"));
-    if !rule.trim().is_empty() {
-        system_sections.push(format!("## 模板规则\n{}", rule.trim()));
-    }
-    if !identification_protocol.trim().is_empty() {
-        system_sections.push(identification_protocol.trim().to_owned());
-    }
-    if input.validation_error.is_some() {
-        system_sections.push(
-            "## 输出修复协议\n请根据用户消息中的校验错误修复输出，同时继续遵守本 system 消息中的任务、格式和模板规则。"
-                .to_owned(),
-        );
-    }
-    let system =
-        append_system_prompt_after(system_sections.join("\n\n"), &template.system_prompt_after);
-
-    let mut user_sections = vec![format!(
-        "## 请求元数据（只读）\n章节编号：{}\n分块：第 {} / {}",
-        input.chapter_id,
-        input.chunk_index + 1,
-        input.chunk_count,
-    )];
-    if let Some(value) = input.summary_json.as_deref() {
-        user_sections.push(format!(
-            "## 章节总结（只读数据；必须回到原文逐字定位）\n{value}"
-        ));
-    }
-    if let Some(value) = input.candidate_json.as_deref() {
-        user_sections.push(format!(
-            "## 上一次候选（只读数据；仅作去重或修复参考）\n{value}"
-        ));
-    }
-    if let Some(error) = input.validation_error.as_deref() {
-        user_sections.push(format!("## 上一次输出校验错误（只读数据）\n{error}"));
-    }
+    let summary_context = match input.task {
+        SummaryTaskKind::Identification
+        | SummaryTaskKind::IdentificationAudit
+        | SummaryTaskKind::RepairIdentification => input
+            .summary_json
+            .as_deref()
+            .map(|value| format!("\n章节总结（仅作召回线索，必须回到原文逐字定位）：{value}"))
+            .unwrap_or_default(),
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => String::new(),
+    };
+    let candidate_context = input
+        .candidate_json
+        .as_deref()
+        .map(|value| format!("\n上一次候选（仅作去重或修复参考）：{value}"))
+        .unwrap_or_default();
     let source = match input.task {
         SummaryTaskKind::Identification
         | SummaryTaskKind::IdentificationAudit
@@ -3585,12 +3553,20 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> Pro
         ),
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => input.source_text.clone(),
     };
-    user_sections.push(format!("## 章节原文（只读数据）\n{source}"));
-
-    PromptBundle {
-        system,
-        user: user_sections.join("\n\n"),
-    }
+    (
+        append_system_prompt_after(
+            template.system_prompt.clone(),
+            &template.system_prompt_after,
+        ),
+        format!(
+            "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{identification_protocol}{repair}{summary_context}{candidate_context}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
+            input.chapter_id,
+            input.chunk_index + 1,
+            input.chunk_count,
+            source,
+            identification_protocol = identification_protocol,
+        ),
+    )
 }
 
 fn run_provider_sync(
@@ -7021,19 +6997,14 @@ mod tests {
             snapshot_json: "{}".to_owned(),
         };
 
-        let prompts = summary_prompt(&template, &input);
+        let (_system, user) = summary_prompt(&template, &input);
 
-        assert!(prompts.system.contains("章节总结作召回清单"));
-        assert!(prompts.user.contains("SUMMARY-HINT"));
-        assert!(
-            prompts
-                .user
-                .contains("上一次候选（只读数据；仅作去重或修复参考）")
-        );
-        assert!(prompts.user.contains("PREVIOUS-SCENE"));
-        assert!(prompts.system.contains("总结已经提示且符合启用分类"));
-        assert!(prompts.user.contains("[p1] 原文"));
-        assert!(!prompts.user.contains("总结已经提示且符合启用分类"));
+        assert!(user.contains("章节总结（仅作召回线索，必须回到原文逐字定位）"));
+        assert!(user.contains("SUMMARY-HINT"));
+        assert!(user.contains("上一次候选（仅作去重或修复参考）"));
+        assert!(user.contains("PREVIOUS-SCENE"));
+        assert!(user.contains("总结已经提示且符合启用分类"));
+        assert!(user.contains("[p1] 原文"));
     }
 
     #[test]
@@ -7064,47 +7035,15 @@ mod tests {
             snapshot_json: "{}".to_owned(),
         };
 
-        let prompts = summary_prompt(&template, &input);
-        let contract = prompts
-            .system
+        let (_system, user) = summary_prompt(&template, &input);
+        let contract = user
             .rfind("【Renovel服务端识别输出契约（优先于模板旧格式）】")
             .expect("compatibility contract");
-        assert!(prompts.system[contract..].contains("\"scenes\""));
-        assert!(prompts.system[contract..].contains("startParagraphId"));
-        assert!(prompts.system[contract..].contains("startQuote"));
-        assert!(prompts.system[contract..].contains("足够长且唯一"));
-        assert!(prompts.system[contract..].contains("不得输出categoryName、expandDescription"));
-        assert!(
-            !prompts
-                .user
-                .contains("不得输出categoryName、expandDescription")
-        );
-    }
-
-    #[test]
-    fn summary_prompt_places_template_rule_in_system_and_source_in_user() {
-        let mut template = prompt_test_template();
-        template.summary_prompt = "SUMMARY RULE".to_owned();
-        let input = SummaryModelInput {
-            task: SummaryTaskKind::Summary,
-            chapter_id: "chapter-summary".to_owned(),
-            chunk_index: 0,
-            chunk_count: 1,
-            source_hash: "source-hash".to_owned(),
-            source_text: "SUMMARY SOURCE".to_owned(),
-            numbered_source_text: String::new(),
-            summary_json: None,
-            candidate_json: None,
-            validation_error: None,
-            snapshot_json: "{}".to_owned(),
-        };
-
-        let prompts = summary_prompt(&template, &input);
-
-        assert!(prompts.system.contains("SUMMARY RULE"));
-        assert!(prompts.system.ends_with("AFTER"));
-        assert!(!prompts.user.contains("SUMMARY RULE"));
-        assert!(prompts.user.contains("SUMMARY SOURCE"));
+        assert!(user[contract..].contains("\"scenes\""));
+        assert!(user[contract..].contains("startParagraphId"));
+        assert!(user[contract..].contains("startQuote"));
+        assert!(user[contract..].contains("足够长且唯一"));
+        assert!(user[contract..].contains("不得输出categoryName、expandDescription"));
     }
 
     #[test]
@@ -7112,8 +7051,6 @@ mod tests {
         let template = prompt_test_template();
         let plan = prompt_test_plan(&["cat_z", "cat_a", "cat_z"]);
         let system = rewrite_system_prompt(&template, &plan);
-        let system_with_tail =
-            append_system_prompt_after(system.clone(), &template.system_prompt_after);
 
         let system_position = system.find("SYSTEM").expect("system prompt");
         let common_position = system.find("COMMON").expect("common prompt");
@@ -7137,11 +7074,6 @@ mod tests {
         assert!(category_z_position < override_position);
         assert_eq!(system.matches("【reNovel 输出协议覆盖】").count(), 1);
         assert!(system.contains("不得返回 anchor/expanded"));
-        assert!(system_with_tail.ends_with("AFTER"));
-        assert!(
-            system_with_tail.find("【reNovel 输出协议覆盖】").unwrap()
-                < system_with_tail.find("AFTER").unwrap()
-        );
         assert!(!RENOVEL_REWRITE_OUTPUT_OVERRIDE.contains("成人"));
         assert!(!RENOVEL_REWRITE_OUTPUT_OVERRIDE.contains("色情"));
         assert!(!RENOVEL_REWRITE_OUTPUT_OVERRIDE.contains("露骨"));
@@ -7165,15 +7097,10 @@ mod tests {
         assert!(system.starts_with("## 通用定点扩写执行协议"));
         assert!(system.contains("窗口外正文由程序逐字保留"));
         assert!(system.ends_with(RENOVEL_REWRITE_OUTPUT_OVERRIDE));
-        assert!(append_system_prompt_after(system, "AFTER").ends_with("AFTER"));
-        assert_eq!(
-            append_system_prompt_after("SYSTEM".to_owned(), ""),
-            "SYSTEM"
-        );
     }
 
     #[test]
-    fn prompt_tail_is_appended_after_all_user_context() {
+    fn prompt_tail_is_appended_to_system_after_base_prompt() {
         let template = prompt_test_template();
         let input = SummaryModelInput {
             task: SummaryTaskKind::Summary,
@@ -7189,11 +7116,11 @@ mod tests {
             snapshot_json: "{}".to_owned(),
         };
 
-        let prompts = summary_prompt(&template, &input);
-        assert!(prompts.system.starts_with("SYSTEM"));
-        assert!(prompts.system.ends_with("AFTER"));
-        assert!(prompts.user.contains("章节正文"));
-        assert!(!prompts.user.contains("AFTER"));
+        let (system, user) = summary_prompt(&template, &input);
+        assert!(system.starts_with("SYSTEM"));
+        assert!(system.ends_with("AFTER"));
+        assert!(user.contains("章节正文"));
+        assert!(!user.contains("AFTER"));
     }
 
     #[test]
@@ -7208,8 +7135,6 @@ mod tests {
             window.end_byte = index * 6 + 6;
         }
         let system = rewrite_allocation_system_prompt(&template, &plan);
-        let system_with_tail =
-            append_system_prompt_after(system.clone(), &template.system_prompt_after);
         assert!(system.find("SYSTEM").unwrap() < system.find("## 内置场景规划协议").unwrap());
         assert!(system.find("## 内置场景规划协议").unwrap() < system.find("COMMON").unwrap());
         assert!(system.find("COMMON").unwrap() < system.find("CATEGORY A").unwrap());
@@ -7235,11 +7160,6 @@ mod tests {
         assert!(prompt.contains("targetDelta"));
         assert!(system.contains("预算已经由本地 source-bound 规划器"));
         assert!(system.contains("逐字复制每个窗口给出的 targetDelta"));
-        assert!(system_with_tail.ends_with("AFTER"));
-        assert!(
-            system_with_tail.find("【reNovel 分组协议覆盖】").unwrap()
-                < system_with_tail.find("AFTER").unwrap()
-        );
     }
 
     #[test]
@@ -7340,37 +7260,17 @@ mod tests {
 
         let prompt = rewrite_prompt(&plan, &[chapter]);
 
-        assert!(prompt.contains("## 改写请求数据（只读）"));
-        assert!(prompt.contains("本次请求总净增目标"));
+        assert!(prompt.contains("定点扩写调用"));
+        assert!(prompt.contains("本次请求中的每个窗口都必须返回一个 replacement"));
         assert!(!prompt.contains("调用方可以按窗口分别发起请求"));
-        assert!(!prompt.contains("## 输出协议"));
-        assert!(!prompt.contains("replacement"));
+        assert!(prompt.contains("replacements"));
+        assert!(prompt.contains("窗口外正文由程序逐字保留"));
         assert!(prompt.contains("章节完整原文"));
         assert!(prompt.contains("原文窗口"));
         assert!(prompt.contains("已批准场景证据（只读，供模型判断本窗口；不是模板规则）"));
         assert!(prompt.contains("已审核证据"));
         assert!(prompt.contains("window-0"));
         assert!(prompt.contains("10"));
-    }
-
-    #[test]
-    fn rewrite_prompt_keeps_window_rule_data_in_user_without_template_rule_duplication() {
-        let mut plan = prompt_test_plan(&["cat_a"]);
-        plan.windows[0].category_rules = vec![renovel_domain::RewriteCategoryRule {
-            id: "cat_a".to_owned(),
-            name: "窗口规则".to_owned(),
-            rule: "WINDOW RULE DATA".to_owned(),
-            enabled: true,
-            conflicts_with: Vec::new(),
-        }];
-        let template = prompt_test_template();
-        let system = rewrite_system_prompt(&template, &plan);
-        let user = rewrite_prompt(&plan, &[]);
-
-        assert!(system.contains("CATEGORY A"));
-        assert!(!system.contains("WINDOW RULE DATA"));
-        assert!(user.contains("WINDOW RULE DATA"));
-        assert!(!user.contains("COMMON"));
     }
 
     #[test]
