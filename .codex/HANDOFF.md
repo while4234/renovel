@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-20 00:18 +08:00
+Last updated: 2026-10-20 06:31 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
@@ -20,6 +20,7 @@ Status: done
 - UI 161/161、TypeScript、Rust workspace tests、UI build 全部通过。
 - 生成并核对 Windows/Android artifacts；Android API 37 模拟器安装包成功启动并通过 WebView CDP 驱动真实项目。
 - 代码、交接记录均已推送到 `origin/main` 并完成远端核对。
+- `apps/server/src/lib.rs` 的 rewrite checkpoint response 纯格式化变更已单独提交为 `75d0356` 并推送到 `origin/main`。
 
 ## Changed / Relevant Files
 - `apps/ui/src/workbench-bridge.ts`: stable semantic rewrite binding and resume matching.
@@ -42,7 +43,6 @@ Status: done
 - `cargo fmt --all -- --check` -> reports pre-existing formatting differences in `crates/storage/src/lib.rs`; unrelated to this change and left untouched.
 
 ## Blockers / Risks
-- Existing unrelated working-tree change remains in `apps/server/src/lib.rs` (format-only hunk); do not stage it with this fix.
 - `.codex/` runtime evidence and generated build output remain local/ignored.
 - Physical Android phone was unavailable; Android acceptance used a clean local API 37 emulator with the release APK.
 
