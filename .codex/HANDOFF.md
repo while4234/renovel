@@ -19,7 +19,7 @@ Status: done
 - 添加半自动冷 bridge/Start 回归：清空 localStorage、重排 workspace DTO 和 scenes 后 allocation 只调用一次，成功场景只生成一次。
 - UI 161/161、TypeScript、Rust workspace tests、UI build 全部通过。
 - 生成并核对 Windows/Android artifacts；Android API 37 模拟器安装包成功启动并通过 WebView CDP 驱动真实项目。
-- 代码提交 `2ea39d86a106f6dae63eaf333be83f2e5d1a495b`，交接提交 `f3fa584c1a9c76d424d5f09168bdb1b6e706597f`，均已推送并在 `origin/main` 核对。
+- 代码、交接记录均已推送到 `origin/main` 并完成远端核对。
 
 ## Changed / Relevant Files
 - `apps/ui/src/workbench-bridge.ts`: stable semantic rewrite binding and resume matching.
@@ -47,7 +47,7 @@ Status: done
 - Physical Android phone was unavailable; Android acceptance used a clean local API 37 emulator with the release APK.
 
 ## Next Steps
-1. 必需工作已完成；`origin/main` 当前为 `f3fa584c1a9c76d424d5f09168bdb1b6e706597f`。
+1. 必需工作已完成；`origin/main` 与本地 `main` 同步。
 2. 如需真机专项验证，后续可在实体 Android 设备上重复已打包 APK 的验收流程。
 
 ## Notes For Next Session
