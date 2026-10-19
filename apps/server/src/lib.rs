@@ -2545,7 +2545,9 @@ fn read_rewrite_checkpoints(
         query.window_id.as_deref(),
         query.kind.as_deref(),
     ) {
-        Ok(checkpoints) => (StatusCode::OK, Json(json!({"checkpoints": checkpoints}))).into_response(),
+        Ok(checkpoints) => {
+            (StatusCode::OK, Json(json!({"checkpoints": checkpoints}))).into_response()
+        }
         Err(error) => storage_error_response(error).into_response(),
     }
 }
