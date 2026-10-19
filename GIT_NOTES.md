@@ -1,3 +1,11 @@
+# 2026-10-19 — Unify prompt roles across summary, identification, and rewrite
+
+- Moved stable task rules, schemas, identification conditions, rewrite protocols, and `systemPromptAfter` into the provider system channel; kept chapter text, summaries, scene evidence, window plans, budgets, and validation errors in user data.
+- Added the internal `PromptBundle` boundary, removed duplicated rewrite output instructions from user prompts, preserved V1/V2 template fields and provider wire contracts, and updated the template editor hint.
+- Validation: `cargo test --workspace --exclude renovel-native --no-fail-fast` passed; `cargo test -p renovel-server --lib` 48/48; provider 13/13; templates 12/12; UI typecheck and `node --test apps/ui/test/ui-baseline.test.mjs` 32/32; targeted server prompt tests 10/10.
+- Working tree also contains pre-existing `.codex/` artifacts and an unrelated formatting hunk in `apps/server/src/lib.rs`; those remain outside this change.
+- Implementation commit: `ac06e7d` (`feat: separate prompt rules from dynamic context`).
+
 # 2026-10-18 — Dynamic chapter pagination and summary-only stage surfaces
 
 - Added server-backed page/pageSize workspace reads with a ten-chapter page limit, direct page jump, and disabled boundary controls. Summary and identification retain all chapters; rewrite retains chapters marked for rewrite, including terminal results.

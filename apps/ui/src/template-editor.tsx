@@ -84,7 +84,7 @@ export function TemplateDocumentEditor({ request, templateId, document, onDocume
   const selectedSystemPromptLabel = systemPromptPart === "before" ? "前置系统提示词" : "后置系统提示词";
   const selectedSystemPromptHint = systemPromptPart === "before"
     ? "放在所有上下文的开头。"
-    : "放在所有上下文的尾部；旧模板默认为空，可手动填写并保存。";
+    : "放在 system 指令的尾部，高于章节原文等 user 数据；旧模板默认为空，可手动填写并保存。";
   const updateSelectedSystemPrompt = (value: string) => {
     onDocumentChange({
       ...document,
