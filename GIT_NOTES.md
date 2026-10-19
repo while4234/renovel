@@ -1,3 +1,12 @@
+# 2026-10-19 14:34 +08:00 — Restore original prompt layout and rebuild releases
+
+- Reverted the broad system/user prompt restructuring from `d1c3fa6`; summary, identification, allocation, and generation prompts again use the original user-context layout.
+- Kept only the `systemPromptAfter` placement change: summary, rewrite allocation, and rewrite generation append the post prompt as the final system section. The editor hint continues to describe this location.
+- Validation: server unit tests 46/46; UI typecheck; UI baseline 32/32; server formatting check and `git diff --check` passed.
+- Rebuilt Windows EXE/MSI/NSIS and Android arm64 APK. EXE SHA-256 `40079BEAFCFE7D72A1724EC2C80D7AE8F027A1FCF7370EC46A06B15240F6B109`; MSI `CD360336D05BA07EFDF9D5C6997E93B379337C7A8EAD3286293B1E1E71059407`; NSIS `9D7C327A3068454AB06BE27D9766179228B9161CFA26AC3A200C16BF2044C631`; APK `41E9B5C6981752303DFDD3F2E265A9B2D4082289245CC4B499EFE18CD06C0D9A`.
+- APK v2 signature verification passed with the configured Android Debug certificate. The first desktop build attempt hit a locked old EXE; after stopping the residual process, the retry passed.
+- Implementation commit: `b5540bd` (`revert: restore prompt layout while keeping system tail`).
+
 # 2026-10-19 13:47 +08:00 — Desktop and Android release rebuild
 
 - Rebuilt the Windows desktop release with `npm.cmd run build:desktop:installer`; EXE, MSI, and NSIS installer generation all passed.
