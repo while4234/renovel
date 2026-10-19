@@ -1,47 +1,47 @@
 # Project Handoff
 
-Last updated: 2026-10-18 23:20 +0800
+Last updated: 2026-10-19 13:35 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
-修复 Android 项目配置中“场景识别”和“改写规则”显示为空的问题，并重新打包、安装到模拟器验证后推送。
+统一总结、场景识别、改写分组和改写生成四个阶段的提示词角色层级：稳定规则进入 system，章节级动态数据保留在 user，并将 systemPromptAfter 放到 system 尾部。
 
 ## Current Position
-- 项目目录归一化时读取项目设置，把 immutable strategy 文档转换为 legacy dialog 所需的 customPrompts；没有设置时保留 customPromptsId 回查标记。
-- Android 项目配置弹窗的 Arco Tabs 在移动布局隐藏非活动面板后仍保留 margin-left: -100%，导致场景/改写面板移到屏幕左侧。移动 CSS 已重置为 margin-left: 0。
-- 未修改另一个窗口的章节导航或工作台导航逻辑。
+- 服务端使用内部 `PromptBundle { system, user }` 组装总结/识别请求。
+- 改写分组和生成请求把 `systemPromptAfter` 追加到 system 最后，并移除 user 中重复的通用改写、输出协议和模板级分类规则。
+- 窗口级 source-bound 规则、预算、原文、总结、证据和校验数据继续留在 user。
+- 模板编辑器已说明后置提示词位于 system 尾部且高于 user 数据。
 
 ## Recent Actions
-- 最新 APK 已构建、安装到 emulator-5554 并冷启动。
-- 使用真实项目“猎魔人小姐，我真不是血族 - 爱收集邮票的飞鸟”打开项目配置：
-  - 场景识别显示 21 条规则；
-  - 改写规则显示通用指导及 21 个场景规则。
-- 验收截图：.codex/prompt-fix3-eaf-scene.png、.codex/prompt-fix3-eaf-rewrite.png。
-- APK：apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk
-- APK SHA-256：42AFC57108EB83FBC7FD032BEAB53702F0C0AB1F65326AD27B2E42FEF114FBB2
-- APK v2 签名校验通过。
+- 新增总结规则/识别协议/动态数据分层测试。
+- 新增改写模板规则与窗口级规则不重复进入 user 的测试。
+- 提交实现：`d1c3fa6 feat: separate prompt rules from dynamic context`。
+- 提交 Git notes：`75d6f47 docs: record prompt role optimization`。
 
 ## Changed / Relevant Files
-- apps/ui/src/workbench-bridge.ts：项目目录读取设置并 hydration customPrompts。
-- apps/ui/public/workbench/mobile.css：移动端项目提示词 tabs 内容列表位置修复。
-- apps/ui/test/ui-baseline.test.mjs：项目设置 hydration 和 tab 位移回归断言。
+- `apps/server/src/lib.rs`: PromptBundle、四阶段 system/user 拼接和回归测试。
+- `apps/ui/src/template-editor.tsx`: 后置 system 提示词说明。
+- `GIT_NOTES.md`: 实现与验证记录。
 
 ## Validation
-- npm.cmd --prefix apps/ui run typecheck：passed.
-- node --test apps/ui/test/ui-baseline.test.mjs：32/32 passed.
-- git diff --check：passed for intended changes.
-- npm.cmd run build:android:release：passed.
-- APK v2 verification：passed.
-- Emulator acceptance：scene rules 21 visible; rewrite common and 21 scenario rules visible.
-- No real Android phone was connected to ADB；physical-device installation remains a separate user test.
+- `cargo test --workspace --exclude renovel-native --no-fail-fast` -> passed.
+- `cargo test -p renovel-server --lib` -> 48/48 passed.
+- `cargo test -p renovel-providers --lib` -> 13/13 passed.
+- `cargo test -p renovel-templates --lib` -> 12/12 passed.
+- `npm.cmd --prefix apps/ui run typecheck` -> passed.
+- `node --test apps/ui/test/ui-baseline.test.mjs` -> 32/32 passed.
+- `cargo fmt -p renovel-server -- --check` and targeted `git diff --check` -> passed.
 
 ## Blockers / Risks
-- apps/server/src/lib.rs has an unrelated formatting-only unstaged change from the other window; do not stage or reset it.
-- .codex/ evidence and other untracked artifacts remain intentionally excluded.
+- `apps/server/src/lib.rs` retains one unrelated pre-existing formatting hunk unstaged.
+- Existing `.codex/` evidence and runtime artifacts remain untracked and intentionally excluded.
+- Full `cargo fmt --all -- --check` still reports pre-existing `crates/storage` formatting differences outside this task.
 
 ## Next Steps
-1. Commit the three UI files plus this handoff and GIT_NOTES.md.
-2. Push to origin/main.
-3. Install the APK on a physical phone if final device acceptance is required.
+1. Review commits `d1c3fa6` and `75d6f47`.
+2. If desired, run live provider probes to compare model output quality before and after the prompt layout change.
+
+## Notes For Next Session
+- `systemPromptAfter` is intentionally the final system section, so a template can override earlier application prompt text; existing response parsing and source-bound validation remain the enforcement boundary.
