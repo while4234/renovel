@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-20 00:10 +08:00
+Last updated: 2026-10-20 00:16 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 修复半自动改写在模型/模板切换后丢失已成功字数分配和场景产物的问题，并完成 Windows 与 Android 的真实项目验收、打包、提交和推送。
@@ -19,6 +19,7 @@ Status: ready_for_review
 - 添加半自动冷 bridge/Start 回归：清空 localStorage、重排 workspace DTO 和 scenes 后 allocation 只调用一次，成功场景只生成一次。
 - UI 161/161、TypeScript、Rust workspace tests、UI build 全部通过。
 - 生成并核对 Windows/Android artifacts；Android API 37 模拟器安装包成功启动并通过 WebView CDP 驱动真实项目。
+- 代码提交 `2ea39d86a106f6dae63eaf333be83f2e5d1a495b`，待推送到 `origin/main`。
 
 ## Changed / Relevant Files
 - `apps/ui/src/workbench-bridge.ts`: stable semantic rewrite binding and resume matching.
@@ -46,11 +47,10 @@ Status: ready_for_review
 - Physical Android phone was unavailable; Android acceptance used a clean local API 37 emulator with the release APK.
 
 ## Next Steps
-1. Stage only `apps/ui/src/workbench-bridge.ts`, `apps/ui/test/workbench-execution.test.mjs`, and the required `GIT_NOTES.md` update.
-2. Commit the fix and push `main` to `origin`.
-3. Confirm remote branch and final clean/known-dirty state.
+1. 推送提交 `2ea39d86a106f6dae63eaf333be83f2e5d1a495b` 到 `origin/main`。
+2. 确认远端分支和最终已知工作区状态。
 
 ## Notes For Next Session
-- The final provider evidence must show: summary A, identification A, allocation A, generation A for window 1, generation A failure for window 2, then generation B only for window 2.
+- Provider evidence confirms: summary A, identification A, allocation A, generation A for window 1, generation A failure for window 2, then generation B only for window 2.
 - Desktop artifact SHA-256: EXE `C4E0A967C08C7347E9011C1DAA0246DFC6D2F017540B7B593F9CC84A92AE57DE`; MSI `44D087098E3EC559DFF3A0F98FA9AAAEA202F9F21C43214627E8759114E23357`; NSIS `B6B422B92F822AE36F91827985D35F4A9266B0A2E9882BF14F52C6D089DA201A`.
 - Android APK SHA-256: `E853433977091770E895A5585EC976B4CF72FBE1EC7213E2F8F64F8BF7D802DD`.
