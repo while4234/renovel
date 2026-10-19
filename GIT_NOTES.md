@@ -1331,3 +1331,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI typecheck, UI baseline 32/32, Android arm64 release build, APK v2 signature verification, emulator project prompt acceptance with 21 scene rules and 21 rewrite rules.
 - Final APK SHA-256: 42AFC57108EB83FBC7FD032BEAB53702F0C0AB1F65326AD27B2E42FEF114FBB2.
 - Evidence: .codex/prompt-fix3-eaf-scene.png, .codex/prompt-fix3-eaf-rewrite.png.
+
+## 2026-10-20 — Semi-automatic rewrite checkpoint recovery across model/template switches
+
+- Root cause: rewrite resume matching compared source-bound checkpoint JSON by raw string order. Semi-automatic retries after a settings switch could receive reordered DTO fields or scene rows, so durable allocation and successful scene products were treated as stale and the retry called the allocation model again.
+- Fixed `apps/ui/src/workbench-bridge.ts` with stable semantic binding serialization, order-independent scene matching, and the same matcher for browser-local attempts and server checkpoints. Automatic and semi-automatic paths now share the source-bound resume contract while model/template generation context remains replaceable.
+- Added a regression that clears the bridge-local storage, changes model/template settings, reorders source/scene DTO fields, and verifies semi-automatic Start reuses allocation and scene A while regenerating only failed scene B.
+- Validation: UI typecheck; UI unit suite 161/161; Rust workspace tests all passed; UI production build; Windows Release EXE/MSI/NSIS build; Android arm64 Release APK build and APK v2 verification.
+- Real Windows acceptance project `9d11ba42-3c04-4b63-b604-befb9d7108b4` and Android acceptance project `8eba5e8a-db35-4a14-be52-24f47a975536` both completed summary, identification, allocation, one successful scene plus one failed scene, model/template switch, failed-scene-only retry, and final `current` rewrite. Provider evidence: `.codex/desktop-semi-provider.jsonl`, `.codex/android-semi-provider.jsonl`; result snapshots: `.codex/semi-resume-acceptance.json`, `.codex/semi-resume-android-acceptance.json`.
+- Windows artifacts: EXE `C4E0A967C08C7347E9011C1DAA0246DFC6D2F017540B7B593F9CC84A92AE57DE`, MSI `44D087098E3EC559DFF3A0F98FA9AAAEA202F9F21C43214627E8759114E23357`, NSIS `B6B422B92F822AE36F91827985D35F4A9266B0A2E9882BF14F52C6D089DA201A`. Android APK: `E853433977091770E895A5585EC976B4CF72FBE1EC7213E2F8F64F8BF7D802DD`.

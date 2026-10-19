@@ -4142,6 +4142,152 @@ test("switching rewrite model and template preserves successful scene products",
   }
 });
 
+test("semi-automatic Start reuses durable allocation and scenes after a settings switch", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const previousWindow = globalThis.window;
+  const values = new Map();
+  globalThis.window = {
+    location: { origin: "http://renovel.test" },
+    localStorage: {
+      getItem(key) { return values.has(key) ? values.get(key) : null; },
+      setItem(key, value) { values.set(key, String(value)); },
+      removeItem(key) { values.delete(key); },
+    },
+  };
+  const projectId = "project-semi-durable-settings-resume";
+  const runId = "run-semi-durable-settings-resume";
+  const sceneA = {
+    id: "scene-a",
+    chapterId: "chapter-semi-durable-settings-resume",
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p-a", endParagraphId: "p-a", startQuote: "原文", endQuote: "原文" },
+  };
+  const sceneB = {
+    id: "scene-b",
+    chapterId: "chapter-semi-durable-settings-resume",
+    reviewRequired: false,
+    source: { categoryId: "literary_scene", startParagraphId: "p-b", endParagraphId: "p-b", startQuote: "原文", endQuote: "原文" },
+  };
+  const initialCandidates = [sceneA, sceneB];
+  const reorderedCandidates = [
+    { ...sceneB, source: { endQuote: "原文", startQuote: "原文", endParagraphId: "p-b", startParagraphId: "p-b", categoryId: "literary_scene" } },
+    { ...sceneA, source: { endQuote: "原文", startQuote: "原文", endParagraphId: "p-a", startParagraphId: "p-a", categoryId: "literary_scene" } },
+  ];
+  const summaryRun = { id: runId, status: "completed", sourceId: "source-semi-durable-settings-resume", sourceRevision: 1, splitRevision: 1 };
+  let snapshot = {
+    id: "snapshot-semi-durable-settings-resume",
+    mode: "semi_automatic",
+    processingMode: "semi_automatic",
+    targetCharacters: 800,
+    rewriteModelId: "model-a",
+    rewriteTemplateId: "template-a",
+    rewriteTemplateRevision: 1,
+    configJson: JSON.stringify({ autoRetryCount: 0, rewriteModelConfig: { retryDelaySeconds: 0 } }),
+  };
+  let reordered = false;
+  const workspace = () => ({
+    project: { id: projectId, name: "半自动持久恢复", status: "pending", currentStage: 4 },
+    snapshot,
+    source: reordered
+      ? { hash: "source-hash", revision: 1, id: "source-semi-durable-settings-resume" }
+      : { id: "source-semi-durable-settings-resume", revision: 1, hash: "source-hash" },
+    split: reordered
+      ? { revision: 1, id: "split-semi-durable-settings-resume" }
+      : { id: "split-semi-durable-settings-resume", revision: 1 },
+    summaryRun,
+    workbenchCheckpoint: {
+      sourceId: "source-semi-durable-settings-resume",
+      sourceRevision: 1,
+      splitRevision: 1,
+      stage: 4,
+    },
+    chapters: [{
+      id: "chapter-semi-durable-settings-resume",
+      title: "半自动持久恢复章节",
+      order: 0,
+      text: "原文",
+      needsRewrite: true,
+      summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}, {}] }) },
+      rewriteReason: { scenes: initialCandidates.map((candidate) => ({ id: candidate.id })) },
+    }],
+  });
+  const serverCheckpoints = [];
+  let checkpointReads = 0;
+  const generationCounts = new Map();
+  let allocationCalls = 0;
+  let planCalls = 0;
+  let publishCalls = 0;
+  let failWindowB = true;
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url.startsWith("/api/rewrite/checkpoints") && method === "GET") {
+      checkpointReads += 1;
+      return { checkpoints: checkpointReads === 1 ? [] : serverCheckpoints };
+    }
+    if (url === "/api/rewrite/checkpoints" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      serverCheckpoints.push(body);
+      return { checkpoint: body };
+    }
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settings() };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [summaryRun] };
+    if (url === `/api/summary-runs/${runId}/scene-candidates`) return { candidates: reordered ? reorderedCandidates : initialCandidates };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
+      return { set: { scenes: reordered ? reorderedCandidates : initialCandidates, categoryRules: [] } };
+    }
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      planCalls += 1;
+      return { plan: { planId: "plan-semi-durable-settings-resume", targetDelta: 800, totalTargetDelta: 800, skipped: false, windows: ["a", "b"].map((suffix) => ({ windowId: `window-${suffix}`, targetDelta: 400, startByte: 0, endByte: 5, expectedOriginalHash: "source-hash", originalText: "原文" })) } };
+    }
+    if (url === "/api/rewrite/allocate" && method === "POST") {
+      allocationCalls += 1;
+      return { groups: ["a", "b"].map((suffix) => ({ windowIds: [`window-${suffix}`], budgets: [{ windowId: `window-${suffix}`, targetDelta: 400 }] })) };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      const windowId = body.plan.windows[0].windowId;
+      generationCounts.set(windowId, (generationCounts.get(windowId) ?? 0) + 1);
+      if (windowId === "window-b" && failWindowB) throw new Error("502 Bad Gateway");
+      return { replacements: [{ windowId, replacement: `改写-${windowId}` }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      publishCalls += 1;
+      return { result: { quality: [{ chapterId: "chapter-semi-durable-settings-resume", evaluation: { status: "passed", actualDelta: 800 } }] } };
+    }
+    throw new Error(`unexpected semi durable resume request: ${method} ${url}`);
+  };
+  try {
+    const firstBridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage() {} } }) });
+    const first = await firstBridge.invoke("start_rewrite_stage", { projectId });
+    assert.equal(first.success, true);
+    assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 1 });
+    assert.equal(allocationCalls, 1);
+    assert.equal(publishCalls, 0);
+    assert.ok(serverCheckpoints.some((checkpoint) => checkpoint.kind === "allocation" && checkpoint.status === "succeeded"));
+    assert.ok(serverCheckpoints.some((checkpoint) => checkpoint.kind === "scene" && checkpoint.windowId === "window-a" && checkpoint.status === "succeeded"));
+
+    // Settings are changed in the project dialog and the WebView bridge is
+    // recreated. The next workspace deliberately changes object and scene
+    // ordering to model the desktop/Android DTO differences seen in resume.
+    snapshot = { ...snapshot, rewriteModelId: "model-b", rewriteTemplateId: "template-b", rewriteTemplateRevision: 2 };
+    reordered = true;
+    failWindowB = false;
+    values.clear();
+    const resumedBridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage() {} } }) });
+    const resumed = await resumedBridge.invoke("start_pipeline", { request: { projectId } });
+    assert.equal(resumed.success, true);
+    assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 2 }, "Start must regenerate only the unfinished scene");
+    assert.equal(planCalls, 2, "a cold bridge may rebuild the deterministic source plan");
+    assert.equal(allocationCalls, 1, "a model/template switch must reuse durable word allocation");
+    assert.equal(publishCalls, 1);
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});
+
 test("rewrite checkpoint records per-scene generation context and independent retry counts", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   const previousWindow = globalThis.window;

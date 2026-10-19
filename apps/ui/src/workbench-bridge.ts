@@ -59,6 +59,20 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 /**
+ * Serialize a JSON-shaped value independently of object insertion order.
+ * Workspace DTOs come from more than one host (the desktop server, the
+ * Android bridge and older compatibility adapters), so a structural resume
+ * key must describe the value rather than the order in which a host emitted
+ * its fields.
+ */
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  const item = record(value);
+  return `{${Object.keys(item).sort().map((key) => `${JSON.stringify(key)}:${stableJson(item[key])}`).join(",")}}`;
+}
+
+/**
  * Identification payloads have existed in two wire shapes.  New summary
  * revisions store `{ scenes: [...] }`, while older workbench revisions may
  * return an array of `{ rewriteSuggestion: { markers: [...] } }` entries.
@@ -1713,9 +1727,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // source-bound plans and scene products remain in the existing resume record.
   const automaticRewriteQueueOrder = new Map<string, string[]>();
   const rewriteResumeStorageKey = (projectId: string): string => `renovel.rewrite-resume.v1.${projectId}`;
-  const normalizeRewriteBinding = (binding: string): string => {
+  const normalizeRewriteBinding = (binding: unknown): string => {
     try {
-      const parsed = record(JSON.parse(binding));
+      const parsed = typeof binding === "string" ? record(JSON.parse(binding)) : record(binding);
       // v1 stored the full execution snapshot in `binding`. Preserve only
       // the source-bound fields when reading that record so a model/template
       // switch can reuse already validated products.
@@ -1727,16 +1741,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           ?? snapshot.target_characters,
         1000,
       );
-      return JSON.stringify({
+      const scenes = Array.isArray(parsed.scenes)
+        ? parsed.scenes.map(record).sort((left, right) => stableJson(left).localeCompare(stableJson(right)))
+        : [];
+      return stableJson({
         source: record(parsed.source),
         split: record(parsed.split),
         targetCharacters,
         chapter: record(parsed.chapter),
-        scenes: Array.isArray(parsed.scenes) ? parsed.scenes.map(record) : [],
+        scenes,
       });
     } catch {
-      return binding;
+      return typeof binding === "string" ? binding : "";
     }
+  };
+  const rewriteBindingsMatch = (left: unknown, right: unknown): boolean => {
+    const normalizedLeft = normalizeRewriteBinding(left);
+    const normalizedRight = normalizeRewriteBinding(right);
+    return Boolean(normalizedLeft) && normalizedLeft === normalizedRight;
   };
   const rewriteResumeStorage = (): Storage | null => {
     try {
@@ -6493,7 +6515,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const windowIds = new Set(windows.map((window) => stringValue(window.windowId)));
       for (const checkpoint of checkpoints.values()) {
         if (checkpoint.chapterId !== chapterId
-          || checkpoint.structuralFingerprint !== binding
+          || !rewriteBindingsMatch(checkpoint.structuralFingerprint, binding)
           || !["succeeded", "completed", "published", "valid", "reused"].includes(checkpoint.status)) continue;
         if (checkpoint.kind === "allocation" && checkpoint.allocation !== undefined) {
           try {
@@ -6910,7 +6932,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           templateRevision: numberValue(snapshot.rewriteTemplateRevision ?? snapshot.templateRevision ?? generationConfig.rewriteTemplateRevision ?? generationConfig.templateRevision, 0),
           config: generationConfig,
         });
-        const binding = JSON.stringify({
+        const binding = normalizeRewriteBinding(JSON.stringify({
           source,
           split,
           targetCharacters,
@@ -6920,10 +6942,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             chapterId: stringValue(scene.chapterId ?? scene.chapter_id),
             source: record(scene.source),
           })),
-        });
+        }));
         const cachedAttempt = chapterAttempts.get(chapterId);
-        const cachedBinding = cachedAttempt ? normalizeRewriteBinding(cachedAttempt.binding) : "";
-        if (cachedAttempt && cachedBinding === binding && cachedAttempt.plan && cachedAttempt.windows?.length) {
+        if (cachedAttempt && rewriteBindingsMatch(cachedAttempt.binding, binding) && cachedAttempt.plan && cachedAttempt.windows?.length) {
           cachedAttempt.binding = binding;
           cachedAttempt.generationContext = generationContext;
           cachedAttempt.sceneGenerationContexts ??= new Map();
@@ -6989,7 +7010,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return undefined;
         }
         const previousAttempt = chapterAttempts.get(chapterId);
-        const reusableAttempt = previousAttempt && normalizeRewriteBinding(previousAttempt.binding) === binding
+        const reusableAttempt = previousAttempt && rewriteBindingsMatch(previousAttempt.binding, binding)
           ? previousAttempt
           : undefined;
         chapterAttempts.set(chapterId, {
@@ -7190,7 +7211,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // already validated scene products.
             const binding = job.binding;
             let attempt = chapterAttempts.get(job.chapterId);
-            if (!attempt || normalizeRewriteBinding(attempt.binding) !== binding) {
+            if (!attempt || !rewriteBindingsMatch(attempt.binding, binding)) {
               attempt = {
                 binding,
                 generationContext: job.generationContext,
