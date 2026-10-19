@@ -14,7 +14,7 @@ Status: done
 - Android arm64 Release 构建成功，生成 APK；APK 使用本地 Android Debug 证书并通过 APK Signature Scheme v2 验证。
 
 ## Recent Actions
-- 回退提交：`b5540bd revert: restore prompt layout while keeping system tail`。
+- 回退提交：`055f53b revert: restore prompt layout while keeping system tail`。
 - 执行 `npm.cmd run build:desktop:installer`，成功生成三个 Windows 发布产物；首次尝试因旧 EXE 被残留进程占用而失败，关闭该进程后重试通过。
 - 执行 `npm.cmd run build:android:release`，成功生成 arm64 APK。
 - 使用 `Get-FileHash -Algorithm SHA256` 核对产物；使用 `apksigner.bat verify --verbose --print-certs` 独立验证 APK。
