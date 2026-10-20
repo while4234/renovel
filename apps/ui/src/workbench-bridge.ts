@@ -1727,6 +1727,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // source-bound plans and scene products remain in the existing resume record.
   const automaticRewriteQueueOrder = new Map<string, string[]>();
   const rewriteResumeStorageKey = (projectId: string): string => `renovel.rewrite-resume.v1.${projectId}`;
+  // Resume records contain every source-bound plan and successful scene for a
+  // project. Re-serializing that growing record after every chapter makes a
+  // long book quadratic in synchronous WebView work. Keep the first snapshot
+  // and then checkpoint in bounded batches; the server-side per-scene
+  // checkpoints remain the authoritative fine-grained recovery path.
+  const rewriteResumePersistCounts = new Map<string, number>();
+  const rewriteResumePersistBatchSize = 32;
   const normalizeRewriteBinding = (binding: unknown): string => {
     try {
       const parsed = typeof binding === "string" ? record(JSON.parse(binding)) : record(binding);
@@ -1886,6 +1893,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
   const persistRewriteResumeState = (projectId: string): void => {
     if (!projectId) return;
+    const count = (rewriteResumePersistCounts.get(projectId) ?? 0) + 1;
+    rewriteResumePersistCounts.set(projectId, count);
+    if (count !== 1 && count % rewriteResumePersistBatchSize !== 0) return;
+    persistRewriteResumeStateNow(projectId);
+  };
+  const persistRewriteResumeStateNow = (projectId: string): void => {
+    if (!projectId) return;
     hydrateRewriteResumeState(projectId);
     const storage = rewriteResumeStorage();
     if (!storage) return;
@@ -1913,10 +1927,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // WebView storage quota is unavailable.
     }
   };
+  const flushRewriteResumeState = (projectId: string): void => {
+    if (!projectId) return;
+    rewriteResumePersistCounts.set(projectId, 0);
+    persistRewriteResumeStateNow(projectId);
+  };
   const clearPersistedRewriteResumeState = (projectId: string): void => {
     rewriteSceneResults.delete(projectId);
     rewriteChapterOutcomes.delete(projectId);
     automaticRewriteQueueOrder.delete(projectId);
+    rewriteResumePersistCounts.delete(projectId);
     rewriteResumeStorageHydrated.add(projectId);
     try { rewriteResumeStorage()?.removeItem(rewriteResumeStorageKey(projectId)); } catch { /* best effort */ }
   };
@@ -6513,9 +6533,42 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const checkpoints = durableRewriteCheckpoints.get(projectId);
       if (!checkpoints) return;
       const windowIds = new Set(windows.map((window) => stringValue(window.windowId)));
+      const windowsById = new Map(windows.map((window) => [stringValue(window.windowId), window]));
+      const checkpointMatchesCurrentWindows = (checkpoint: DurableRewriteCheckpoint): boolean => {
+        // A model/template switch can legitimately refresh the approved-scene
+        // DTO and change its structural fingerprint while leaving the
+        // source-bound windows untouched. The checkpoint query is already
+        // scoped to the same source/split revision, so use window identity and
+        // original hash as the safe fallback instead of discarding successful
+        // scene products and their allocation.
+        if (checkpoint.kind === "scene") {
+          const window = windowsById.get(checkpoint.windowId);
+          const expected = stringValue(window?.expectedOriginalHash ?? window?.expected_original_hash);
+          return Boolean(window && expected && checkpoint.expectedOriginalHash === expected);
+        }
+        if (checkpoint.kind !== "allocation" || checkpoint.allocation === undefined) return false;
+        try {
+          const groups = Array.isArray(checkpoint.allocation)
+            ? checkpoint.allocation
+            : record(checkpoint.allocation).groups;
+          const allocationIds = new Set(
+            (Array.isArray(groups) ? groups : [])
+              .flatMap((group) => {
+                const item = record(group);
+                return Array.isArray(item.windowIds) ? item.windowIds.map((value) => stringValue(value)) : [];
+              })
+              .filter(Boolean),
+          );
+          return allocationIds.size === windowIds.size
+            && [...windowIds].every((windowId) => allocationIds.has(windowId));
+        } catch {
+          return false;
+        }
+      };
       for (const checkpoint of checkpoints.values()) {
         if (checkpoint.chapterId !== chapterId
-          || !rewriteBindingsMatch(checkpoint.structuralFingerprint, binding)
+          || (!rewriteBindingsMatch(checkpoint.structuralFingerprint, binding)
+            && !checkpointMatchesCurrentWindows(checkpoint))
           || !["succeeded", "completed", "published", "valid", "reused"].includes(checkpoint.status)) continue;
         if (checkpoint.kind === "allocation" && checkpoint.allocation !== undefined) {
           try {
@@ -6594,7 +6647,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // The initial per-chapter plan runs before the scene worker has created
     // its chapter-level active map. Emit its task map directly so the word
     // allocation transition is visible in the same event stream as scenes.
-    const emitPlanTaskProgress = (): void => {
+    let planProgressTimer: ReturnType<typeof setTimeout> | undefined;
+    let planProgressLastEmittedAt = 0;
+    const emitPlanTaskProgressNow = (): void => {
       // `automaticExecutions.get(projectId)?.activeSummaryTaskLogs` remains a
       // title cache only; collectAutomaticActiveTaskLogs reads live keys from
       // the same execution before composing this frame.
@@ -6615,6 +6670,31 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         activeChapterTitles: activeTaskLogs.map((task) => task.chapterTitle),
         activeTaskLogs,
       });
+    };
+    const emitPlanTaskProgress = (): void => {
+      // Deterministic plans do not consume a provider slot, so a long book can
+      // finish many of them in one event-loop turn. Coalesce those internal
+      // transitions; the legacy footer should render the current snapshot,
+      // not append hundreds of historical "进行中" rows.
+      const now = Date.now();
+      const minimumIntervalMs = 120;
+      const elapsed = now - planProgressLastEmittedAt;
+      if (elapsed >= minimumIntervalMs) {
+        if (planProgressTimer) {
+          clearTimeout(planProgressTimer);
+          planProgressTimer = undefined;
+        }
+        planProgressLastEmittedAt = now;
+        emitPlanTaskProgressNow();
+        return;
+      }
+      if (planProgressTimer) return;
+      planProgressTimer = setTimeout(() => {
+        planProgressTimer = undefined;
+        if (cancelled()) return;
+        planProgressLastEmittedAt = Date.now();
+        emitPlanTaskProgressNow();
+      }, Math.max(0, minimumIntervalMs - elapsed));
     };
     const rewriteModelRequest = <T>(
       operation: () => Promise<T>,
@@ -6965,35 +7045,34 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "queued", "", false);
         let planEnvelope: { plan?: unknown };
-        let planAdmittedAt = 0;
         try {
           // /api/rewrite/plan is the source-bound Rust planner. It never
           // calls a provider, so it must not consume a model-pool slot. The
           // previous wrapper admitted it through rewriteModelRequest, which
           // made a local planning operation wait behind provider work and
           // exposed transport/pool races as a single-scene allocation error.
-          planAdmittedAt = Date.now();
           setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "running", "", false);
           emitPlanTaskProgress();
-          planEnvelope = await keepRunningTaskVisible(
-            () => request<{ plan?: unknown }>("/api/rewrite/plan", {
-              method: "POST",
-              body: JSON.stringify({
-                sourceRevision: numberValue(source.revision),
-                splitRevision: numberValue(split.revision),
-                sourceHash: stringValue(source.hash),
-                targetDelta: targetCharacters,
-                approvedSceneSet: chapterApprovedSet,
-                chapters: [chapterPayload(chapter)],
-                rules: Array.isArray(approvedSet.categoryRules) ? approvedSet.categoryRules : [],
-                fixedFacts: {},
-                contextChars: 1200,
-                maxInputTokens: 12000,
-                maxOutputTokens: 12000,
-              }),
+          // This is a deterministic local request, not a provider call. Do
+          // not hold every chapter for the running-row display interval: a
+          // 960-chapter book would otherwise spend several minutes planning
+          // before the first model request can start.
+          planEnvelope = await request<{ plan?: unknown }>("/api/rewrite/plan", {
+            method: "POST",
+            body: JSON.stringify({
+              sourceRevision: numberValue(source.revision),
+              splitRevision: numberValue(split.revision),
+              sourceHash: stringValue(source.hash),
+              targetDelta: targetCharacters,
+              approvedSceneSet: chapterApprovedSet,
+              chapters: [chapterPayload(chapter)],
+              rules: Array.isArray(approvedSet.categoryRules) ? approvedSet.categoryRules : [],
+              fixedFacts: {},
+              contextChars: 1200,
+              maxInputTokens: 12000,
+              maxOutputTokens: 12000,
             }),
-            () => planAdmittedAt,
-          );
+          });
           ensureActive();
         } catch (error) {
           setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "error", "", false);
@@ -7010,7 +7089,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return undefined;
         }
         const previousAttempt = chapterAttempts.get(chapterId);
-        const reusableAttempt = previousAttempt && rewriteBindingsMatch(previousAttempt.binding, binding)
+        const reusableAttempt = previousAttempt
+          && (rewriteBindingsMatch(previousAttempt.binding, binding)
+            || (() => {
+              const previousWindows = previousAttempt.windows ?? [];
+              if (!previousWindows.length || previousWindows.length !== windows.length) return false;
+              const previousById = new Map(previousWindows.map((window) => [stringValue(window.windowId), window]));
+              return windows.every((window) => {
+                const previous = previousById.get(stringValue(window.windowId));
+                const expected = stringValue(window.expectedOriginalHash ?? window.expected_original_hash);
+                const previousExpected = stringValue(previous?.expectedOriginalHash ?? previous?.expected_original_hash);
+                return Boolean(previous && expected && expected === previousExpected);
+              });
+            })())
           ? previousAttempt
           : undefined;
         chapterAttempts.set(chapterId, {
@@ -7036,20 +7127,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         emitPlanTaskProgress();
         return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows, binding, generationContext };
       };
-      for (const chapter of chapters) {
-        const job = await planChapter(chapter);
-        if (job) jobs.push(job);
-      }
-      let total = jobs.length;
-      if (total === 0) {
-        rewriteBatchTerminal.set(projectId, true);
-        // See the empty-plan branch above: automatic stage completion belongs
-        // to the shared scheduler, not to this intermediate rewrite slice.
-        if (!execution.automatic) {
-          executionEmit("pipeline-stage-complete", { projectId, stage: 4 });
-        }
-        return true;
-      }
+      // Plan chapters on demand. The previous eager loop made Start wait for
+      // every chapter's deterministic plan before the first scene could use
+      // the provider pool; on a 960-chapter book that looked like a deadlock
+      // and also repeatedly serialized a large localStorage record.
+      let chapterCursor = 0;
+      let total = chapters.length;
       // `nextJob` admits chapters in novel order.  Do not add a completion
       // gate between chapters: a short earlier chapter (for example, one
       // scene) must leave its other provider slots available to the next
@@ -7108,6 +7191,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           totalChapterCount: total,
         });
       };
+      const planNextChapter = async (): Promise<typeof jobs[number] | undefined> => {
+        while (chapterCursor < chapters.length) {
+          const chapter = chapters[chapterCursor++];
+          const planned = await planChapter(chapter);
+          if (planned) return planned;
+        }
+        return undefined;
+      };
       const nextJob = async (): Promise<typeof jobs[number] | undefined> => {
         while (true) {
           ensureActive();
@@ -7128,6 +7219,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const prioritized = pendingEntries.find(([chapterId]) => execution.pendingPriorities?.has(chapterId));
           const pending = prioritized as [string, Record<string, unknown>] | undefined;
           if (!pending) {
+            const initialJob = await planNextChapter();
+            if (initialJob) return initialJob;
             const existing = jobs[cursor++];
             if (existing) return existing;
             const nextPending = pendingEntries[0] as [string, Record<string, unknown>] | undefined;
@@ -7138,14 +7231,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
             pendingChapters.delete(nextPending[0]);
             execution.pendingPriorities?.delete(nextPending[0]);
-            const planned = await planChapter(nextPending[1]);
-            if (!planned) {
+            const nextPendingJob = await planChapter(nextPending[1]);
+            if (!nextPendingJob) {
               currentAutomaticExecution()?.queuedRewrite.delete(`4:${nextPending[0]}`);
               continue;
             }
-            jobs.push(planned);
+            jobs.push(nextPendingJob);
             total += 1;
-            return planned;
+            return nextPendingJob;
           }
           pendingChapters.delete(pending[0]);
           execution.pendingPriorities?.delete(pending[0]);
@@ -7638,6 +7731,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         return false;
       }
       throw error;
+    } finally {
+      if (planProgressTimer) {
+        clearTimeout(planProgressTimer);
+        planProgressTimer = undefined;
+      }
+      // Preserve the latest in-memory attempts before a normal completion,
+      // cancellation, or provider failure leaves this bridge execution.
+      flushRewriteResumeState(projectId);
     }
   };
 

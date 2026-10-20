@@ -2061,7 +2061,7 @@ impl Storage {
             (SyncScope::Models, "model", true) => {
                 let connection = self.lock()?;
                 connection.execute(
-                    "UPDATE models SET deleted_at = ?1, is_default = 0 WHERE id = ?2",
+                    "UPDATE models SET deleted_at = ?1, is_default = 0, display_name = display_name || ' (已删除 ' || substr(id, 1, 8) || ')' WHERE id = ?2 AND deleted_at IS NULL",
                     params![sync_now_seconds(), entity.entity_id],
                 )?;
             }
@@ -5478,6 +5478,81 @@ impl Storage {
         self.get_template(template_id)
     }
 
+    /// Restore a deleted template while importing a new immutable revision.
+    /// The stable row is reused so a delete followed by re-import does not
+    /// create a visible `(1)` copy or leave duplicate catalog history.
+    pub fn restore_deleted_template_with_revision(
+        &self,
+        template_id: EntityId,
+        expected_revision: i64,
+        name: &str,
+        external_id: Option<&str>,
+        content: &[u8],
+    ) -> Result<TemplateRevision, StorageError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StorageError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "template name is required",
+            )));
+        }
+        let blob = self.publish_and_register_blob(content)?;
+        let connection = self.lock()?;
+        let transaction = connection.unchecked_transaction()?;
+        let current = transaction
+            .query_row(
+                "SELECT current_revision, deleted_at FROM templates WHERE id = ?1",
+                [template_id.to_string()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+            )
+            .optional()?;
+        let Some((current, deleted_at)) = current else {
+            return Err(StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            });
+        };
+        if deleted_at.is_none() {
+            return Err(StorageError::NotFound {
+                entity: "template",
+                id: template_id.to_string(),
+            });
+        }
+        if current != expected_revision {
+            return Err(StorageError::CasConflict {
+                entity: "template",
+                expected: expected_revision,
+                current,
+            });
+        }
+        let revision = current + 1;
+        let revision_id = Uuid::new_v4();
+        let timestamp = now();
+        transaction.execute(
+            "INSERT INTO template_revisions(id, template_id, revision, blob_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![revision_id.to_string(), template_id.to_string(), revision, blob.hash, timestamp],
+        )?;
+        let changed = transaction.execute(
+            "UPDATE templates SET name = ?1, current_revision = ?2, current_revision_id = ?3, external_id = COALESCE(?4, external_id), deleted_at = NULL WHERE id = ?5 AND current_revision = ?6 AND deleted_at IS NOT NULL",
+            params![name, revision, revision_id.to_string(), external_id, template_id.to_string(), expected_revision],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::CasConflict {
+                entity: "template",
+                expected: expected_revision,
+                current,
+            });
+        }
+        transaction.commit()?;
+        Ok(TemplateRevision {
+            id: revision_id,
+            template_id,
+            revision,
+            blob_hash: blob.hash,
+            created_at: timestamp,
+        })
+    }
+
     pub fn append_template_revision(
         &self,
         template_id: EntityId,
@@ -6482,7 +6557,7 @@ impl Storage {
             });
         }
         let changed = transaction.execute(
-            "UPDATE models SET deleted_at = ?1, is_default = 0 WHERE id = ?2 AND revision = ?3 AND deleted_at IS NULL",
+            "UPDATE models SET deleted_at = ?1, is_default = 0, display_name = display_name || ' (已删除 ' || substr(id, 1, 8) || ')' WHERE id = ?2 AND revision = ?3 AND deleted_at IS NULL",
             params![now(), model_id.to_string(), expected_revision],
         )?;
         if changed != 1 {
@@ -8812,6 +8887,7 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
             // the logical project package schema.  Create the table on every
             // open so databases already at schema 22 gain the event log
             // without forcing a package-version bump on older peers.
+            cleanup_project_sync_placeholders(&transaction)?;
             transaction.execute_batch(MIGRATION_23)?;
             transaction.execute_batch(MIGRATION_REWRITE_CHECKPOINTS)?;
             transaction.commit()?;
@@ -8876,6 +8952,66 @@ fn migrate_model_identity(transaction: &rusqlite::Transaction<'_>) -> Result<(),
             io::ErrorKind::InvalidData,
             "model migration would invalidate a database reference",
         )));
+    }
+    Ok(())
+}
+
+/// Hide placeholder rows left by older project-only imports. A few very old
+/// catalog-only fixtures do not contain the global template table, so this is
+/// deliberately table-aware rather than part of the unconditional SQL batch.
+fn cleanup_project_sync_placeholders(
+    transaction: &rusqlite::Transaction<'_>,
+) -> Result<(), StorageError> {
+    let has_models: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'models')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_models {
+        // The legacy table has a catalog-wide UNIQUE(display_name). Rename
+        // archived rows once so a newly configured model can reuse the user
+        // visible name without touching snapshot foreign keys.
+        transaction.execute(
+            "UPDATE models
+             SET display_name = display_name || ' (已删除 ' || substr(id, 1, 8) || ')'
+             WHERE deleted_at IS NOT NULL
+               AND display_name NOT LIKE '% (已删除 %'",
+            [],
+        )?;
+        transaction.execute(
+            "UPDATE models
+             SET deleted_at = COALESCE(deleted_at, strftime('%s','now')), is_default = 0
+             WHERE deleted_at IS NULL
+               AND provider = 'custom'
+               AND model_id LIKE 'imported-%'
+               AND display_name LIKE '待配置模型 %'
+               AND config_json = '{}'
+               AND credential_ref = ''",
+            [],
+        )?;
+    }
+    let has_templates: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'templates')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_templates {
+        let has_deleted_at: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('templates') WHERE name = 'deleted_at')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_deleted_at {
+            transaction.execute(
+                "UPDATE templates
+                 SET deleted_at = COALESCE(deleted_at, strftime('%s','now'))
+                 WHERE deleted_at IS NULL
+                   AND current_revision = 0
+                   AND external_id IS NULL
+                   AND name LIKE '待配置模板 %'",
+                [],
+            )?;
+        }
     }
     Ok(())
 }
@@ -9702,7 +9838,7 @@ fn ensure_model_name_available(
     model_id: Option<EntityId>,
 ) -> Result<(), StorageError> {
     let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM models WHERE display_name = ?1 AND id <> ?2)",
+        "SELECT EXISTS(SELECT 1 FROM models WHERE deleted_at IS NULL AND display_name = ?1 AND id <> ?2)",
         params![
             display_name.trim(),
             model_id.map(|id| id.to_string()).unwrap_or_default()
@@ -10108,14 +10244,17 @@ mod tests {
                 .model_id,
             model.id
         );
-        assert_eq!(
-            storage
-                .get_model_record(model.id)
-                .expect("archived model")
-                .model
-                .display_name,
-            "Referenced model"
-        );
+        assert!(storage
+            .get_model_record(model.id)
+            .expect("archived model")
+            .model
+            .display_name
+            .starts_with("Referenced model (已删除 "));
+        let replacement = storage
+            .create_model("mock", "replacement-model", "Referenced model", "{}")
+            .expect("reuse a deleted model name");
+        assert_eq!(replacement.display_name, "Referenced model");
+        assert_eq!(storage.list_models().expect("active models").len(), 1);
     }
 
     #[test]
@@ -10711,6 +10850,13 @@ mod tests {
                 .config_json,
             "{}"
         );
+        assert!(
+            target
+                .list_model_records()
+                .expect("active models")
+                .iter()
+                .all(|record| record.model.id != model.id)
+        );
         assert_eq!(
             target
                 .get_template(template.id)
@@ -10723,6 +10869,13 @@ mod tests {
                 .read_template_revision(template.id, revision.revision)
                 .expect("imported project template content"),
             br#"{"schemaVersion":2,"systemPrompt":"project"}"#
+        );
+        assert!(
+            target
+                .list_templates(false)
+                .expect("active templates")
+                .iter()
+                .all(|item| item.id != template.id)
         );
     }
 

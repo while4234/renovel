@@ -1147,16 +1147,17 @@ for (const [patchIndex, [original, replacement]] of activeTaskPatches.entries())
   pipeline = pipeline.replace(original, replacement);
   activeTasksChanged = true;
 }
-// A late queued frame must not roll an already admitted scene back to
-// “排队中”.  Keep the monotonic running state for the same task key while
-// still allowing a failed task to enter a new retry queue.
+// Progress events are complete snapshots. Keep only the current frame so a
+// long book cannot accumulate hundreds of historical “进行中” rows. Older
+// checked-in bundles used a monotonic merge here; migrate that shape back to
+// the snapshot setter before writing the asset.
 const taskSetterStart = pipeline.indexOf("setProjectActiveTaskLogs(t,e){");
 const taskSetterEnd = pipeline.indexOf("},setCurrentProject(t)", taskSetterStart);
 if (taskSetterStart >= 0 && taskSetterEnd > taskSetterStart) {
   const taskSetter = pipeline.slice(taskSetterStart, taskSetterEnd + 1);
-  if (!taskSetter.includes("this.activeTaskLogsByProject[t]||[]")) {
-    const monotonicTaskSetter = `setProjectActiveTaskLogs(t,e){if(!t)return;const s=[],n=new Set,c=new Map((this.activeTaskLogsByProject[t]||[]).map(a=>[\`\${a.operation||a.stageName||"task"}:\${a.chapterId||a.chapterTitle||a.label||""}:\${a.taskId||a.windowId||a.sceneIndex||""}\`,a]));for(const a of Array.isArray(e)?e:[]){if(!a)continue;const i=\`\${a.operation||a.stageName||"task"}:\${a.chapterId||a.chapterTitle||a.label||""}:\${a.taskId||a.windowId||a.sceneIndex||""}\`;if(n.has(i))continue;const o=c.get(i);n.add(i),o?.status==="running"&&a.status==="queued"?s.push(o):s.push(a)}this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}`;
-    pipeline = pipeline.slice(0, taskSetterStart) + monotonicTaskSetter + pipeline.slice(taskSetterEnd + 1);
+  if (taskSetter.includes("const c=new Map")) {
+    const snapshotTaskSetter = `setProjectActiveTaskLogs(t,e){if(!t)return;const s=[],n=new Set;for(const a of Array.isArray(e)?e:[]){if(!a)continue;const i=\`\${a.operation||a.stageName||"task"}:\${a.chapterId||a.chapterTitle||a.label||""}:\${a.taskId||a.windowId||a.sceneIndex||""}\`;if(n.has(i))continue;n.add(i),s.push(a)}this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}}`;
+    pipeline = pipeline.slice(0, taskSetterStart) + snapshotTaskSetter + pipeline.slice(taskSetterEnd + 1);
     activeTasksChanged = true;
   }
 }

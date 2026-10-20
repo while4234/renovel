@@ -1114,6 +1114,10 @@ fn ensure_dependency_placeholders(
                 "config_hash".to_owned(),
                 Value::String(sync_sha256_hex(b"{}")),
             ),
+            // Project-only packages deliberately do not carry model
+            // configuration or credentials. Keep the FK dependency hidden
+            // from the active model catalog.
+            ("deleted_at".to_owned(), Value::from(super::now())),
         ]));
     }
 
@@ -1144,7 +1148,9 @@ fn ensure_dependency_placeholders(
             ("current_revision".to_owned(), Value::from(0)),
             ("current_revision_id".to_owned(), Value::Null),
             ("external_id".to_owned(), Value::Null),
-            ("deleted_at".to_owned(), Value::Null),
+            // Project-only packages carry the immutable snapshot content, not
+            // a global prompt template catalog entry.
+            ("deleted_at".to_owned(), Value::from(super::now())),
         ]));
     }
 

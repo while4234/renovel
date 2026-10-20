@@ -3516,7 +3516,16 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
 
 test("automatic scene retries are independent and preserve successful products after chapter failure", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
-  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const previousWindow = globalThis.window;
+  const values = new Map();
+  globalThis.window = {
+    location: { origin: "http://renovel.test" },
+    localStorage: {
+      getItem(key) { return values.has(key) ? values.get(key) : null; },
+      setItem(key, value) { values.set(key, String(value)); },
+      removeItem(key) { values.delete(key); },
+    },
+  };
   const projectId = "project-independent-scene-retries";
   const runId = "run-independent-scene-retries";
   const events = [];
@@ -3534,16 +3543,20 @@ test("automatic scene retries are independent and preserve successful products a
     source: { categoryId: "literary_scene", startParagraphId: `p${index + 1}`, endParagraphId: `p${index + 1}`, startQuote: "原文", endQuote: "原文" },
   }));
   const run = { id: runId, status: "completed", sourceId: "source-independent-scene-retries", sourceRevision: 1, splitRevision: 1 };
+  let snapshot = {
+    id: "snapshot-independent-scene-retries",
+    mode: "automatic",
+    processingMode: "automatic",
+    targetCharacters: 500,
+    concurrency: 3,
+    rewriteModelId: "model-a",
+    rewriteTemplateId: "template-a",
+    rewriteTemplateRevision: 1,
+    configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 3, rewriteModelConfig: { retryDelaySeconds: 0 } }),
+  };
   const workspace = () => ({
     project: { id: projectId, name: "场景独立重试验收", status: published ? "pending" : "pending", currentStage: published ? 5 : 4 },
-    snapshot: {
-      id: "snapshot-independent-scene-retries",
-      mode: "automatic",
-      processingMode: "automatic",
-      targetCharacters: 500,
-      concurrency: 3,
-      configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 3, rewriteModelConfig: { retryDelaySeconds: 0 } }),
-    },
+    snapshot,
     source: { id: "source-independent-scene-retries", revision: 1, hash: "source-hash" },
     split: { id: "split-independent-scene-retries", revision: 1 },
     summaryRun: run,
@@ -3638,13 +3651,23 @@ test("automatic scene retries are independent and preserve successful products a
     assert.deepEqual(retries, [1, 2, 3], `${windowId} must have an independent retry sequence`);
   }
 
+  // Recreate the bridge like a desktop/Android restart after the user changes
+  // the rewrite model and presses Start again.  The automatic scheduler must
+  // resume the failed scene checkpoints instead of re-running allocation.
   automaticPhase = false;
-  const retried = await bridge.invoke("retry_failed", { projectId, chapterIds: ["chapter-independent-scene-retries"], rewriteOnly: true });
+  snapshot = { ...snapshot, rewriteModelId: "model-b", rewriteTemplateId: "template-b", rewriteTemplateRevision: 2 };
+  const resumedBridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+  const retried = await resumedBridge.invoke("start_pipeline", { request: { projectId } });
   assert.equal(retried.success, true);
   assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 5, "window-c": 5 }, "a user retry resets only failed scene counters and reuses successful scene output");
   assert.equal(planCalls, 1, "retry must reuse the saved word allocation plan");
   assert.equal(allocationCalls, 1, "retry must reuse the saved allocation groups");
   assert.equal(publishCalls, 1);
+  globalThis.window = previousWindow;
 });
 
 test("a failed scene retry reuses successful scenes without regenerating the chapter", async () => {
@@ -4170,8 +4193,8 @@ test("semi-automatic Start reuses durable allocation and scenes after a settings
   };
   const initialCandidates = [sceneA, sceneB];
   const reorderedCandidates = [
-    { ...sceneB, source: { endQuote: "原文", startQuote: "原文", endParagraphId: "p-b", startParagraphId: "p-b", categoryId: "literary_scene" } },
-    { ...sceneA, source: { endQuote: "原文", startQuote: "原文", endParagraphId: "p-a", startParagraphId: "p-a", categoryId: "literary_scene" } },
+    { ...sceneB, source: { endQuote: "切换后的原文证据", startQuote: "切换后的原文证据", endParagraphId: "p-b", startParagraphId: "p-b", categoryId: "literary_scene" } },
+    { ...sceneA, source: { endQuote: "切换后的原文证据", startQuote: "切换后的原文证据", endParagraphId: "p-a", startParagraphId: "p-a", categoryId: "literary_scene" } },
   ];
   const summaryRun = { id: runId, status: "completed", sourceId: "source-semi-durable-settings-resume", sourceRevision: 1, splitRevision: 1 };
   let snapshot = {
@@ -4421,6 +4444,138 @@ test("rewrite checkpoint records per-scene generation context and independent re
     assert.deepEqual(Object.fromEntries(generationCounts), { "window-a": 1, "window-b": 2 }, "a cold resume regenerates only the failed scene");
     assert.equal(publishCalls, 1);
   } finally {
+    globalThis.window = previousWindow;
+  }
+});
+
+test("semi-automatic rewrite starts the first scene before planning a 960-chapter book", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const previousWindow = globalThis.window;
+  const values = new Map();
+  globalThis.window = {
+    location: { origin: "http://renovel.test" },
+    localStorage: {
+      getItem(key) { return values.has(key) ? values.get(key) : null; },
+      setItem(key, value) { values.set(key, String(value)); },
+      removeItem(key) { values.delete(key); },
+    },
+  };
+  const projectId = "project-semi-960-start";
+  const runId = "run-semi-960-start";
+  const candidates = Array.from({ length: 960 }, (_, index) => ({
+    id: `scene-${index}`,
+    chapterId: `chapter-${index}`,
+    reviewRequired: false,
+    source: {
+      categoryId: "literary_scene",
+      startParagraphId: `p-${index}`,
+      endParagraphId: `p-${index}`,
+      startQuote: "原文",
+      endQuote: "原文",
+    },
+  }));
+  const summaryRun = { id: runId, status: "completed", sourceId: "source-semi-960-start", sourceRevision: 1, splitRevision: 1 };
+  const workspace = {
+    project: { id: projectId, name: "960章半自动启动验收", status: "pending", currentStage: 4 },
+    snapshot: {
+      id: "snapshot-semi-960-start",
+      mode: "semi_automatic",
+      processingMode: "semi_automatic",
+      concurrency: 1,
+      targetCharacters: 800,
+      configJson: JSON.stringify({ autoRetryCount: 0, concurrency: 1, rewriteModelConfig: { retryDelaySeconds: 0 } }),
+    },
+    source: { id: "source-semi-960-start", revision: 1, hash: "source-hash" },
+    split: { id: "split-semi-960-start", revision: 1, chapterCount: 960 },
+    summaryRun,
+    chapters: candidates.map((candidate, index) => ({
+      id: candidate.chapterId,
+      title: `第${index + 1}章`,
+      order: index,
+      text: "原文",
+      needsRewrite: true,
+      summary: {
+        summaryStatus: "succeeded",
+        identificationStatus: "succeeded",
+        summaryJson: JSON.stringify({ plot: "已总结" }),
+        identificationJson: JSON.stringify({ scenes: [{}] }),
+      },
+      rewriteReason: { scenes: [{ id: candidate.id }] },
+    })),
+  };
+  let planCalls = 0;
+  let generationCalls = 0;
+  let signalForGeneration;
+  let resolveGenerationStarted;
+  const generationStarted = new Promise((resolve) => { resolveGenerationStarted = resolve; });
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settings() };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace;
+    if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [summaryRun] };
+    if (url === `/api/summary-runs/${runId}/scene-candidates`) return { candidates };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
+      return { set: { scenes: candidates, categoryRules: [] } };
+    }
+    if (url.startsWith("/api/rewrite/checkpoints") && method === "GET") return { checkpoints: [] };
+    if (url === "/api/rewrite/checkpoints" && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      return { checkpoint: body };
+    }
+    if (url === "/api/rewrite/plan" && method === "POST") {
+      planCalls += 1;
+      // Model the per-chapter local API cost without making the test depend on
+      // the production display delay that caused the original freeze.
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      return {
+        plan: {
+          planId: `plan-${chapterId}`,
+          targetDelta: 800,
+          totalTargetDelta: 800,
+          skipped: false,
+          windows: [{ windowId: `window-${chapterId}`, targetDelta: 800, startByte: 0, endByte: 5, expectedOriginalHash: "source-hash", originalText: "原文" }],
+        },
+      };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      generationCalls += 1;
+      signalForGeneration = init.signal;
+      resolveGenerationStarted();
+      return new Promise((resolve, reject) => {
+        if (init.signal?.aborted) {
+          reject(new DOMException("改写已停止", "AbortError"));
+          return;
+        }
+        init.signal?.addEventListener("abort", () => reject(new DOMException("改写已停止", "AbortError")), { once: true });
+        void resolve;
+      });
+    }
+    if (url.startsWith("/api/rewrite/plans/") && url.endsWith("/cancel") && method === "POST") return { cancelled: true };
+    throw new Error(`unexpected 960-chapter rewrite request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage() {} } }),
+  });
+  const execution = bridge.invoke("start_rewrite_stage", { projectId });
+  try {
+    await Promise.race([
+      generationStarted,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("first rewrite scene did not start promptly")), 500)),
+    ]);
+    assert.equal(generationCalls, 1);
+    assert.ok(planCalls < 960, `the first scene must start before all plans are built; planCalls=${planCalls}`);
+    assert.ok(signalForGeneration, "the provider request must be cancellable");
+    const cancelled = await bridge.invoke("cancel_pipeline", { projectId });
+    assert.equal(cancelled.success, true);
+    await execution;
+  } finally {
+    if (generationCalls === 0) await bridge.invoke("cancel_pipeline", { projectId }).catch(() => undefined);
+    await execution.catch(() => undefined);
     globalThis.window = previousWindow;
   }
 });

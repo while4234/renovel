@@ -548,6 +548,45 @@ test("active task store deduplicates repeated chapter rows by operation", async 
   );
 });
 
+test("active task store replaces the previous progress snapshot instead of accumulating history", async () => {
+  const source = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  const listeners = new Map();
+  const context = {
+    u: (_name, definition) => definition,
+    r: async (event, callback) => { listeners.set(event, callback); return () => undefined; },
+    l: async () => ({ success: true }),
+    n: { EXTRACT_BOOK: 1 },
+    p: { RUNNING: "running", PENDING: "pending" },
+    i: { RUNNING: "running" },
+    o: () => ({ updateProjectStatus: () => undefined }),
+    Date,
+    Set,
+    console,
+  };
+  const definition = runInNewContext(
+    `${source.replace(/^import.*?;import.*?;/, "").replace(/export\{g as usePipelineStore\};/, "")}\ng;`,
+    context,
+  );
+  const store = { ...definition.state(), ...definition.actions };
+  await store.initEventListeners();
+  const progress = listeners.get("pipeline-progress");
+  progress({ payload: {
+    projectId: "project-a",
+    status: "running",
+    activeTaskLogs: [{ stage: 4, operation: "rewrite", chapterId: "chapter-1", taskId: "scene-1", status: "running" }],
+  } });
+  progress({ payload: {
+    projectId: "project-a",
+    status: "running",
+    activeTaskLogs: [{ stage: 4, operation: "rewrite", chapterId: "chapter-2", taskId: "scene-1", status: "running" }],
+  } });
+  assert.deepEqual(
+    Array.from(store.activeTaskLogsByProject["project-a"], (task) => task.chapterId),
+    ["chapter-2"],
+    "a progress event is the current snapshot, so completed chapters cannot remain as fake running rows",
+  );
+});
+
 test("pipeline chapter status events stay isolated per project and chapter", async () => {
   const source = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const listeners = new Map();
@@ -642,11 +681,12 @@ test("rewrite progress listeners are ready before route reads and do not regress
   const patchScript = await read("scripts/patch-legacy-progress.mjs");
   assert.match(pipeline, /listenersPromise:null/);
   assert.match(pipeline, /if\(this\.listenersPromise\)return this\.listenersPromise/);
-  assert.match(pipeline, /o\?\.status==="running"&&a\.status==="queued"\?s\.push\(o\)/);
+  assert.match(pipeline, /setProjectActiveTaskLogs\(t,e\)\{if\(!t\)return;const s=\[\],n=new Set/);
+  assert.doesNotMatch(pipeline, /activeTaskLogsByProject\[t\]\|\|\[\]\)\.map/);
   assert.match(progress, /await E\.initEventListeners\(\);if\(l\.value\)\{await F\(\);await ye\(\);\}/);
   assert.match(progress, /data-renovel-active-task-logs|class:"active-task-logs"/);
   assert.match(patchScript, /listener single-flight/);
-  assert.match(patchScript, /monotonic running state/);
+  assert.match(patchScript, /Progress events are complete snapshots/);
 });
 
 test("technical retry excludes too-short rewrite results", async () => {

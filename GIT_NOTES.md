@@ -1,3 +1,19 @@
+# 2026-10-20 — Final rewrite retry acceptance and release rebuild
+
+- Revalidated source-bound multi-scene retries after model/template changes in automatic and semi-automatic projects. Successful word allocation and scenes are reused; retry_failed regenerates only unfinished scenes; regenerate_rewrite resets the selected chapter from allocation.
+- Real desktop automatic evidence: one scene errored and its sibling completed; after model/template switch the sibling emitted `reused`, only the failed window regenerated, and the project returned to pending. Real desktop semi-automatic evidence reached current after the same switch and retry flow.
+- Final validation: UI typecheck; UI 163/163; contract checks; full Rust workspace; desktop EXE/MSI/NSIS build; Android arm64 Release build and APK v2 signature; `git diff --check`.
+- Final artifacts: EXE `9F7F7CBE303E098BE80BE8FB86DFE8402C00E99E0B7E367AF70C91E6602872BE`; MSI `025717426C5E28951346E3BDA0538547D0607001EB987E987BC16FB3950A9E85`; NSIS `AEC89C05E0DB594DF5998572C8F66B08C9BCACCF19669A00E4530391E04C30E2`; APK `3B1E338C055053AC55D1999B07C343CD07ADE5A60A7BBBA4582312EE0E922F64`.
+- Android final APK installed and launched on the local API 37 `renovel-test` emulator with `MainActivity` resumed; physical phone was unavailable.
+- Commit: `2b81178` (`fix: preserve multi-scene rewrite retries across settings switches`).
+# 2026-10-20 — Rewrite resume, sync isolation, and progress snapshot fix
+
+- Root causes: eager 960-chapter planning delayed the first provider request; model/template switches changed structural DTO fingerprints and discarded source-bound allocation/scene checkpoints; the legacy event store merged every progress frame into historical rows; project-only sync created visible FK placeholder models/templates.
+- Fixes: lazy chapter planning, throttled resume serialization, source/window/hash checkpoint fallback, current-frame progress snapshot rendering, idempotent patcher migration, hidden sync placeholders and startup cleanup, model name reuse after soft delete, and stable-row template reimport with a new revision.
+- Validation: UI typecheck and unit suite 163/163; contract checks; full Rust workspace tests; Windows EXE/MSI/NSIS build; Android arm64 Release build with APK v2 signature; `git diff --check`.
+- Real acceptance: final Windows Release launched and Start was clicked on a 471-chapter project; identification ran with three live event rows that remained bounded after repeated frames, then was paused. Freshly rebuilt APK (clean Android build at 19:31) installed and launched on a temporary API 37 emulator with `MainActivity` resumed.
+- Final artifact SHA-256: EXE `BC47627693EA17274D639CF0BE549F83B80BDC6F5F186D14AE8590D250C24835`; MSI `80A79D8359E10289EDC257D8CD71D58783ADFD662D5F4BFEFC1FF714984F1F52`; NSIS `28C7F420D4002DF580C05C1A6FDDADAD665A121180CABD2A1B9EEB56CFF87D1E`; APK `A30D62ED4F6C7D2C10A2EE3C332E1050F56A751DC14879814498DB826FE576E0`.
+- Source files: `apps/ui/src/workbench-bridge.ts`, `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`, `scripts/patch-legacy-progress.mjs`, `apps/ui/test/workbench-execution.test.mjs`, `apps/ui/test/workbench.test.mjs`, `crates/storage/src/lib.rs`, `crates/storage/src/sync_package.rs`, `crates/templates/src/lib.rs`.
 # 2026-10-19 14:34 +08:00 — Restore original prompt layout and rebuild releases
 
 - Reverted the broad system/user prompt restructuring from `d1c3fa6`; summary, identification, allocation, and generation prompts again use the original user-context layout.

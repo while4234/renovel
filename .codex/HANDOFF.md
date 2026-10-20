@@ -1,56 +1,49 @@
 # Project Handoff
 
-Last updated: 2026-10-20 06:31 +08:00
+Last updated: 2026-10-20 19:30 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-修复半自动改写在模型/模板切换后丢失已成功字数分配和场景产物的问题，并完成 Windows 与 Android 的真实项目验收、打包、提交和推送。
+完成多场景改写在自动/半自动模式下的模型模板切换、Start、重试失败章节和重新改写验收；成功场景与字数分配可复用，显式重新改写从字数分配重置，并完成双端打包、提交和推送。
 
 ## Current Position
-- 修复已完成：`apps/ui/src/workbench-bridge.ts` 使用稳定语义结构指纹恢复 rewrite checkpoint；对象字段顺序和场景顺序变化不会使 source-bound 产物失效。
-- `retry_failed`/Start 继续复用已成功 allocation 与 scene replacement，只重新生成未完成场景；显式 `regenerate_rewrite` 仍是主动清空尝试的边界。
-- Windows Release EXE、MSI、NSIS 和 Android arm64 Release APK 已构建；APK 已通过 v2 签名验证。
-- 真实验收已覆盖桌面和 Android 模拟器：第一场景成功、第二场景失败，切换模型/模板后第二场景使用新模型重试，最终章节为 `current`。
+- 改写桥接已使用源绑定的 allocation/scene checkpoint；Start、retry_failed 和模型/模板切换只重试未完成场景，regenerate_rewrite 清空所选章节全部阶段。
+- 自动模式调度器按场景独立计数，半自动模式冷启动和 960 章惰性规划已验证。
+- 进度事件使用当前快照，长书不会累积历史运行行；同步包隔离项目外的模型/模板目录。
 
 ## Recent Actions
-- 添加稳定 JSON 序列化和 order-independent binding matcher，并在本地尝试与服务端 checkpoint 合并路径统一使用。
-- 添加半自动冷 bridge/Start 回归：清空 localStorage、重排 workspace DTO 和 scenes 后 allocation 只调用一次，成功场景只生成一次。
-- UI 161/161、TypeScript、Rust workspace tests、UI build 全部通过。
-- 生成并核对 Windows/Android artifacts；Android API 37 模拟器安装包成功启动并通过 WebView CDP 驱动真实项目。
-- 代码、交接记录均已推送到 `origin/main` 并完成远端核对。
-- `apps/server/src/lib.rs` 的 rewrite checkpoint response 纯格式化变更已单独提交为 `75d0356` 并推送到 `origin/main`。
+- 重新跑 UI、契约和 Rust 全量测试：UI 163/163、契约通过、Rust workspace 全部通过。
+- 重新构建 Windows EXE/MSI/NSIS 和 Android arm64 Release APK，APK v2 签名通过。
+- 桌面真实半自动项目：模型/模板切换后重试失败章节，字数分配与成功场景复用，最终 current。
+- 桌面真实自动项目：首轮场景 A 失败、场景 B 成功；切换后重试失败章节复用 B，仅重做 A，最终 pending。
+- Android API 37 模拟器安装最终 APK，MainActivity resumed；半自动项目创建、切换、重试和最终 current 通过。
 
 ## Changed / Relevant Files
-- `apps/ui/src/workbench-bridge.ts`: stable semantic rewrite binding and resume matching.
-- `apps/ui/test/workbench-execution.test.mjs`: semi-automatic model/template switch and durable checkpoint regression.
-- `GIT_NOTES.md`: validation, acceptance, and artifact record.
-- `.codex/semi-resume-acceptance.json`: Windows real acceptance result.
-- `.codex/semi-resume-android-acceptance.json`: Android real acceptance result.
-- `.codex/desktop-semi-provider.jsonl`, `.codex/android-semi-provider.jsonl`: provider request evidence showing one allocation and failed-scene-only model-B retry.
+- `apps/ui/src/workbench-bridge.ts`: source-bound rewrite resume, independent scene retry, lazy planning, progress snapshot.
+- `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`: current-frame legacy progress rendering.
+- `scripts/patch-legacy-progress.mjs`: idempotent progress patch.
+- `apps/ui/test/workbench-execution.test.mjs`, `apps/ui/test/workbench.test.mjs`: retry, model/template switch, automatic/semi-automatic regressions.
+- `crates/storage/src/lib.rs`, `crates/storage/src/sync_package.rs`, `crates/templates/src/lib.rs`: checkpoint and sync isolation behavior.
 
 ## Validation
 - `npm.cmd --prefix apps/ui run typecheck` -> passed.
-- `npm.cmd --prefix apps/ui run test:unit` -> 161/161 passed.
-- `cargo test --workspace --no-fail-fast` -> all workspace/unit/integration/doc tests passed.
-- `npm.cmd run build:ui` -> passed.
+- `npm.cmd --prefix apps/ui run test:unit` -> 163/163 passed.
+- `npm.cmd run test:contracts` -> passed.
+- `cargo test --workspace --no-fail-fast` -> passed.
 - `npm.cmd run build:desktop:installer` -> EXE/MSI/NSIS passed.
-- `npm.cmd run build:android:release` -> arm64 APK passed; APK Signature Scheme v2 verified.
+- `npm.cmd run build:android:release` -> arm64 APK and v2 signature passed.
 - `git diff --check` -> passed.
-- Real desktop health: native API `/api/health` returned `status=ok`, `host=native`, `contractVersion=runtime.v1`.
-- Real Android: APK `versionName=0.1.0`, package `com.while4234.renovel`, emulator process and WebView CDP alive; final chapter `current`.
-- `cargo fmt --all -- --check` -> reports pre-existing formatting differences in `crates/storage/src/lib.rs`; unrelated to this change and left untouched.
+- Final artifact SHA-256: EXE `9F7F7CBE303E098BE80BE8FB86DFE8402C00E99E0B7E367AF70C91E6602872BE`; MSI `025717426C5E28951346E3BDA0538547D0607001EB987E987BC16FB3950A9E85`; NSIS `AEC89C05E0DB594DF5998572C8F66B08C9BCACCF19669A00E4530391E04C30E2`; APK `3B1E338C055053AC55D1999B07C343CD07ADE5A60A7BBBA4582312EE0E922F64`.
 
 ## Blockers / Risks
-- `.codex/` runtime evidence and generated build output remain local/ignored.
-- Physical Android phone was unavailable; Android acceptance used a clean local API 37 emulator with the release APK.
+- Physical Android phone was not connected; runtime check used the local `renovel-test` API 37 emulator.
+- Existing unrelated Rust format differences remain outside this change; workspace tests and targeted build passed.
 
 ## Next Steps
-1. 必需工作已完成；`origin/main` 与本地 `main` 同步。
-2. 如需真机专项验证，后续可在实体 Android 设备上重复已打包 APK 的验收流程。
+1. Push commit `2b81178` to `origin/main`.
+2. Verify remote HEAD and clean tracked working tree.
 
 ## Notes For Next Session
-- Provider evidence confirms: summary A, identification A, allocation A, generation A for window 1, generation A failure for window 2, then generation B only for window 2.
-- Desktop artifact SHA-256: EXE `C4E0A967C08C7347E9011C1DAA0246DFC6D2F017540B7B593F9CC84A92AE57DE`; MSI `44D087098E3EC559DFF3A0F98FA9AAAEA202F9F21C43214627E8759114E23357`; NSIS `B6B422B92F822AE36F91827985D35F4A9266B0A2E9882BF14F52C6D089DA201A`.
-- Android APK SHA-256: `E853433977091770E895A5585EC976B4CF72FBE1EC7213E2F8F64F8BF7D802DD`.
+- Do not stage `.codex/` runtime evidence, generated APK/installer outputs, logs, novels, or secrets.

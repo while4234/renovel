@@ -540,6 +540,8 @@ impl<'a> TemplateManager<'a> {
                 .storage
                 .find_template_by_name_including_deleted(&document.name)?,
         };
+        let identity_was_found = identity_match.is_some();
+        let name_was_found = name_match.is_some();
         let existing = match identity_match {
             Some(template) => Some(template),
             None if parsed.source_format == TemplateFormat::V1 => name_match,
@@ -566,11 +568,11 @@ impl<'a> TemplateManager<'a> {
             });
         };
 
-        // A deleted template is historical data, not an import target.  In
-        // particular, importing the same file with `Overwrite` must not make
-        // a user-deleted template visible again after a restart.  The row is
-        // kept for project snapshots and revision history, so create a fresh
-        // identity and a unique name for an intentional re-import instead.
+        // A deleted row remains the stable owner of its snapshots and
+        // revision history.  Re-importing that same identity should revive
+        // the row with a new immutable revision instead of creating a
+        // visible `(1)` copy.  A different V2 identity that only collides by
+        // name still gets a fresh row under the requested rename strategy.
         if self.storage.template_is_deleted(template.id)? {
             return match strategy {
                 ConflictStrategy::Skip => Ok(ImportResult {
@@ -580,6 +582,25 @@ impl<'a> TemplateManager<'a> {
                     parsed,
                 }),
                 ConflictStrategy::Overwrite | ConflictStrategy::Rename => {
+                    let can_restore = identity_was_found
+                        || (parsed.source_format == TemplateFormat::V1 && name_was_found);
+                    if can_restore {
+                        let external_id = self.storage.template_external_id(template.id)?;
+                        let bytes = export_v2(&document)?.bytes;
+                        let revision = self.storage.restore_deleted_template_with_revision(
+                            template.id,
+                            template.current_revision,
+                            &document.name,
+                            external_id.as_deref().or(Some(document.id.as_str())),
+                            &bytes,
+                        )?;
+                        return Ok(ImportResult {
+                            status: ImportStatus::Overwritten,
+                            template_id: Some(template.id),
+                            revision: Some(revision.revision),
+                            parsed,
+                        });
+                    }
                     let mut document = document;
                     document.id = Uuid::new_v4().to_string();
                     document.name = unique_name(self.storage, &document.name)?;
@@ -1041,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn importing_a_soft_deleted_template_never_restores_deleted_rows() {
+    fn importing_a_soft_deleted_template_reuses_the_stable_row() {
         let (_directory, storage) = storage();
         let manager = TemplateManager::new(&storage);
         let (template, revision) = manager
@@ -1056,44 +1077,30 @@ mod tests {
 
         let renamed = manager
             .import(&input, ConflictStrategy::Rename)
-            .expect("rename deleted template");
-        assert_eq!(renamed.status, ImportStatus::Renamed);
-        assert_ne!(renamed.template_id, Some(template.id));
-        let renamed_template = storage
-            .get_template(renamed.template_id.expect("renamed id"))
-            .expect("renamed row");
-        assert_eq!(renamed_template.name, "Deleted import (2)");
+            .expect("restore deleted template");
+        assert_eq!(renamed.status, ImportStatus::Overwritten);
+        assert_eq!(renamed.template_id, Some(template.id));
+        assert_eq!(renamed.revision, Some(revision + 1));
         assert!(
-            storage
+            !storage
                 .template_is_deleted(template.id)
-                .expect("deleted row")
+                .expect("active row")
         );
 
         let overwritten = manager
             .import(&input, ConflictStrategy::Overwrite)
-            .expect("re-import deleted template");
-        assert_eq!(overwritten.status, ImportStatus::Renamed);
-        assert_ne!(overwritten.template_id, Some(template.id));
+            .expect("overwrite active template");
+        assert_eq!(overwritten.status, ImportStatus::Overwritten);
+        assert_eq!(overwritten.template_id, Some(template.id));
+        assert_eq!(overwritten.revision, Some(revision + 2));
         assert!(
-            storage
+            !storage
                 .template_is_deleted(template.id)
-                .expect("deleted row")
-        );
-
-        // Even an explicit overwrite never restores the historical row.
-        let reimported = manager
-            .import(&input, ConflictStrategy::Overwrite)
-            .expect("overwrite deleted row");
-        assert_eq!(reimported.status, ImportStatus::Renamed);
-        assert_ne!(reimported.template_id, Some(template.id));
-        assert!(
-            storage
-                .template_is_deleted(template.id)
-                .expect("deleted row")
+                .expect("active row")
         );
         let active = storage.list_templates(false).expect("active templates");
-        assert_eq!(active.len(), 3);
-        assert!(!active.iter().any(|item| item.id == template.id));
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, template.id);
     }
 
     #[test]
