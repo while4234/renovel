@@ -42,7 +42,7 @@ Status: done
 - Existing unrelated Rust format differences remain outside this change; workspace tests and targeted build passed.
 
 ## Next Steps
-1. Push commit `2b81178` to `origin/main`.
+1. Push commit `a2277ea` to `origin/main`.
 2. Verify remote HEAD and clean tracked working tree.
 
 ## Notes For Next Session

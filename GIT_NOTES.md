@@ -5,7 +5,7 @@
 - Final validation: UI typecheck; UI 163/163; contract checks; full Rust workspace; desktop EXE/MSI/NSIS build; Android arm64 Release build and APK v2 signature; `git diff --check`.
 - Final artifacts: EXE `9F7F7CBE303E098BE80BE8FB86DFE8402C00E99E0B7E367AF70C91E6602872BE`; MSI `025717426C5E28951346E3BDA0538547D0607001EB987E987BC16FB3950A9E85`; NSIS `AEC89C05E0DB594DF5998572C8F66B08C9BCACCF19669A00E4530391E04C30E2`; APK `3B1E338C055053AC55D1999B07C343CD07ADE5A60A7BBBA4582312EE0E922F64`.
 - Android final APK installed and launched on the local API 37 `renovel-test` emulator with `MainActivity` resumed; physical phone was unavailable.
-- Commit: `2b81178` (`fix: preserve multi-scene rewrite retries across settings switches`).
+- Commit: `a2277ea` (`fix: preserve multi-scene rewrite retries across settings switches`).
 # 2026-10-20 — Rewrite resume, sync isolation, and progress snapshot fix
 
 - Root causes: eager 960-chapter planning delayed the first provider request; model/template switches changed structural DTO fingerprints and discarded source-bound allocation/scene checkpoints; the legacy event store merged every progress frame into historical rows; project-only sync created visible FK placeholder models/templates.
