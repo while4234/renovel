@@ -2364,6 +2364,8 @@ test("automatic rewrite refills a released slot from its queued chapters", async
   const events = [];
   const published = new Set();
   let dynamicChapterVisible = false;
+  let dynamicApprovalSaved = false;
+  const detailReads = [];
   let releaseSlowGeneration;
   const candidates = [0, 1, 2].map((index) => ({
     id: `scene-auto-refill-${index}`,
@@ -2404,21 +2406,38 @@ test("automatic rewrite refills a released slot from its queued chapters", async
       ...(published.has(chapter.id) ? { currentRewrite: { status: "current", text: "改写后的正文", qualityStatus: "passed" } } : {}),
     })),
   });
-  const approvedSet = { scenes: candidates, categoryRules: [] };
+  const approvedSet = () => ({
+    scenes: candidates.filter((_, index) => index < 2 || dynamicApprovalSaved)
+      .map((candidate) => ({ ...candidate, candidateId: candidate.id })),
+    categoryRules: [],
+  });
   const requestJson = async (url, init = {}) => {
     const method = init.method ?? "GET";
     if (url.includes("/execution/recover")) return { recovered: 0 };
     if (url === "/api/models") return { models: [] };
     if (url === `/api/projects/${projectId}/settings`) return { settings: settings() };
-    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) {
+      const current = workspace();
+      if (url.includes("chapterId=")) detailReads.push(decodeURIComponent(url.split("chapterId=")[1]));
+      if (url.includes("progressOnly=true")) {
+        current.chapters = current.chapters.map(({ text, ...chapter }) => chapter);
+      }
+      return current;
+    }
     if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [workspace().summaryRun] };
     if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) {
       const chapterId = decodeURIComponent(url.split("chapterIds=")[1] ?? "");
-      return { candidates: candidates.filter((candidate) => candidate.chapterId === chapterId) };
+      return { candidates: candidates.filter((candidate) => !chapterId || candidate.chapterId === chapterId) };
     }
-    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: approvedSet };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
+      if (method === "POST" && JSON.parse(init.body ?? "{}").chapterIds?.includes("chapter-refill-2")) dynamicApprovalSaved = true;
+      return { set: approvedSet() };
+    }
     if (url === "/api/rewrite/plan" && method === "POST") {
-      const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      const plannedChapter = JSON.parse(init.body ?? "{}").chapters?.[0];
+      const chapterId = plannedChapter?.chapterId;
+      assert.ok(plannedChapter?.text, "dynamically discovered chapters must hydrate their source before planning");
+      assert.ok(JSON.parse(init.body).approvedSceneSet.scenes.every((scene) => scene.candidateId), "planning must use canonical approved scenes, not raw candidates");
       return {
         plan: {
           planId: `plan-${chapterId}`,
@@ -2476,6 +2495,7 @@ test("automatic rewrite refills a released slot from its queued chapters", async
     releaseSlowGeneration?.();
     const result = await execution;
     assert.equal(result.success, true);
+    assert.ok(detailReads.includes("chapter-refill-2"));
   } finally {
     releaseSlowGeneration?.();
     await execution.catch(() => undefined);

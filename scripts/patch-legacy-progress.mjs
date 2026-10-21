@@ -12,6 +12,12 @@ const source = await readFile(assetPath, "utf8");
 
 const patches = [
   {
+    name: "rewrite statistics use compact publication metadata",
+    alreadyPatched: 'status===x.COMPLETED&&(!!g.rewrittenContent||g.rewriteTextAvailable===!0):!1',
+    original: 'status===x.COMPLETED&&!!g.rewrittenContent:!1',
+    replacement: 'status===x.COMPLETED&&(!!g.rewrittenContent||g.rewriteTextAvailable===!0):!1',
+  },
+  {
     name: "automatic paused stages remain navigable",
     alreadyPatched: 'h.project?.defaultMode==="auto"&&a.value!==Y.RUNNING&&s.value>=k.SUMMARIZE&&u.stage<k.MERGE_BOOK',
     original: 'h.isRunning||s.value>=u.stage:!1}',
@@ -749,6 +755,54 @@ if (patched.includes(lateProjectRouteInit)) {
 // running, queued, and failed work; only the static failure-list branches
 // above are removed to keep long projects compact.
 
+// StageDetailRewrite has two different recovery lanes.  Its header action is
+// the explicit "重新改写" path and must clear the chapter back to allocation;
+// the error-card action is the technical retry path and must preserve the
+// completed allocation and successful scene products.  Older bundles wired
+// both buttons to regenerate_rewrite, so a failed chapter jumped back to a
+// full reset instead of retrying only its unfinished scene windows.
+{
+  const rewriteMarker = 'hn=ie({__name:"StageDetailRewrite"';
+  const rewriteStart = patched.indexOf(rewriteMarker);
+  const rewriteEnd = rewriteStart < 0 ? -1 : patched.indexOf('}),Ye=le(hn', rewriteStart);
+  if (rewriteStart < 0 || rewriteEnd < 0) {
+    throw new Error("legacy Progress asset is not at the expected revision (rewrite detail recovery)");
+  }
+  let rewriteDetail = patched.slice(rewriteStart, rewriteEnd);
+  const retryHandler = ',retrySelectedRewrite=async()=>{if(r.selectedChapter)try{const v=await Z("retry_failed",{projectId:r.projectId,chapterIds:[r.selectedChapter.id],rewriteOnly:!0});v.success?(z.success("重试已提交"),h.updateChapterStageStatus({projectId:r.projectId,chapterId:r.selectedChapter.id,status:x.RUNNING,stage:k.REWRITE,timestamp:new Date().toISOString()})):z.error(v.error?.message||"提交失败")}catch(v){z.error("重试失败: "+(v instanceof Error?v.message:"未知错误"))}}';
+  // `O` is Vue's imported text formatter in this chunk. A local async `O`
+  // makes every interpolation submit a retry and render its returned Promise.
+  if (rewriteDetail.includes(',O=async()=>')) {
+    rewriteDetail = rewriteDetail.replace(',O=async()=>', ',retrySelectedRewrite=async()=>');
+    rewriteDetail = rewriteDetail.replace('onClick:O},[D(A($e),{size:14}),C[11]', 'onClick:retrySelectedRewrite},[D(A($e),{size:14}),C[11]');
+    changed = true;
+  }
+  if (!rewriteDetail.includes('rewriteOnly:!0')) {
+    const handlerBoundary = ',I=async v=>';
+    if (!rewriteDetail.includes(handlerBoundary)) {
+      throw new Error("legacy Progress asset is not at the expected revision (rewrite retry handler)");
+    }
+    rewriteDetail = rewriteDetail.replace(handlerBoundary, `${retryHandler}${handlerBoundary}`);
+    changed = true;
+  }
+  const errorButton = 'onClick:N},[D(A($e),{size:14}),C[11]';
+  if (rewriteDetail.includes(errorButton)) {
+    rewriteDetail = rewriteDetail.replace(errorButton, 'onClick:retrySelectedRewrite},[D(A($e),{size:14}),C[11]');
+    changed = true;
+  }
+  // Direct rewrite commands resolve after the batch settles. Marking the
+  // chapter RUNNING in their success callback overwrites the completed/error
+  // event with a synthetic running state. Refresh the authoritative rows.
+  const submittedRunningStatus = 'h.updateChapterStageStatus({projectId:r.projectId,chapterId:r.selectedChapter.id,status:x.RUNNING,stage:k.REWRITE,timestamp:new Date().toISOString()})';
+  if (rewriteDetail.includes(submittedRunningStatus)) {
+    rewriteDetail = rewriteDetail.replaceAll(submittedRunningStatus, 'await m.getChapters(r.projectId)');
+    changed = true;
+  }
+  if (rewriteDetail !== patched.slice(rewriteStart, rewriteEnd)) {
+    patched = `${patched.slice(0, rewriteStart)}${rewriteDetail}${patched.slice(rewriteEnd)}`;
+  }
+}
+
 if (changed) await writeFile(assetPath, patched, "utf8");
 
 // Opening project settings immediately after Pause used to re-lock the dialog
@@ -1116,12 +1170,16 @@ const activeTaskPatches = [
   ["activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],recentLogs:", "activeChapterTitlesForProject:t=>e=>t.activeChapterTitlesByProject[e]||[],activeTaskLogsForProject:t=>e=>t.activeTaskLogsByProject[e]||[],recentLogs:"],
   ["setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setCurrentProject(t)", "setProjectActiveChapterTitles(t,e){if(!t)return;this.activeChapterTitlesByProject={...this.activeChapterTitlesByProject,[t]:e};this.currentProjectId===t&&(this.activeChapterTitles=e)},setProjectActiveTaskLogs(t,e){if(!t)return;const s=[],n=new Set;for(const a of Array.isArray(e)?e:[]){if(!a)continue;const i=`${a.operation||a.stageName||\"task\"}:${a.chapterId||a.chapterTitle||a.label||\"\"}:${a.taskId||a.windowId||a.sceneIndex||\"\"}`;n.has(i)||(n.add(i),s.push(a))}this.activeTaskLogsByProject={...this.activeTaskLogsByProject,[t]:s}},setCurrentProject(t)"],
   ["this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning", "this.setProjectActiveChapterTitles(e.payload.projectId,[]),e.payload.stage===4||this.setProjectActiveTaskLogs(e.payload.projectId,[]),e.payload.processingMode===\"automatic\"||o().projects.find(t=>t.id===e.payload.projectId)?.status===i.RUNNING||this.setProjectRunning"],
-  ["this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);", "this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectActiveTaskLogs(e.payload.projectId,e.payload.activeTaskLogs);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);"],
+  ["this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectRunning(e.payload.projectId,c===p.RUNNING);", "this.setProjectActiveChapterTitles(e.payload.projectId,d);this.setProjectActiveTaskLogs(e.payload.projectId,e.payload.activeTaskLogs);this.setProjectRunning(e.payload.projectId,e.payload.automaticActive||c===p.RUNNING);"],
   ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineComplete", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineComplete"],
   ["this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.updatePipelineCancelled", "this.setProjectRunning(e.payload.projectId,!1),this.setProjectActiveChapterTitles(e.payload.projectId,[]),this.setProjectActiveTaskLogs(e.payload.projectId,[]),this.updatePipelineCancelled"],
   ["this.lastChapterStageStatus=null,this.activeChapterTitles=[],this.activeChapterTitlesByProject={},this.lastStageStart=", "this.lastChapterStageStatus=null,this.activeChapterTitles=[],this.activeChapterTitlesByProject={},this.activeTaskLogsByProject={},this.lastStageStart="],
   ["delete e[t];this.activeChapterTitlesByProject=e;this.runningProjectIds=", "delete e[t];this.activeChapterTitlesByProject=e;const s={...this.activeTaskLogsByProject};delete s[t];this.activeTaskLogsByProject=s;this.runningProjectIds="],
 ];
+activeTaskPatches.push([
+  'this.setProjectRunning(e.payload.projectId,c===p.RUNNING);e.payload.automaticActive||this.updateChapterStageStatus',
+  'this.setProjectRunning(e.payload.projectId,e.payload.automaticActive||c===p.RUNNING);e.payload.automaticActive||this.updateChapterStageStatus',
+]);
 let activeTasksChanged = false;
 // The checked-in legacy bundle may already contain the first active-task
 // setter while still accepting duplicate rows. Migrate that intermediate
@@ -1242,6 +1300,17 @@ if (!pipeline.includes(progressTitleSetterReplacement)) {
   }
   pipeline = pipeline.replace(progressTitleSetterMarker, progressTitleSetterReplacement);
 }
+// Automatic progress describes the aggregate pool. Per-chapter status events
+// own chapter state, so the aggregate running flag must not overwrite a failed
+// or completed chapter merely because its title was in the latest frame.
+const aggregateProgressStart = pipeline.indexOf('r("pipeline-progress",e=>{');
+const aggregateProgressEnd = pipeline.indexOf('r("pipeline-chapter-status"', aggregateProgressStart);
+if (aggregateProgressStart < 0 || aggregateProgressEnd < 0) throw new Error("legacy pipeline asset is not at the expected revision (aggregate progress state)");
+let aggregateProgress = pipeline.slice(aggregateProgressStart, aggregateProgressEnd);
+if (!aggregateProgress.includes('e.payload.automaticActive||this.updateChapterStageStatus')) {
+  aggregateProgress = aggregateProgress.replace('this.updateChapterStageStatus(', 'e.payload.automaticActive||this.updateChapterStageStatus(');
+  pipeline = pipeline.slice(0, aggregateProgressStart) + aggregateProgress + pipeline.slice(aggregateProgressEnd);
+}
 
 const clearChapterStatusMarker = "this.lastChapterStageStatus=null,this.activeChapterTitles=[],this.activeChapterTitlesByProject={},this.activeTaskLogsByProject={},this.lastStageStart=";
 const clearChapterStatusReplacement = "this.lastChapterStageStatus=null,this.chapterStageStatusesByProject={},this.chapterStageStatusSequence=0,this.activeChapterTitles=[],this.activeChapterTitlesByProject={},this.activeTaskLogsByProject={},this.lastStageStart=";
@@ -1267,6 +1336,10 @@ await writeFile(pipelineAssetPath, pipeline, "utf8");
 // running status when the project store records its error so the footer keeps
 // showing Pause and the active event log instead of exposing Start.
 let project = await readFile(projectAssetPath, "utf8");
+// Preserving a previous error must not change the fresh project status. In
+// automatic mode one rewrite batch can fail while summary/identification is
+// still active; a refresh of that project must keep its running status.
+project = project.replace('mergeProjectError=(r,t)=>t?.errorInfo&&!r?.errorInfo?{...r,status:n.PENDING,errorInfo:t.errorInfo}:r', 'mergeProjectError=(r,t)=>t?.errorInfo&&!r?.errorInfo?{...r,errorInfo:t.errorInfo}:r');
 const projectErrorMarker = 'updateProjectError(r,t,e,a){const s={message:t,...e?{code:e}:{},...a!==void 0?{stage:a}:{}};const c=this.projects.findIndex(i=>i.id===r);c!==-1&&(this.projects[c]={...this.projects[c],status:n.PENDING,errorInfo:s}),this.currentProject?.id===r&&(this.currentProject={...this.currentProject,status:n.PENDING,errorInfo:s})}';
 const projectErrorReplacement = 'updateProjectError(r,t,e,a){const s={message:t,...e?{code:e}:{},...a!==void 0?{stage:a}:{}};const c=this.projects.findIndex(i=>i.id===r),i=c!==-1&&this.projects[c]?.status===n.RUNNING;c!==-1&&(this.projects[c]={...this.projects[c],status:i?n.RUNNING:n.PENDING,errorInfo:s}),this.currentProject?.id===r&&(this.currentProject={...this.currentProject,status:this.currentProject.status===n.RUNNING?n.RUNNING:n.PENDING,errorInfo:s})}';
 if (!project.includes(projectErrorReplacement)) {
@@ -1292,13 +1365,22 @@ await import("./patch-legacy-read-model.mjs");
 // compact route watcher compatible with older bundles; replace the remaining
 // single-value watcher after that migration with the per-project aggregate.
 let hydratedProgress = await readFile(assetPath, "utf8");
+// Statistics belong to the whole project. Previously the aggregate watcher
+// returned early unless the selected chapter had an event, leaving failures
+// in every other chapter invisible until the user selected one. Throttle
+// refreshes without postponing them indefinitely during frequent scene events.
+const selectedOnlyStatus = 'for(const ae of Object.values(M||{}))ae?.chapterId===f.value&&(!V||Number(ae.sequence||0)>Number(V.sequence||0))&&(V=ae);';
+const projectStatus = 'for(const ae of Object.values(M||{}))ae?.chapterId&&(!V||Number(ae.sequence||0)>Number(V.sequence||0))&&(V=ae);';
+hydratedProgress = hydratedProgress.replace(selectedOnlyStatus, projectStatus);
+hydratedProgress = hydratedProgress.replace('De&&clearTimeout(De),De=setTimeout(async()=>{await ye(),De=null},ve)', 'De||(De=setTimeout(async()=>{try{await ye()}finally{De=null}},ve))');
+await writeFile(assetPath, hydratedProgress, "utf8");
 const legacySelectedChapterWatcher = "q(()=>E.lastChapterStageStatus,async M=>{";
 const selectedChapterWatcherEnd = "}),q(()=>E.lastPipelineComplete";
 const selectedChapterWatcherStart = hydratedProgress.indexOf(legacySelectedChapterWatcher);
 const selectedChapterWatcherStop = selectedChapterWatcherStart < 0
   ? -1
   : hydratedProgress.indexOf(selectedChapterWatcherEnd, selectedChapterWatcherStart);
-const selectedChapterWatcherReplacement = "q(()=>E.chapterStageStatusesByProject?.[l.value]||{},async M=>{let V=null;for(const ae of Object.values(M||{}))ae?.chapterId===f.value&&(!V||Number(ae.sequence||0)>Number(V.sequence||0))&&(V=ae);if(!V)return;const ae=V.chapterId,ve=Re.value.length>500?2e3:500;De&&clearTimeout(De),De=setTimeout(async()=>{await ye(),De=null},ve),ae&&ae===f.value&&setTimeout(async()=>{await _();if(!h.value)try{const loaded=await Z(\"get_chapter\",{id:ae,projectId:l.value}),position=m.currentChapters.findIndex(chapter=>chapter.id===ae);loaded?.success&&position>=0&&(m.currentChapters[position]={...m.currentChapters[position],...loaded.data})}catch(error){console.error(\"刷新改写章节详情失败\",error)}},500)}),q(()=>E.lastPipelineComplete";
+const selectedChapterWatcherReplacement = "q(()=>E.chapterStageStatusesByProject?.[l.value]||{},async M=>{let V=null;for(const ae of Object.values(M||{}))ae?.chapterId&&(!V||Number(ae.sequence||0)>Number(V.sequence||0))&&(V=ae);if(!V)return;const ae=V.chapterId,ve=Re.value.length>500?2e3:500;De||(De=setTimeout(async()=>{try{await ye()}finally{De=null}},ve)),ae&&ae===f.value&&setTimeout(async()=>{await _();if(!h.value)try{const loaded=await Z(\"get_chapter\",{id:ae,projectId:l.value}),position=m.currentChapters.findIndex(chapter=>chapter.id===ae);loaded?.success&&position>=0&&(m.currentChapters[position]={...m.currentChapters[position],...loaded.data})}catch(error){console.error(\"刷新改写章节详情失败\",error)}},500)}),q(()=>E.lastPipelineComplete";
 if (!hydratedProgress.includes("q(()=>E.chapterStageStatusesByProject?.[l.value]||{},async M=>{")) {
   if (selectedChapterWatcherStart < 0 || selectedChapterWatcherStop < selectedChapterWatcherStart) {
     throw new Error("legacy Progress asset is not at the expected revision (selected chapter status watcher)");

@@ -675,6 +675,60 @@ test("rewrite details hydrate the selected compact chapter from the per-chapter 
   assert.doesNotMatch(progress, /lastChapterStageStatus/);
 });
 
+test("rewrite text rendering does not invoke either recovery action", async () => {
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const detail = progress.slice(progress.indexOf('hn=ie({__name:"StageDetailRewrite"'), progress.indexOf('}),Ye=le(hn'));
+  const handlers = detail.slice(detail.indexOf("N=async()=>"), detail.indexOf(",I=async v=>"));
+  const calls = [];
+  const actions = runInNewContext(`(()=>{const ${handlers};return {title:O(r.selectedChapter.title),retry:retrySelectedRewrite,regenerate:N}})()`, {
+    O: String,
+    r: { projectId: "project", selectedChapter: { id: "chapter", title: "第一章" } },
+    Z: async (command, args) => { calls.push({ command, args }); return { success: true }; },
+    h: { updateChapterStageStatus() {} }, m: { async getChapters() {} }, z: { success() {}, error() {} },
+    x: { RUNNING: "running" }, k: { REWRITE: 4 },
+  });
+  assert.equal(actions.title, "第一章");
+  assert.equal(calls.length, 0, "a title interpolation must never submit a command");
+  await actions.retry();
+  assert.equal(calls[0].command, "retry_failed");
+  assert.equal(calls[0].args.rewriteOnly, true);
+  await actions.regenerate();
+  assert.equal(calls[1].command, "regenerate_rewrite");
+  assert.match(detail, /onClick:retrySelectedRewrite/);
+  assert.doesNotMatch(handlers, /status:x.RUNNING/, "a settled command must not overwrite the terminal chapter event");
+});
+
+test("project failure statistics refresh without a selected chapter", async () => {
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const marker = "q(()=>E.chapterStageStatusesByProject?.[l.value]||{},";
+  const start = progress.indexOf(marker) + marker.length;
+  const callback = progress.slice(start, progress.indexOf(",q(()=>E.lastPipelineComplete", start) - 1);
+  const timers = [];
+  let refreshed = 0;
+  const watcher = runInNewContext(`(${callback})`, {
+    Re: { value: [] }, f: { value: "" }, De: null,
+    ye: async () => { refreshed += 1; },
+    setTimeout: (fn) => { timers.push(fn); return 1; },
+  });
+  await watcher({ other: { chapterId: "unselected-failed-chapter", sequence: 1 } });
+  await watcher({ other: { chapterId: "unselected-failed-chapter", sequence: 2 } });
+  assert.equal(timers.length, 1, "frequent events must not postpone the refresh");
+  await timers[0]();
+  assert.equal(refreshed, 1);
+});
+
+test("retaining a chapter error cannot turn a running automatic project into pending", async () => {
+  const project = await read("apps/ui/public/workbench/assets/project-CxYZdS6r.js");
+  const start = project.indexOf("mergeProjectError=") + "mergeProjectError=".length;
+  const merge = runInNewContext(`(${project.slice(start, project.indexOf(',m=h("project"', start))})`, { n: { PENDING: "pending" } });
+  const errorInfo = { message: "one rewrite chapter failed" };
+  const updated = merge({ id: "p", status: "running" }, { id: "p", status: "pending", errorInfo });
+  assert.equal(updated.status, "running");
+  assert.equal(updated.errorInfo, errorInfo);
+  const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
+  assert.match(pipeline, /e\.payload\.automaticActive\|\|this\.updateChapterStageStatus/);
+});
+
 test("rewrite progress listeners are ready before route reads and do not regress running rows", async () => {
   const pipeline = await read("apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");

@@ -1,49 +1,36 @@
 # Project Handoff
 
-Last updated: 2026-10-20 19:35 +08:00
+Last updated: 2026-10-22 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: ready_to_commit
 
 ## Current Goal
-完成多场景改写在自动/半自动模式下的模型模板切换、Start、重试失败章节和重新改写验收；成功场景与字数分配可复用，显式重新改写从字数分配重置，并完成双端打包、提交和推送。
+修复自动/半自动流水线在并发 3、可配置重试次数下的槽位挂死、失败统计与恢复入口问题，以及 Android 重启后 Promise/对比闪退；双端打包、真实验收、提交推送。
 
-## Current Position
-- 改写桥接已使用源绑定的 allocation/scene checkpoint；Start、retry_failed 和模型/模板切换只重试未完成场景，regenerate_rewrite 清空所选章节全部阶段。
-- 自动模式调度器按场景独立计数，半自动模式冷启动和 960 章惰性规划已验证。
-- 进度事件使用当前快照，长书不会累积历史运行行；同步包隔离项目外的模型/模板目录。
-
-## Recent Actions
-- 重新跑 UI、契约和 Rust 全量测试：UI 163/163、契约通过、Rust workspace 全部通过。
-- 重新构建 Windows EXE/MSI/NSIS 和 Android arm64 Release APK，APK v2 签名通过。
-- 桌面真实半自动项目：模型/模板切换后重试失败章节，字数分配与成功场景复用，最终 current。
-- 桌面真实自动项目：首轮场景 A 失败、场景 B 成功；切换后重试失败章节复用 B，仅重做 A，最终 pending。
-- Android API 37 模拟器安装最终 APK，MainActivity resumed；半自动项目创建、切换、重试和最终 current 通过。
-
-## Changed / Relevant Files
-- `apps/ui/src/workbench-bridge.ts`: source-bound rewrite resume, independent scene retry, lazy planning, progress snapshot.
-- `apps/ui/public/workbench/assets/pipeline-CB9O-Iho.js`: current-frame legacy progress rendering.
-- `scripts/patch-legacy-progress.mjs`: idempotent progress patch.
-- `apps/ui/test/workbench-execution.test.mjs`, `apps/ui/test/workbench.test.mjs`: retry, model/template switch, automatic/semi-automatic regressions.
-- `crates/storage/src/lib.rs`, `crates/storage/src/sync_package.rs`, `crates/templates/src/lib.rs`: checkpoint and sync isolation behavior.
+## Completed
+- 根因已在 Android 模拟器复现：生成的 StageDetailRewrite 把重试处理器命名为 `O`，覆盖 Vue 文本格式器，章节渲染时反复提交 retry_failed 并显示 `[object Promise]`；已改为独立命名并增加回归测试。
+- 自动调度器已改为单 dispatcher/in-flight 模型，修复动态 progress-only 章节缺少原文、候选 DTO 未转 approved-scene、批次提前关闭、终态失败仍回队和活动槽位未排空等竞态；终态会立即 fence，重试预算耗尽后释放任务。
+- 自动执行期间项目统一保持 running，三个阶段共用活动状态与失败统计；失败统计全项目刷新，章节点击不再触发重试；`retry_failed` 只重跑失败/未完成改写，`regenerate_rewrite` 才从字数分配重置整章。
+- Android 最终 APK 已安装并启动到 MainActivity；Windows Release EXE/MSI/NSIS 与 Android arm64 APK 已重新构建。
 
 ## Validation
-- `npm.cmd --prefix apps/ui run typecheck` -> passed.
-- `npm.cmd --prefix apps/ui run test:unit` -> 163/163 passed.
-- `npm.cmd run test:contracts` -> passed.
-- `cargo test --workspace --no-fail-fast` -> passed.
-- `npm.cmd run build:desktop:installer` -> EXE/MSI/NSIS passed.
-- `npm.cmd run build:android:release` -> arm64 APK and v2 signature passed.
-- `git diff --check` -> passed.
-- Final artifact SHA-256: EXE `9F7F7CBE303E098BE80BE8FB86DFE8402C00E99E0B7E367AF70C91E6602872BE`; MSI `025717426C5E28951346E3BDA0538547D0607001EB987E987BC16FB3950A9E85`; NSIS `AEC89C05E0DB594DF5998572C8F66B08C9BCACCF19669A00E4530391E04C30E2`; APK `3B1E338C055053AC55D1999B07C343CD07ADE5A60A7BBBA4582312EE0E922F64`.
+- `npm --prefix apps/ui run test:unit`: 166/166。
+- `npm --prefix apps/ui run typecheck`: passed。
+- `npm run test:contracts`: passed。
+- Android 模拟器多章节自动模式（8 章、并发 3、重试 3）及半自动模式真实验收通过；覆盖首轮、选中失败重试、全部失败章节重试、整章重新改写、重启后对比页面，无 `[object Promise]`、无闪退、provider 并发峰值 3。
+- Windows 桌面自动/半自动同样覆盖上述入口与重启对比，全部通过。
+- APK v2 签名校验通过。
 
-## Blockers / Risks
-- Physical Android phone was not connected; runtime check used the local `renovel-test` API 37 emulator.
-- Existing unrelated Rust format differences remain outside this change; workspace tests and targeted build passed.
+## Artifacts
+- APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`
+- EXE: `target/release/renovel-native.exe`
+- MSI: `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi`
+- NSIS: `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe`
+
+## Risks / Notes
+- 本次只提交流水线、进度状态和重试修复相关文件；工作树中另有未纳入本次提交的 skin/settings 改动，保持原样。
+- 产物未纳入 Git，安装包路径与哈希记录在 GIT_NOTES.md。
 
 ## Next Steps
-1. Push commit `a2277ea` to `origin/main`.
-2. Verify remote HEAD and clean tracked working tree.
-
-## Notes For Next Session
-- Do not stage `.codex/` runtime evidence, generated APK/installer outputs, logs, novels, or secrets.
+- 提交本次改动并推送 `origin/main`，核对远端 commit。
