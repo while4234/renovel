@@ -3,7 +3,7 @@
 Last updated: 2026-10-22 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_to_commit
+Status: pushed
 
 ## Current Goal
 修复自动/半自动流水线在并发 3、可配置重试次数下的槽位挂死、失败统计与恢复入口问题，以及 Android 重启后 Promise/对比闪退；双端打包、真实验收、提交推送。
@@ -33,4 +33,5 @@ Status: ready_to_commit
 - 产物未纳入 Git，安装包路径与哈希记录在 GIT_NOTES.md。
 
 ## Next Steps
-- 提交本次改动并推送 `origin/main`，核对远端 commit。
+- 已提交 `acc46b4` 并推送 `origin/main`，远端核对待完成。
+

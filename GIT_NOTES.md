@@ -5,6 +5,7 @@
 - Validation: UI unit 166/166, typecheck, contract checks; Android emulator and Windows desktop real acceptance with 8 chapters, concurrency 3, configurable retry 3, automatic and semi-automatic modes, selected/bulk retry, full rewrite reset, restart compare flow, no Promise or crash, and provider peak concurrency 3.
 - Release artifacts: APK SHA-256 `8BCEC3C8A4B0187CD78506F1DD5A78E66D738C7F778C19F16A5FB0112A6BE5E9`; EXE `35BE4C7A22DE43CCAD3B46648F824A45BBF00DFBD9D2711A0F208CE64CB2BF88`; MSI `CB8B121EBE34CC9D0ED0EE059BC6488BFEBAE3A9F8BB2EBEEAB81FA12FFD89CA`; NSIS `14CEF62FB5D126E61AE1E306BE509F7757A71767880BC898B8BF6692C09CB7B2`.
 - The generated installers/APK stay untracked; unrelated skin/settings working-tree changes remain unstaged.
+- Implementation commit: cc46b4 (ix: stabilize automatic rewrite retries and progress state), pushed to origin/main.
 # 2026-10-20 — Final rewrite retry acceptance and release rebuild
 
 - Revalidated source-bound multi-scene retries after model/template changes in automatic and semi-automatic projects. Successful word allocation and scenes are reused; retry_failed regenerates only unfinished scenes; regenerate_rewrite resets the selected chapter from allocation.
@@ -1365,4 +1366,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows artifacts: EXE `C4E0A967C08C7347E9011C1DAA0246DFC6D2F017540B7B593F9CC84A92AE57DE`, MSI `44D087098E3EC559DFF3A0F98FA9AAAEA202F9F21C43214627E8759114E23357`, NSIS `B6B422B92F822AE36F91827985D35F4A9266B0A2E9882BF14F52C6D089DA201A`. Android APK: `E853433977091770E895A5585EC976B4CF72FBE1EC7213E2F8F64F8BF7D802DD`.
 - Implementation commit: `2ea39d86a106f6dae63eaf333be83f2e5d1a495b` (`fix: preserve semi-automatic rewrite checkpoints`).
 - Follow-up format-only server commit: `75d0356` (`style: format rewrite checkpoint response`); no runtime behavior changed.
+
 
