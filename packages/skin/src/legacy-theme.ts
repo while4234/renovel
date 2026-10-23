@@ -123,7 +123,7 @@ html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(body,
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.pipeline-header,.sidebar-left,.sidebar-right,.stage-component,.panel-footer){background:color-mix(in srgb,var(--surface-0) 94%,transparent)!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] .stage-component:has(.chapter-compare){background:transparent!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.stage-component:has(.stage-content-box),.stage-container,.stage-main-view,.rewrite-content,.stage-content-scroll,.stage-content-inner,.prose-content){background:transparent!important;}
-html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.stage-content-box,.chapter-header){background:color-mix(in srgb,var(--surface-0) 80%,transparent)!important;}
+html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.stage-content-box,.chapter-header){background:color-mix(in srgb,var(--bg-base) 62%,transparent)!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.summary-card,.identify-card,.tab-state,.file-ticket){background:color-mix(in srgb,var(--surface-1) 92%,transparent)!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.character-tag,.event-item,.marker-item){background:color-mix(in srgb,var(--surface-2) 90%,transparent)!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.compare-dialog,.compare-dialog .arco-modal,.compare-dialog .arco-modal-content,.compare-dialog .arco-modal-body){background:transparent!important;background-image:none!important;}
@@ -132,7 +132,7 @@ html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.comp
    automatically; the explicit dialog rule also supports an embedded modal. */
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] body:has(.arco-modal-container.compare-dialog) #app{visibility:hidden!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] .arco-modal-container.compare-dialog{visibility:visible!important;}
-html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] .compare-panel{background:color-mix(in srgb,var(--surface-0) 80%,transparent)!important;}
+html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] .compare-panel{background:color-mix(in srgb,var(--bg-base) 62%,transparent)!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] .compare-panel :is(.panel-content,.text-layer){background:transparent!important;background-image:none!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.project-item,.side-tools,.detail-footer,.mgmt-header){background:color-mix(in srgb,var(--surface-0) 90%,transparent)!important;}
 html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.project-item.active,.model-item.active,.tpl-item.active){background:color-mix(in srgb,var(--accent-primary) 18%,var(--surface-0))!important;}

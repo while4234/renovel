@@ -53,7 +53,7 @@ export type SkinImageWorkerResponse =
   | { id: number; ok: true; result: ProcessedSkinImage }
   | { id: number; ok: false; error: string };
 
-const IMAGE_WORKER_PATH = "/workbench/image-worker.js?v=20261023k";
+const IMAGE_WORKER_PATH = "/workbench/image-worker.js?v=20261023l";
 const WORKER_TIMEOUT_MS = 45_000;
 let nextWorkerRequestId = 1;
 

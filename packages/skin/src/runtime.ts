@@ -45,11 +45,18 @@ export function installSkinStyles(doc: Document, legacy = false): void {
     html[data-renovel-theme-mode="custom"] body { isolation:isolate; }
     html[data-renovel-theme-mode="custom"] body::before {
       content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
-      background-image:linear-gradient(135deg,color-mix(in srgb,var(--bg-base) 22%,transparent),color-mix(in srgb,var(--bg-base) 36%,transparent)),var(--renovel-skin-image);
-      background-size:cover;background-position:center;background-repeat:no-repeat;
+      background-image:linear-gradient(135deg,color-mix(in srgb,var(--bg-base) 8%,transparent),color-mix(in srgb,var(--bg-base) 14%,transparent)),var(--renovel-skin-image);
+      background-size:cover;background-position:center;background-repeat:no-repeat;opacity:1;
     }
     html[data-renovel-theme-mode="custom"] :is(#app,#root,.app-container,.app-content,.app-layout,.main-container,.mgmt-page,.pipeline-workspace,.renovel-sync-center,.renovel-settings-center,.novel-workbench-host,.novel-workbench-frame) {
       background-color:transparent!important;background-image:none!important;
+    }
+    html[data-renovel-theme-mode="custom"] :is(.card,.app-sidebar,.mobile-nav,.modal,.renovel-settings-card,.renovel-sync-card,.mgmt-panel,.side-tools,.detail-content,.pipeline-header,.sidebar-left,.sidebar-right,.stage-component,.panel-footer,.arco-modal-content,.arco-drawer) {
+      -webkit-backdrop-filter:blur(5px) saturate(1.15);backdrop-filter:blur(5px) saturate(1.15);
+      box-shadow:inset 0 1px 0 color-mix(in srgb,var(--text-primary) 12%,transparent),var(--shadow-card);
+    }
+    html[data-renovel-theme-mode="custom"] .renovel-settings-card {
+      background:var(--surface-0)!important;
     }
     html[data-renovel-skin-ready] :is(button,input,textarea,select,a):focus-visible { outline:2px solid var(--accent-primary);outline-offset:3px; }
     html[data-renovel-skin-ready] :is(input[type=checkbox],input[type=range]) { accent-color:var(--accent-primary); }

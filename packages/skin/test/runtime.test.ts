@@ -43,6 +43,14 @@ test("one semantic token map covers React, legacy, body overrides and Arco butto
   assert.equal(root.style.values.get("--accent-primary"), "#e8ba64");
   assert.equal(body.style.values.get("--color-accent-contrast"), "#101010");
   assert.equal(root.style.values.get("--renovel-skin-image"), 'url("blob:skin")');
+  for (const name of ["--surface-0", "--color-surface", "--bg-input", "--color-bg-popup"]) {
+    assert.match(root.style.values.get(name) ?? "", /^rgba\(.+,0\.\d+\)$/);
+    assert.equal(body.style.values.get(name), root.style.values.get(name));
+  }
+  assert.equal(root.style.values.get("--bg-base"), NIGHT_TOKENS.background);
+  applySelection(doc, selection("dark"));
+  assert.equal(root.style.values.get("--surface-0"), NIGHT_TOKENS.surface);
+  assert.match(body.style.values.get("--bg-input") ?? "", /^#[\da-f]{6}$/);
 });
 
 test("follow-system changes resolve again while a custom tone remains independent", () => {
