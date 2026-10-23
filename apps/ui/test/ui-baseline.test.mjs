@@ -20,8 +20,11 @@ test("design tokens cover light, dark, focus and status states", async () => {
   for (const token of ["--color-background", "--color-surface", "--color-text", "--color-accent", "--focus-ring", "--color-success", "--color-warning", "--color-danger"]) {
     assert.match(css, new RegExp(token.replaceAll("-", "\\-")));
   }
-  assert.match(css, /:root\[data-theme="dark"\]/);
-  assert.match(css, /prefers-color-scheme: dark/);
+  const sharedRuntime = await read("packages/skin/src/runtime.ts");
+  const sharedApply = await read("packages/skin/src/apply.ts");
+  assert.match(sharedApply, /classList\.toggle\("dark"/);
+  assert.match(sharedRuntime, /prefers-color-scheme: dark/);
+  assert.doesNotMatch(css, /--color-accent:\s*#/);
   assert.match(css, /prefers-reduced-motion: reduce/);
 });
 
@@ -230,9 +233,11 @@ test("desktop sync content stays inside the legacy sidebar shell", async () => {
   assert.match(extension, /normalizeLegacyRoute/);
   assert.match(extension, /installHistoryRouteEvents/);
   assert.match(extension, /renovel-route-change/);
-  assert.match(extension, /document\.querySelector\("\.main-container"\)/);
+  const overlay = await read("apps/ui/public/workbench/shell-overlay.js");
+  assert.match(extension, /__RENOVEL_SHELL_OVERLAY__\.position\(mount\)/);
+  assert.match(overlay, /document\.querySelector\("\.main-container"\)/);
   assert.match(extension, /new MutationObserver/);
-  assert.match(extension, /mount\.style\.visibility = "hidden"/);
+  assert.match(overlay, /mount\.style\.visibility = "hidden"/);
 
   // Keep the mobile navigation contract that turns the same sidebar into a
   // top horizontal rail on narrow screens.
@@ -282,7 +287,7 @@ test("Android portrait keeps scene annotations in flow and expands rewritten com
   assert.match(bridge, /renovel-scene-flow/);
   assert.match(bridge, /data-renovel-scene-panel/);
   assert.match(mobileCss, /\.renovel-scene-annotations[\s\S]*position:\s*static\s*!important/);
-  assert.match(mobileCss, /\.renovel-scene-annotations[\s\S]*background:\s*#182335\s*!important/);
+  assert.match(mobileCss, /\.renovel-scene-annotations[\s\S]*background:\s*var\(--accent-muted\)\s*!important/);
   assert.match(mobileCss, /\.chapter-compare \.compare-container\s*> \.compare-panel:first-child[\s\S]*display:\s*none\s*!important/);
   assert.match(mobileCss, /\.chapter-compare \.compare-container\s*> \.compare-panel:nth-child\(2\)[\s\S]*flex:\s*1 1 100%\s*!important/);
   assert.match(mobileCss, /\.chapter-compare \.rewritten-panel \.text-layer[\s\S]*font-size:\s*1rem\s*!important/);

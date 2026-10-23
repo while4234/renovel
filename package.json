@@ -6,7 +6,8 @@
   "description": "Shared Rust runtime and cross-platform novel workspace",
   "workspaces": [
     "apps/ui",
-    "packages/contracts"
+    "packages/contracts",
+    "packages/skin"
   ],
   "engines": {
     "node": ">=24.19.0",
@@ -19,7 +20,7 @@
     "lint:ui": "npm --prefix apps/ui run lint",
     "lint": "npm run lint:rust && npm run lint:ui && npm run test:contracts",
     "typecheck": "npm --prefix apps/ui run typecheck",
-    "test:unit": "node scripts/run-cargo.mjs test --workspace && npm --prefix apps/ui run test:unit",
+    "test:unit": "node scripts/run-cargo.mjs test --workspace && npm --prefix apps/ui run test:unit && npm --prefix packages/skin test",
     "test:sync-simulation": "node scripts/sync-simulation.mjs",
     "test:contracts": "node scripts/generate-contracts.mjs --check && node scripts/contract-test.mjs",
     "test:pr23": "node scripts/pr23-regression.mjs",
@@ -37,6 +38,7 @@
     "tauri": "tauri"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.12.1"
+    "@tauri-apps/cli": "2.12.1",
+    "esbuild": "^0.25.12"
   }
 }

@@ -92,6 +92,18 @@ async function ensureDirectories(env) {
   await mkdir(path.dirname(signerTarget), { recursive: true });
 }
 
+async function ensureGradleMemorySettings() {
+  const file = path.join(androidProject, "gradle.properties");
+  let properties = await readFile(file, "utf8");
+  // AGP/R8 with the current Tauri Android libraries exceeds Gradle's small
+  // default metaspace ceiling. Keep this reproducible after project init.
+  if (!/^org\.gradle\.jvmargs=/m.test(properties)) {
+    properties += "\norg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=1024m\n";
+  }
+  if (!/^org\.gradle\.workers\.max=/m.test(properties)) properties += "org.gradle.workers.max=2\n";
+  await writeFile(file, properties);
+}
+
 async function sha256(file) {
   const hash = createHash("sha256");
   hash.update(await readFile(file));
@@ -269,6 +281,7 @@ await checkSymlinkCapability(env);
 await ensureSigner(env);
 await ensureAndroidProject(env);
 await patchAndroidGradle(env);
+await ensureGradleMemorySettings();
 const command = process.platform === "win32" ? "npx.cmd" : "npx";
 const buildArgs = ["tauri", "android", "build", "--features", "custom-protocol", "--apk", "--split-per-abi", "--target", target, "--ci"];
 if (debug) buildArgs.push("--debug");

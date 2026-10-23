@@ -123,4 +123,13 @@ impl<R: Runtime> MobileBridge<R> {
             .map(|_| ())
             .map_err(|e| BridgeError::Failed(e.to_string()))
     }
+
+    pub fn set_appearance(&self, tone: &str, background: Option<&str>) -> Result<(), BridgeError> {
+        self.0
+            .run_mobile_plugin::<()>(
+                "setAppearance",
+                serde_json::json!({ "tone": tone, "background": background }),
+            )
+            .map_err(|error| BridgeError::Failed(error.to_string()))
+    }
 }

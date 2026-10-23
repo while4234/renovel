@@ -44,6 +44,22 @@ pub struct MobileCredentialResult {
     pub present: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MobileAppearanceTone {
+    Light,
+    Dark,
+}
+
+impl MobileAppearanceTone {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum BridgeError {
     #[error("Android bridge is unavailable on this host")]
@@ -201,6 +217,35 @@ fn mobile_sync_multicast_lock<R: Runtime>(app: AppHandle<R>, acquire: bool) -> R
     }
 }
 
+/// Sets Android system-bar icon contrast for the active skin. `background`,
+/// when present, is intentionally limited to an opaque `#RRGGBB` color.
+#[tauri::command]
+fn mobile_set_appearance<R: Runtime>(
+    app: AppHandle<R>,
+    tone: MobileAppearanceTone,
+    background: Option<String>,
+) -> Result<(), String> {
+    if let Some(color) = background.as_deref() {
+        let valid = color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|byte| byte.is_ascii_hexdigit());
+        if !valid {
+            return Err("appearance background must be an opaque #RRGGBB color".to_owned());
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .set_appearance(tone.as_str(), background.as_deref())
+        .map_err(|error| error.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, tone, background);
+        unavailable()
+    }
+}
+
 #[tauri::command]
 fn mobile_bridge_available<R: Runtime>(app: AppHandle<R>) -> bool {
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -235,6 +280,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             mobile_get_credential,
             mobile_delete_credential,
             mobile_sync_multicast_lock,
+            mobile_set_appearance,
             mobile_bridge_available,
         ])
         .build()

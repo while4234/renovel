@@ -1,5 +1,11 @@
 (function () {
   "use strict";
+  // Workbench commands depend on the authenticated host bridge. Direct links
+  // must enter through the host instead of displaying misleading empty lists.
+  if (window.parent === window) {
+    window.location.replace("/" + window.location.hash);
+    return;
+  }
   var parentWindow = window.parent;
   var callbacks = new Map();
   var listeners = new Map();
@@ -176,13 +182,13 @@
   function roleSelect(label, className) {
     var wrapper = document.createElement("label");
     wrapper.className = "renovel-model-role-field";
-    wrapper.style.cssText = "display:flex;flex-direction:column;gap:6px;margin:12px 0;padding:10px 12px;border:1px solid rgba(148,163,184,.22);border-radius:8px;background:rgba(15,23,42,.22);";
+    wrapper.style.cssText = "display:flex;flex-direction:column;gap:6px;margin:12px 0;padding:10px 12px;border:1px solid var(--border-default);border-radius:8px;background:var(--surface-1);";
     var title = document.createElement("span");
     title.textContent = label;
-    title.style.cssText = "font-size:13px;font-weight:600;color:#dbeafe;";
+    title.style.cssText = "font-size:13px;font-weight:600;color:var(--text-primary);";
     var select = document.createElement("select");
     select.className = className;
-    select.style.cssText = "min-height:34px;padding:6px 9px;border-radius:6px;border:1px solid rgba(148,163,184,.35);background:#111827;color:#e5e7eb;";
+    select.style.cssText = "min-height:34px;padding:6px 9px;border-radius:6px;border:1px solid var(--border-default);background:var(--bg-input);color:var(--text-primary);";
     wrapper.appendChild(title);
     wrapper.appendChild(select);
     return { wrapper: wrapper, select: select };
@@ -237,15 +243,15 @@
     if (!anchor) anchor = root;
     var panel = document.createElement("div");
     panel.className = dialog ? "renovel-project-template-role-panel" : management ? "renovel-template-default-panel" : "renovel-template-role-panel";
-    panel.style.cssText = "margin:0 0 12px;padding:12px;border:1px solid rgba(167,139,250,.38);border-radius:10px;background:rgba(49,46,129,.20);";
+    panel.style.cssText = "margin:0 0 12px;padding:12px;border:1px solid var(--border-default);border-radius:10px;background:var(--surface-1);";
     var heading = document.createElement("div");
     heading.textContent = management && !dialog ? "新工程默认模板" : "阶段模板（项目独立配置）";
-    heading.style.cssText = "font-size:14px;font-weight:700;color:#ddd6fe;margin-bottom:4px;";
+    heading.style.cssText = "font-size:14px;font-weight:700;color:var(--text-primary);margin-bottom:4px;";
     var hint = document.createElement("div");
     hint.textContent = dialog || (wizard && !management)
       ? "本项目的总结和改写分别使用不同模板；保存后只影响后续运行。"
       : "创建新工程时默认使用这里的总结模板和改写模板；已有工程不受影响。";
-    hint.style.cssText = "font-size:12px;line-height:1.5;color:#c4b5fd;margin-bottom:8px;";
+    hint.style.cssText = "font-size:12px;line-height:1.5;color:var(--text-secondary);margin-bottom:8px;";
     panel.appendChild(heading);
     panel.appendChild(hint);
     var summary = roleSelect("总结模板", "renovel-summary-template");
@@ -270,7 +276,7 @@
       saveButton.className = "m-btn primary renovel-default-save";
       saveButton.textContent = "保存默认模板";
       status = document.createElement("span");
-      status.style.cssText = "font-size:12px;color:#c4b5fd;";
+      status.style.cssText = "font-size:12px;color:var(--text-secondary);";
       status.textContent = "";
       saveButton.addEventListener("click", function () {
         saveButton.disabled = true;
@@ -342,13 +348,13 @@
     if (!management || management.querySelector(".renovel-model-default-panel")) return;
     var panel = document.createElement("div");
     panel.className = "renovel-model-default-panel";
-    panel.style.cssText = "margin:0 0 16px;padding:12px;border:1px solid rgba(96,165,250,.35);border-radius:10px;background:rgba(30,41,59,.55);";
+    panel.style.cssText = "margin:0 0 16px;padding:12px;border:1px solid var(--border-default);border-radius:10px;background:var(--surface-1);";
     var heading = document.createElement("div");
     heading.textContent = "新工程默认模型（供应商独立配置）";
-    heading.style.cssText = "font-size:14px;font-weight:700;color:#bfdbfe;margin-bottom:4px;";
+    heading.style.cssText = "font-size:14px;font-weight:700;color:var(--text-primary);margin-bottom:4px;";
     var hint = document.createElement("div");
     hint.textContent = "创建新工程时默认使用这里的总结模型和改写模型；已有工程保持自己的绑定。";
-    hint.style.cssText = "font-size:12px;line-height:1.5;color:#cbd5e1;margin-bottom:8px;";
+    hint.style.cssText = "font-size:12px;line-height:1.5;color:var(--text-secondary);margin-bottom:8px;";
     panel.appendChild(heading);
     panel.appendChild(hint);
     var summary = roleSelect("总结默认模型 / 供应商", "renovel-summary-model");
@@ -362,7 +368,7 @@
     saveButton.className = "m-btn primary renovel-default-save";
     saveButton.textContent = "保存默认模型";
     var status = document.createElement("span");
-    status.style.cssText = "font-size:12px;color:#cbd5e1;";
+    status.style.cssText = "font-size:12px;color:var(--text-secondary);";
     saveButton.addEventListener("click", function () {
       saveButton.disabled = true;
       status.textContent = "保存中…";
@@ -410,13 +416,13 @@
     if (!modelLabel || !modelLabel.parentNode) return;
     var panel = document.createElement("div");
     panel.className = dialog ? "renovel-project-model-role-panel" : "renovel-model-role-panel";
-    panel.style.cssText = "margin:0 0 12px;padding:12px;border:1px solid rgba(96,165,250,.35);border-radius:10px;background:rgba(30,41,59,.55);";
+    panel.style.cssText = "margin:0 0 12px;padding:12px;border:1px solid var(--border-default);border-radius:10px;background:var(--surface-1);";
     var heading = document.createElement("div");
     heading.textContent = "阶段模型（独立配置）";
-    heading.style.cssText = "font-size:14px;font-weight:700;color:#bfdbfe;margin-bottom:4px;";
+    heading.style.cssText = "font-size:14px;font-weight:700;color:var(--text-primary);margin-bottom:4px;";
     var hint = document.createElement("div");
     hint.textContent = "总结模型负责总结、场景识别和多场景字数规划；改写模型只负责生成正文。";
-    hint.style.cssText = "font-size:12px;line-height:1.5;color:#cbd5e1;margin-bottom:8px;";
+    hint.style.cssText = "font-size:12px;line-height:1.5;color:var(--text-secondary);margin-bottom:8px;";
     panel.appendChild(heading);
     panel.appendChild(hint);
     var summary = roleSelect("总结模型", "renovel-summary-model");
@@ -602,7 +608,11 @@
       // The generated Vue router has no standalone sync route. Reuse the
       // existing projects route with a view query so Vue keeps the shell
       // mounted while sync-center.js overlays the main content area.
+      // Keep the legacy hash assignment for source compatibility, then make
+      // the final URL absolute because this document declares a /workbench/
+      // base and a bare hash would otherwise escape to the outer React app.
       anchor.href = "#/projects?view=sync";
+      anchor.setAttribute("href", "/workbench/index.html#/projects?view=sync");
       anchor.setAttribute("aria-label", "同步");
       anchor.title = "同步";
       // Keep the same two-part structure as the three bundled navigation
@@ -842,15 +852,15 @@
     var style = document.createElement("style");
     style.id = "renovel-scene-annotation-style";
     style.textContent = [
-      ".renovel-scene-annotations{margin:0 0 14px;padding:12px 14px;border:1px solid rgba(88,166,255,.35);border-radius:10px;background:rgba(22,34,51,.72);color:#dbeafe;font-size:12px}",
-      ".renovel-scene-annotations-title{display:flex;align-items:center;gap:8px;font-weight:600;color:#93c5fd;margin-bottom:8px}",
-      ".renovel-scene-annotations-title span{color:#bfdbfe;font-weight:400}",
+      ".renovel-scene-annotations{margin:0 0 14px;padding:12px 14px;border:1px solid var(--accent-primary);border-radius:10px;background:var(--accent-muted);color:var(--text-primary);font-size:12px}",
+      ".renovel-scene-annotations-title{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--accent-primary);margin-bottom:8px}",
+      ".renovel-scene-annotations-title span{color:var(--text-secondary);font-weight:400}",
       ".renovel-scene-annotation-item{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid rgba(148,163,184,.16);line-height:1.55}",
       ".renovel-scene-annotation-item:first-of-type{border-top:0}",
-      ".renovel-scene-annotation-tag{flex:0 0 auto;color:#60a5fa}",
-      ".renovel-scene-annotation-text{color:#cbd5e1;overflow-wrap:anywhere}",
-      ".renovel-scene-match{position:relative;border-left:3px solid #60a5fa!important;padding-left:10px!important;background:rgba(37,99,235,.12);border-radius:4px}",
-      ".renovel-scene-label{display:inline-block;margin:0 8px 4px 0;padding:1px 6px;border-radius:999px;background:rgba(37,99,235,.28);color:#bfdbfe;font-size:11px;line-height:1.5;vertical-align:middle}",
+      ".renovel-scene-annotation-tag{flex:0 0 auto;color:var(--accent-primary)}",
+      ".renovel-scene-annotation-text{color:var(--text-secondary);overflow-wrap:anywhere}",
+      ".renovel-scene-match{position:relative;border-left:3px solid var(--accent-primary)!important;padding-left:10px!important;background:var(--accent-muted);border-radius:4px}",
+      ".renovel-scene-label{display:inline-block;margin:0 8px 4px 0;padding:1px 6px;border-radius:999px;background:var(--accent-muted);color:var(--text-primary);font-size:11px;line-height:1.5;vertical-align:middle}",
     ].join("");
     document.head.appendChild(style);
   }

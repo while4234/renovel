@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.provider.OpenableColumns
@@ -11,6 +12,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.content.res.Configuration
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -31,6 +34,7 @@ private const val MAX_DOCUMENT_BYTES = 50L * 1024L * 1024L
 private const val KEYSTORE = "AndroidKeyStore"
 private const val KEY_ALIAS = "renovel-credentials-v1"
 private const val PREFS = "renovel-secure-credentials"
+private val OPAQUE_HEX_COLOR = Regex("^#[0-9A-Fa-f]{6}$")
 
 @InvokeArg
 class CreateDocumentArgs {
@@ -58,6 +62,12 @@ class WriteDocumentArgs {
 class CredentialArgs {
     lateinit var credentialRef: String
     var secret: String? = null
+}
+
+@InvokeArg
+class AppearanceArgs {
+    lateinit var tone: String
+    var background: String? = null
 }
 
 @TauriPlugin
@@ -265,6 +275,37 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
             invoke.resolve(JSObject().apply { put("held", false) })
         } catch (error: Exception) {
             invoke.reject(error.message ?: "unable to release Wi-Fi multicast lock")
+        }
+    }
+
+    @Command
+    fun setAppearance(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(AppearanceArgs::class.java)
+            val lightSystemBars = when (args.tone) {
+                "light" -> true
+                "dark" -> false
+                else -> throw IllegalArgumentException("appearance tone must be light or dark")
+            }
+            val background = args.background?.let { value ->
+                require(OPAQUE_HEX_COLOR.matches(value)) {
+                    "appearance background must be an opaque #RRGGBB color"
+                }
+                Color.parseColor(value)
+            }
+
+            val window = activity.window
+            if (background != null) {
+                window.statusBarColor = background
+                window.navigationBarColor = background
+            }
+            val controller: WindowInsetsControllerCompat =
+                WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = lightSystemBars
+            controller.isAppearanceLightNavigationBars = lightSystemBars
+            invoke.resolve()
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "unable to update system bar appearance")
         }
     }
 

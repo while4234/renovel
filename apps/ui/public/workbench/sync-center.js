@@ -77,23 +77,7 @@
   }
 
   function positionMount() {
-    if (!mount) return;
-    var main = document.querySelector(".main-container");
-    if (!main) {
-      mount.style.visibility = "hidden";
-      mount.style.inset = "0";
-      mount.style.width = "auto";
-      mount.style.height = "auto";
-      return false;
-    }
-    var rect = main.getBoundingClientRect();
-    mount.style.inset = "auto";
-    mount.style.top = Math.max(0, rect.top) + "px";
-    mount.style.left = Math.max(0, rect.left) + "px";
-    mount.style.width = Math.max(0, rect.width) + "px";
-    mount.style.height = Math.max(0, rect.height) + "px";
-    mount.style.visibility = "visible";
-    return true;
+    return window.__RENOVEL_SHELL_OVERLAY__.position(mount);
   }
 
   function watchLayout() {
@@ -771,9 +755,11 @@
       showLegacy(false);
       var activeMount = ensureMount();
       activeMount.style.display = "block";
+      positionMount();
       if (!mount.dataset.rendered) { mount.dataset.rendered = "1"; render(); }
     } else if (mount) {
       mount.style.display = "none";
+      window.__RENOVEL_SHELL_OVERLAY__.hide(mount);
       stopWatchingLayout();
       showLegacy(true);
     }

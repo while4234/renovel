@@ -1,5 +1,5 @@
 [default]
-description = "Allow the mobile SAF, lifecycle, and Android Keystore bridge commands."
+description = "Allow the mobile SAF, lifecycle, system appearance, and Android Keystore bridge commands."
 permissions = [
   "allow-mobile-open-document",
   "allow-mobile-read-document",
@@ -9,5 +9,6 @@ permissions = [
   "allow-mobile-get-credential",
   "allow-mobile-delete-credential",
   "allow-mobile-sync-multicast-lock",
+  "allow-mobile-set-appearance",
   "allow-mobile-bridge-available"
 ]
