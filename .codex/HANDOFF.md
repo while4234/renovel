@@ -1,20 +1,22 @@
 # Project Handoff
 
-Last updated: 2026-10-23 22:21 +08:00
+Last updated: 2026-10-23 22:32 +08:00
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
 
 ## Current Goal
 
-将全部现存分支的代码合入 `main` 并推送远端，使分支差异视图归零。
+修复 GitHub CI 门禁失败并重新推送，同时保持 `main` 与 `codex/image-skins` 同步。
 
 ## Current Position
 
-远端仅有 `main` 与 `codex/image-skins` 两个分支。`main` 是功能分支的祖先，已从 `db5dc82` 快进至 `9345087` 并推送；此交接记录提交也同步到两个分支后，两者指向同一提交。原玻璃皮肤验收见 `docs/skin-acceptance.md`。
+截图显示 `main` 上 `9345087` 的 CI 失败。本地以 `npm run lint` 复现 Rust 格式门禁：`crates/storage/src/lib.rs` 有 6 处未格式化；已按 rustfmt 整理，未改逻辑。完整本地 CI 命令已通过。修复已推送到两个现存分支，它们继续指向同一提交。原玻璃皮肤验收见 `docs/skin-acceptance.md`。
 
 ## Recent Actions
 
+- 修复 `crates/storage/src/lib.rs` 的 rustfmt 差异；使用 CI 固定的 Rust 1.97.1 rustfmt 对该文件单独 `--check` 通过。
+- `npm ci`、`npm run lint`、`npm run typecheck`、`npm run test:unit`、`npm run build` 全部本地通过。
 - 确认 `main` 与功能分支原先相差 6 次提交、54 个文件（+8,248 / -476）；截图数字为已提交的分支差异，工作区原本干净。
 - 使用 `git merge --ff-only` 将功能分支合入本地 `main`，推送 `origin/main`，再同步两远端分支至相同提交。
 - 检查全部未跟踪文件，确认项目本体源码无遗漏；新增精确的测试产物忽略规则，未删除本地文件。
@@ -25,6 +27,7 @@ Status: done
 
 ## Changed / Relevant Files
 
+- `crates/storage/src/lib.rs`：仅格式整理，解除 CI 首个 lint 阻塞。
 - `.gitignore`：忽略 `.codex` 本地产物、临时复现/实验文件、提取文件、小说素材和堆转储；已跟踪的交接文件仍可更新。
 - `packages/skin/src/apply.ts`、`runtime.ts`、`legacy-theme.ts`：玻璃语义表面、壁纸层、正文底色。
 - `apps/ui/public/workbench/skin-runtime.js`：共享源生成的旧 Workbench 运行时。
@@ -34,6 +37,8 @@ Status: done
 
 ## Validation
 
+- `npm ci`、`npm run lint`、`npm run typecheck`、`npm run test:unit`、`npm run build`：通过；本机 Node 24.15 的 engine 警告不影响结果，CI 根据 `.nvmrc` 用 24.19。
+- `rustup run 1.97.1-x86_64-pc-windows-msvc rustfmt --edition 2024 --check crates/storage/src/lib.rs`：通过。
 - `git diff --check db5dc82..main` 通过；`origin/main` 与 `origin/codex/image-skins` 最终提交相同，分支差异为 0。
 - `git ls-files --others --exclude-standard`：0 个未跟踪文件；`git diff --check` 通过。
 - skin 类型检查与 24/24 测试、UI 类型检查与 175/175 测试、UI 构建通过。
@@ -43,13 +48,15 @@ Status: done
 
 ## Blockers / Risks
 
+- GitHub 仓库 Actions 页需登录，当前 `gh` 凭据失效；尚不能直接读取该失败作业日志或新作业状态，需在具备访问权限时核对远端门禁结果。
 - 无物理 Android 手机连接；本轮验收为真实安装的模拟器 APK。
 - 本地日志、数据库、小说及测试截图仍留在本机，现被 Git 忽略；不得批量 Git add 或清理。
 
 ## Next Steps
 
-1. 用户如需实体手机验收，可安装 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，选择同一照片检查。
-2. 后续逻辑修改仍需串行重建 Windows 与 Android、安装并点击受影响流程；两构建共用 `apps/ui/dist`。
+1. 在具备 GitHub Actions 访问权限时核对新提交的 CI 结果；若仍失败，按作业日志继续修复。
+2. 用户如需实体手机验收，可安装 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，选择同一照片检查。
+3. 后续逻辑修改仍需串行重建 Windows 与 Android、安装并点击受影响流程；两构建共用 `apps/ui/dist`。
 
 ## Notes For Next Session
 

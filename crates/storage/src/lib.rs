@@ -3571,10 +3571,8 @@ impl Storage {
         let replacement_hash = replacement_blob.as_ref().map(|blob| blob.hash.clone());
         let result = (|| -> Result<(RewriteCheckpointRow, Option<String>, bool), StorageError> {
             let connection = self.lock()?;
-            let transaction = rusqlite::Transaction::new_unchecked(
-                &connection,
-                TransactionBehavior::Immediate,
-            )?;
+            let transaction =
+                rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
             let owner = transaction
                 .query_row(
                     "SELECT project_id, current_revision, current_split_revision FROM sources WHERE id = ?1",
@@ -3811,10 +3809,8 @@ impl Storage {
             kind,
         )?;
         let connection = self.lock()?;
-        let transaction = rusqlite::Transaction::new_unchecked(
-            &connection,
-            TransactionBehavior::Immediate,
-        )?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
         let hashes = {
             let mut statement = transaction.prepare(
                 "SELECT replacement_blob_hash FROM rewrite_checkpoints WHERE project_id = ?1 AND source_id = ?2 AND source_revision = ?3 AND split_revision = ?4 AND (?5 IS NULL OR chapter_id = ?5) AND (?6 IS NULL OR window_id = ?6) AND (?7 IS NULL OR kind = ?7)",
@@ -9558,9 +9554,7 @@ fn validate_checkpoint_json_value(
     Ok(())
 }
 
-fn validate_rewrite_checkpoint_input(
-    input: &RewriteCheckpointUpsert,
-) -> Result<(), StorageError> {
+fn validate_rewrite_checkpoint_input(input: &RewriteCheckpointUpsert) -> Result<(), StorageError> {
     if input.source_revision < 1
         || input.split_revision < 1
         || input.retry_count < 0
@@ -10244,12 +10238,14 @@ mod tests {
                 .model_id,
             model.id
         );
-        assert!(storage
-            .get_model_record(model.id)
-            .expect("archived model")
-            .model
-            .display_name
-            .starts_with("Referenced model (已删除 "));
+        assert!(
+            storage
+                .get_model_record(model.id)
+                .expect("archived model")
+                .model
+                .display_name
+                .starts_with("Referenced model (已删除 ")
+        );
         let replacement = storage
             .create_model("mock", "replacement-model", "Referenced model", "{}")
             .expect("reuse a deleted model name");
@@ -13194,7 +13190,9 @@ mod tests {
             status: "succeeded".to_owned(),
             retry_count: 1,
             structural_fingerprint: "source-fingerprint".to_owned(),
-            allocation: Some(serde_json::json!({"groups":[{"windowIds":["window-1"],"budgets":[{"targetDelta":100}]}]})),
+            allocation: Some(
+                serde_json::json!({"groups":[{"windowIds":["window-1"],"budgets":[{"targetDelta":100}]}]}),
+            ),
             replacement: None,
             expected_original_hash: None,
             input_hash: Some("allocation-input".to_owned()),
@@ -13210,7 +13208,10 @@ mod tests {
             .upsert_rewrite_checkpoint(&allocation)
             .expect("allocation checkpoint");
         assert_eq!(saved_allocation.kind, "allocation");
-        assert_eq!(saved_allocation.allocation.as_ref().unwrap()["groups"][0]["windowIds"][0], "window-1");
+        assert_eq!(
+            saved_allocation.allocation.as_ref().unwrap()["groups"][0]["windowIds"][0],
+            "window-1"
+        );
 
         let scene = RewriteCheckpointUpsert {
             chapter_id: "chapter-1".to_owned(),

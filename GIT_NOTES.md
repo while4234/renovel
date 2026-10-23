@@ -1,3 +1,9 @@
+# 2026-10-23 — Repair CI Rust formatting gate
+
+- The user's GitHub notification reported CI failure on `main` commit `9345087`. The private Actions log was unavailable from this session, but `npm run lint` locally reproduced a rustfmt check failure in `crates/storage/src/lib.rs`.
+- Applied rustfmt to that file only; no runtime logic changed. The Rust 1.97.1 formatter used by CI also accepts the result.
+- Local validation passed: `npm ci`, `npm run lint`, `npm run typecheck`, `npm run test:unit`, `npm run build`, and `git diff --check`. The repair was pushed to both `main` and `codex/image-skins` to keep branch tips synchronized.
+
 # 2026-10-23 — Merge all existing branches into main
 
 - The remote had only `main` and `codex/image-skins`; the former was six commits behind the latter with no divergence. Fast-forwarded `main` from `db5dc82` through `9345087`, then synchronized both remote branch tips after this documentation update.
