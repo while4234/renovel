@@ -1,3 +1,11 @@
+# 2026-10-23 — Glass surfaces for custom image skins
+
+- Implementation commit: `6e18fd2` (`feat: add glass surfaces to custom image skins`), local `codex/image-skins` branch; no push rule for this project.
+- Custom mode now uses translucent shared surfaces and inputs with mild blur and edge highlights. Wallpaper is less dimmed, while long-form reading and comparison keep a single 62% veil. Built-in modes retain their opaque surfaces.
+- User image #6 was selected through the Android system picker, saved as `PortraitGlass`, and checked after app restart and final APK upgrade across settings, projects, model/prompt catalogs, sync, workbench and chapter reader. Windows NSIS installed app checked the corresponding major pages with its existing image skin.
+- Validation: skin 24/24; UI 175/175; both typechecks; UI build; Android arm64 Release/v2 signature and installed-file hash; desktop EXE/MSI/NSIS build and NSIS install; `git diff --check`. Details, screenshot paths and artifact hashes: `docs/skin-acceptance.md`.
+- Generated APK/installers and user-supplied photo remain untracked. Existing unrelated local artifacts stay untouched. Physical Android phone was unavailable.
+
 # 2026-10-23 — Unified image skins and installed-app acceptance
 
 - Added packages/skin as the shared React/legacy boundary for four theme modes, semantic tokens, local image validation/palette/crop/Worker processing, IndexedDB skins/assets, migration, events, and Object URL lifecycle.
