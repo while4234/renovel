@@ -1,6 +1,6 @@
 # 2026-10-23 — Glass surfaces for custom image skins
 
-- Implementation commit: `6e18fd2` (`feat: add glass surfaces to custom image skins`), local `codex/image-skins` branch; no push rule for this project.
+- Implementation commit: `6e18fd2` (`feat: add glass surfaces to custom image skins`), pushed to `origin/codex/image-skins` at the user's request. No standing push rule applies to this project.
 - Custom mode now uses translucent shared surfaces and inputs with mild blur and edge highlights. Wallpaper is less dimmed, while long-form reading and comparison keep a single 62% veil. Built-in modes retain their opaque surfaces.
 - User image #6 was selected through the Android system picker, saved as `PortraitGlass`, and checked after app restart and final APK upgrade across settings, projects, model/prompt catalogs, sync, workbench and chapter reader. Windows NSIS installed app checked the corresponding major pages with its existing image skin.
 - Validation: skin 24/24; UI 175/175; both typechecks; UI build; Android arm64 Release/v2 signature and installed-file hash; desktop EXE/MSI/NSIS build and NSIS install; `git diff --check`. Details, screenshot paths and artifact hashes: `docs/skin-acceptance.md`.
@@ -13,7 +13,7 @@
 - Unified model/template/sync/lazy workbench surfaces and primary actions; uploaded crops remain visible while reading chapters and comparing text. Comparison overlays hide underlying app content and restore on close; mobile geometry no longer overrides the semantic reading surface.
 - Preserved the 25 active Windows models; direct legacy deep links now enter through the complete host data bridge. No SQLite/API/sync schema changes.
 - Validation: UI typecheck; skin typecheck; UI 175/175; skin 24/24; contracts; root build/e2e; Windows EXE/MSI/NSIS and Android arm64 Release build/v2 signature; installed Windows and API37 emulator APK image upload/CRUD/restart/theme/page/reader/compare acceptance. See docs/skin-acceptance.md for exact scope, evidence and artifact SHA-256. No physical Android handset was connected.
-- Work is on codex/image-skins. Only feature source, maintained legacy assets and documentation are committed; unrelated local DBs/logs/materials, generated installers and test images remain untracked. No push requested.
+- Work is on `codex/image-skins`, pushed to `origin/codex/image-skins` at the user's request. Only feature source, maintained legacy assets and documentation are committed; unrelated local DBs/logs/materials, generated installers and test images remain untracked.
 - Implementation commit: 79c755e (feat: unify image skins across desktop and Android). The following documentation-only receipt updates the handoff and this record; HEAD identifies that receipt.
 - Long-term requirement: after any logic change, rebuild both desktop and Android, install and exercise affected native flows; build serially because both reuse apps/ui/dist.
 # 2026-10-22 — Automatic/semiautomatic pipeline recovery and Android compare stability

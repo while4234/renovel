@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-23 22:10 +08:00
+Last updated: 2026-10-23 22:12 +08:00
 Project root: D:/workspace/reNovel
 Branch: codex/image-skins
 Status: done
@@ -15,6 +15,7 @@ Status: done
 
 ## Recent Actions
 
+- 用户要求推送代码；`0317486` 及此前玻璃皮肤实现已推送到新建的 `origin/codex/image-skins`，并设置为当前分支上游。
 - Android API37 `renovel-test`：通过系统选图器选择用户第 6 张照片，保存并应用为 `PortraitGlass`，重启和最终 APK 覆盖安装后仍保留。
 - Android 安装版检查设置、项目、模型、提示词、同步、工作台与章节正文；截图 `.codex/glass-final-settings.png`、`glass-final-projects.png`、`glass-final-reader.png`。
 - Windows NSIS 安装版打开项目、模型、提示词、同步、设置页面；原先的大块实心黑面板均可透出原有壁纸，25 个模型正常加载。
@@ -47,6 +48,6 @@ Status: done
 
 ## Notes For Next Session
 
-- 本项目仅在有项目级 push 规则时推送；本分支未 push。
+- 本次依用户明确要求推送到 `origin/codex/image-skins`；后续推送仍需按项目规则或用户指示。
 - Android adb：`.codex/toolchains/android-sdk/platform-tools/adb.exe`，包名 `com.while4234.renovel`。
 - Windows 原生窗口用 node_repl `@oai/sky`；旧窗口关闭后必须重新选择 live 窗口。
