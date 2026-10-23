@@ -1,3 +1,13 @@
+# 2026-10-23 — Unified image skins and installed-app acceptance
+
+- Added packages/skin as the shared React/legacy boundary for four theme modes, semantic tokens, local image validation/palette/crop/Worker processing, IndexedDB skins/assets, migration, events, and Object URL lifecycle.
+- Added desktop settings above sync, centered equal mobile sync/settings cells, a responsive skin library with real desktop/mobile previews and CRUD, and Android SAF image ownership plus system-bar appearance. Updated Tauri/Tao to fix Android picker IPC wake-up and made Gradle memory settings reproducible.
+- Unified model/template/sync/lazy workbench surfaces and primary actions; uploaded crops remain visible while reading chapters and comparing text. Comparison overlays hide underlying app content and restore on close; mobile geometry no longer overrides the semantic reading surface.
+- Preserved the 25 active Windows models; direct legacy deep links now enter through the complete host data bridge. No SQLite/API/sync schema changes.
+- Validation: UI typecheck; skin typecheck; UI 175/175; skin 24/24; contracts; root build/e2e; Windows EXE/MSI/NSIS and Android arm64 Release build/v2 signature; installed Windows and API37 emulator APK image upload/CRUD/restart/theme/page/reader/compare acceptance. See docs/skin-acceptance.md for exact scope, evidence and artifact SHA-256. No physical Android handset was connected.
+- Work is on codex/image-skins. Only feature source, maintained legacy assets and documentation are committed; unrelated local DBs/logs/materials, generated installers and test images remain untracked. No push requested.
+- Implementation commit: 79c755e (feat: unify image skins across desktop and Android). The following documentation-only receipt updates the handoff and this record; HEAD identifies that receipt.
+- Long-term requirement: after any logic change, rebuild both desktop and Android, install and exercise affected native flows; build serially because both reuse apps/ui/dist.
 # 2026-10-22 — Automatic/semiautomatic pipeline recovery and Android compare stability
 
 - Root causes confirmed on the Android emulator: the generated rewrite detail view reused Vue formatter `O` as a retry handler, so chapter rendering invoked `retry_failed` repeatedly and rendered `[object Promise]`; scheduler races left dynamic chapters parked without source text/approved-scene DTOs and let terminal work keep a stale slot.
