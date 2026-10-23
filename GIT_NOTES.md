@@ -1,3 +1,9 @@
+# 2026-10-23 — Merge all existing branches into main
+
+- The remote had only `main` and `codex/image-skins`; the former was six commits behind the latter with no divergence. Fast-forwarded `main` from `db5dc82` through `9345087`, then synchronized both remote branch tips after this documentation update.
+- The 54-file, +8,248/-476 counter was the committed branch diff, not pending workspace changes. After synchronization, the branch diff is zero.
+- Validation: `git diff --check db5dc82..main` passed; prior skin, UI, Windows, and installed Android acceptance is documented in `docs/skin-acceptance.md`.
+
 # 2026-10-23 — Ignore local acceptance artifacts
 
 - The product source on `codex/image-skins` was already committed and pushed. A full untracked-file review found about 8,573 local files, mostly `.codex` acceptance outputs; no product source was pending.
