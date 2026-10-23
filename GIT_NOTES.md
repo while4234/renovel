@@ -1,3 +1,9 @@
+# 2026-10-23 — Ignore local acceptance artifacts
+
+- The product source on `codex/image-skins` was already committed and pushed. A full untracked-file review found about 8,573 local files, mostly `.codex` acceptance outputs; no product source was pending.
+- `.gitignore` now excludes local acceptance files, two temporary reproduction copies, an extracted Workbench bundle, a one-off experiment document and simulation, heap dumps, and user manuscripts. Existing tracked tests and the tracked `.codex/HANDOFF.md` remain versioned.
+- Validation: `git ls-files --others --exclude-standard` returned 0; `git diff --check` passed. No local artifact was deleted or uploaded.
+
 # 2026-10-23 — Glass surfaces for custom image skins
 
 - Implementation commit: `6e18fd2` (`feat: add glass surfaces to custom image skins`), pushed to `origin/codex/image-skins` at the user's request. No standing push rule applies to this project.

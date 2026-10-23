@@ -1,20 +1,21 @@
 # Project Handoff
 
-Last updated: 2026-10-23 22:12 +08:00
+Last updated: 2026-10-23 22:19 +08:00
 Project root: D:/workspace/reNovel
 Branch: codex/image-skins
 Status: done
 
 ## Current Goal
 
-自定义图片皮肤的所有主要界面表面改为可透出壁纸的玻璃质感，并用用户第 6 张照片验收安卓安装版。
+确保项目本体代码已提交，并让本地测试产物不再显示为待提交变更。
 
 ## Current Position
 
-实现提交 `6e18fd2`。共享 token 在 custom 模式提供半透明表面和输入框，运行时提供 5px 背景模糊与边缘高光；正文和对比阅读为单层 62% 底色。资源版本 `20261023l`。Windows NSIS 和 Android arm64 Release 均重建、覆盖安装并实际检查；验收记录见 `docs/skin-acceptance.md` 末节。
+玻璃皮肤实现与验收代码已在 `origin/codex/image-skins`。原本没有已跟踪源码改动；约 8,573 个未跟踪文件是本机验收记录、临时复现脚本、提取文件、堆转储和素材。`.gitignore` 现在忽略这些本地文件，未跟踪文件数为 0。原验收记录仍见 `docs/skin-acceptance.md`。
 
 ## Recent Actions
 
+- 检查全部未跟踪文件，确认项目本体源码无遗漏；新增精确的测试产物忽略规则，未删除本地文件。
 - 用户要求推送代码；`0317486` 及此前玻璃皮肤实现已推送到新建的 `origin/codex/image-skins`，并设置为当前分支上游。
 - Android API37 `renovel-test`：通过系统选图器选择用户第 6 张照片，保存并应用为 `PortraitGlass`，重启和最终 APK 覆盖安装后仍保留。
 - Android 安装版检查设置、项目、模型、提示词、同步、工作台与章节正文；截图 `.codex/glass-final-settings.png`、`glass-final-projects.png`、`glass-final-reader.png`。
@@ -23,6 +24,7 @@ Status: done
 
 ## Changed / Relevant Files
 
+- `.gitignore`：忽略 `.codex` 本地产物、临时复现/实验文件、提取文件、小说素材和堆转储；已跟踪的交接文件仍可更新。
 - `packages/skin/src/apply.ts`、`runtime.ts`、`legacy-theme.ts`：玻璃语义表面、壁纸层、正文底色。
 - `apps/ui/public/workbench/skin-runtime.js`：共享源生成的旧 Workbench 运行时。
 - `apps/ui/public/workbench/index.html`、`apps/ui/src/workbench-entry.ts`、`packages/skin/src/image-processor.ts`：资源版本。
@@ -31,6 +33,7 @@ Status: done
 
 ## Validation
 
+- `git ls-files --others --exclude-standard`：0 个未跟踪文件；`git diff --check` 通过。
 - skin 类型检查与 24/24 测试、UI 类型检查与 175/175 测试、UI 构建通过。
 - Android arm64 Release APK 与 v2 签名验证通过；已安装 APK 回读 SHA-256 与构建产物一致：`54F96898DCC8C0CA556CDD5F760506D0F9B11A703B6AE33A1180A200E424778C`。
 - Windows Release EXE、MSI、NSIS 构建通过；NSIS 安装退出码 0，原生窗口验收通过。
@@ -39,7 +42,7 @@ Status: done
 ## Blockers / Risks
 
 - 无物理 Android 手机连接；本轮验收为真实安装的模拟器 APK。
-- 大量既有未跟踪日志、数据库、小说及测试截图留在本机，不得批量 Git add 或清理。
+- 本地日志、数据库、小说及测试截图仍留在本机，现被 Git 忽略；不得批量 Git add 或清理。
 
 ## Next Steps
 

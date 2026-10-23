@@ -39,3 +39,14 @@ apps/native/tauri-plugin-android-bridge/android/.tauri/
 .codex/tmp/
 artifacts/private/
 .renovel-data/
+
+# Local acceptance runs, extracted bundles, and user-provided manuscripts
+/.codex/*
+/apps/ui/test/repro-auto-pool.mjs
+/apps/ui/test/repro-execution-running.mjs
+/assets/workbench/
+/docs/rebuild-plan/rewrite-quality-prompt-experiment.md
+/scripts/simulate-nsfw-recall.py
+/novel/
+/*.txt
+*.hprof
