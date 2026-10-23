@@ -11,6 +11,10 @@ export interface SkinRuntime {
   dispose(): void;
 }
 
+function usesHostWallpaper(doc: Document): boolean {
+  return doc.defaultView?.frameElement?.classList?.contains("novel-workbench-frame") ?? false;
+}
+
 /** Paint before the legacy bundle starts; hydrate the image asynchronously. */
 export function applyCachedSelection(doc: Document): ApplySelectionResult {
   const selection = readSelectionFromStorage();
@@ -32,6 +36,7 @@ export function applyCachedSelection(doc: Document): ApplySelectionResult {
 }
 
 export function installSkinStyles(doc: Document, legacy = false): void {
+  doc.documentElement.dataset.renovelWallpaperOwner = usesHostWallpaper(doc) ? "host" : "self";
   const id = "renovel-skin-shared-styles";
   if (doc.getElementById(id)) return;
   const style = doc.createElement("style");
@@ -47,6 +52,13 @@ export function installSkinStyles(doc: Document, legacy = false): void {
       content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
       background-image:linear-gradient(135deg,color-mix(in srgb,var(--bg-base) 8%,transparent),color-mix(in srgb,var(--bg-base) 14%,transparent)),var(--renovel-skin-image);
       background-size:cover;background-position:center;background-repeat:no-repeat;opacity:1;
+    }
+    html[data-renovel-theme-mode="custom"][data-renovel-wallpaper-owner="host"],
+    html[data-renovel-theme-mode="custom"][data-renovel-wallpaper-owner="host"] body {
+      background:transparent!important;
+    }
+    html[data-renovel-theme-mode="custom"][data-renovel-wallpaper-owner="host"] body::before {
+      display:none!important;
     }
     html[data-renovel-theme-mode="custom"] :is(#app,#root,.app-container,.app-content,.app-layout,.main-container,.mgmt-page,.pipeline-workspace,.renovel-sync-center,.renovel-settings-center,.novel-workbench-host,.novel-workbench-frame) {
       background-color:transparent!important;background-image:none!important;
@@ -86,7 +98,7 @@ export function createSkinRuntime(repository: SkinRepository = createSkinReposit
     const key = JSON.stringify([selection.mode, selection.customSkinId, selection.updatedAt, skin?.updatedAt, target, systemDark]);
     if (key === appliedKey && appliedResult) return appliedResult;
     let nextUrl: string | undefined;
-    if (skin) {
+    if (skin && !usesHostWallpaper(doc)) {
       const blob = await repository.readAsset(skin.id, target);
       if (disposed) return { selection, tokens: skin.tokens, tone: skin.tone };
       nextUrl = URL.createObjectURL(blob);

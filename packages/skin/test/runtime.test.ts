@@ -6,6 +6,7 @@ import { createBuiltinSkin, DAY_TOKENS, NIGHT_TOKENS, type SkinRepository, type 
 
 function documentFixture() {
   const queries = new Map<string, EventTarget & { matches: boolean }>();
+  const styles: Array<{ id: string; textContent: string }> = [];
   const view = Object.assign(new EventTarget(), {
     innerWidth: 1280, location: { origin: "http://localhost" },
     matchMedia(query: string) {
@@ -20,8 +21,8 @@ function documentFixture() {
     setAttribute(key: string, value: string) { this.attributes[key] = value; },
   });
   const root = element(), body = element();
-  const doc = { documentElement: root, body, defaultView: view, getElementById: () => null, createElement: () => ({ id: "", textContent: "" }), head: { appendChild() {} } } as unknown as Document;
-  return { doc, root, body, view, queries };
+  const doc = { documentElement: root, body, defaultView: view, getElementById: () => null, createElement: () => ({ id: "", textContent: "" }), head: { appendChild(style: { id: string; textContent: string }) { styles.push(style); } } } as unknown as Document;
+  return { doc, root, body, view, queries, styles };
 }
 
 const selection = (mode: SkinSelection["mode"], id: string | null = null): SkinSelection => ({ schemaVersion: 1, mode, customSkinId: id, updatedAt: Date.now() });
@@ -146,5 +147,24 @@ test("duplicate notifications reuse image URLs and 900px uses the mobile crop", 
     view.innerWidth = 901;
     await runtime.apply(doc);
     assert.deepEqual(targets, ["mobile", "desktop"]);
+  } finally { runtime.dispose(); }
+});
+
+test("embedded workbench lets its host paint the one continuous wallpaper", async () => {
+  const { doc, root, view, styles } = documentFixture();
+  Object.assign(view, { frameElement: { classList: { contains: (name: string) => name === "novel-workbench-frame" } } });
+  let reads = 0;
+  const repo = {
+    getSelection: async () => selection("custom", "embedded"),
+    getSkin: async () => ({ ...createBuiltinSkin("light"), id: "embedded" }),
+    readAsset: async () => { reads++; return new Blob(["image"]); },
+  } as SkinRepository;
+  const runtime = createSkinRuntime(repo);
+  try {
+    await runtime.initialize(doc);
+    assert.equal(root.dataset.renovelWallpaperOwner, "host");
+    assert.equal(root.style.values.get("--renovel-skin-image"), "none");
+    assert.equal(reads, 0);
+    assert.match(styles[0].textContent, /data-renovel-wallpaper-owner="host"\] body::before \{\s*display:none!important/);
   } finally { runtime.dispose(); }
 });

@@ -1532,6 +1532,9 @@ html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.proj
 `;
 
   // packages/skin/src/runtime.ts
+  function usesHostWallpaper(doc) {
+    return doc.defaultView?.frameElement?.classList?.contains("novel-workbench-frame") ?? false;
+  }
   function applyCachedSelection(doc) {
     const selection = readSelectionFromStorage();
     let skin = null;
@@ -1550,6 +1553,7 @@ html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.proj
     return applySelection(doc, selection, skin);
   }
   function installSkinStyles(doc, legacy = false) {
+    doc.documentElement.dataset.renovelWallpaperOwner = usesHostWallpaper(doc) ? "host" : "self";
     const id = "renovel-skin-shared-styles";
     if (doc.getElementById(id)) return;
     const style = doc.createElement("style");
@@ -1565,6 +1569,13 @@ html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.proj
       content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
       background-image:linear-gradient(135deg,color-mix(in srgb,var(--bg-base) 8%,transparent),color-mix(in srgb,var(--bg-base) 14%,transparent)),var(--renovel-skin-image);
       background-size:cover;background-position:center;background-repeat:no-repeat;opacity:1;
+    }
+    html[data-renovel-theme-mode="custom"][data-renovel-wallpaper-owner="host"],
+    html[data-renovel-theme-mode="custom"][data-renovel-wallpaper-owner="host"] body {
+      background:transparent!important;
+    }
+    html[data-renovel-theme-mode="custom"][data-renovel-wallpaper-owner="host"] body::before {
+      display:none!important;
     }
     html[data-renovel-theme-mode="custom"] :is(#app,#root,.app-container,.app-content,.app-layout,.main-container,.mgmt-page,.pipeline-workspace,.renovel-sync-center,.renovel-settings-center,.novel-workbench-host,.novel-workbench-frame) {
       background-color:transparent!important;background-image:none!important;
@@ -1602,7 +1613,7 @@ html[data-renovel-skin-ready="true"][data-renovel-theme-mode="custom"] :is(.proj
       const key = JSON.stringify([selection.mode, selection.customSkinId, selection.updatedAt, skin?.updatedAt, target, systemDark]);
       if (key === appliedKey && appliedResult) return appliedResult;
       let nextUrl;
-      if (skin) {
+      if (skin && !usesHostWallpaper(doc)) {
         const blob = await repository2.readAsset(skin.id, target);
         if (disposed) return { selection, tokens: skin.tokens, tone: skin.tone };
         nextUrl = URL.createObjectURL(blob);

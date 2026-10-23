@@ -88,3 +88,13 @@ NSIS 安装程序退出码为 0；APK 覆盖安装成功。实际安装 APK 回�
 | `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe` | `56BE988086E1870A5B5B7B5F1A109639D500C35FC9FDCE3E796BEA1B2B65CE90` |
 | `target/release/bundle/msi/Renovel_0.1.0_x64_en-US.msi` | `157D1D1BD25F7935E14E1DFE7E8E1D0806E40F38FC92A30797D51419574A15F3` |
 | `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` | `54F96898DCC8C0CA556CDD5F760506D0F9B11A703B6AE33A1180A200E424778C` |
+
+## 2026-10-23 — Android 导航与自定义壁纸对齐
+
+用户提供的竖图 JPEG（SHA-256 `07302E5A65B6850D828988F9424F102E037683CA395107C11E91DDEE847556CA`）通过安卓系统选图器选中，保存并应用为 `renovel_glass_nav_test_20261023`。旧安装版中导航有两层实体底色；仅去掉底色后仍能看到发束在状态栏与导航交界处重新开始。WebView 运行时测量确认：宿主高 844 px，工作台 iframe 有 24 px 顶部安全区，内部视口高 820 px，两份壁纸分别以 `cover` 缩放，造成实际位置错开。
+
+自定义模式现在只由宿主绘制固定壁纸；嵌入工作台的 HTML/body 保持透明，不再读取或绘制第二份图片。移动端导航也移除了旧 bundle 的双层不透明背景、整条模糊及当前项实体填充，保留选中指示和文字阴影。内置日间、夜间及系统模式不使用这条透明规则。Workbench 资源版本已刷新至 `20261023q`。
+
+最终 arm64 Release APK 覆盖安装在 API 37 `renovel-test` 模拟器，使用上述已保存原图逐页检查项目、模型、提示词、同步与设置。390×844 和 432×960 两个尺寸下，状态栏、导航及正文中的发束与人物轮廓连续；将日间模式切回这张自定义皮肤后仍保持对齐。最终运行时检查显示宿主壁纸 `display: block`，iframe 壁纸 `display: none` 且图片 URL 为 `none`。证据截图：`.codex/renovel-clear-nav-double-wall.png`（修复前的重复顶部）、`.codex/renovel-single-wall-final-projects.png`、`.codex/renovel-single-wall-final-settings.png`、`.codex/renovel-single-wall-432x960.png`。
+
+验证：`npm ci`、`npm run lint`、`npm run typecheck`、`npm run test:contracts`、`npm run test:unit`、`npm run build`、皮肤包类型检查与 25/25 测试均通过；Android Release 构建和 APK v2 签名验证通过。构建 APK 与从模拟器已安装应用回读的 SHA-256 相同，均为 `C348EE603753E26C0D42B28D21FE7DE88709730E6957588169EFAF4A508FB57B`。Windows Release EXE、MSI、NSIS 均重新构建；NSIS 静默安装退出码 0，新安装版打开项目与设置页面后，现有壁纸、项目及皮肤配置正常显示。原图、截图、APK 和本机调试脚本均未提交；本轮没有连接物理手机。

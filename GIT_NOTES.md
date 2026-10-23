@@ -1,3 +1,10 @@
+# 2026-10-23 — Keep Android custom wallpaper aligned across the navigation bar
+
+- The Android workbench iframe starts 24 px below the host wallpaper and has a 820 px viewport inside an 844 px host. Both documents independently used `background-size: cover`, repeating and shifting the same photo at the status bar/navigation boundary.
+- Custom mode now lets the host paint the wallpaper once. The embedded workbench is transparent and skips its duplicate image load. The mobile navigation also clears the recovered bundle's two opaque backgrounds and its broad blur, preserving image detail behind the labels.
+- Tested with the user's portrait JPEG selected through the Android system picker and saved as `renovel_glass_nav_test_20261023`. The installed API 37 emulator APK shows one continuous image through status bar, navigation, and settings/projects content. Day mode and returning to the saved custom skin both work. A regression test checks that an embedded workbench leaves wallpaper ownership to its host.
+- CI-equivalent checks, Android/Windows installer acceptance, and artifact details are recorded in `docs/skin-acceptance.md`. Test image, screenshots, APK, and installers remain local and ignored by Git.
+
 # 2026-10-23 — Repair CI Rust formatting gate
 
 - The user's GitHub notification reported CI failure on `main` commit `9345087`. The private Actions log was unavailable from this session, but `npm run lint` locally reproduced a rustfmt check failure in `crates/storage/src/lib.rs`.
