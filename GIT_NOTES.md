@@ -1,3 +1,9 @@
+# 2026-10-24 — Verify required viewports and restore intermediate desktop navigation
+
+- Rechecked the installed Android custom skin with the user's saved portrait at 320×740, 390×844, 402×874, 440×956, and 844×390. Settings and projects had no horizontal overflow or clipped controls; host wallpaper remained the only drawn copy. Landscape settings scrolled to its lower controls.
+- Browser layout checks at 768×1024, 1024×768, 1280×800, and 1440×900 exposed a legacy 901–1099 CSS px rule that fixed the sidebar above the main content. The sidebar is now kept in normal flow at this breakpoint, reserving its 48 px rail; the 901–1280 px sweep confirms that navigation and content no longer overlap.
+- Workbench entry and mobile stylesheet cache versions were refreshed. Acceptance evidence and final package validation are in `docs/skin-acceptance.md`; screenshots and local probes remain ignored.
+
 # 2026-10-23 — Keep Android custom wallpaper aligned across the navigation bar
 
 - The Android workbench iframe starts 24 px below the host wallpaper and has a 820 px viewport inside an 844 px host. Both documents independently used `background-size: cover`, repeating and shifting the same photo at the status bar/navigation boundary.

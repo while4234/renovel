@@ -98,3 +98,11 @@ NSIS 安装程序退出码为 0；APK 覆盖安装成功。实际安装 APK 回�
 最终 arm64 Release APK 覆盖安装在 API 37 `renovel-test` 模拟器，使用上述已保存原图逐页检查项目、模型、提示词、同步与设置。390×844 和 432×960 两个尺寸下，状态栏、导航及正文中的发束与人物轮廓连续；将日间模式切回这张自定义皮肤后仍保持对齐。最终运行时检查显示宿主壁纸 `display: block`，iframe 壁纸 `display: none` 且图片 URL 为 `none`。证据截图：`.codex/renovel-clear-nav-double-wall.png`（修复前的重复顶部）、`.codex/renovel-single-wall-final-projects.png`、`.codex/renovel-single-wall-final-settings.png`、`.codex/renovel-single-wall-432x960.png`。
 
 验证：`npm ci`、`npm run lint`、`npm run typecheck`、`npm run test:contracts`、`npm run test:unit`、`npm run build`、皮肤包类型检查与 25/25 测试均通过；Android Release 构建和 APK v2 签名验证通过。构建 APK 与从模拟器已安装应用回读的 SHA-256 相同，均为 `C348EE603753E26C0D42B28D21FE7DE88709730E6957588169EFAF4A508FB57B`。Windows Release EXE、MSI、NSIS 均重新构建；NSIS 静默安装退出码 0，新安装版打开项目与设置页面后，现有壁纸、项目及皮肤配置正常显示。原图、截图、APK 和本机调试脚本均未提交；本轮没有连接物理手机。
+
+## 2026-10-24 — 项目分辨率矩阵复核
+
+按 `docs/platform/mobile-adaptation.md` 和本文件的尺寸清单，用重新构建、覆盖安装的 Android arm64 Release APK 与用户提供的同一张竖图，在 320×740、390×844、402×874、440×956、844×390 五种尺寸实际打开设置与项目页。每档宿主与 iframe 的文档均无横向滚动条，导航和可见表单控件未出屏；同步/设置触控格至少 44 px 高，壁纸只由宿主绘制，导航下方没有重复起图。横屏 844×390 的设置页可向下滚动访问选项。模拟器复原为 390×844。安装版 iframe 已加载 `mobile.css?v=20261024a`；构建 APK 和从模拟器回读的已安装 APK 的 SHA-256 都是 `DCD5874EED913A826661CF1446ACA0E878680E580746DF9F9859976BD765C0B0`，v2 签名验证通过。截图与测量记录保留在本机 `.codex/responsive-*.png`、`.codex/responsive-matrix-results.json`，不进入 Git。
+
+桌面浏览器补充检查 768×1024、1024×768、1280×800、1440×900。发现旧 bundle 在 901–1099 CSS px 将左侧栏固定定位，却没有给正文预留宽度：1024×768 的设置页会盖住导航。`mobile.css` 已在该范围让 48 px 侧栏回到正常流；901、950、1000、1024、1100、1200、1280 CSS px 复测显示侧栏和正文互不重叠，1024×768 截图的导航重新可见。Workbench 入口与样式资源版本更新为 `20261024a`。桌面测量使用本地浏览器加载同一 Workbench 资源；新 NSIS 安装版也已在约 1024×768 的窗口中实际打开项目与设置页，左侧导航可见且与正文并排，随后恢复原窗口尺寸。
+
+`npm run lint`、UI 单元测试 175/175 通过。Android arm64 Release APK 已覆盖安装并重跑上述五档尺寸；Windows Release EXE、MSI、NSIS 已重新构建，NSIS 静默安装退出码为 0。最终产物 SHA-256：APK `DCD5874EED913A826661CF1446ACA0E878680E580746DF9F9859976BD765C0B0`、Windows EXE `63D8781FC77638C6FE45EACF3F7BE2D5A56DABA26B8CB00701A79C4EC8C920BD`、MSI `BE09670350D0A5B174A7B72F01375C6D127309FF80B00FE68C0A01FA6FE1E8FA`、NSIS `08F154018E623C18B9BDFAC5F92E397F5D307C6A53A5C5697FA2CDAD8BB1236F`。本轮使用 Android API 37 模拟器，没有物理手机。

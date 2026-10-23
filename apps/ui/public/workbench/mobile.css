@@ -1375,6 +1375,20 @@
   }
 }
 
+/* The legacy 901–1099px rule fixes the sidebar over the content without
+   reserving its width. Keep the desktop rail in normal flow at these sizes. */
+@media (min-width: 901px) and (max-width: 1099px) {
+  .sidebar-container[data-v-735b0bc2] {
+    position: static !important;
+    inset: auto !important;
+    width: 48px !important;
+    height: 100% !important;
+    min-height: 0;
+    flex: 0 0 48px;
+    transform: none !important;
+  }
+}
+
 /*
  * Android project settings dialog
  *

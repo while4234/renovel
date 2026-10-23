@@ -1,37 +1,50 @@
 # Project Handoff
 
-Last updated: 2026-10-23 (Asia/Shanghai)
+Last updated: 2026-10-24 00:12 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: Android wallpaper alignment fixed and validated
+Status: done
 
 ## Current Goal
 
-让安卓自定义皮肤使用用户提供的原图时，状态栏、顶部导航与正文共享一张连续且正确对齐的壁纸；重新打包、实测、提交并推送。
+确认项目要求的安卓和桌面分辨率是否自适应，尤其是用户原图自定义皮肤在不同尺寸下的导航、壁纸连续性与控件可用性。
 
 ## Current Position
 
-宿主页面单独绘制自定义壁纸，Workbench iframe 透明且不再读取/绘制第二份图片。移动端导航已清除旧 bundle 的双层不透明背景和大范围模糊，文字仍可辨认。用户原图已在 Android 系统选图器中保存为 renovel_glass_nav_test_20261023 并应用；实际安装的 arm64 Release APK 中，390×844 与 432×960 均未见导航分割或图像错位。项目、模型、提示词、同步、设置已逐页检查。
+Android 五档要求尺寸均已用最终安装的 arm64 Release APK 和用户保存的原图检查，设置与项目页无横向溢出或控件出屏。桌面检查发现并修复 901–1099 CSS px 的侧栏覆盖正文问题；Windows 新安装版已在约 1024×768 的窗口中复核。
 
-## Relevant Files
+## Recent Actions
 
-- packages/skin/src/runtime.ts：识别工作台 iframe 并让宿主拥有唯一壁纸。
-- packages/skin/test/runtime.test.ts：回归检查 iframe 不重复读图/绘图。
-- apps/ui/public/workbench/mobile.css：自定义模式的透明导航样式。
-- apps/ui/public/workbench/skin-runtime.js：由共享皮肤包生成。
-- apps/ui/public/workbench/index.html、apps/ui/src/workbench-entry.ts、apps/ui/test/skin.test.mjs：资源版本 20261023q。
-- docs/skin-acceptance.md、GIT_NOTES.md：根因与验收记录。
+- Android API 37 模拟器检查 320×740、390×844、402×874、440×956、844×390 的项目与设置页，另验证横屏设置可滚动；模拟器已复原 390×844。
+- 浏览器检查 768×1024、1024×768、1280×800、1440×900，并扫过 900–1280 CSS px 的导航布局。
+- 修复 901–1099 CSS px 侧栏定位，刷新 Workbench 入口和样式版本至 `20261024a`。
+- 串行构建并安装 Android APK 与 Windows NSIS；安装版均复核受影响界面。
+
+## Changed / Relevant Files
+
+- `apps/ui/public/workbench/mobile.css`: 中等桌面宽度保留 48 px 导航空间。
+- `apps/ui/public/workbench/index.html`, `apps/ui/src/workbench-entry.ts`, `apps/ui/test/skin.test.mjs`: 刷新入口与样式版本及断言。
+- `docs/skin-acceptance.md`, `GIT_NOTES.md`: 尺寸矩阵、安装版与产物验收记录。
+- `docs/platform/mobile-adaptation.md`: 项目移动端尺寸要求。
 
 ## Validation
 
-- npm ci、npm run lint、npm run typecheck、npm run test:contracts、npm run test:unit、npm run build 通过；皮肤包 25/25、UI 175/175 测试通过。
-- Android arm64 Release APK 构建、v2 签名、覆盖安装及从模拟器回读哈希通过。最终 APK SHA-256：C348EE603753E26C0D42B28D21FE7DE88709730E6957588169EFAF4A508FB57B。
-- Windows Release EXE/MSI/NSIS 重新构建；NSIS 安装退出码 0，新安装版项目和设置页正常。
-- 安卓最终截图：.codex/renovel-single-wall-final-settings.png、.codex/renovel-single-wall-final-projects.png、.codex/renovel-single-wall-432x960.png。旧错位证据：.codex/renovel-clear-nav-double-wall.png。
-- 用户原图、测试截图、APK、安装包与调试脚本保留本机，不纳入 Git。
+- `npm run lint` -> 通过；`npm --prefix apps/ui run test:unit` -> 175/175 通过；`git diff --check` -> 通过。
+- `npm run build:android:release` -> 通过；APK v2 签名验证、覆盖安装、已安装包回读 SHA-256 一致。最终 APK SHA-256 `DCD5874EED913A826661CF1446ACA0E878680E580746DF9F9859976BD765C0B0`。
+- `npm run build:desktop:installer` -> 通过；NSIS 安装退出码 0，安装版项目和设置页导航与内容并排。NSIS SHA-256 `08F154018E623C18B9BDFAC5F92E397F5D307C6A53A5C5697FA2CDAD8BB1236F`。
+- 证据截图、测量 JSON、调试脚本与安装包均在本机 `.codex/` 或构建目录，已忽略且不提交 Git。
 
-## Risks / Next Steps
+## Blockers / Risks
 
-- 本轮仅连接 Android API 37 renovel-test 模拟器，没有物理 Android 手机。
-- GitHub Actions 远端结果需在推送后核对；若访问受限，以本地 CI 等价检查为准并继续追踪。
-- 后续更改共享 UI 逻辑时，Windows 与 Android 构建应串行，避免共同的 apps/ui/dist 被清理；安装后点击受影响流程。
+- 没有连接物理 Android 手机；安卓结论来自 API 37 模拟器。
+- GitHub Actions 状态需要推送后在有权限的环境复核；本机门禁检查通过。
+
+## Next Steps
+
+1. 后续改动在 Android 和 Windows 安装版分别复测受影响流程；两端构建串行，避免共用的 `apps/ui/dist` 被清理。
+2. 若连接物理 Android 手机，沿 `docs/skin-acceptance.md` 尺寸矩阵复核真实设备的系统栏与导航。
+
+## Notes For Next Session
+
+- 当前用户原图皮肤名为 `renovel_glass_nav_test_20261023`；壁纸只由宿主绘制，Workbench iframe 透明。
+- 截图位于 `.codex/responsive-*.png`，只作本机证据，不要提交测试产物。
