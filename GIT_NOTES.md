@@ -1,3 +1,7 @@
+# 2026-10-24 23:05 Asia/Shanghai — Authorized disk-cleanup retry blocked
+
+- User repeated explicit deletion authorization. A direct literal-path incremental-cache removal was rejected before execution with only "blocked by policy"; no files deleted. Existing product changes remain untouched.
+
 # 2026-10-24 — Disk cleanup authorization and execution block
 
 - User authorized deletion of regenerable cache/old build files. All 14 reviewed targets are ignored, inside the workspace and free of reparse points; old Android staging scope was narrowed to app/build to protect shared native links.

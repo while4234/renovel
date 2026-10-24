@@ -75,3 +75,5 @@ Complete the approved illustration workflow and installed Windows/Android accept
 - Before documentation edits, all 298 tracked-file SHA-256 values matched the preflight. Source, databases, backups, toolchains, snapshots, latest releases and existing test binaries remain intact.
 - Scope and verification: docs/maintenance/disk-cleanup-2026-10-24.md; ignored receipt: .codex/disk-cleanup-20261024/receipt.json.
 - Existing illustration objective and acceptance gaps above remain active. Do not bypass the deletion rejection through other tools or scripts.
+
+- Cleanup retry 2026-10-24 23:05 Asia/Shanghai: user renewed explicit deletion authorization. Direct literal-path removal of target/debug/incremental was rejected before execution with only "blocked by policy". No deletion occurred; automatic approval remains the blocker.

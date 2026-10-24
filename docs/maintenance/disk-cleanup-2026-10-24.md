@@ -42,3 +42,7 @@
 - 本次不涉及产品代码，未运行编译或测试。
 
 本地详细回执：`.codex/disk-cleanup-20261024/receipt.json`（已忽略）。原有插画开发和验收任务继续保留在交接文件中。
+
+## Renewed authorization and retry — 2026-10-24 23:05 Asia/Shanghai
+
+The user explicitly authorized deletion again. The direct command targeting only target/debug/incremental was rejected before starting with "blocked by policy". No files were deleted. The platform execution restriction remains unresolved.
