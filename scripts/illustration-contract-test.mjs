@@ -159,6 +159,11 @@ export async function checkIllustrationContracts(root) {
   assert(validateIllustrationValue(schema, "ImageJobStatus", "abandoned"));
   const overviewJob = { id: uuid, projectId: uuid, projectName: "Fixture", status: "running", purpose: "cover", targetId: null, assetId: null, error: null, createdAt: 1, updatedAt: 2 };
   assert(validateIllustrationValue(schema, "ImageJobOverviewResponse", { jobs: [overviewJob] }));
+  const historySelection = { projectId: uuid, jobId: uuid, expectedStatus: "failed", expectedUpdatedAt: 2 };
+  assert(validateIllustrationValue(schema, "ImageHistoryDeleteRequest", { jobs: [historySelection] }));
+  assert(!validateIllustrationValue(schema, "ImageHistoryDeleteRequest", { jobs: [{ ...historySelection, expectedStatus: "invented" }] }));
+  assert(!validateIllustrationValue(schema, "ImageHistoryDeleteRequest", { jobs: [{ projectId: uuid, jobId: uuid }] }));
+  assert(validateIllustrationValue(schema, "ImageHistoryDeleteResult", { deletedJobIds: [uuid], deletedPromptDraftIds: [], skipped: [{ jobId: uuid, reason: "changed" }] }));
   assert(!validateIllustrationValue(schema, "ImageJobOverviewResponse", { jobs: [{ ...overviewJob, effectivePrompt: "not part of a global progress entry" }] }));
   assert(validateIllustrationValue(schema, "PromptTaskStatus", "interrupted"));
   assert(!validateIllustrationValue(schema, "PromptTaskStatus", "unknown"));

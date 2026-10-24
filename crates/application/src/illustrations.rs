@@ -10,7 +10,8 @@ pub use renovel_domain::{
     IllustratedChapter, IllustrationCharacter, IllustrationInput, IllustrationPlacement,
     IllustrationPromptContext, IllustrationPromptTemplateSnapshot, IllustrationScene,
     IllustrationSceneDraft, IllustrationSourceBinding, ImageAsset, ImageAssetFilter,
-    ImageAssetRequest, ImageGenerationJob, ImageJobRequest, ImagePromptDraft,
+    ImageAssetRequest, ImageGenerationJob, ImageHistoryDeleteRequest, ImageHistoryDeleteResult,
+    ImageHistoryDeleteSelection, ImageHistoryDeleteSkipped, ImageJobRequest, ImagePromptDraft,
     ImageReferenceBinding, PlacementRequest, PromptCharacterCoverage, PromptContextRequest,
     PromptDraftRequest, PromptMaterialCoverage, PromptSourceReference, SceneDraftRequest,
 };
@@ -1041,10 +1042,10 @@ impl IllustrationService {
         &self,
         project_id: EntityId,
     ) -> Result<Vec<ImagePromptDraft>, IllustrationError> {
-        Ok(self.storage.list_image_prompt_drafts(project_id)?)
+        Ok(self.storage.list_visible_image_prompt_drafts(project_id)?)
     }
     pub fn get_prompt_draft(&self, id: EntityId) -> Result<ImagePromptDraft, IllustrationError> {
-        Ok(self.storage.get_image_prompt_draft(id)?)
+        Ok(self.storage.get_visible_image_prompt_draft(id)?)
     }
 
     pub fn list_assets(
@@ -1194,6 +1195,13 @@ impl IllustrationService {
             .list_image_jobs(request.input.project_id)?
             .into_iter()
             .find(|job| job.request_id == request.request_id);
+        if let Some(job) = &existing
+            && self.storage.is_image_job_deleted(job.project_id, job.id)?
+        {
+            return Err(conflict(
+                "ILLUSTRATION_HISTORY_DELETED: this generation record was deleted; submit a new request explicitly",
+            ));
+        }
         if let Some(job) = existing
             .as_ref()
             .filter(|job| job.request_hash != request_hash)
@@ -1240,7 +1248,7 @@ impl IllustrationService {
         request.model_revision = model.revision;
         request.parameters = json!({"size":request.input.requested_size,"remoteModelId":remote_model_id,"configHash":record.config_hash});
         if let Some(id) = request.prompt_draft_id {
-            let draft = self.storage.get_image_prompt_draft(id)?;
+            let draft = self.storage.get_visible_image_prompt_draft(id)?;
             require_current_prompt_template(&draft.context)?;
             let context = self.rebuild_prompt_context(request.input.clone(), &draft.context)?;
             if draft.project_id != request.input.project_id
@@ -1274,11 +1282,31 @@ impl IllustrationService {
     pub fn get_job(&self, id: EntityId) -> Result<ImageGenerationJob, IllustrationError> {
         Ok(self.storage.get_image_job(id)?)
     }
+    /// Public lookup excludes deleted history. Workers use `get_job` for the
+    /// immutable attempt and still enforce lifecycle transitions before publish.
+    pub fn get_visible_job(
+        &self,
+        project_id: EntityId,
+        id: EntityId,
+    ) -> Result<ImageGenerationJob, IllustrationError> {
+        Ok(self.storage.get_visible_image_job(project_id, id)?)
+    }
     pub fn list_jobs(
         &self,
         project_id: EntityId,
     ) -> Result<Vec<ImageGenerationJob>, IllustrationError> {
-        Ok(self.storage.list_image_jobs(project_id)?)
+        Ok(self.storage.list_visible_image_jobs(project_id)?)
+    }
+    pub fn delete_job_history(
+        &self,
+        request: ImageHistoryDeleteRequest,
+    ) -> Result<ImageHistoryDeleteResult, IllustrationError> {
+        if request.jobs.len() > 10_000 {
+            return Err(invalid(
+                "At most 10000 generation records can be deleted per request",
+            ));
+        }
+        Ok(self.storage.delete_image_history(&request.jobs)?)
     }
     pub fn mark_job_sent(&self, id: EntityId) -> Result<ImageGenerationJob, IllustrationError> {
         Ok(self
@@ -1320,17 +1348,7 @@ impl IllustrationService {
     /// Abandonment acknowledges that a dispatched request may have completed
     /// remotely. It releases local references without retrying the request.
     pub fn abandon_job(&self, id: EntityId) -> Result<ImageGenerationJob, IllustrationError> {
-        let job = self.get_job(id)?;
-        if job.status == "abandoned" {
-            return Ok(job);
-        }
-        Ok(self.storage.transition_image_job(
-            id,
-            &["unknown"],
-            "abandoned",
-            Some("Unknown upstream outcome explicitly abandoned locally"),
-            None,
-        )?)
+        Ok(self.storage.abandon_image_job_and_delete_history(id)?)
     }
     pub fn complete_job(
         &self,
@@ -1881,8 +1899,98 @@ mod tests {
         assert!(service.delete_asset(project, reference.id).is_err());
         assert_eq!(service.abandon_job(job.id).unwrap().status, "abandoned");
         assert_eq!(service.abandon_job(job.id).unwrap().status, "abandoned");
+        assert!(service.list_jobs(project).unwrap().is_empty());
+        assert_eq!(
+            service
+                .get_visible_job(project, job.id)
+                .unwrap_err()
+                .status_code(),
+            404
+        );
+        assert_eq!(service.get_job(job.id).unwrap().status, "abandoned");
         service.delete_asset(project, reference.id).unwrap();
         assert!(storage.read_blob(&reference.blob_hash).is_err());
+    }
+    #[test]
+    fn deleted_generation_history_is_unavailable_for_replay_or_draft_reuse_but_keeps_its_cover() {
+        let (_dir, _storage, service, project, _, model) = fixture();
+        let input = input(project);
+        let context = service.prepare_prompt_context(input.clone()).unwrap();
+        let draft = service
+            .save_prompt_draft(PromptDraftRequest {
+                input: input.clone(),
+                draft_key: "delete-visible-history".into(),
+                expected_revision: 0,
+                generated_prompt: "A quiet landscape".into(),
+                effective_prompt: "A quiet landscape".into(),
+                context,
+            })
+            .unwrap();
+        let mut request = job_request(input, model);
+        request.prompt_draft_id = Some(draft.id);
+        request.effective_prompt = draft.effective_prompt.clone();
+        let job = service.create_job(request.clone()).unwrap();
+        service.mark_job_sent(job.id).unwrap();
+        let cover = service
+            .complete_job(
+                job.id,
+                GeneratedImage {
+                    bytes: png(),
+                    mime_type: "image/png".into(),
+                    width: 1,
+                    height: 1,
+                    provenance: json!({}),
+                },
+            )
+            .unwrap();
+        service.set_cover(project, Some(cover.id)).unwrap();
+        let complete = service.get_job(job.id).unwrap();
+        let result = service
+            .delete_job_history(ImageHistoryDeleteRequest {
+                jobs: vec![ImageHistoryDeleteSelection {
+                    project_id: project,
+                    job_id: job.id,
+                    expected_status: complete.status,
+                    expected_updated_at: complete.updated_at,
+                }],
+            })
+            .unwrap();
+        assert_eq!(result.deleted_job_ids, vec![job.id]);
+        assert_eq!(result.deleted_prompt_draft_ids, vec![draft.id]);
+        assert!(service.list_jobs(project).unwrap().is_empty());
+        assert!(service.list_prompt_drafts(project).unwrap().is_empty());
+        assert_eq!(
+            service
+                .get_visible_job(project, job.id)
+                .unwrap_err()
+                .status_code(),
+            404
+        );
+        assert_eq!(
+            service
+                .get_prompt_draft(draft.id)
+                .unwrap_err()
+                .status_code(),
+            404
+        );
+        assert_eq!(
+            service
+                .existing_job_for_request(&request)
+                .unwrap_err()
+                .status_code(),
+            409
+        );
+        assert_eq!(
+            service
+                .create_job(request.clone())
+                .unwrap_err()
+                .status_code(),
+            409
+        );
+        request.request_id = EntityId::new_v4().to_string();
+        assert_eq!(service.create_job(request).unwrap_err().status_code(), 404);
+        assert_eq!(service.get_cover(project).unwrap().unwrap().id, cover.id);
+        assert_eq!(service.asset_bytes(project, cover.id).unwrap(), png());
     }
     #[test]
     fn character_index_cache_survives_reopen_and_invalidates_for_new_summaries() {

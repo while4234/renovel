@@ -2,6 +2,34 @@
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+export interface ImageHistoryDeleteSelection {
+  projectId: string;
+  jobId: string;
+  expectedStatus: ImageJobStatus;
+  expectedUpdatedAt: number;
+}
+
+export interface ImageHistoryDeleteRequest {
+  jobs: Array<ImageHistoryDeleteSelection>;
+}
+
+export interface ImageHistoryDeleteSkipped {
+  jobId: string;
+  reason: "active" | "changed" | "missing";
+}
+
+export interface ImageHistoryDeleteResult {
+  deletedJobIds: Array<string>;
+  deletedPromptDraftIds: Array<string>;
+  skipped: Array<ImageHistoryDeleteSkipped>;
+}
+
+export interface ImageHistoryAbandonResponse {
+  job: ImageGenerationJob;
+  deletedJobIds: Array<string>;
+  deletedPromptDraftIds: Array<string>;
+}
+
 /** A lightweight global progress entry without generation prompts or reference contents. */
 export interface ImageJobOverviewEntry {
   id: string;
@@ -811,6 +839,12 @@ export interface ResolvedImageCapability {
 }
 
 export interface IllustrationHttpContract {
+  "POST /api/illustration-jobs/delete": {
+    path: never;
+    query: never;
+    request: ImageHistoryDeleteRequest;
+    response: ImageHistoryDeleteResult;
+  };
   "GET /api/illustration-jobs": {
     path: never;
     query: never;
@@ -950,7 +984,7 @@ export interface IllustrationHttpContract {
 };
     query: never;
     request: never;
-    response: ImageJobResponse;
+    response: ImageHistoryAbandonResponse;
   };
   "POST /api/projects/{projectId}/illustrations/assets": {
     path: {

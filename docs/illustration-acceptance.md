@@ -1,8 +1,65 @@
 # 插图功能验收记录
 
-更新日期：2026-10-24。本文区分源码测试、安装版操作、原图视觉、UI 截图和离线数据验证；整体验收尚未完成。以下证据路径均相对于 ignored `.codex/acceptance-image/20261024/`，不收录小说正文、提示词原文或凭据。
+更新日期：2026-10-25。本文区分源码测试、安装版操作、原图视觉、UI 截图和离线数据验证。最新 l 修复的证据位于 ignored `.codex/acceptance-image/20261025/`；后文 h 及更早记录仍相对于 `20261024/`。不收录小说正文、提示词原文或凭据。历史完整方案尚有独立待验项，不能用本轮局部通过代替。
 
-## 当前结论
+## l：安全区坐标修复与最终产物
+
+k 的安卓原生6张键盘截图暴露了额外24px偏移：iframe采用 `border-box`，矩形从y=0开始，但内容在 `padding-top:24px` 后；仅计入边框仍会让弹层底部越过键盘16px。l把iframe内容起点转换提取为共用函数，视口裁切和背景重绘同时计入边框、内边距及缩放，没有修改全局皮肤或安全区样式。k失败截图及独立结论完整保留，不判最终通过。
+
+| 最终安装包 | 核验 |
+|---|---|
+| Android arm64，05:49完成，36,678,962 bytes | `android-l-build-receipt.json`、`android-l-installation.json`；SHA-256 `7B54D165AFE33940F2B388558469ECEF1DEB43ED262D3814E76F8474A46CFE96`；原输出 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk` |
+| Windows NSIS，随后构建，05:55安装 | `windows-l-installation.json`；SHA-256 `D29C3FE45D52BAE2C43E20E0E7333E2C7F91D8E3FB8FA69BAFACE3304696AC40`；实际EXE `191DB70A1DA00E40E225BC307C3FBD4E14897A8C767036EFAFE5095F5E375121`；原输出 `target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe` |
+
+最终l完整UI **363/363**通过（`l-ui-tests-final.log`），共享picker **21/21**及皮肤源码 **9/9**、typecheck通过；Rust、契约与删除逻辑未在本次几何修正中改动。回归实际复现 `rect top0 / paddingTop24 / child716或366`，并包含多层iframe、非等比缩放、壁纸像素对照。新的原生采集助手按内容起点把祖先可视区域换算到物理坐标，并要求弹层完整在范围内；用k六张失败数据作为负对照，六张全部被正确拒绝（`android/l-helper-k-negative-control.json`）。仍须逐张查看ADB原图，几何断言不能代替视觉结论。
+
+Windows l安装后实际测试三种下拉列表，完整获取96个文本候选及64个图像候选，搜索选择ID成功，关闭编辑器而未保存测试变更。960×640自定义皮肤的3张最终原图已逐张独立审查通过，回执在 `windows/l-{text,t2i,i2i}-dropdown/independent-review.json`；k的18张桌面矩阵保留为先前版本证据。
+
+Android l采用保留数据的覆盖安装，实际 APK hash 与产物相同。最终原生ADB截图 **8/8** 经逐图独立审查通过：文本下拉在320×740、844×390的日间/夜间/自定义主题共6张，文生图下拉在这两个尺寸的自定义主题共2张。每张记录真实物理尺寸、DPR1、24px安全区和软键盘；完整弹层底边均在键盘上方8px。自定义背景位置/尺度连续，磨砂保留，底层表单文字没有透叠。回执在 `android/l-text-dropdown-physical/independent-review.json` 与 `android/l-t2i-dropdown-physical-v2/independent-review.json`。文本、文生图的实际搜索/选择回执另存 `l-text-selection.json`、`l-t2i-selection.json`，测试编辑未保存。原生尺寸、density及皮肤恢复到采集前状态。
+
+首轮文生图采集在ADB预检时超时，零张图片且未改变设备设置；失败回执保留，不计通过。用户随后明确确认安卓手测无问题并要求提交推送，本轮结束截图扩展。最终l安卓图生图专门截图未采集，不能计入已通过矩阵；其共享逻辑由源码和最终Windows实际选择验证覆盖，用户手测结论单独记录，不替代缺少的代理截图。
+
+两端j→k→l升级/重启的完整项目快照及最终GET审查 **125项通过、0失败、0待验**（`j-k-l-fixture-upgrade-persistence-20261025-02.json`）：夹具记录保持0，4图、1处正文插图、封面、主立绘和手动角色映射保留；其他Windows30条、Android16条记录的捕获字段不变。具体清理、角色合并和素材GET验证见j/k记录；最终l内容完整性收据另存两端 `l-integrity-after.json`，4图实际GET的SHA-256、字节数及解码尺寸不变，公开提示词草稿和任务列表均为空。本轮没有新增实际模型生图请求。
+
+## k：中间安装包与软键盘复测（已由l替代）
+
+k 沿用 j 的 schema28 与历史删除语义。安卓安装版复测发现父窗口的 `visualViewport` 会随软键盘缩小，嵌入工作台的视口却不变；共享模型选择器改为取所有同源祖先可视区域的交集。短横屏弹层保留搜索、关闭和可滚动候选，隐藏重复说明；完整壁纸的位置、尺度及其他界面皮肤不变。
+
+| k阶段产物（已由l替代） | 安装与来源核对 |
+|---|---|
+| Android arm64：`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`，04:33完成，36,678,910 bytes | SHA-256 `3436793BD4A33FCC8913E436FBBA2DE99CE68449144E19097FB6D80F9BF50FA7`；v2签名通过，`android-k-build-receipt.json`、`android-k-installation.json`确认模拟器覆盖安装且实际 APK hash 一致 |
+| Windows：`target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe`，随后构建，04:42安装 | SHA-256 `ECE914A985B79F7C8419F9BBEBFE150650B37E117C2E6E6079C1C424C6D96E14`；实际 EXE `112FFE28131917163C220942EE2245D51F106173E887726A79800458E3A9E4D2`；`windows-k-installation.json`、`windows/k-runtime.json` |
+
+按安卓先构建、Windows后构建，Windows先验、Android后验执行。最终源码完整 UI **363/363** 通过（`k-ui-tests-final.log`），typecheck、契约92定义/35HTTP/5bridge、Rust格式及diff检查通过。Rust未在j之后改动，沿用434通过/1项既有忽略的完整门禁。祖先缩放/边框/多层视口以及190px可用横屏的实际浏览器回归包含在21项模型编辑器测试中。
+
+Windows k 三类下拉框在960×640、1440×900和三主题下共18张逐图独立审查通过，输入框、右侧箭头、长ID和搜索/候选可见，自定义背景连续；回执在 `windows/k-{text,t2i,i2i}-dropdown/independent-review.json`。实际获取96个文本候选及64个图像候选，分别搜索并选择文本、2.5文生图、2.5图生图ID后关闭编辑器，未保存修改。重启后的夹具记录仍为0，4图实读字节及hash不变（`windows/k-after-restart.json`、`windows/k-integrity-after.json`）。
+
+Android j 的正式原生界面操作完整通过，接着覆盖升级至 k 并启动核验持久化：16条夹具记录依次降为15、13、11、4、4、0、0，全局和项目相同；其他16条记录的捕获字段不变。共享草稿最后引用被删除后清空；13份草稿和13项提示词任务的公开列表均降为0；4图经安装版 content GET 检查SHA、字节数、解码尺寸不变，封面、主图、正文引用保留。旧场景别名能使用合并后的主立绘及另一个版本。`android/j-to-k-fixture-machine-verification-final-20261025-01.json` **192项通过、0失败**，其中升级前后完整持久快照只在时间和运行版本上不同。其3个可选证据缺项单列，不能视为完整旧方案验收；最终k模型选择证据另行记录。
+
+安卓截图使用真实模拟器 `wm size` 和 ADB PNG。j的图像下拉软键盘遮挡截图作为失败证据保留；k首次采集未打开列表、第二次采集在3个稳定样本前超时，均未计通过。后续重采不覆盖这些回执。
+
+## j：下拉列表背景与生成记录联动删除
+
+用户要求自定义皮肤继续显示同一张完整背景，仅模型下拉弹层遮挡底层表单文字。文本、文生图、图生图共用选择器，在原壁纸的相同视口位置、尺度下绘制局部隔离层并保留磨砂。没有调整其他面板、系统状态栏或全局皮肤透明度。j 还修复了输入框滚出屏幕或窗口缩小时弹层越界的问题。
+
+全局图片通知的单条、跨页多选、全部、失败事件清理及项目内“核查后放弃追踪”统一写入 schema28 删除标记。公开任务、生成记录、已载入的无引用草稿同步移除；另一个可见任务仍在复用的同一草稿保留，最后一个引用删除后再移除。内部冻结请求保留用于幂等和图片来源，不再提供重放或载入入口。清理不删除已生成图片、主立绘、封面及正文插图，活动任务和确认后变化的事件受版本检查保护。
+
+| j阶段安装产物（已由k替代） | 回执 |
+|---|---|
+| Android arm64 release，先构建，01:52完成；02:33对模拟器保留数据升级 | `android-j-build-receipt.json`、`android-j-installation.json`；SHA-256 `8CEA20144A4F1FA581F3BF747A834F710ABD86E970204662B0F160B41D2B1A70`，已安装 APK 与产物相同 |
+| Windows NSIS，随后构建并于01:57安装 | `windows-j-installation.json`、`windows-j-runtime.json`；NSIS SHA-256 `684754CF7D762D8C680F21C9D8624EC2F7E138D3B1ED0DCDC03A23A5FF2F43D2`，实际 EXE SHA-256 `13D7586F766D457E4C9DC69E3E77F097DBEA48CD65CF242D294E890D7A54BA2D`，六项资源为 `20261025j` |
+
+Windows 安装版先测，Android 后测。模拟器由 c 升级到 j，原28个项目、16个任务保留；不是用户实体手机的资料恢复验收。独立夹具通过正式原生同步协议传入安装版，项目范围和执行计划 hash 均复核。Android 使用 ADB TCP 桥连接原生同步端口，传输回执成功；不能表述为实体设备 Wi-Fi/LAN 验收。没有直接 SQL 写入生产库，没有新增模型生图请求。
+
+Windows 实际操作记录：16项夹具任务经单条删除、共享草稿的两次删除、未知任务放弃、跨页多选、失败清理、成功通知清理降至0；全局与项目结果一致，重启后不恢复。4张资产、1处正文图、封面和主立绘保持；另外30条历史任务的已捕获字段不变。`windows/j-fixture-machine-verification-20261025-02.json` 的174项捕获字段检查通过。没有对另外30项执行全局“清空全部”；该入口的完整删除、活动保护及跨页范围由 UI/HTTP 回归覆盖。
+
+安装版另验证低频、无图的“小陈”手动并入高频“陈远”：旧场景角色重定向到合并后的两张立绘，默认选择主图，可切换另一版本。历史静态回执保留原请求。`windows/j-protected-data-and-content-integrity-20261025-01.json` 比较生产库只读事务、升级前副本及旧基线：原作品964章的23张相关表和正文 blob 一致，指纹仍为 `e3636439af35aa0df5d31beef272cc13aceb38ceb2f5e3cf634f84ab9a7db501`。Windows 清理后4图通过安装版 content GET、SHA、字节数和解码验证，公开草稿/提示词任务列表均为空。
+
+本轮源码门禁：Rust workspace434通过、1项既有忽略；图片 HTTP21通过、storage116通过、sync11通过、skin25通过；typecheck、契约92定义/35HTTP/5bridge、Rust格式及 diff 检查通过。最终完整 UI360/360通过，日志 `j-ui-tests-final2.log`。首次 j UI 门禁358/359通过的失败保留：GPU 圆角边框两个像素出现1级蓝色抗锯齿变化。只修正测试的边缘容差，内部/文字仍逐像素相等；移除背景隔离层的负对照仍有100056个不可容许像素并正确失败。未改产品或重用旧包冒充新构建。
+
+Windows 三类下拉列表共36张（四尺寸×三主题）已逐张独立审查；自定义壁纸连续、文字不透、弹层边界正常。960宽文本组的输入框在视口外，只判可见弹层，不宣称整张表单覆盖。Android CDP模拟截图出现重复合成/裁切及尺寸失真，原失败图和回执保留，全部排除正式矩阵；改用实际 `wm size`、density160 和 ADB原生PNG，每格记录真实CSS、DPR、安全区、物理尺寸与哈希。后续原生矩阵和安卓功能结果独立记录，不以采集完成自动判为视觉通过。
+
+## 原始方案历史验收（独立待验项仍保留）
 
 - Windows W01–W17、Android A01–A16 共 33 例真实产物的冻结提示词任务 → 草稿 → 图片任务 → 资产链及原图 SHA-256/解码检查完成。它们是旧 `illustration-draft-v2` 基线，不能替代新模板或 GPT Image 2.5 验收。
 - 旧尺寸检查为 9 例匹配、24 例偏差。按用户要求，尺寸偏差仅作 informational，不因此重生；旧报告原有 failed 字段保留。内容、风格和编辑意图的不符合项没有豁免。
@@ -17,7 +74,7 @@
 - Windows NSIS：7,950,896bytes，22:25:44构建，SHA-256 `0A47C8C62A38B63DBE81DD4F8DD8C79CD33FBE68F73FB93806F9A07C65DC1918`；安装退出0，完成时间22:29:46 +08:00。实际 EXE SHA-256 `C5861CE58EB310D8A001C4A1D94A7387FFFEA92F948C4604E4E2332F9C90875F`。构建目录 EXE 仅因 Tauri 打包后的 `UNK`/`NSS` 三字节标记不同，归一化后逐字节一致；`windows-h-executable-verification.json` 保留证据。
 - `acceptance-installation-h.json`、`windows-h-installation.json`、`windows-h-runtime-observed.json`、`windows-h-schema.json` 分别保存真实安装、时间/hash来源、六项运行资源和schema27；不以构建完成时间代替安装时间。
 - 源码门禁：完整Rust workspace420pass/1ignored，完整UI343pass/0skip，图片HTTP33pass，skin25pass，typecheck、contracts87definitions/34HTTP/5bridge和格式/diff检查通过。最终日志 `h-rust-workspace-tests.log`、`h-ui-tests-final2.log`、`h-server-illustration-tests.log`、`h-skin-tests.log`。原UI失败日志保留；修正的是测试在React响应viewport前抢读几何的时序，未放宽产品断言。
-- 新隔离副本 `windows-schema26-to27-retry-20261024T142957Z/` 正式迁移及 `Storage::backup_to/restore_from` 已通过：25图hash/解码一致、19表备份恢复精确一致、冻结及非身份表不变、原作指纹不变。六张历史立绘标记待确认，撤销A的默认主图，B主图保留；图片未丢失。首次副本的恢复因磁盘满OS112失败，原日志保留，未计通过。schema27离线同步仍在单独验证。
+- 新隔离副本 `windows-schema26-to27-retry-20261024T142957Z/` 正式迁移、`Storage::backup_to/restore_from` 和离线项目包 export/apply 已通过：三份库的25图hash/解码一致、19表备份恢复精确一致、离线同步19表字段值一致，冻结及非身份表不变、原作指纹不变。六张历史立绘标记待确认，撤销A的默认主图，B主图保留；图片未丢失。首次副本的恢复因磁盘满OS112失败，原日志保留，未计通过。
 - h安装版已观察第一条章节描述、每角色合并入口、严格高频候选、二次确认和恢复提示。截图完成后仍需逐图视觉审查；只采集不计通过。完整矩阵、实际手动合并、删除/导出、LAN和Android验证尚未完成。
 
 ## 原图与安装版证据
@@ -98,6 +155,12 @@ schema27 仅接受严格同名和完整明确的别名声明；关系描述、�
 手动合并要求同项目、双方当前 revision、目标出现章节数严格更高；同频、自身、跨项目、过期请求原子拒绝。明确的 manual 边跨刷新/重启/备份/同步保存，目标名称和主图保持，不能因源角色的歧义别名顺带吞入第三人。旧 PATCH `mergeCharacterIds` 非空被拒绝，统一走新合并端点。原场景别名可经 redirect 使用 target 资产库与主立绘，人数缩减需重新确认。
 
 源码门禁：domain 解析 3/3；application illustrations 29/29（72.64 秒，包含千章夹具、原名无图合并后使用 target 主图、括号原资料仍参与提示词）；加入有/无 redirect 两种 keeper 身份覆盖保护后的最终 storage 全量 105/105（15.60 秒）。核心手动场景路径末次定向 1/1 通过。日志为 `application-identity-schema27.log`、`application-identity-schema27-manual-final.log`、`storage-identity-schema27-final2.log`，此前失败及中间结果保留。所有测试使用隔离数据，未写生产库、未调用模型或操作设备。领域/存储源码冻结，最终 HTTP/界面门禁由 root 汇总。
+
+schema27 实际副本往返主报告为 `windows-schema26-to27-retry-20261024T142957Z/schema27-offline-roundtrip-checks/summary.json`。正式项目包 v3/schema27 为69,300,606bytes，SHA-256 `d5dc612979c739052533b832cb32527701d2882651116cbed97da121ef1d2bdd`；保留1条redirect、9条asset origin及1条recovery记录。manual表为空且空表完整传输，真实非空手动边本次未覆盖，仍仅计源码测试。离线接收库9表只有JSON键序差异，原始比较失败报告保留；逐主键、全部非JSON字段和解析JSON值的19表比较通过。没有安装版同步UI或双端网络操作。
+
+六张待确认图是W05/W06/W07/W08/W15/D02：全部冻结job/draft目标仍为A原ID，图片没有搬移。旧aliases存的是连写称谓说明，未形成新规则可确认的独立同人关系；A没有入向redirect，属于旧keeper可能无redirect改名的保守检查。v2/v4资料为自由文本，没有结构化身份快照，因此未从提示词猜归属，也未判定图片已画错。此前通过UI选定的W07主图清空后需人工确认。身份摘要见同副本 `schema27-readonly-checks/qa-uncertain-identity-evidence-v2.json`。原作指纹不变，295条既存缺blob及90项既存FK问题没有新增；不代表用户Android问题库已验收。
+
+该轮runner二进制/源码来源保存在 `artifact-validation/schema27-runner-build-retry-20261024T144720Z/build-provenance.json`，二进制SHA-256 `1c5715530fa0393760b0468e03a43300df81f13cce3855cbc79674da3af47a51`。初次独立助手宏语法编译失败日志保留，修正只涉及ignored助手，未修改产品源码；最终正式API执行288.8秒，未调用模型或操作设备。
 
 暂停前的 g overview/cover 独立实际视觉记录为 `windows/ui-g-overview-cover-independent-review/review.json`：183 条已审（171 pass、12 needs_review）、468 pending；67/179 联系表实际打开，完全相同 SHA 可复用同一次审查。小窗口项目详情裁切与旧封面 contain 留边需 h 复测；这不是新 h 页面通过。其他代理后续结果应独立记录并保留这份 partial。
 

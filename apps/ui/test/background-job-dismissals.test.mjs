@@ -22,7 +22,7 @@ test('notice event identity includes status/revision/result/error but never pers
   assert.equal(notices.jobEventSignature({ ...original, projectName: '已重命名', createdAt: 99 }), signature);
   assert.doesNotMatch(signature, /private provider detail/);
   const local = storage();
-  notices.saveJobDismissals(local, new Set(), [signature]);
+  local.setItem(notices.JOB_DISMISSALS_STORAGE_KEY, JSON.stringify({version:1,events:[signature]}));
   assert.doesNotMatch(local.getItem(), /private provider detail/);
 });
 
@@ -49,15 +49,34 @@ test('confirmation freezes exact events and excludes later arrivals and same-id 
   assert.deepEqual(notices.matchingDismissalEvents(latest, frozen, new Set([notices.jobEventSignature(one)])), []);
 });
 
-test('storage commit merges another window and a failed write never changes the caller state', () => {
+test('legacy retirement removes only the acknowledged snapshot and preserves a concurrent window entry', () => {
   const local = storage(), first = notices.jobEventSignature(job('one')), other = notices.jobEventSignature(job('other'));
-  notices.saveJobDismissals(local, new Set(), [other]);
-  const saved = notices.saveJobDismissals(local, new Set(), [first]);
-  assert.deepEqual(saved, new Set([other, first]));
+  local.setItem(notices.JOB_DISMISSALS_STORAGE_KEY, JSON.stringify({version:1,events:[first,other]}));
+  const saved = notices.retireLegacyDismissals(local, new Set([first]));
+  assert.deepEqual(saved, new Set([other]));
   assert.deepEqual(notices.readJobDismissals(local), saved);
   const previous = new Set([first]);
-  assert.throws(() => notices.saveJobDismissals({ getItem: () => null, setItem: () => { throw Error('quota'); } }, previous, [other]), /quota/);
+  assert.throws(() => notices.retireLegacyDismissals({ getItem: () => null, setItem: () => { throw Error('quota'); } }, previous), /quota/);
   assert.deepEqual(previous, new Set([first]));
+});
+
+test('history deletion submits the frozen project/job/status/timestamp and no prompt or raw error', () => {
+  assert.deepEqual(notices.historyDeleteSelection(job('one','unknown',{error:'provider private detail'})), {
+    projectId:'qa',jobId:'one',expectedStatus:'unknown',expectedUpdatedAt:2,
+  });
+});
+
+test('a history mutation invalidates an older in-flight overview before its snapshot can be delivered', async () => {
+  const pending = [], received = [];
+  const poller = new state.BackgroundJobPoller(() => new Promise(resolve => pending.push(resolve)), jobs => received.push(jobs), error => { throw error; }, {schedule:()=>1,clear:()=>{}});
+  poller.start(); poller.invalidate();
+  pending.shift()([job('removed')]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(received, []);
+  pending.shift()([job('retained')]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(received.map(rows=>rows.map(row=>row.id)), [['retained']]);
+  poller.stop();
 });
 
 test('reloaded cleared history is quiet but a newer result for the same job is unread and visible', () => {

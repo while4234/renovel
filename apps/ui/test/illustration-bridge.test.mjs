@@ -12,6 +12,9 @@ const reader = await load("apps/ui/src/illustration-reader.ts");
 
 test("illustration bridge accepts only feature routes and rejects path escapes", () => {
   assert.equal(bridge.illustrationApiPath("/api/projects/aaa-bbb/illustrations?characterPage=2"),"/api/projects/aaa-bbb/illustrations?characterPage=2");
+  assert.equal(bridge.illustrationApiPath("/api/illustration-jobs/delete"), "/api/illustration-jobs/delete");
+  assert.throws(() => bridge.illustrationApiPath("/api/illustration-capabilities/delete"));
+  assert.throws(() => bridge.illustrationApiPath("/api/illustration-jobs/delete-extra"));
   for (const path of ["https://example.org/", "//example.org/", "/api/models", "/api/projects/aaa/illustrations/../../models", "/api/projects/aaa/illustrations/%2f..", "/api/projects/aaa/illustrations#models"]) assert.throws(() => bridge.illustrationApiPath(path));
 });
 test("reader preserves text-image-text order and escapes manuscript and captions", async () => {

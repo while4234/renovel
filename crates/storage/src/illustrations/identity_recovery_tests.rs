@@ -180,7 +180,7 @@ fn schema27_restores_false_redirects_and_proven_assets_without_rewriting_jobs() 
         .unwrap();
     drop(storage);
     let repaired = Storage::open(root.path().join("book.db"), root.path().join("blobs")).unwrap();
-    assert_eq!(repaired.schema_version().unwrap(), 27);
+    assert_eq!(repaired.schema_version().unwrap(), 28);
     let characters = repaired.list_illustration_characters(project).unwrap();
     assert_eq!(
         characters.len(),
@@ -472,6 +472,8 @@ fn schema27_evidence_is_required_and_legacy_packages_cannot_overwrite_new_identi
         "illustration_character_manual_merges",
         "illustration_asset_character_origins",
         "illustration_identity_recovery",
+        "illustration_deleted_image_jobs",
+        "illustration_deleted_prompt_drafts",
     ] {
         value["tables"].as_object_mut().unwrap().remove(table);
     }

@@ -5,6 +5,54 @@
   "x-contract-version": "illustration.v1",
   "description": "Request and response definitions for native, Android, and web illustration clients. Model IDs are explicit; image jobs are never automatically retried.",
   "$defs": {
+    "ImageHistoryDeleteSelection": {
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "format": "uuid" },
+        "jobId": { "type": "string", "format": "uuid" },
+        "expectedStatus": { "$ref": "#/$defs/ImageJobStatus" },
+        "expectedUpdatedAt": { "type": "integer" }
+      },
+      "required": ["projectId", "jobId", "expectedStatus", "expectedUpdatedAt"],
+      "additionalProperties": false
+    },
+    "ImageHistoryDeleteRequest": {
+      "type": "object",
+      "properties": {
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/ImageHistoryDeleteSelection" }, "maxItems": 10000 }
+      },
+      "required": ["jobs"],
+      "additionalProperties": false
+    },
+    "ImageHistoryDeleteSkipped": {
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "format": "uuid" },
+        "reason": { "type": "string", "enum": ["active", "changed", "missing"] }
+      },
+      "required": ["jobId", "reason"],
+      "additionalProperties": false
+    },
+    "ImageHistoryDeleteResult": {
+      "type": "object",
+      "properties": {
+        "deletedJobIds": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+        "deletedPromptDraftIds": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+        "skipped": { "type": "array", "items": { "$ref": "#/$defs/ImageHistoryDeleteSkipped" } }
+      },
+      "required": ["deletedJobIds", "deletedPromptDraftIds", "skipped"],
+      "additionalProperties": false
+    },
+    "ImageHistoryAbandonResponse": {
+      "type": "object",
+      "properties": {
+        "job": { "$ref": "#/$defs/ImageGenerationJob" },
+        "deletedJobIds": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+        "deletedPromptDraftIds": { "type": "array", "items": { "type": "string", "format": "uuid" } }
+      },
+      "required": ["job", "deletedJobIds", "deletedPromptDraftIds"],
+      "additionalProperties": false
+    },
     "ImageJobOverviewEntry": {
       "type": "object",
       "description": "A lightweight global progress entry without generation prompts or reference contents.",
@@ -3806,6 +3854,11 @@
     }
   },
   "x-http-operations": {
+    "POST /api/illustration-jobs/delete": {
+      "handler": "delete_job_history",
+      "request": { "$ref": "#/$defs/ImageHistoryDeleteRequest" },
+      "response": { "$ref": "#/$defs/ImageHistoryDeleteResult" }
+    },
     "GET /api/illustration-jobs": {
       "handler": "global_jobs",
       "request": null,
@@ -3936,7 +3989,7 @@
       "handler": "abandon_job",
       "request": null,
       "response": {
-        "$ref": "#/$defs/ImageJobResponse"
+        "$ref": "#/$defs/ImageHistoryAbandonResponse"
       }
     },
     "POST /api/projects/{projectId}/illustrations/assets": {

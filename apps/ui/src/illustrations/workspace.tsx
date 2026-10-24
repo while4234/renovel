@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { IllustrationClient, ImageJobsChange } from "./client";
+import { historyChangeAffectsProject, type IllustrationClient, type ImageJobsChange } from "./client";
 import { IMAGE_JOBS_CHANGED_EVENT } from "./background-job-state";
 import { AssetImage, AssetLibrary, Empty, Notice, Pager } from "./components";
-import { GenerationPanel } from "./generation-panel";
+import { GenerationPanel, type DraftHistorySource } from "./generation-panel";
 import { InsertReader } from "./reader";
 import { JobHistory } from "./job-history";
 import { CharacterMergeDialog } from "./character-merge";
@@ -55,7 +55,9 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [initialJob, setInitialJob] = useState<ImageJob | null>(null);
-  const drafts = useRef(new Map<string, GeneratorDraft>());
+  const drafts = useRef(new Map<string, { draft: GeneratorDraft; sourceJobId?: string; sourcePromptDraftId?: string | null }>());
+  const removedJobs = useRef(new Set<string>());
+  const removedPromptDrafts = useRef(new Set<string>());
   const loadRevision = useRef(0);
   const panel = useRef<HTMLDivElement>(null);
   const refreshing = useRef(false);
@@ -66,7 +68,7 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     try {
       const result = await client.workspace(projectId, page, search);
       if (revision === loadRevision.current) {
-        setData(result); setError("");
+        setData({ ...result, jobs: result.jobs.filter(job => !removedJobs.current.has(job.id)) }); setError("");
         setSelectedCharacter(value => {
           if (!value) return result.characters.items[0] ?? null;
           // Keep an old identity for one render so the redirect effect can relocate its page.
@@ -122,10 +124,20 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
   useEffect(() => {
     const reconcileJobs = (event: Event) => {
       const change = (event as CustomEvent<ImageJobsChange | undefined>).detail;
-      if (change?.projectId && change.projectId !== projectId) return;
+      if (!historyChangeAffectsProject(change, projectId)) return;
+      for (const id of change?.deletedJobIds ?? []) removedJobs.current.add(id);
+      for (const id of change?.deletedPromptDraftIds ?? []) removedPromptDrafts.current.add(id);
+      for (const [key, cached] of drafts.current) {
+        const promptId = cached.draft.promptDraft?.id ?? cached.sourcePromptDraftId;
+        const promptRemoved = promptId ? removedPromptDrafts.current.has(promptId) : Boolean(cached.sourceJobId && removedJobs.current.has(cached.sourceJobId));
+        if (promptRemoved) drafts.current.set(key, { draft: { ...cached.draft, promptDraft: null, effectivePrompt: "" } });
+        else if (cached.sourceJobId && removedJobs.current.has(cached.sourceJobId)) drafts.current.set(key, { ...cached, sourceJobId: undefined });
+      }
+      setInitialJob(value => value && removedJobs.current.has(value.id) ? null : value);
+      setData(value => value ? { ...value, jobs: value.jobs.filter(job => !removedJobs.current.has(job.id)) } : value);
       const job = change?.job;
       // Preserve the acknowledged task immediately while the full list is reloaded, including after switching targets.
-      if (job?.request?.projectId === projectId) setData(value => value ? { ...value, jobs: [job, ...value.jobs.filter(item => item.id !== job.id)] } : value);
+      if (job?.request?.projectId === projectId && !removedJobs.current.has(job.id)) setData(value => value ? { ...value, jobs: [job, ...value.jobs.filter(item => item.id !== job.id)] } : value);
       void refresh();
     };
     window.addEventListener(IMAGE_JOBS_CHANGED_EVENT, reconcileJobs);
@@ -192,6 +204,7 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     setNotice("图片已删除，正文中的相关插图及封面、主立绘绑定已同步解除。");
   };
   const reuseJob = (job: ImageJob) => {
+    if (removedJobs.current.has(job.id)) return;
     if (job.request.purpose === "cover" && !coverOnly) { setError("请在项目封面编辑中载入此任务。"); return; }
     if (job.request.purpose === "character") openCharacter(job.request.targetId ?? "");
     if (job.request.purpose === "scene") { setTab("scene"); setSelectedSceneId(job.request.targetId ?? ""); }
@@ -205,6 +218,13 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     await refresh();
     setNotice(`已合并到「${target.name}」，立绘已在该角色资产库共同管理。`);
   };
+  const cacheDraft = (draft: GeneratorDraft, source: DraftHistorySource) => {
+    const { sourceJobId } = source;
+    const sourcePromptDraftId = draft.promptDraft?.id ?? source.sourcePromptDraftId;
+    const removed = sourcePromptDraftId ? removedPromptDrafts.current.has(sourcePromptDraftId) : Boolean(sourceJobId && removedJobs.current.has(sourceJobId));
+    drafts.current.set(draftKey, removed ? { draft: { ...draft, promptDraft: null, effectivePrompt: "" } }
+      : { draft, sourceJobId: sourceJobId && !removedJobs.current.has(sourceJobId) ? sourceJobId : undefined, sourcePromptDraftId });
+  };
   return <div className="ri-workspace"><div className="ri-workspace-heading"><div><p className="ri-eyebrow">{data.projectName}</p><h1>{coverOnly ? "封面编辑与生成" : "插图工作台"}</h1></div><div className="ri-actions"><button type="button" disabled={loading || busy} onClick={() => void refresh()}>{loading ? "正在刷新…" : "刷新资料"}</button>{coverOnly ? <button type="button" disabled={busy} onClick={() => void perform(async () => { const asset = await client.importImage(projectId, "cover", null); if (asset) { await setCover(asset.id); setNotice("封面已上传并应用。"); } })}>上传封面</button> : null}</div></div>
     <Notice error>{error}</Notice><Notice>{notice}</Notice>
     {uncertainAssets.length ? <Notice><p>历史图片归属无法确认，已保留当前资产库。</p><details className="ri-recovery-notice"><summary>查看相关角色或图片（{uncertainAssets.length} 张）</summary><p>{uncertainCharacterNames.join("、")}</p></details></Notice> : null}
@@ -216,7 +236,7 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
       </section> : <section><h2>已识别场景</h2><p className="ri-hint">仅展示当前总结中已有的识别场景，生成要求不会修改这些内容。</p><label className="ri-field"><span>章节</span><select value={chapter} onChange={event => { setChapter(event.target.value); setScenePage(1); }}><option value="">全部章节</option>{chapters.map(([id, order]) => <option value={id} key={id}>第 {order + 1} 章</option>)}</select></label>{!scenes.length ? <Empty title="暂无识别场景">先完成章节总结与场景识别。</Empty> : <div className="ri-scene-list">{scenes.slice((Math.min(scenePage, scenePages) - 1) * 5, Math.min(scenePage, scenePages) * 5).map((scene, index) => <button type="button" key={scene.id} className={scene.id === selectedSceneId ? "ri-scene ri-selected" : "ri-scene"} onClick={() => { setSelectedSceneId(scene.id); setInitialJob(null); }}><strong>第 {scene.chapterOrder + 1} 章 · 场景 {(scenePage - 1) * 5 + index + 1}</strong><p>{scene.evidence || "选择场景以确认画面内容"}</p>{scene.reviewRequired ? <small>需要确认原文位置</small> : null}</button>)}</div>}<Pager page={Math.min(scenePage, scenePages)} totalPages={scenePages} total={scenes.length} onChange={setScenePage} /></section>}
     </aside><main className="ri-main" ref={panel}>{purpose === "cover" || targetId ? <>
       {purpose === "character" && selectedCharacter ? <div className="ri-target-summary"><div><p>{selectedCharacter.description}</p><p className="ri-hint">{selectedCharacter.primaryPortraitAssetId ? "已有主立绘，场景图生图会默认选用；可在下方资产库切换。" : targetAssets.length ? "尚未设置主立绘，可在下方资产库指定。" : "首张立绘会自动成为主图，之后可在资产库切换。"}</p></div><button type="button" onClick={() => setEditing(true)}>编辑角色资料</button></div> : null}
-      <GenerationPanel key={`${purpose}/${targetId}/${initialJob?.id ?? "new"}`} projectId={projectId} purpose={purpose} targetId={targetId} title={purpose === "cover" ? "制作作品封面" : purpose === "character" ? selectedCharacter?.name ?? "角色" : `第 ${(activeScene?.chapterOrder ?? 0) + 1} 章场景`} scene={activeScene ?? undefined} workspace={data} client={client} onRefresh={refresh} onJob={job => setData(value => value ? { ...value, jobs: [job, ...value.jobs.filter(item => item.id !== job.id)] } : value)} onOpenCharacter={openCharacter} initialJob={initialJob} savedDraft={drafts.current.get(draftKey)} onDraftChange={draft => drafts.current.set(draftKey, draft)} />
+      <GenerationPanel key={`${purpose}/${targetId}/${initialJob?.id ?? "new"}`} projectId={projectId} purpose={purpose} targetId={targetId} title={purpose === "cover" ? "制作作品封面" : purpose === "character" ? selectedCharacter?.name ?? "角色" : `第 ${(activeScene?.chapterOrder ?? 0) + 1} 章场景`} scene={activeScene ?? undefined} workspace={data} client={client} onRefresh={refresh} onJob={job => setData(value => value ? { ...value, jobs: [job, ...value.jobs.filter(item => item.id !== job.id)] } : value)} onOpenCharacter={openCharacter} initialJob={initialJob} savedDraft={drafts.current.get(draftKey)?.draft} sourceHistory={drafts.current.get(draftKey)} onDraftChange={cacheDraft} />
       <AssetLibrary key={`${purpose}/${targetId}/assets`} assets={targetAssets} client={client} coverId={data.cover?.assetId} primaryPortraitId={purpose === "character" ? selectedCharacter?.primaryPortraitAssetId : null} onSetPrimaryPortrait={purpose === "character" && targetId ? async assetId => { await client.setPrimaryPortrait(projectId, targetId, assetId); await refresh(); setNotice(assetId ? "主立绘已更新，之后选入场景时会默认使用。" : "已取消主立绘，现有图片和已选参考版本保持不变。"); } : undefined} onApplyCover={purpose === "cover" ? async asset => { await setCover(asset.id); await refresh(); } : undefined} onInsert={purpose === "scene" ? setInsertAsset : undefined} onRemove={removeAsset} onSaved={() => setNotice("图片已保存。")} />
     </> : <Empty title={purpose === "scene" ? "选择一个场景" : "选择一个角色"}>选择后可生成、管理图片并查看历史资产。</Empty>}</main></div> : null}
     {tab === "jobs" || coverOnly ? <JobHistory jobs={coverOnly ? data.jobs.filter(job => job.request.purpose === "cover") : data.jobs} projectId={projectId} client={client} onRefresh={refresh} onReuse={reuseJob} /> : null}

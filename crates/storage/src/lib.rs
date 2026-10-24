@@ -33,8 +33,8 @@ use uuid::Uuid;
 
 // Images add durable blob references. Older clients must reject this schema
 // instead of silently discarding assets or garbage-collecting their bytes.
-const SCHEMA_VERSION: i64 = 27;
-const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
+const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 28;
 mod chapter_index;
 pub mod illustration_prompt_tasks;
 mod illustrations;
@@ -9042,6 +9042,19 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                 illustrations::repair_legacy_character_identities(&transaction, None)?;
                 transaction.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES(27, ?1)",
+                    [now()],
+                )?;
+            }
+            transaction.execute_batch(illustrations::MIGRATION_28)?;
+            let has_history_migration: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=28)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_history_migration {
+                illustrations::backfill_abandoned_history(&transaction, None)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(28, ?1)",
                     [now()],
                 )?;
             }

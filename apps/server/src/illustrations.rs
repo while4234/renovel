@@ -14,6 +14,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/illustration-capabilities", get(capabilities))
         .route("/api/illustration-jobs", get(global_jobs))
+        .route("/api/illustration-jobs/delete", post(delete_job_history))
         .route("/api/projects/{project_id}/illustrations", get(workspace))
         .route(
             "/api/projects/{project_id}/illustrations/characters/refresh",
@@ -339,15 +340,31 @@ async fn global_jobs(State(state): State<AppState>) -> ApiResult {
         let projects=store.list_projects().map_err(|err|error(err.into()))?;
         let mut jobs=Vec::new();
         for project in projects {
-            for job in store.list_image_jobs(project.id).map_err(|err|error(err.into()))? {
+            for job in store.list_visible_image_jobs(project.id).map_err(|err|error(err.into()))? {
                 jobs.push((job,project.name.clone()));
             }
         }
         jobs.sort_by_key(|(job,_)|std::cmp::Reverse((matches!(job.status.as_str(),"queued"|"running"|"sent"),job.updated_at,job.id)));
-        let rows:Vec<_>=jobs.into_iter().enumerate().filter(|(index,(job,_))|*index<100||matches!(job.status.as_str(),"queued"|"running"|"sent"))
-            .map(|(_,(job,name))|json!({"id":job.id,"projectId":job.project_id,"projectName":name,"status":job.status,"purpose":job.request.input.purpose,"targetId":job.request.input.target_id,"assetId":job.asset_id,"error":job.error,"createdAt":job.created_at,"updatedAt":job.updated_at})).collect();
+        let rows:Vec<_>=jobs.into_iter()
+            .map(|(job,name)|json!({"id":job.id,"projectId":job.project_id,"projectName":name,"status":job.status,"purpose":job.request.input.purpose,"targetId":job.request.input.target_id,"assetId":job.asset_id,"error":job.error,"createdAt":job.created_at,"updatedAt":job.updated_at})).collect();
         Ok(Json(json!({"jobs":rows})))
     }).await.map_err(|_|invalid("后台图片任务读取失败"))?
+}
+async fn delete_job_history(
+    State(state): State<AppState>,
+    Json(request): Json<ImageHistoryDeleteRequest>,
+) -> ApiResult {
+    if request.jobs.len() > 10_000 {
+        return Err(invalid("一次最多清理 10000 条生成记录，请分批选择"));
+    }
+    tokio::task::spawn_blocking(move || {
+        let result = service(&state)?
+            .delete_job_history(request)
+            .map_err(error)?;
+        Ok(Json(json!(result)))
+    })
+    .await
+    .map_err(|_| invalid("清理生成记录失败，请重试"))?
 }
 async fn capabilities(
     State(state): State<AppState>,
@@ -410,7 +427,9 @@ async fn generate_prompt(
         .map_err(|err| error(err.into()))?;
     if task.status == "succeeded" {
         let draft = store
-            .get_image_prompt_draft(task.draft_id.ok_or_else(|| invalid("提示词任务缺少草稿"))?)
+            .get_visible_image_prompt_draft(
+                task.draft_id.ok_or_else(|| invalid("提示词任务缺少草稿"))?,
+            )
             .map_err(|err| error(err.into()))?;
         return Ok(Json(
             json!({"draft":draft,"requestId":request_id,"visionUsed":false,"task":task}),
@@ -659,9 +678,22 @@ async fn list_prompt_tasks(
     State(state): State<AppState>,
     Path(project_id): Path<EntityId>,
 ) -> ApiResult {
-    Ok(Json(
-        json!({"tasks":storage(&state)?.list_illustration_prompt_tasks(project_id).map_err(|err|error(err.into()))?}),
-    ))
+    let store = storage(&state)?;
+    let mut visible = Vec::new();
+    for task in store
+        .list_illustration_prompt_tasks(project_id)
+        .map_err(|err| error(err.into()))?
+    {
+        if let Some(id) = task.draft_id
+            && store
+                .is_image_prompt_draft_deleted(project_id, id)
+                .map_err(|err| error(err.into()))?
+        {
+            continue;
+        }
+        visible.push(task);
+    }
+    Ok(Json(json!({"tasks":visible})))
 }
 async fn list_prompt_drafts(
     State(state): State<AppState>,
@@ -721,11 +753,23 @@ async fn get_prompt_task(
     State(state): State<AppState>,
     Path((project_id, task_id)): Path<(EntityId, EntityId)>,
 ) -> ApiResult {
-    let task = storage(&state)?
+    let store = storage(&state)?;
+    let task = store
         .get_illustration_prompt_task(task_id)
         .map_err(|err| error(err.into()))?;
     if task.project_id != project_id {
         return Err(invalid("任务不属于当前项目"));
+    }
+    if let Some(id) = task.draft_id
+        && store
+            .is_image_prompt_draft_deleted(project_id, id)
+            .map_err(|err| error(err.into()))?
+    {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"这条生成记录及其草稿已删除"})),
+        )
+            .into_response());
     }
     Ok(Json(json!({"task":task})))
 }
@@ -899,7 +943,7 @@ async fn get_job(
     Path((project_id, job_id)): Path<(EntityId, EntityId)>,
 ) -> ApiResult {
     let service = service(&state)?;
-    let job = service.get_job(job_id).map_err(error)?;
+    let job = service.get_visible_job(project_id, job_id).map_err(error)?;
     if job.project_id != project_id {
         return Err(invalid("任务不属于当前项目"));
     }
@@ -933,8 +977,18 @@ async fn abandon_job(
     if service.get_job(job_id).map_err(error)?.project_id != project_id {
         return Err(invalid("任务不属于当前项目"));
     }
+    let job = service.abandon_job(job_id).map_err(error)?;
+    let store = storage(&state)?;
+    let mut deleted_drafts = Vec::new();
+    if let Some(id) = job.request.prompt_draft_id
+        && store
+            .is_image_prompt_draft_deleted(project_id, id)
+            .map_err(|err| error(err.into()))?
+    {
+        deleted_drafts.push(id);
+    }
     Ok(Json(
-        json!({"job":service.abandon_job(job_id).map_err(error)?}),
+        json!({"job":job,"deletedJobIds":[job_id],"deletedPromptDraftIds":deleted_drafts}),
     ))
 }
 

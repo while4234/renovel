@@ -257,7 +257,7 @@ test("native save cancellation is not reported as a successful save", async () =
 });
 test("abandoning an unknown job uses the explicit abandon route without resubmitting it", async () => {
   const calls = [];
-  const client = new IllustrationClient(async (command, args) => { calls.push({ command, args }); return { success: true }; });
+  const client = new IllustrationClient(async (command, args) => { calls.push({ command, args }); return { success: true, data: { job: { id: "unknown-job" }, deletedJobIds: ["unknown-job"], deletedPromptDraftIds: [] } }; });
   await client.abandon("project", "unknown-job");
   assert.equal(calls.length, 1); assert.equal(calls[0].args.method, "POST");
   assert.equal(calls[0].args.path, "/api/projects/project/illustrations/jobs/unknown-job/abandon");

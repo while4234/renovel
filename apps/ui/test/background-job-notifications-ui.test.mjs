@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'esbuild';
 
-// Real React, localStorage, focus and layout in isolated Chrome. The read-only
-// overview API is a local fixture; these tests are not installed-app acceptance.
+// Real React, localStorage, focus and layout in isolated Chrome. Persistence/CAS
+// endpoints are fixtures; these tests are not installed-app acceptance.
 const require = createRequire(import.meta.url);
 let chromium;
 try { ({ chromium } = require(process.env.RENOVEL_PLAYWRIGHT_MODULE || 'playwright')); }
@@ -19,24 +19,33 @@ const fixture = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BackgroundJobs} from './apps/ui/src/illustrations/background-jobs';
+import {IllustrationClient} from './apps/ui/src/illustrations/client';
 import {IMAGE_JOBS_CHANGED_EVENT} from './apps/ui/src/illustrations/background-job-state';
 import {JOB_DISMISSALS_STORAGE_KEY} from './apps/ui/src/illustrations/background-job-dismissals';
+import {jobEventSignature} from './apps/ui/src/illustrations/background-job-dismissals';
 import {applySelection} from './packages/skin/src/apply';
 import {NIGHT_TOKENS} from './packages/skin/src/model';
-const state={calls:[],opened:[],lastRevision:-1,lastJobs:[],failStorage:false,writes:0};
+const state={calls:[],opened:[],lastRevision:-1,lastJobs:[],failStorage:false,writes:0,jobEventSignature};
 const nativeSetItem=Storage.prototype.setItem;
 Storage.prototype.setItem=function(key,value){
  if(key===JOB_DISMISSALS_STORAGE_KEY){state.writes++;if(state.failStorage)throw new DOMException('Fixture quota failure','QuotaExceededError');}
  return nativeSetItem.call(this,key,value);
 };
-const client={request:async(method,path)=>{
- state.calls.push({method,path});
- if(method!=='GET'||path!=='/api/illustration-jobs')throw Error('Unexpected fixture mutation');
+const client=new IllustrationClient(async(command,args)=>{
+ const {method,path,body}=args;
+ state.calls.push({method,path,body});
+ if(command!=='illustration_request')throw Error('Unexpected fixture command');
+ if(method==='POST'&&path==='/api/illustration-jobs/delete'){
+  const response=await fetch('/fixture-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!response.ok)throw Error('Fixture persistence failure');
+  return response.json();
+ }
+ if(method!=='GET'||path!=='/api/illustration-jobs')throw Error('Unexpected fixture request');
  const response=await fetch('/fixture-jobs');
  const data=await response.json();
  state.lastJobs=data.jobs;state.lastRevision=data.revision;
  return {jobs:data.jobs};
-}};
+},null);
 state.refresh=()=>window.dispatchEvent(new CustomEvent(IMAGE_JOBS_CHANGED_EVENT));
 state.setTheme=mode=>applySelection(document,{schemaVersion:1,mode,customSkinId:mode==='custom'?'glass':null,updatedAt:1},mode==='custom'?{id:'glass',tone:'dark',tokens:NIGHT_TOKENS}:null);
 window.fixture=state;
@@ -56,7 +65,8 @@ async function render(t, jobs, viewport = { width: 320, height: 740 }) {
   const browser = await chromium.launch({ headless: true, ...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL ? { channel: process.env.RENOVEL_PLAYWRIGHT_CHANNEL } : {}) });
   const page = await browser.newPage({ viewport });
   page.setDefaultTimeout(5000);
-  let currentJobs = structuredClone(jobs), revision = 0;
+  let currentJobs = structuredClone(jobs), revision = 0, failure = false;
+  const deletions = [], deleted = new Set();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(async () => {
@@ -64,12 +74,26 @@ async function render(t, jobs, viewport = { width: 320, height: 740 }) {
       assert.deepEqual(errors, [], 'no React/browser errors');
       const calls = await page.evaluate(() => window.fixture.calls);
       assert.ok(calls.length);
-      assert.ok(calls.every(call => call.method === 'GET' && call.path === '/api/illustration-jobs'), 'cleanup never calls a mutation API');
+      assert.ok(calls.every(call => call.method === 'GET' && call.path === '/api/illustration-jobs' || call.method === 'POST' && call.path === '/api/illustration-jobs/delete'), 'cleanup only reads or tombstones history; no generation or asset mutation');
     } finally { await browser.close(); }
   });
   await page.route(origin + '/**', async route => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname === '/fixture-jobs') return route.fulfill({ json: { jobs: currentJobs, revision } });
+    if (pathname === '/fixture-delete') {
+      const selection = route.request().postDataJSON().jobs;
+      deletions.push(selection);
+      if (failure) return route.fulfill({ status: 500, json: { error: 'fixture persistence failure' } });
+      const deletedJobIds = [], skipped = [];
+      for (const item of selection) {
+        const current = currentJobs.find(job => job.id === item.jobId && job.projectId === item.projectId);
+        const reason = !current ? 'missing' : ['queued','sent','running'].includes(current.status) ? 'active' : current.status !== item.expectedStatus || current.updatedAt !== item.expectedUpdatedAt ? 'changed' : null;
+        if (reason) skipped.push({ jobId: item.jobId, reason });
+        else { deletedJobIds.push(item.jobId); deleted.add(item.jobId); }
+      }
+      currentJobs = currentJobs.filter(job => !deleted.has(job.id));
+      return route.fulfill({ json: { deletedJobIds, deletedPromptDraftIds: deletedJobIds.map(id => 'draft-' + id), skipped } });
+    }
     if (pathname === '/fixture.js') return route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text });
     if (pathname === '/fixture.css') return route.fulfill({ contentType: 'text/css', body: css });
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;font-family:Arial,sans-serif;background:var(--bg-base);color:var(--text-primary)}.sidebar-container{width:48px}.menu-items{display:flex;flex-direction:column}#outside{position:absolute;right:0;bottom:0}</style></head><body><nav class="sidebar-container"><div class="menu-items"></div></nav><button id="outside">外部内容</button><div id="app"></div><script src="/fixture.js"></script></body></html>' });
@@ -78,30 +102,32 @@ async function render(t, jobs, viewport = { width: 320, height: 740 }) {
   await page.waitForFunction(() => window.fixture?.lastRevision === 0);
   await page.locator('.ri-background-trigger').waitFor();
   const update = async next => {
-    currentJobs = structuredClone(next); revision++;
+    currentJobs = structuredClone(next).filter(job => !deleted.has(job.id)); revision++;
     await page.evaluate(() => window.fixture.refresh());
     await page.waitForFunction(value => window.fixture.lastRevision === value, revision);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   };
-  return { page, update };
+  return { page, update, deletions, setFailure: value => { failure = value; }, current: () => structuredClone(currentJobs) };
 }
 
-test('single dismissal is explicit, cancel is read-only, and successful storage survives reload without unread', { skip: !chromium }, async t => {
-  const { page } = await render(t, [job('one'), job('two')]);
+test('single persistent delete is explicit, cancel is read-only, and reload keeps deleted history quiet', { skip: !chromium }, async t => {
+  const { page, deletions, current } = await render(t, [job('one'), job('two')]);
   await openPanel(page);
   await row(page, 'one').getByRole('button', { name: '删除通知', exact: true }).click();
-  assert.match(await page.getByRole('alertdialog').innerText(), /图片资产、项目生成历史和任务追溯会保留/);
+  assert.match(await page.getByRole('alertdialog').innerText(), /项目生成记录及不再被其他任务使用的提示词草稿/);
+  assert.match(await page.getByRole('alertdialog').innerText(), /成功图片、封面和正文插图会保留/);
   assert.equal(await noticeStorage(page), null);
   await button(page, '取消').click();
   assert.equal(await row(page, 'one').count(), 1);
+  assert.equal(deletions.length, 0);
   assert.equal(await noticeStorage(page), null);
   await row(page, 'one').getByRole('button', { name: '删除通知', exact: true }).click();
   await confirmClear(page);
   await row(page, 'one').waitFor({ state: 'detached' });
   assert.equal(await row(page, 'two').count(), 1);
-  assert.deepEqual(await page.evaluate(() => window.fixture.lastJobs.map(item => item.id)), ['one', 'two'], 'source history is untouched');
-  const saved = JSON.parse(await noticeStorage(page));
-  assert.equal(saved.events.length, 1);
+  assert.deepEqual(current().map(item => item.id), ['two'], 'server history removed only after acknowledgement');
+  assert.equal(await noticeStorage(page), null, 'new deletion has no device-only dismissal');
+  assert.deepEqual(deletions[0], [{ projectId:'qa-one',jobId:'one',expectedStatus:'succeeded',expectedUpdatedAt:101 }]);
   await page.reload();
   await page.waitForFunction(() => window.fixture?.lastRevision === 0);
   assert.equal(await page.locator('.ri-background-new').count(), 0);
@@ -112,7 +138,7 @@ test('single dismissal is explicit, cancel is read-only, and successful storage 
 
 test('selection survives pagination, select-current-page only adds eligible rows, and deselect does not dismiss', { skip: !chromium }, async t => {
   const jobs = [job('active', 'running'), ...Array.from({ length: 12 }, (_, i) => job(String(i + 1).padStart(2, '0')))];
-  const { page } = await render(t, jobs);
+  const { page, deletions } = await render(t, jobs);
   await openPanel(page);
   assert.equal(await row(page, 'active').getByRole('checkbox').isDisabled(), true);
   await button(page, '选择当前页').click();
@@ -131,22 +157,24 @@ test('selection survives pagination, select-current-page only adds eligible rows
   await button(page, '删除已选（2）').click();
   assert.match(await page.getByRole('alertdialog').innerText(), /删除所选 2 条/);
   await confirmClear(page);
-  assert.equal(JSON.parse(await noticeStorage(page)).events.length, 2);
+  await page.getByRole('alertdialog').waitFor({ state:'detached' });
+  assert.equal(deletions[0].length, 2);
   await button(page, '上一页').click();
   assert.equal(await row(page, '01').count(), 0);
   assert.equal(await row(page, '10').count(), 0);
   assert.equal(await row(page, 'active').count(), 1);
 });
 
-test('clear all retains queued/sent/running, clears unknown only after warning, and reappears when unknown completes', { skip: !chromium }, async t => {
+test('clear all retains queued/sent/running and atomically removes unknown tracking after explicit warning', { skip: !chromium }, async t => {
   const jobs = ['queued', 'sent', 'running', 'succeeded', 'failed', 'cancelled', 'unknown', 'abandoned'].map(status => job(status, status));
   const { page, update } = await render(t, jobs);
   await openPanel(page);
   for (const status of ['queued', 'sent', 'running']) assert.equal(await row(page, status).getByRole('button', { name: '删除通知', exact: true }).isDisabled(), true);
   await button(page, '清空全部通知').click();
   assert.match(await page.getByRole('alertdialog').innerText(), /清空 5 条图片任务通知/);
-  assert.match(await page.getByRole('alertdialog').innerText(), /清理通知不会停止它；后续状态变化会重新显示/);
+  assert.match(await page.getByRole('alertdialog').innerText(), /同时放弃本地追踪，不代表上游停止/);
   await confirmClear(page);
+  await page.getByRole('alertdialog').waitFor({ state:'detached' });
   assert.deepEqual(await page.locator('article[data-job-id]').evaluateAll(items => items.map(item => item.dataset.jobId)), ['queued', 'running', 'sent']);
   assert.equal(await button(page, '清空全部通知').isDisabled(), true);
   assert.equal(await button(page, '清空失败事件').isDisabled(), true);
@@ -155,54 +183,58 @@ test('clear all retains queued/sent/running, clears unknown only after warning, 
   await page.reload();
   await page.waitForFunction(() => window.fixture?.lastRevision === 0);
   assert.equal(await page.locator('.ri-background-new').count(), 0, 'cleared unknown is quiet after reload');
-  await update(jobs.map(item => item.id === 'unknown' ? job('unknown', 'succeeded', { updatedAt: 102 }) : item));
+  await update([...jobs, job('new-result', 'succeeded', { updatedAt:102 })]);
   assert.match(await page.locator('.ri-background-trigger').getAttribute('aria-label'), /1 项新结果/);
   await openPanel(page);
-  assert.equal(await row(page, 'unknown').count(), 1);
-  assert.match(await row(page, 'unknown').innerText(), /已完成/);
+  assert.equal(await row(page, 'new-result').count(), 1);
+  assert.equal(await row(page, 'unknown').count(), 0, 'durable deletion does not resurrect abandoned tracking');
   assert.equal(await row(page, 'failed').count(), 0);
 });
 
 test('clear-failed explicitly covers four non-success states and preserves mixed success and active jobs', { skip: !chromium }, async t => {
   const jobs = ['queued', 'sent', 'running', 'succeeded', 'failed', 'cancelled', 'unknown', 'abandoned'].map(status => job(status, status));
-  const { page } = await render(t, jobs);
+  const { page, deletions } = await render(t, jobs);
   await openPanel(page);
   await button(page, '清空失败事件').click();
   const text = await page.getByRole('alertdialog').innerText();
   assert.match(text, /清空 4 条失败事件通知/);
   assert.match(text, /生成失败、已取消、结果未知和已放弃追踪/);
-  assert.match(text, /不会停止它/);
+  assert.match(text, /不代表上游停止/);
   await confirmClear(page);
+  await page.getByRole('alertdialog').waitFor({ state:'detached' });
   assert.deepEqual(await page.locator('article[data-job-id]').evaluateAll(items => items.map(item => item.dataset.jobId)), ['queued', 'running', 'sent', 'succeeded']);
   assert.equal(await button(page, '清空失败事件').isDisabled(), true);
   assert.equal(await button(page, '清空全部通知').isEnabled(), true);
-  assert.equal(JSON.parse(await noticeStorage(page)).events.length, 4);
+  assert.equal(deletions[0].length, 4);
 });
 
 for (const kind of ['清空全部通知', '清空失败事件']) {
   test(`${kind} freezes exact confirmed events while newer results and arrivals survive`, { skip: !chromium }, async t => {
     const original = [job('failed', 'failed'), job('unknown', 'unknown')];
-    const { page, update } = await render(t, original);
+    const { page, update, deletions } = await render(t, original);
     await openPanel(page);
     await button(page, kind).click();
     await update([original[0], job('unknown', 'succeeded', { updatedAt: 102 }), job('new-failed', 'failed')]);
     assert.match(await page.getByRole('alertdialog').locator('h2').innerText(), /2 条/);
     assert.match(await page.locator('.ri-background-trigger').getAttribute('aria-label'), /2 项新结果/);
     await confirmClear(page);
+    await page.getByRole('alertdialog').waitFor({ state:'detached' });
     assert.equal(await row(page, 'failed').count(), 0);
     assert.equal(await row(page, 'unknown').count(), 1);
     assert.equal(await row(page, 'new-failed').count(), 1);
-    assert.equal(JSON.parse(await noticeStorage(page)).events.length, 1);
+    assert.equal(deletions[0].length, 2, 'original CAS selection frozen; server rejects the changed result');
+    assert.match(await page.getByRole('status').filter({ hasText:'已清理' }).innerText(), /1 条记录.*跳过/);
   });
 }
 
-test('localStorage failure keeps notifications visible with Chinese feedback, and cancelled retry does not hide after reload', { skip: !chromium }, async t => {
-  const { page } = await render(t, [job('one', 'failed')]);
+test('server persistence failure keeps records visible, cancelled retry stays unchanged on reload', { skip: !chromium }, async t => {
+  const { page, setFailure } = await render(t, [job('one', 'failed')]);
   await openPanel(page);
-  await page.evaluate(() => { window.fixture.failStorage = true; });
+  setFailure(true);
   await button(page, '清空失败事件').click();
   await confirmClear(page);
-  assert.match(await page.getByRole('alert').innerText(), /无法保存本机通知清理记录，通知仍然保留/);
+  await page.getByRole('alert').filter({hasText:'清理未完成'}).waitFor();
+  assert.match(await page.getByRole('alert').innerText(), /清理未完成，记录仍然保留/);
   assert.equal(await noticeStorage(page), null);
   assert.equal(await page.getByRole('alertdialog').count(), 1);
   await button(page, '取消').click();
@@ -212,6 +244,41 @@ test('localStorage failure keeps notifications visible with Chinese feedback, an
   await openPanel(page);
   assert.equal(await row(page, 'one').count(), 1);
   assert.equal(await noticeStorage(page), null);
+});
+
+test('legacy v1 migrates only exact terminal signatures and retains a same-id newer result', { skip: !chromium }, async t => {
+  const original = job('old','failed'), before = job('changed','unknown');
+  const { page, deletions } = await render(t, [original,job('changed','succeeded',{updatedAt:102}),job('active','running')]);
+  await page.evaluate(({key,jobs}) => localStorage.setItem(key,JSON.stringify({version:1,events:jobs.map(window.fixture.jobEventSignature)})), {key:storageKey,jobs:[original,before]});
+  await page.reload();
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).events.length === 0, storageKey);
+  assert.deepEqual(deletions[0].map(row=>row.jobId), ['old']);
+  assert.match(await page.locator('.ri-background-trigger').getAttribute('aria-label'), /1 项新结果/);
+  await openPanel(page);
+  assert.equal(await row(page,'old').count(),0);
+  assert.equal(await row(page,'changed').count(),1);
+  assert.equal(await row(page,'active').count(),1);
+});
+
+test('legacy migration persistence failure is visible, retry is explicit, and local marker failure never deletes a newer event', { skip: !chromium }, async t => {
+  const original = job('old','failed');
+  const { page, setFailure, deletions } = await render(t, [original]);
+  await page.evaluate(({key,job}) => localStorage.setItem(key,JSON.stringify({version:1,events:[window.fixture.jobEventSignature(job)]})), {key:storageKey,job:original});
+  setFailure(true);
+  await page.reload(); await openPanel(page);
+  await page.getByRole('alert').filter({hasText:'旧清理记录尚未同步'}).waitFor();
+  assert.equal(await row(page,'old').count(),1);
+  assert.equal(JSON.parse(await noticeStorage(page)).events.length,1);
+  setFailure(false);
+  await page.evaluate(()=>{window.fixture.failStorage=true;});
+  await button(page,'重试迁移').click();
+  await page.getByRole('alert').filter({hasText:'旧清理记录已同步'}).waitFor();
+  assert.equal(await row(page,'old').count(),0,'server acknowledged removal is genuine despite local marker failure');
+  assert.equal(JSON.parse(await noticeStorage(page)).events.length,1);
+  await page.evaluate(()=>{window.fixture.failStorage=false;});
+  await button(page,'重试迁移').click();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).events.length===0,storageKey);
+  assert.equal(deletions.length,2,'retiring an already-migrated marker does not send another delete');
 });
 
 test('checkboxes participate in the focus trap, Escape cancels confirmation and a second Escape closes the panel', { skip: !chromium }, async t => {

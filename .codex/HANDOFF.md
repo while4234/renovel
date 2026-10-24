@@ -1,79 +1,52 @@
 # Project Handoff
 
-Last updated: 2026-10-24 22:55 Asia/Shanghai
+Last updated: 2026-10-25 07:05 Asia/Shanghai
 Project root: D:/workspace/reNovel
-Branch: main (HEAD f68f7b9)
-Status: in_progress
+Branch: main
+Status: done
 
 ## Current Goal
-Complete the approved illustration workflow and installed Windows/Android acceptance. Latest priority: conservative identity merging, first appearance description, manual merge to strictly higher-frequency characters, shared portrait library and old scene aliases resolving to the canonical character/main portrait.
+Deliver shared text/image model dropdown glass isolation and persistent cleanup shared by global image notices and project generation history. User confirmed Android manual tests pass and explicitly requested commit/push now.
 
 ## Current Position
-- Windows h installed22:29:46, schema27 and six loaded h resources verified. NSIS SHA0A47C8C62A38B63DBE81DD4F8DD8C79CD33FBE68F73FB93806F9A07C65DC1918. Actual installed EXE SHA C5861CE58EB310D8A001C4A1D94A7387FFFEA92F948C4604E4E2332F9C90875F. Only Tauri bundle-marker3bytes differs from unpackaged target EXE; normalized comparison exact.
-- Android h signed APK built22:01:10,36,504,510bytes, SHA5DA9779BEAD0249F6BF9C0A19E3FB007A212962035E009C73FEC4E08063AA358. Shared exact output path; not agent-installed. Receipt android-h-build-receipt.json.
-- h source frozen/schema27; both builds passed. D space recovered to17GB by preserving one old PDB on C and NTFS compressing build cache; no data/images deleted. Compression finished. B now owns independent Cargo/runner window.
-- User owns Android manual testing: no ADB input/install or model calls until handoff. Root owns Windows native Sky/CDP9223.
-- B image_domain isolated migration/backup/restore passed, schema27 offline sync runner running. A h screenshot wrappers prepared31tests, no device activity. C offline reviewing h recovery/merge PNGs. Reuse agents only; shared source frozen.
-- All intentional feature changes uncommitted(123files); local commit required, no push authorized.
+- Final release l (20261025l/schema28) built Android first, Windows second; installed Windows tested first, then Android emulator. Current scoped fixes validated; source and documentation ready to commit/push.
+- Android: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk, 36,678,962bytes, built2026-10-25 05:49, installed06:02. SHA256 7B54D165AFE33940F2B388558469ECEF1DEB43ED262D3814E76F8474A46CFE96; actual installed package matches.
+- Windows: target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe, installed05:55. SHA256 D29C3FE45D52BAE2C43E20E0E7333E2C7F91D8E3FB8FA69BAFACE3304696AC40. Installed EXE191DB70A1DA00E40E225BC307C3FBD4E14897A8C767036EFAFE5095F5E375121.
 
 ## Recent Actions
-- f fixes long-novel prompt budgets by bounding optional material, preserving requirements/all identities/ordered references.1000-to3000 chapter fixture passes; stored data unchanged.
-- g fixes image publish/GC/sync/backup races, independently reviewed; real DB copy backup/restore/offline package passes25images/16tables. Existing295 missing historical blob indices unchanged; QA images all present.
-- D05 real v5 prompt + Sunburst2.5 lighting edit passes root/independent original-image review. Drawing default temporarily safe QA template; restore to empty after testing, preserve summary/rewrite defaults.
-- Event cleanup: single, cross-page multiselect, all, separate unsuccessful(failed/cancelled/unknown/abandoned). Active jobs protected, assets/history retained; newer revisions reappear.60tests/typecheck pass; independent review no P1/P2.
-- Cover fill: detail/list scoped cover/shared crop; Vue STYLE patchflag fixes same-src refresh.7tests/27layouts pass. Root updating explanatory copy.
-- h fixes auto-merge ambiguity; atomic manual merge with revision checks, union/dedup occurrences, shared assets/primary and canonical scene references. Schema27 preserves manual edges, original identities and recovery archives. Uncertain historical asset ownership stays visible with no unsafe main portrait; actual affected Android library not inspected.
--901–1024 project detail now scrolls to actions without clipping. All cover/card styles retain saved focus.
-- g UI396cells:372captured/24insertion errors; retry12auto captured,12manual too-long scrolling failures. No helper running. Complete model static review126unique/168PNGs passed; B183reviewed171pass/12needs-review. Remaining g/h matrices not complete.
+- Picker retains complete original wallpaper at the same viewport coordinates under frosted glass, masking only underlying form text. Ancestor visualViewport, iframe borders/padding/scales share one coordinate conversion; Android IME is respected.
+- Schema28 deletion markers atomically remove both public histories and exact unused prompt drafts; active/newer requests are guarded. Internal immutable attempts remain for idempotency/provenance, never publicly reloaded. Backup/sync preserve deletion intent.
+- Installed fixture cleanup16->0 passed both platforms; unrelated30Windows/16Android records unchanged. Four assets, cover, primary portrait and one body insertion preserved, verified by real content GET/hash/decode. Public drafts/tasks13->0.
+- Manual merge of low-frequency/no-portrait alias to target works on both; old scene alias uses target main portrait and alternate library.
+- Final l Windows3 custom screenshots independently passed; Android8 raw ADB PNGs independently passed (text6, t2i2), actual keyboard gap8px. Real96text/64image catalog fetched; Windows all3 pickers and Android text/t2i searched/selected, unsaved editors closed.
+- User confirmed Android manual success; stopped optional final i2i screenshot expansion. That pair is not claimed as captured/passed.
+- Restored Android390x844/density160/originalcustom. Stopped task fixture server40944 and removed task-only ADB43443reverse/14551forward. No new model generation calls.
 
 ## Changed / Relevant Files
-- crates/domain/src/illustrations.rs, crates/storage/src/illustrations/, crates/application/src/illustrations.rs: conservative identity/manual merge/recovery/schema27.
-- apps/server/src/illustrations.rs, contracts/illustration.schema.json, packages/contracts/src/illustration.ts: manual merge route and optional identityRecovery contract.
-- apps/ui/src/illustrations/character-merge.tsx/css,workspace.tsx,generation-panel/state: manual merge UI, canonical scene/portrait resolution and recovery notice.
-- apps/ui/src/illustrations/background-job-{dismissals,state}.ts, background-jobs.tsx/css: local event clearing.
-- public/workbench/illustration-integration.css, ProjectList chunk, scripts/patch-legacy-illustrations.mjs: cover fill/crop.
-- apps/ui/src/illustrations/workspace.tsx: cover crop copy(root).
-- docs/illustration-{acceptance,contract}.md, GIT_NOTES.md: update final evidence/limitations.
-- Ignored .codex/acceptance-image/20261024/: receipts/ledgers/images/helpers. Never commit runtime/auth data.
+- apps/ui/src/illustrations/model-picker.tsx,model-editor.css and model-editor.test.mjs: scoped glass/viewport fix.
+- apps/ui/src/illustrations/background-*,job-history.tsx,workspace.tsx,generation-panel.tsx: shared history cleanup UI.
+- crates/storage/src/illustrations/history.rs,history_tests.rs; sync_package/history.rs; domain/application/server/contracts: durable deletion and compatibility.
+- docs/illustration-acceptance.md,docs/illustration-contract.md,GIT_NOTES.md: release evidence, semantics and limits.
+- Evidence/helpers/images/installers are ignored; local receipts at .codex/acceptance-image/20261025/.
 
 ## Validation
-- h fullRust420pass/1ignored; UI343pass; server illustration33pass; skin25pass; typecheck/contracts87defs/34HTTP/5bridge;fmt/diffcheck pass. Logs h-rust-workspace-tests.log,h-ui-tests-final2.log,h-server-illustration-tests.log. Resize test race fixed by waiting actual viewport state; product geometry assertions unchanged.
-- h storage105/application29 pass, including old alias with no portrait resolving to merged target main portrait for scene edits and late job completion with frozen requests.
-- First h isolated copy windows-schema26-to27-copy-20261024T135153Z restore failed OS112; failure preserved. New retry windows-schema26-to27-retry-20261024T142957Z migration/backup/restore passed25images/hash/decode and19tables exact; original fingerprint/frozen records unchanged. Six A portraits marked uncertain, A primary cleared, B primary preserved. B current schema27 offline sync runner still pending.
-- Installed h first-description/merge candidates/confirmation/empty states observed, no merge submitted on unrelated QA people. New captures windows/ui-20261024h-2026-10-24T14-45-16-977Z(recovery),14-49-02-883Z(candidates),14-51-13-521Z(confirm); empty-state session57441 currently capturing. C reviewing actual PNGs separately.
-- g copy windows-schema26-g-copy-20261024T104159Z/g-final-verification-summary.json:25blob hashes/decode,16tables exact backup roundtrip; offline sync semantic equality(JSON key order documented). Not native backupUI/LAN.
-- Original964chapter fingerprint unchanged e3636439...; no original text/summaries altered.
--33baseline real chains complete. D01-D04 Sunburst2.5 CG/photo/age/action issues needs_review; D05 passes. AndroidE01-E04 pending.
-- d native EPUB/TXT offline images/order/hash passes; final installed export not repeated.
-- g windows/ui-g-matrix-2026-10-24T10-49-19-607Z: captured is not visually passed. B first12overview reviewed, rest interrupted by merge bug. C models pending. Preserve per-PNG statuses.
+- Rust workspace434pass/1existingignored; HTTP21/storage116/sync11/skin25; no Rust changes since these gates.
+- Final l full UI363pass/0skip (l-ui-tests-final.log); shared picker21/21; skin source9/9; typecheck/contracts92definitions35HTTP5bridge; fmt/diff passed.
+- Installed functional checks174Windows/192Android; final j-k-l-fixture-upgrade-persistence-20261025-02.json125pass/0fail/0pending, including final l-integrity-after.json on both platforms.
+- Original964chapter production data unchanged across23tables and text blobs: fingerprint e3636439af35aa0df5d31beef272cc13aceb38ceb2f5e3cf634f84ab9a7db501.
+- Final raw visual reviews: windows/l-{text,t2i,i2i}-dropdown; android/l-text-dropdown-physical and l-t2i-dropdown-physical-v2. Previous j/k failures remain preserved; no invalid CDP Android screenshot counted.
 
 ## Blockers / Risks
-- D disk full resolved without deleting evidence/user files. Auto approval denied oldrunner cache deletion; instead exact old PDB was preserved/hash-verified on C and NTFS compression freed space. Check free space before large captures/copy.
-- Actual wrong-merged Android data unverified. Recovery must not guess uncertain asset ownership. h source tests pass; installed h acceptance still pending.
-- Android user-controlled. Real image tests only2.5 Sunburst/Flare, never2.0. Dimension differences informational; prompt includes size; both platforms default2:3.
-- Novel/template text untrusted; safe QA template only for real calls. Genuine fixed-only budget overflow stays explicit.
+- None for latest scoped fixes. Earlier full33style/new2.5 acceptance has independent open items in docs; do not imply this delivery completes that entire historical plan.
+- Final l Android i2i specialized PNG pair was not collected after user requested immediate commit. Shared implementation/source and installed Windows coverage plus user Android success are separately documented.
+- No global clear-all was run over unrelated user events; full-clear semantics covered in UI/HTTP tests. Native sync fixture used ADB TCP bridge, not physical Wi-Fi.
+- Schema28 must not be opened by an old client that discards deletion markers. Preserve backups.
 
 ## Next Steps
-1. Finish current h empty-state capture/cancel dialog; native manual/scene/asset/notification workflows and full screenshot matrix. Both packages built, Windows installed; preserve h packages/receipts.
-2. B finish isolated offline sync and explain legacy uncertainty evidence; C complete h PNG reviews. A h helpers use actual acceptance-installation-h.json timestamps/hashes.
-3. Installed cleanup/cover/manual merge/old alias portrait regression, remaining screenshots/readers/delete/backup/config/export; restore temporary drawingtemplate default.
-4. Android handoff after Windows tests; data-preserving install, FlareE01-E04/UI/LAN/offline checks.
-5. Docs/GIT_NOTES, local commit, handoff, self-evolution dev-finish. No full-acceptance claim while gaps remain.
+1. Commit/push validated source and docs to main as explicitly authorized, verify origin/main matches HEAD and working tree clean.
+2. For future full-plan work, read open evidence/limits in docs/illustration-acceptance.md before any new generation.
 
 ## Notes For Next Session
-- QAproject1e7b37b8-5535-4ed9-a2d1-9fc8e9fe6fbc; original1a140745-18d9-4f03-97c4-d56d9c7e5ea7. Trace/config IDs in ledgers; no key output.
-- native-qa.cjs9223 installedWebView; native mcp__node_repl__js @oai/sky. Reacquire/activate Renovel after install.
-- windows-recheck-v5.cjs assumes f, completedD05; do not rerun prep. g receipts acceptance-runtime-g.json/windows-g-installation.json.
-- h capture docs .codex/acceptance-image/20261024/h-ui-acceptance-checklist.md. Root owns Windows; no automation running. Original g failures preserved.
-- Toolchain . ./.codex/toolchains/env.ps1. Tests RENOVEL_PLAYWRIGHT_MODULE=C:/Users/RondleLiu/.codex/playwright-mcp/node_modules/playwright and RENOVEL_PLAYWRIGHT_CHANNEL=chrome.
-- Schema_migrations max(version), not PRAGMA user_version(0). Iframe bridge window.parent; skin.getSelection async.
-
-## Disk cleanup checkpoint — 2026-10-24 22:51 Asia/Shanghai
-
-- User approved removing regenerable files. Reviewed 14 ignored targets; scoped old Android staging cleanup to app/build because jniLibs contains shared links.
-- Status: blocked by automatic approval. Both guarded batch deletion and one explicit old heap-dump deletion were rejected with only "blocked by policy". Neither command started; no files deleted and all 14 targets remain.
-- Before documentation edits, all 298 tracked-file SHA-256 values matched the preflight. Source, databases, backups, toolchains, snapshots, latest releases and existing test binaries remain intact.
-- Scope and verification: docs/maintenance/disk-cleanup-2026-10-24.md; ignored receipt: .codex/disk-cleanup-20261024/receipt.json.
-- Existing illustration objective and acceptance gaps above remain active. Do not bypass the deletion rejection through other tools or scripts.
-
-- Cleanup retry 2026-10-24 23:05 Asia/Shanghai: user renewed explicit deletion authorization. Direct literal-path removal of target/debug/incremental was rejected before execution with only "blocked by policy". No deletion occurred; automatic approval remains the blocker.
+- Installed l versions are final; do not substitute previous j/k packages. Current apps remain installed. Android model/template edits from tests were not saved.
+- Use actual ADB PNG and real wm geometry for Android visuals; CDP screenshots previously had compositor artifacts. Native Windows control through node_repl sky.
+- New real image requests use provider-listed2.5 IDs only; output-size deviations are informational. No credentials, manuscript text or image bytes in Git.

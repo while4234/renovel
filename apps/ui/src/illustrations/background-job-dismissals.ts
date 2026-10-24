@@ -1,4 +1,4 @@
-import type { ImageJobOverviewEntry } from "@renovel/contracts/illustration";
+import type { ImageHistoryDeleteSelection, ImageJobOverviewEntry } from "@renovel/contracts/illustration";
 
 export const JOB_DISMISSALS_STORAGE_KEY = "renovel.illustration-job-dismissals.v1";
 const DISMISSIBLE_STATUSES = new Set<ImageJobOverviewEntry["status"]>(["succeeded", "failed", "cancelled", "unknown", "abandoned"]);
@@ -54,11 +54,16 @@ export function readJobDismissals(storage: NoticeStorage): Set<string> {
   return new Set(document.events as string[]);
 }
 
-/** Commit storage first; callers must not hide notifications when this throws. */
-export function saveJobDismissals(storage: NoticeStorage, previous: ReadonlySet<string>, signatures: readonly string[]): Set<string> {
-  const merged = new Set([...readJobDismissals(storage), ...previous, ...signatures]);
-  storage.setItem(JOB_DISMISSALS_STORAGE_KEY, JSON.stringify({ version: 1, events: [...merged] }));
-  return merged;
+/** Only retire the legacy snapshot after the server has acknowledged migration.
+ * A concurrent window's newly added legacy entries must remain available. */
+export function retireLegacyDismissals(storage: NoticeStorage, acknowledged: ReadonlySet<string>): Set<string> {
+  const remaining = new Set([...readJobDismissals(storage)].filter(signature => !acknowledged.has(signature)));
+  storage.setItem(JOB_DISMISSALS_STORAGE_KEY, JSON.stringify({ version: 1, events: [...remaining] }));
+  return remaining;
+}
+
+export function historyDeleteSelection(job: ImageJobOverviewEntry): ImageHistoryDeleteSelection {
+  return { projectId: job.projectId, jobId: job.id, expectedStatus: job.status, expectedUpdatedAt: job.updatedAt };
 }
 
 /** Resolve only frozen events that are still dismissible; never consume a newer result. */

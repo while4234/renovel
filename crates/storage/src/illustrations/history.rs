@@ -1,0 +1,289 @@
+//! User-visible history removal preserves immutable provider attempts and asset
+//! provenance. Tombstones also prevent a deleted request from being submitted again.
+use super::*;
+use rusqlite::{Connection, TransactionBehavior};
+use std::collections::HashSet;
+
+fn job_deleted(
+    connection: &Connection,
+    project: EntityId,
+    id: EntityId,
+) -> Result<bool, StorageError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM illustration_deleted_image_jobs WHERE project_id=?1 AND job_id=?2)",
+        params![project.to_string(), id.to_string()], |row| row.get(0),
+    )?)
+}
+
+pub(super) fn require_job_history_visible(
+    connection: &Connection,
+    project: EntityId,
+    id: EntityId,
+) -> Result<(), StorageError> {
+    if job_deleted(connection, project, id)? {
+        return Err(invalid(
+            "ILLUSTRATION_HISTORY_DELETED: this generation record was deleted; start a new request explicitly",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_prompt_draft_visible(
+    connection: &Connection,
+    project: EntityId,
+    id: EntityId,
+) -> Result<(), StorageError> {
+    let hidden: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM illustration_deleted_prompt_drafts WHERE project_id=?1 AND draft_id=?2)",
+        params![project.to_string(), id.to_string()], |row| row.get(0),
+    )?;
+    if hidden {
+        return Err(invalid(
+            "ILLUSTRATION_HISTORY_DELETED: this prompt draft is no longer available",
+        ));
+    }
+    Ok(())
+}
+
+fn tombstone_job(connection: &Connection, job: &ImageGenerationJob) -> Result<(), StorageError> {
+    connection.execute(
+        "INSERT OR IGNORE INTO illustration_deleted_image_jobs(project_id,job_id,deleted_at) VALUES(?1,?2,?3)",
+        params![job.project_id.to_string(),job.id.to_string(),now()],
+    )?;
+    Ok(())
+}
+
+fn hide_unused_drafts(
+    connection: &Connection,
+    jobs: &[ImageGenerationJob],
+) -> Result<Vec<EntityId>, StorageError> {
+    let mut deleted = Vec::new();
+    let mut seen = HashSet::new();
+    for job in jobs {
+        let Some(id) = job.request.prompt_draft_id else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        // A draft can be reused by several jobs. Only this exact revision is
+        // removed, and only after every visible consumer has gone. An active
+        // prompt attempt may be between draft publication and terminal commit.
+        let removable: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM image_prompt_drafts d WHERE d.id=?1 AND d.project_id=?2
+             AND NOT EXISTS(SELECT 1 FROM image_generation_jobs j WHERE j.project_id=d.project_id
+                 AND json_extract(j.payload_json,'$.request.promptDraftId')=d.id
+                 AND NOT EXISTS(SELECT 1 FROM illustration_deleted_image_jobs x WHERE x.job_id=j.id))
+             AND NOT EXISTS(SELECT 1 FROM illustration_prompt_tasks t WHERE t.project_id=d.project_id
+                 AND t.request_id=d.draft_key AND t.status IN ('queued','running')))",
+            params![id.to_string(),job.project_id.to_string()], |row|row.get(0),
+        )?;
+        if removable {
+            connection.execute(
+                "INSERT OR IGNORE INTO illustration_deleted_prompt_drafts(project_id,draft_id,deleted_at) VALUES(?1,?2,?3)",
+                params![job.project_id.to_string(),id.to_string(),now()],
+            )?;
+            deleted.push(id);
+        }
+    }
+    Ok(deleted)
+}
+
+pub(crate) fn backfill_abandoned_history(
+    connection: &Connection,
+    project: Option<EntityId>,
+) -> Result<(), StorageError> {
+    let payloads = {
+        let mut statement=connection.prepare("SELECT payload_json FROM image_generation_jobs WHERE status='abandoned' AND (?1 IS NULL OR project_id=?1)")?;
+        statement
+            .query_map([project.map(|id| id.to_string())], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let jobs = payloads
+        .iter()
+        .map(|value| decode::<ImageGenerationJob>(value))
+        .collect::<Result<Vec<_>, _>>()?;
+    for job in &jobs {
+        tombstone_job(connection, job)?;
+        connection.execute(
+            "DELETE FROM image_job_references WHERE job_id=?1",
+            [job.id.to_string()],
+        )?;
+    }
+    hide_unused_drafts(connection, &jobs)?;
+    Ok(())
+}
+
+impl Storage {
+    pub fn is_image_job_deleted(
+        &self,
+        project: EntityId,
+        id: EntityId,
+    ) -> Result<bool, StorageError> {
+        let connection = self.read_lock()?;
+        job_deleted(&connection, project, id)
+    }
+
+    pub fn is_image_prompt_draft_deleted(
+        &self,
+        project: EntityId,
+        id: EntityId,
+    ) -> Result<bool, StorageError> {
+        let connection = self.read_lock()?;
+        Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM illustration_deleted_prompt_drafts WHERE project_id=?1 AND draft_id=?2)",params![project.to_string(),id.to_string()],|row|row.get(0))?)
+    }
+
+    pub fn list_visible_image_jobs(
+        &self,
+        project: EntityId,
+    ) -> Result<Vec<ImageGenerationJob>, StorageError> {
+        self.illustration_payloads("SELECT j.payload_json FROM image_generation_jobs j WHERE j.project_id=?1 AND NOT EXISTS(SELECT 1 FROM illustration_deleted_image_jobs d WHERE d.job_id=j.id) ORDER BY j.updated_at DESC,j.id",project)
+    }
+
+    pub fn get_visible_image_job(
+        &self,
+        project: EntityId,
+        id: EntityId,
+    ) -> Result<ImageGenerationJob, StorageError> {
+        let connection = self.read_lock()?;
+        let payload:Option<String>=connection.query_row("SELECT j.payload_json FROM image_generation_jobs j WHERE j.project_id=?1 AND j.id=?2 AND NOT EXISTS(SELECT 1 FROM illustration_deleted_image_jobs d WHERE d.job_id=j.id)",params![project.to_string(),id.to_string()],|row|row.get(0)).optional()?;
+        decode(&payload.ok_or_else(|| missing("image job", id))?)
+    }
+
+    pub fn list_visible_image_prompt_drafts(
+        &self,
+        project: EntityId,
+    ) -> Result<Vec<ImagePromptDraft>, StorageError> {
+        self.illustration_payloads("SELECT d.payload_json FROM image_prompt_drafts d WHERE d.project_id=?1 AND NOT EXISTS(SELECT 1 FROM illustration_deleted_prompt_drafts x WHERE x.draft_id=d.id) ORDER BY d.revision DESC,d.id",project)
+    }
+
+    pub fn get_visible_image_prompt_draft(
+        &self,
+        id: EntityId,
+    ) -> Result<ImagePromptDraft, StorageError> {
+        let connection = self.read_lock()?;
+        let payload:Option<String>=connection.query_row("SELECT d.payload_json FROM image_prompt_drafts d WHERE d.id=?1 AND NOT EXISTS(SELECT 1 FROM illustration_deleted_prompt_drafts x WHERE x.draft_id=d.id)",[id.to_string()],|row|row.get(0)).optional()?;
+        decode(&payload.ok_or_else(|| missing("image prompt draft", id))?)
+    }
+
+    /// Every selection is checked under the same write lock as publication and
+    /// cancellation. New/active events are reported, never silently removed.
+    pub fn delete_image_history(
+        &self,
+        selections: &[ImageHistoryDeleteSelection],
+    ) -> Result<ImageHistoryDeleteResult, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut result = ImageHistoryDeleteResult::default();
+        let mut deleted = Vec::new();
+        let mut seen = HashSet::new();
+        for selection in selections {
+            if !seen.insert((selection.project_id, selection.job_id)) {
+                continue;
+            }
+            let payload: Option<String> = transaction
+                .query_row(
+                    "SELECT payload_json FROM image_generation_jobs WHERE project_id=?1 AND id=?2",
+                    params![
+                        selection.project_id.to_string(),
+                        selection.job_id.to_string()
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(payload) = payload else {
+                result.skipped.push(ImageHistoryDeleteSkipped {
+                    job_id: selection.job_id,
+                    reason: "missing".into(),
+                });
+                continue;
+            };
+            let mut job: ImageGenerationJob = decode(&payload)?;
+            if job_deleted(&transaction, job.project_id, job.id)? {
+                result.deleted_job_ids.push(job.id);
+                deleted.push(job);
+                continue;
+            }
+            let reason = if matches!(job.status.as_str(), "queued" | "sent" | "running") {
+                Some("active")
+            } else if job.status != selection.expected_status
+                || job.updated_at != selection.expected_updated_at
+            {
+                Some("changed")
+            } else if !matches!(
+                job.status.as_str(),
+                "succeeded" | "failed" | "cancelled" | "unknown" | "abandoned"
+            ) {
+                Some("active")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                result.skipped.push(ImageHistoryDeleteSkipped {
+                    job_id: job.id,
+                    reason: reason.into(),
+                });
+                continue;
+            }
+            if job.status == "unknown" {
+                job.status = "abandoned".into();
+                job.error = Some(
+                    "Unknown upstream outcome explicitly abandoned while deleting its local record"
+                        .into(),
+                );
+                job.updated_at = now();
+                transaction.execute("UPDATE image_generation_jobs SET status=?1,payload_json=?2,updated_at=?3 WHERE id=?4",params![job.status,encode(&job)?,job.updated_at,job.id.to_string()])?;
+            }
+            transaction.execute(
+                "DELETE FROM image_job_references WHERE job_id=?1",
+                [job.id.to_string()],
+            )?;
+            tombstone_job(&transaction, &job)?;
+            result.deleted_job_ids.push(job.id);
+            deleted.push(job);
+        }
+        result.deleted_prompt_draft_ids = hide_unused_drafts(&transaction, &deleted)?;
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// The explicit abandon action removes both visible entries atomically.
+    /// Internal rows remain available for idempotency and image provenance.
+    pub fn abandon_image_job_and_delete_history(
+        &self,
+        id: EntityId,
+    ) -> Result<ImageGenerationJob, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let payload: Option<String> = transaction
+            .query_row(
+                "SELECT payload_json FROM image_generation_jobs WHERE id=?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut job: ImageGenerationJob =
+            decode(&payload.ok_or_else(|| missing("image job", id))?)?;
+        if !matches!(job.status.as_str(), "unknown" | "abandoned") {
+            return Err(invalid(
+                "ILLUSTRATION_CONFLICT: only an unknown outcome can be abandoned",
+            ));
+        }
+        if job.status == "unknown" {
+            job.status = "abandoned".into();
+            job.error = Some("Unknown upstream outcome explicitly abandoned locally".into());
+            job.updated_at = now();
+            transaction.execute("UPDATE image_generation_jobs SET status=?1,payload_json=?2,updated_at=?3 WHERE id=?4",params![job.status,encode(&job)?,job.updated_at,id.to_string()])?;
+        }
+        transaction.execute(
+            "DELETE FROM image_job_references WHERE job_id=?1",
+            [id.to_string()],
+        )?;
+        tombstone_job(&transaction, &job)?;
+        hide_unused_drafts(&transaction, std::slice::from_ref(&job))?;
+        transaction.commit()?;
+        Ok(job)
+    }
+}

@@ -210,7 +210,7 @@ fn schema_26_merges_legacy_libraries_without_rewriting_frozen_history_and_comple
         directory.path().join("blobs"),
     )
     .unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 27);
+    assert_eq!(upgraded.schema_version().unwrap(), 28);
     // Assert immediately after the FK-disabled migration. A refresh would
     // rebuild occurrences and hide the old-ID rows left by early schema26.
     assert_occurrence_foreign_keys(&upgraded);
@@ -574,7 +574,7 @@ fn already_schema26_open_repairs_redirected_occurrences_before_sync_without_refr
         directory.path().join("blobs"),
     )
     .unwrap();
-    assert_eq!(repaired.schema_version().unwrap(), 27);
+    assert_eq!(repaired.schema_version().unwrap(), 28);
     assert_occurrence_foreign_keys(&repaired);
     let characters = repaired.list_illustration_characters(project).unwrap();
     assert_eq!(characters.len(), 1);

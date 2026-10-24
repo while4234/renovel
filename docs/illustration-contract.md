@@ -1,16 +1,56 @@
 # Illustration implementation contract
 
-Status: implementation contract, 2026-10-24. Domain/storage DTOs live in
+Status: implementation contract, 2026-10-25. Domain/storage DTOs live in
 `crates/domain/src/illustrations.rs`; transport adapters use camelCase JSON.
 
 ## Ownership
 
 - Main agent: HTTP routes, central model CRUD, legacy bridge/hooks, contract/build integration and native acceptance.
 - Image API agent: image provider transport/capabilities and independent prompt templates/model resolution.
-- Domain agent: character/scene/assets/jobs/drafts/placement storage, schema 27, sync and EPUB.
+- Domain agent: character/scene/assets/jobs/drafts/placement storage, schema 28, sync and EPUB.
 - UI agent: maintainable `apps/ui/src/illustrations` overlay, styles and component logic tests.
 
-## Shared input
+## Shared model picker and durable history cleanup (l)
+
+Text and image model selectors use the same editable dropdown. In custom skin
+mode, only the popup repaints a clipped, viewport-aligned copy of the complete
+host wallpaper beneath its existing glass tint. It hides intervening form text
+without changing other surfaces, wallpaper crop, scale or opacity. The popup
+tracks iframe geometry and the intersection of every accessible ancestor's visual
+viewport, including keyboard resize/scroll when the embedded viewport itself does
+not change. Borders, CSS padding (including the Android safe area) and independent
+axis scaling are mapped into local coordinates through one shared content-origin
+conversion used by both bounds and wallpaper alignment.
+Short keyboard viewports keep search, close and scrollable options in the popup;
+only redundant explanations collapse. Popup bounds
+remain inside the visible host intersection when the input has scrolled outside
+the viewport; resizing does not leave the dropdown beyond the screen edge.
+
+`POST /api/illustration-jobs/delete` accepts `jobs` containing `projectId`,
+`jobId`, `expectedStatus` and `expectedUpdatedAt`. Its atomic result reports
+`deletedJobIds`, exact `deletedPromptDraftIds`, and skipped IDs with
+`active | changed | missing` reasons. Single, selected, all and unsuccessful-only
+cleanup share this route. The explicit abandon route returns the same deletion
+IDs alongside the internal abandoned job. Both public history views, loaded
+job/draft state and draft selection lists remove those IDs immediately.
+
+Schema 28 stores deletion tombstones, backfills old abandoned attempts, and
+migrates exact legacy local notification signatures through the server. The
+internal immutable attempt remains for idempotency and asset provenance; it
+cannot be replayed or loaded as a draft. Only the exact draft revision with no
+visible consumers is hidden. Other revisions, successful images, primary
+portraits, covers and body placements remain. Active tasks and events changed
+since confirmation are not deleted. Deleting unknown outcomes abandons local
+tracking without claiming that the upstream request stopped.
+
+Current-schema sync merges deletion intent monotonically when the same internal
+attempts are present. Concurrent deletions on two devices converge. A newly
+visible consumer can retain a shared exact draft. Old-schema packages or packages
+missing/changing a locally deleted attempt are rejected instead of resurrecting
+history or discarding idempotency. Backup and project deletion include both new
+tombstone tables.
+
+## Shared input fields
 
 `purpose`: `cover | character | scene`. `targetId` is null for cover.
 `mode`: `text_to_image | image_to_image`.
@@ -295,6 +335,20 @@ sync matched all parsed values and non-JSON fields, with eight JSON-key-order-on
 raw differences retained as separate evidence. This uses an isolated g-source
 runner, not the installed backup UI or native transfer. Cross-device network
 synchronization and the complete resolution/theme UI matrix remain unverified.
+
+The schema27 runner also passed on a fresh read-only schema26 Windows QA snapshot:
+25 actual images decoded and hashed identically in the migrated, restored and
+offline-imported databases. Backup matched all 19 captured tables exactly; local
+package v3/schema27 export/apply matched stable keys, non-JSON fields and parsed
+JSON values. Nine raw JSON-key-order differences remain separately recorded.
+The package preserves one redirect, nine asset origins and one recovery receipt;
+the manual-edge table was empty, so populated manual merges remain source-test
+coverage for this run. Six historical portraits retained their original library
+but received an uncertain-identity receipt, with one previous primary cleared.
+This is conservative evidence handling, not proof that the pictures depict the
+wrong person. The original-work fingerprint is unchanged. See the schema27
+round-trip report in `illustration-acceptance.md`; this does not exercise the
+separate affected Android library or native Windows/Android network transfer.
 
 Artifacts belong in ignored `.codex/acceptance-image/`; do not commit credentials,
 private manuscript excerpts or generated image artifacts.

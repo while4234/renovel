@@ -10,6 +10,11 @@
 .ri-model-editor .ri-model-id-input{resize:vertical;line-height:1.5;min-height:76px}
 .ri-picker-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .ri-model-candidates{border:1px solid var(--border-default);border-radius:10px;background:var(--surface-1);padding:12px;margin-top:10px}
+/* This clipped wallpaper uses the host viewport's size and coordinates. Only
+   the popup's backdrop is isolated; its glass tint and other surfaces stay intact. */
+.ri-model-popup-backdrop{position:fixed;z-index:79;overflow:hidden;border-radius:10px;pointer-events:none;isolation:isolate}
+.ri-model-popup-wallpaper{position:absolute;transform-origin:0 0;filter:blur(5px) saturate(1.15);pointer-events:none}
+.renovel-illustrations .ri-model-dropdown{isolation:isolate}
 .ri-model-dropdown{position:fixed;z-index:80;display:flex;flex-direction:column;gap:8px;min-height:0;margin:0;overflow:auto;overscroll-behavior:contain;box-shadow:var(--shadow-modal);color:var(--text-primary)}.ri-picker-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:0 0 auto}.ri-picker-heading strong{min-width:0;overflow-wrap:anywhere;font-size:13px}.ri-model-dropdown .ri-picker-search{flex:0 0 auto;flex-wrap:nowrap;margin:0}.ri-model-dropdown .ri-picker-search>.ri-field{flex:1 1 0;min-width:0}.ri-model-dropdown .ri-picker-search>button{font-size:12px;padding:8px}.ri-model-dropdown .ri-hint{flex:0 0 auto}.ri-model-dropdown .ri-model-options{flex:1 1 auto;min-height:44px;max-height:none;margin-top:0}.renovel-illustrations .ri-model-dropdown button{min-height:44px;min-width:44px}.renovel-illustrations .ri-model-dropdown input{font-size:16px;min-height:44px}.renovel-illustrations .ri-model-dropdown .ri-model-options>button{text-align:left;width:100%;display:flex;flex-direction:column;align-items:stretch;gap:5px;padding:10px;flex-shrink:0;overflow-wrap:anywhere}
 .ri-picker-search{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:8px}
 .ri-picker-search>.ri-field{flex:1 1 200px;margin:0}

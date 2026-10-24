@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { IllustrationClient } from "./client";
+import { historyChangeAffectsProject, type IllustrationClient, type ImageJobsChange } from "./client";
+import { IMAGE_JOBS_CHANGED_EVENT } from "./background-job-state";
 import type { Capabilities, CharacterIndexEntry, GeneratorDraft, ImageAsset, ImageInput, ImageJob, IllustrationPurpose, PromptDraft, Scene, Workspace } from "./types";
 import { changeMode, changeSceneParticipants, imageInput, IMAGE_STYLES, initialDraft, inputCharactersChanged, isLegacyPromptTemplate, PromptEditGuard, PURPOSE_LABELS, referenceCapacity, referenceIssues, resolveDraftCharacters, resolveInputCharacters, RUNNING_STATUSES, sameIllustrationTarget, sceneCandidateCharacters, sceneParticipantSelection, selectCharacterReference, supportedSize, withPrimaryPortraits } from "./state";
 import { AssetImage, Notice, Pager } from "./components";
@@ -15,12 +16,14 @@ function loadPreferences(projectId: string): Partial<GeneratorDraft> {
 function savePreferences(projectId: string, draft: GeneratorDraft, sizeWasSelected: boolean): void {
   try { localStorage.setItem(`renovel.illustrations.preferences.v2.${projectId}`, JSON.stringify({ ...(sizeWasSelected ? { requestedSize: draft.requestedSize } : {}), modelId: draft.modelId })); } catch { /* In restricted storage the current session retains the explicit choice. */ }
 }
+export interface DraftHistorySource { sourceJobId?: string; sourcePromptDraftId?: string | null }
 
-export function GenerationPanel({ projectId, purpose, targetId, title, scene: suppliedScene, workspace, client, onRefresh, onJob, onOpenCharacter, initialJob, savedDraft, onDraftChange }: {
+export function GenerationPanel({ projectId, purpose, targetId, title, scene: suppliedScene, workspace, client, onRefresh, onJob, onOpenCharacter, initialJob, savedDraft, sourceHistory, onDraftChange }: {
   projectId: string; purpose: IllustrationPurpose; targetId: string | null; title: string; scene?: Scene;
   workspace: Workspace; client: IllustrationClient; onRefresh: () => Promise<void>; onJob: (job: ImageJob) => void;
   onOpenCharacter: (id: string) => void; initialJob?: ImageJob | null;
-  savedDraft?: GeneratorDraft; onDraftChange?: (draft: GeneratorDraft) => void;
+  savedDraft?: GeneratorDraft; onDraftChange?: (draft: GeneratorDraft, source: DraftHistorySource) => void;
+  sourceHistory?: DraftHistorySource;
 }) {
   const scene = purpose === "scene" ? suppliedScene : undefined;
   const initialInput = initialJob ? resolveInputCharacters(initialJob.request, workspace.characterRedirects) : null;
@@ -60,7 +63,28 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   const modelEdited = useRef(false);
   const sizeEdited = useRef(Boolean(loadPreferences(projectId).requestedSize || savedDraft?.requestedSize || initialJob?.request.requestedSize));
   const submitting = useRef(false);
-  useEffect(() => { onDraftChange?.({ ...draft, participantSelectionRequired: participantConfirmationRequired, excludedParticipantIds: excludedParticipants }); }, [draft, participantConfirmationRequired, excludedParticipants, onDraftChange]);
+  const removedDrafts = useRef(new Set<string>());
+  const currentDraft = useRef(draft); currentDraft.current = draft;
+  const sourcePromptId = useRef(initialJob?.request.promptDraftId ?? sourceHistory?.sourcePromptDraftId);
+  const sourceJobId = useRef(initialJob?.id ?? sourceHistory?.sourceJobId);
+  useEffect(() => {
+    const removeHistory = (event: Event) => {
+      const change = (event as CustomEvent<ImageJobsChange | undefined>).detail;
+      if (!historyChangeAffectsProject(change, projectId)) return;
+      for (const id of change?.deletedPromptDraftIds ?? []) removedDrafts.current.add(id);
+      setHistory(rows => rows?.filter(row => !removedDrafts.current.has(row.draft.id)) ?? null);
+      const promptId = currentDraft.current.promptDraft?.id ?? sourcePromptId.current;
+      const removed = promptId ? removedDrafts.current.has(promptId) : Boolean(sourceJobId.current && change?.deletedJobIds?.includes(sourceJobId.current));
+      if (removed) {
+        sourcePromptId.current = undefined; sourceJobId.current = undefined;
+        setDraft(value => ({ ...value, promptDraft: null, effectivePrompt: "" }));
+      } else if (sourceJobId.current && change?.deletedJobIds?.includes(sourceJobId.current)) sourceJobId.current = undefined;
+    };
+    window.addEventListener(IMAGE_JOBS_CHANGED_EVENT, removeHistory);
+    return () => window.removeEventListener(IMAGE_JOBS_CHANGED_EVENT, removeHistory);
+  }, [projectId]);
+  useEffect(() => { if (history) setHistoryPage(value => Math.min(value, Math.max(1, Math.ceil(history.length / 5)))); }, [history]);
+  useEffect(() => { onDraftChange?.({ ...draft, participantSelectionRequired: participantConfirmationRequired, excludedParticipantIds: excludedParticipants }, { sourceJobId: sourceJobId.current, sourcePromptDraftId: draft.promptDraft?.id ?? sourcePromptId.current }); }, [draft, participantConfirmationRequired, excludedParticipants, onDraftChange]);
   useEffect(() => { if (scene) cacheSceneInstructions(projectId, scene, draft.userInstructions); }, [projectId, scene?.id, scene?.draft?.description, draft.userInstructions]);
   useEffect(() => () => { mounted.current = false; guard.current.cancel(); if (promptRequestId.current) void client.cancelPrompt(projectId, promptRequestId.current).catch(() => undefined); }, [client, projectId]);
   const names = useMemo(() => new Map(characters.map(character => [character.id, character.name])), [characters]);
@@ -110,6 +134,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   }, [client, draft.modelId]);
   useEffect(() => { savePreferences(projectId, draft, sizeEdited.current); }, [projectId, draft.requestedSize, draft.modelId]);
   const update = (patch: Partial<GeneratorDraft>, resetPrompt = false) => {
+    if (resetPrompt || (patch.effectivePrompt !== undefined && !draft.promptDraft)) { sourcePromptId.current = undefined; sourceJobId.current = undefined; }
     if (patch.modelId !== undefined) modelEdited.current = true;
     if (patch.requestedSize !== undefined) sizeEdited.current = true;
     guard.current.edit(); setError("");
@@ -146,7 +171,10 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
       if (!guard.current.accepts(ticket)) return;
       const result = await client.prompt({ ...imageInput(projectId, purpose, targetId, draft), contextRevision: null }, requestId, draft.modelId);
       if (!mounted.current) return;
-      if (guard.current.accepts(ticket)) setDraft(value => ({ ...value, effectivePrompt: result.effectivePrompt || result.generatedPrompt, promptDraft: result }));
+      if (guard.current.accepts(ticket) && !removedDrafts.current.has(result.id)) {
+        sourcePromptId.current = result.id; sourceJobId.current = undefined;
+        setDraft(value => ({ ...value, effectivePrompt: result.effectivePrompt || result.generatedPrompt, promptDraft: result }));
+      }
       else setNotice("提示词已返回；你已修改输入，因此保留当前内容。");
     } catch (reason) { if (mounted.current && guard.current.accepts(ticket)) setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { if (promptRequestId.current === requestId) promptRequestId.current = ""; if (mounted.current && guard.current.current(ticket)) setPromptBusy(false); }
@@ -171,12 +199,14 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     setError("");
     try {
       const result = await client.request<{drafts: {draft: PromptDraft; input: ImageInput | null}[]}>("GET", `/api/projects/${projectId}/illustration-prompt-drafts`);
-      setHistory(result.drafts.filter(row => row.draft.purpose === purpose && sameIllustrationTarget(purpose, row.draft.targetId, targetId, workspace.characterRedirects)));
+      if (!mounted.current) return;
+      setHistory(result.drafts.filter(row => !removedDrafts.current.has(row.draft.id) && row.draft.purpose === purpose && sameIllustrationTarget(purpose, row.draft.targetId, targetId, workspace.characterRedirects)));
       setHistoryPage(1);
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   };
   const useHistory = (row: { draft: PromptDraft; input: ImageInput | null }) => {
-    if (!row.input) return;
+    if (!row.input || removedDrafts.current.has(row.draft.id)) return;
+    sourcePromptId.current = row.draft.id; sourceJobId.current = undefined;
     guard.current.edit();
     const input = resolveInputCharacters(row.input, workspace.characterRedirects);
     const charactersChanged = inputCharactersChanged(row.input, input);
@@ -197,6 +227,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     setBusy(true); setError("");
     try {
       const result = await client.request<{draft: PromptDraft}>("PATCH", `/api/projects/${projectId}/illustration-prompt-drafts/${draft.promptDraft.id}`, {input:imageInput(projectId,purpose,targetId,draft),effectivePrompt:draft.effectivePrompt,expectedRevision:draft.promptDraft.revision});
+      if (!mounted.current || removedDrafts.current.has(draft.promptDraft.id) || removedDrafts.current.has(result.draft.id)) return;
       setDraft(value => ({...value,promptDraft:result.draft})); setNotice("提示词已保存为新修订，上一版仍可从历史中载入。");
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }

@@ -334,6 +334,196 @@ async fn wait_for_image_request(provider: &FakeProvider, count: usize) {
 }
 
 #[tokio::test]
+async fn history_cleanup_removes_both_public_lists_and_draft_without_replaying_providers() {
+    let fixture = Fixture::new();
+    let provider = FakeProvider::start().await;
+    let image_model = create_image(&fixture, &provider).await;
+    let prompt_model = create_text(&fixture, &provider, "history-drafter").await;
+    fixture.illustration_prompt_default(prompt_model);
+    let project = fixture.project();
+    let prompt_path = format!("/api/projects/{project}/illustration-prompt-drafts");
+    let mut prompt_request = prompt_input("cover");
+    prompt_request["requestId"] = json!("delete-history-prompt");
+    let (status, prompt) =
+        request(&fixture.app, "POST", &prompt_path, prompt_request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{prompt}");
+    let draft_id = prompt["draft"]["id"].clone();
+    let task = fixture
+        .storage
+        .illustration_prompt_task_for_request(project, "delete-history-prompt")
+        .unwrap()
+        .unwrap();
+    let mut image_request = image_job_input(project, &image_model, "delete-history-image");
+    image_request["promptDraftId"] = draft_id.clone();
+    let service = runtime_core::IllustrationService::new(Arc::clone(&fixture.storage));
+    let job = service
+        .create_job(serde_json::from_value(image_request.clone()).unwrap())
+        .unwrap();
+    let unknown = service
+        .fail_job(job.id, "test-only unconfirmed outcome", true)
+        .unwrap();
+    let active_project = fixture.project();
+    let active = service
+        .create_job(
+            serde_json::from_value(image_job_input(active_project, &image_model, "keep-active"))
+                .unwrap(),
+        )
+        .unwrap();
+    let selection = json!({"projectId":project,"jobId":job.id,"expectedStatus":unknown.status,"expectedUpdatedAt":unknown.updated_at});
+    let cleanup = json!({"jobs":[selection.clone(),{"projectId":active_project,"jobId":active.id,"expectedStatus":active.status,"expectedUpdatedAt":active.updated_at}]});
+    let calls_before = provider.posts.load(Ordering::SeqCst);
+    let (status, deleted) = request(
+        &fixture.app,
+        "POST",
+        "/api/illustration-jobs/delete",
+        cleanup,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deletedJobIds"], json!([job.id]));
+    assert_eq!(deleted["deletedPromptDraftIds"], json!([draft_id]));
+    assert_eq!(
+        deleted["skipped"],
+        json!([{"jobId":active.id,"reason":"active"}])
+    );
+    let (_, overview) = request(&fixture.app, "GET", "/api/illustration-jobs", Value::Null).await;
+    assert_eq!(overview["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(overview["jobs"][0]["id"], json!(active.id));
+    let (_, workspace) = request(
+        &fixture.app,
+        "GET",
+        &format!("/api/projects/{project}/illustrations"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(workspace["jobs"], json!([]));
+    let (_, drafts) = request(&fixture.app, "GET", &prompt_path, Value::Null).await;
+    assert_eq!(drafts["drafts"], json!([]));
+    let (_, tasks) = request(
+        &fixture.app,
+        "GET",
+        &format!("{prompt_path}/tasks"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(tasks["tasks"], json!([]));
+    assert_eq!(
+        request(
+            &fixture.app,
+            "GET",
+            &format!("{prompt_path}/tasks/{}", task.id),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        request(
+            &fixture.app,
+            "GET",
+            &format!("/api/projects/{project}/illustrations/jobs/{}", job.id),
+            Value::Null
+        )
+        .await
+        .0
+        .is_client_error()
+    );
+    assert_eq!(
+        request(&fixture.app, "POST", &prompt_path, prompt_request)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(
+            &fixture.app,
+            "POST",
+            &format!("/api/projects/{project}/illustrations/jobs"),
+            image_request
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(provider.posts.load(Ordering::SeqCst), calls_before);
+    let (status, repeated) = request(
+        &fixture.app,
+        "POST",
+        "/api/illustration-jobs/delete",
+        json!({"jobs":[selection]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(service.get_job(job.id).unwrap().status, "abandoned");
+}
+
+#[tokio::test]
+async fn global_history_lists_every_terminal_event_and_abandon_hides_its_record() {
+    let fixture = Fixture::new();
+    let provider = FakeProvider::start().await;
+    let model = create_image(&fixture, &provider).await;
+    let project = fixture.project();
+    let service = runtime_core::IllustrationService::new(Arc::clone(&fixture.storage));
+    for index in 0..105 {
+        let job = service
+            .create_job(
+                serde_json::from_value(image_job_input(
+                    project,
+                    &model,
+                    &format!("all-history-{index}"),
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        service.cancel_job(job.id).unwrap();
+    }
+    let (_, overview) = request(&fixture.app, "GET", "/api/illustration-jobs", Value::Null).await;
+    assert_eq!(
+        overview["jobs"].as_array().unwrap().len(),
+        105,
+        "all cleanup must include events beyond the old 100-entry cap"
+    );
+    let unknown = service
+        .create_job(
+            serde_json::from_value(image_job_input(project, &model, "abandon-and-hide")).unwrap(),
+        )
+        .unwrap();
+    service.mark_job_sent(unknown.id).unwrap();
+    service.cancel_job(unknown.id).unwrap();
+    let (status, abandoned) = request(
+        &fixture.app,
+        "POST",
+        &format!(
+            "/api/projects/{project}/illustrations/jobs/{}/abandon",
+            unknown.id
+        ),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{abandoned}");
+    assert_eq!(abandoned["deletedJobIds"], json!([unknown.id]));
+    assert_eq!(abandoned["deletedPromptDraftIds"], json!([]));
+    assert_eq!(service.list_jobs(project).unwrap().len(), 105);
+    let jobs: Vec<_> = overview["jobs"].as_array().unwrap().iter().map(|job| json!({"projectId":project,"jobId":job["id"],"expectedStatus":job["status"],"expectedUpdatedAt":job["updatedAt"]})).collect();
+    let (_, result) = request(
+        &fixture.app,
+        "POST",
+        "/api/illustration-jobs/delete",
+        json!({"jobs":jobs}),
+    )
+    .await;
+    assert_eq!(result["deletedJobIds"].as_array().unwrap().len(), 105);
+    assert!(service.list_jobs(project).unwrap().is_empty());
+    assert_eq!(
+        fixture.storage.list_image_jobs(project).unwrap().len(),
+        106,
+        "internal idempotency attempts remain intact"
+    );
+    assert_eq!(provider.posts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn image_job_http_replays_the_frozen_job_after_model_deletion_without_dispatch() {
     let fixture = Fixture::new();
     let provider = FakeProvider::start().await;

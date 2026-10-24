@@ -10,12 +10,17 @@ use std::{collections::HashMap, io};
 pub(super) mod concurrency_tests;
 #[cfg(test)]
 mod deletion_tests;
+mod history;
+#[cfg(test)]
+mod history_tests;
 mod identities;
 mod identity_recovery;
 #[cfg(test)]
 mod identity_recovery_tests;
 #[cfg(test)]
 mod identity_tests;
+pub(super) use history::backfill_abandoned_history;
+pub(crate) use history::require_prompt_draft_visible;
 use identities::{canonical_asset_target, canonical_character_id, merge_character_identity};
 pub(super) use identities::{
     reconcile_all_character_identities, reconcile_character_identities,
@@ -130,6 +135,17 @@ CREATE TABLE IF NOT EXISTS illustration_asset_character_origins (
 CREATE TABLE IF NOT EXISTS illustration_identity_recovery (
  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
  recovery_version INTEGER NOT NULL, payload_json TEXT NOT NULL);
+"#;
+
+pub(super) const MIGRATION_28: &str = r#"
+CREATE TABLE IF NOT EXISTS illustration_deleted_image_jobs (
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ job_id TEXT PRIMARY KEY REFERENCES image_generation_jobs(id) ON DELETE CASCADE,
+ deleted_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS illustration_deleted_prompt_drafts (
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ draft_id TEXT PRIMARY KEY REFERENCES image_prompt_drafts(id) ON DELETE CASCADE,
+ deleted_at INTEGER NOT NULL);
 "#;
 
 /// Backfill only unambiguous historical single portraits. A NULL row records an
@@ -345,7 +361,7 @@ mod tests {
         storage.lock().unwrap().execute_batch("DROP TABLE illustration_character_redirects; DROP TABLE illustration_primary_portraits; DELETE FROM schema_migrations WHERE version>=25;").unwrap();
         drop(storage);
         let migrated = Storage::open(dir.path().join("book.db"), dir.path().join("blobs")).unwrap();
-        assert_eq!(migrated.schema_version().unwrap(), 27);
+        assert_eq!(migrated.schema_version().unwrap(), 28);
         assert_eq!(primary(&migrated, project, characters[0].id), Some(sole.id));
         assert_eq!(primary(&migrated, project, characters[1].id), None);
         migrated
@@ -430,6 +446,12 @@ mod tests {
             "illustration_character_manual_merges",
             "illustration_asset_character_origins",
             "illustration_identity_recovery",
+        ] {
+            old["tables"].as_object_mut().unwrap().remove(table);
+        }
+        for table in [
+            "illustration_deleted_image_jobs",
+            "illustration_deleted_prompt_drafts",
         ] {
             old["tables"].as_object_mut().unwrap().remove(table);
         }
@@ -695,7 +717,7 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(entity.payload_json.as_ref().unwrap()).unwrap();
         assert_eq!(value["packageVersion"], 3);
-        assert_eq!(value["schemaVersion"], 27);
+        assert_eq!(value["schemaVersion"], 28);
         assert!(value["blobs"].get(&image.blob_hash).is_some());
         let targetdir = TempDir::new().unwrap();
         let target = Storage::open(
@@ -809,7 +831,7 @@ mod tests {
             dir.path().join("restored-blobs"),
         )
         .unwrap();
-        assert_eq!(restored.schema_version().unwrap(), 27);
+        assert_eq!(restored.schema_version().unwrap(), 28);
         assert_eq!(restored.image_cover(project).unwrap().unwrap().id, image.id);
         assert_eq!(
             restored.read_blob(&image.blob_hash).unwrap(),
@@ -884,7 +906,7 @@ mod tests {
         }
         drop(storage);
         let migrated = Storage::open(dir.path().join("book.db"), dir.path().join("blobs")).unwrap();
-        assert_eq!(migrated.schema_version().unwrap(), 27);
+        assert_eq!(migrated.schema_version().unwrap(), 28);
         assert_eq!(
             migrated
                 .get_source_revision(source.id, 1)
@@ -1350,6 +1372,10 @@ impl Storage {
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let current:i64=transaction.query_row("SELECT COALESCE(MAX(revision),0) FROM image_prompt_drafts WHERE project_id=?1 AND draft_key=?2",params![draft.project_id.to_string(),draft.draft_key],|r|r.get(0))?;
+        let previous: Option<String> = transaction.query_row("SELECT id FROM image_prompt_drafts WHERE project_id=?1 AND draft_key=?2 AND revision=?3",params![draft.project_id.to_string(),draft.draft_key,current],|row|row.get(0)).optional()?;
+        if let Some(id) = previous {
+            require_prompt_draft_visible(&transaction, draft.project_id, parse_id(&id)?)?;
+        }
         if current != expected_revision {
             return Err(invalid("ILLUSTRATION_CONFLICT: prompt draft changed"));
         }
@@ -1626,12 +1652,16 @@ impl Storage {
         let existing:Option<String>=transaction.query_row("SELECT payload_json FROM image_generation_jobs WHERE project_id=?1 AND request_id=?2",params![job.project_id.to_string(),job.request_id],|r|r.get(0)).optional()?;
         if let Some(payload) = existing {
             let existing: ImageGenerationJob = decode(&payload)?;
+            history::require_job_history_visible(&transaction, existing.project_id, existing.id)?;
             if existing.request_hash != job.request_hash {
                 return Err(invalid(
                     "ILLUSTRATION_CONFLICT: requestId reused with different input",
                 ));
             }
             return Ok(existing);
+        }
+        if let Some(id) = job.request.prompt_draft_id {
+            require_prompt_draft_visible(&transaction, job.project_id, id)?;
         }
         transaction.execute(
             "INSERT INTO image_generation_jobs VALUES(?1,?2,?3,?4,?5,NULL,?6,?7)",

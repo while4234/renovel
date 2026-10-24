@@ -47,6 +47,7 @@ export class BackgroundJobPoller {
   private inFlight = false;
   private refreshQueued = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private revision = 0;
 
   constructor(
     private readonly fetchJobs: () => Promise<ImageJobOverviewEntry[]>,
@@ -57,6 +58,8 @@ export class BackgroundJobPoller {
 
   start(): void { if (!this.active) { this.active = true; void this.refresh(); } }
   stop(): void { this.active = false; this.refreshQueued = false; this.clearTimer(); }
+  /** A mutation invalidates any read that started before it was acknowledged. */
+  invalidate(): void { this.revision += 1; void this.refresh(); }
   private clearTimer(): void {
     if (this.timer !== null) this.clock.clear(this.timer);
     this.timer = null;
@@ -66,11 +69,12 @@ export class BackgroundJobPoller {
     this.clearTimer();
     if (this.inFlight) { this.refreshQueued = true; return; }
     this.inFlight = true;
+    const revision = this.revision;
     let delay = IDLE_JOB_POLL_MS;
     try {
       const jobs = await this.fetchJobs();
-      if (this.active) { this.receive(jobs); delay = backgroundJobPollDelay(jobs); }
-    } catch (error) { if (this.active) this.fail(error); }
+      if (this.active && revision === this.revision) { this.receive(jobs); delay = backgroundJobPollDelay(jobs); }
+    } catch (error) { if (this.active && revision === this.revision) this.fail(error); }
     finally {
       this.inFlight = false;
       if (this.active) {

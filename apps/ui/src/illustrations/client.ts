@@ -1,6 +1,7 @@
 import type { Capabilities, Character, CharacterPage, ImageAsset, ImageInput, ImageJob, ImageModel, Invoke, Placement, PromptDraft, Scene, Workspace } from "./types";
 import { ratioFromSize } from "./state";
 import { IMAGE_JOBS_CHANGED_EVENT } from "./background-job-state";
+import type { ImageHistoryAbandonResponse, ImageHistoryDeleteResult, ImageHistoryDeleteSelection } from "@renovel/contracts/illustration";
 
 export function asRecord(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
@@ -50,7 +51,13 @@ interface ImageSubmission {
   pending: Promise<ImageJob> | null;
 }
 export interface GenerateOptions { newAttempt?: boolean }
-export interface ImageJobsChange { projectId: string; job?: ImageJob }
+export interface ImageJobsChange {
+  projectId?: string; projectIds?: string[]; job?: ImageJob;
+  deletedJobIds?: string[]; deletedPromptDraftIds?: string[];
+}
+export function historyChangeAffectsProject(change: ImageJobsChange | undefined, projectId: string): boolean {
+  return !change || (change.projectIds ? change.projectIds.includes(projectId) : !change.projectId || change.projectId === projectId);
+}
 
 function browserSubmissionStorage(): SubmissionStorage | null {
   try { return typeof window === "undefined" ? null : window.localStorage; } catch { return null; }
@@ -143,7 +150,21 @@ export class IllustrationClient {
     }
   }
   async cancel(projectId: string, jobId: string): Promise<void> { await this.request("POST", this.path(projectId, `/jobs/${encodeURIComponent(jobId)}/cancel`)); }
-  async abandon(projectId: string, jobId: string): Promise<void> { await this.request("POST", this.path(projectId, `/jobs/${encodeURIComponent(jobId)}/abandon`)); }
+  async deleteHistory(jobs: ImageHistoryDeleteSelection[]): Promise<ImageHistoryDeleteResult> {
+    const result = await this.request<ImageHistoryDeleteResult>("POST", "/api/illustration-jobs/delete", { jobs });
+    this.announceHistoryDeletion([...new Set(jobs.map(job => job.projectId))], result);
+    return result;
+  }
+  async abandon(projectId: string, jobId: string): Promise<void> {
+    const result = await this.request<ImageHistoryAbandonResponse>("POST", this.path(projectId, `/jobs/${encodeURIComponent(jobId)}/abandon`));
+    this.announceHistoryDeletion([projectId], result);
+  }
+  private announceHistoryDeletion(projectIds: string[], result: Pick<ImageHistoryDeleteResult, "deletedJobIds" | "deletedPromptDraftIds">): void {
+    if (!Array.isArray(result?.deletedJobIds) || !Array.isArray(result?.deletedPromptDraftIds)) throw new Error("清理结果尚未确认，请刷新记录后重试。");
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent<ImageJobsChange>(IMAGE_JOBS_CHANGED_EVENT, {
+      detail: { projectIds, deletedJobIds: result.deletedJobIds, deletedPromptDraftIds: result.deletedPromptDraftIds },
+    }));
+  }
   acquirePreview(projectId: string, assetId: string, thumbnail = false): PreviewLease {
     const key = `${projectId}/${assetId}/${thumbnail}`;
     let entry = this.previews.get(key);

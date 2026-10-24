@@ -410,6 +410,39 @@ pub struct ExportImagePlacement {
     pub placement_id: EntityId,
 }
 
+/// The event the user confirmed removing. Lifecycle changes after confirmation
+/// are skipped instead of deleting a newer result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageHistoryDeleteSelection {
+    pub project_id: EntityId,
+    pub job_id: EntityId,
+    pub expected_status: String,
+    pub expected_updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageHistoryDeleteRequest {
+    pub jobs: Vec<ImageHistoryDeleteSelection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageHistoryDeleteSkipped {
+    pub job_id: EntityId,
+    /// `active`, `changed`, or `missing`.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageHistoryDeleteResult {
+    pub deleted_job_ids: Vec<EntityId>,
+    pub deleted_prompt_draft_ids: Vec<EntityId>,
+    pub skipped: Vec<ImageHistoryDeleteSkipped>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::IllustrationInput;

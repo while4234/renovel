@@ -16,6 +16,7 @@ use super::{
     ensure_project_settings_unlocked_tx, sync_sha256_hex,
 };
 
+mod history;
 #[cfg(test)]
 mod illustration_tests;
 
@@ -96,6 +97,11 @@ fn project_tables() -> Vec<(&'static str, String)> {
             "asset_id IN (SELECT id FROM image_assets WHERE project_id = ?1)".into(),
         ),
         ("image_generation_jobs", "project_id = ?1".into()),
+        ("illustration_deleted_image_jobs", "project_id = ?1".into()),
+        (
+            "illustration_deleted_prompt_drafts",
+            "project_id = ?1".into(),
+        ),
         (
             "image_job_references",
             "job_id IN (SELECT id FROM image_generation_jobs WHERE project_id = ?1)".into(),
@@ -431,6 +437,19 @@ fn validate_package_integrity(
 }
 
 fn validate_illustration_package(package: &ProjectPackage) -> Result<(), StorageError> {
+    if package.schema_version >= 28 {
+        for table in [
+            "illustration_deleted_image_jobs",
+            "illustration_deleted_prompt_drafts",
+        ] {
+            if !package.tables.contains_key(table) {
+                return Err(invalid_package_code(
+                    "SYNC_IMAGE_HISTORY_TABLE",
+                    "schema 28 package must preserve deleted generation history",
+                ));
+            }
+        }
+    }
     if package.schema_version >= 27 {
         for table in [
             "illustration_character_manual_merges",
@@ -564,6 +583,70 @@ fn validate_illustration_package(package: &ProjectPackage) -> Result<(), Storage
         .iter()
         .filter_map(|r| r.get("id").and_then(Value::as_str))
         .collect::<BTreeSet<_>>();
+    let deleted_jobs = rows("illustration_deleted_image_jobs")
+        .iter()
+        .filter_map(|row| row.get("job_id").and_then(Value::as_str))
+        .collect::<BTreeSet<_>>();
+    let deleted_drafts = rows("illustration_deleted_prompt_drafts")
+        .iter()
+        .filter_map(|row| row.get("draft_id").and_then(Value::as_str))
+        .collect::<BTreeSet<_>>();
+    for row in rows("illustration_deleted_image_jobs") {
+        let id = required_string(row, "job_id", "SYNC_IMAGE_HISTORY_REFERENCE")?;
+        let job = rows("image_generation_jobs")
+            .iter()
+            .find(|job| job.get("id").and_then(Value::as_str) == Some(id.as_str()));
+        if !jobs.contains(id.as_str())
+            || required_i64(row, "deleted_at", "SYNC_IMAGE_HISTORY_REFERENCE")? < 0
+            || !job
+                .and_then(|job| job.get("status"))
+                .and_then(Value::as_str)
+                .is_some_and(|status| {
+                    matches!(status, "succeeded" | "failed" | "cancelled" | "abandoned")
+                })
+            || rows("image_job_references").iter().any(|reference| {
+                reference.get("job_id").and_then(Value::as_str) == Some(id.as_str())
+            })
+        {
+            return Err(invalid_package_code(
+                "SYNC_IMAGE_HISTORY_REFERENCE",
+                "deleted history must refer to a terminal unpinned job in this project",
+            ));
+        }
+    }
+    for row in rows("illustration_deleted_prompt_drafts") {
+        let id = required_string(row, "draft_id", "SYNC_IMAGE_HISTORY_REFERENCE")?;
+        if !drafts.contains(id.as_str())
+            || required_i64(row, "deleted_at", "SYNC_IMAGE_HISTORY_REFERENCE")? < 0
+        {
+            return Err(invalid_package_code(
+                "SYNC_IMAGE_HISTORY_REFERENCE",
+                "deleted prompt draft is outside this project",
+            ));
+        }
+    }
+    for row in rows("image_generation_jobs") {
+        if row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| deleted_jobs.contains(id))
+        {
+            continue;
+        }
+        if let Some(payload) = row.get("payload_json").and_then(Value::as_str) {
+            let job: Value = serde_json::from_str(payload)
+                .map_err(|e| invalid_package_code("SYNC_IMAGE_PAYLOAD", e))?;
+            if job["request"]["promptDraftId"]
+                .as_str()
+                .is_some_and(|id| deleted_drafts.contains(id))
+            {
+                return Err(invalid_package_code(
+                    "SYNC_IMAGE_HISTORY_REFERENCE",
+                    "a visible job cannot use a deleted prompt draft",
+                ));
+            }
+        }
+    }
     for row in rows("illustration_primary_portraits") {
         let character = required_string(row, "character_id", "SYNC_CHARACTER_REFERENCE")?;
         if !characters.contains(character.as_str()) {
@@ -947,12 +1030,25 @@ impl Storage {
         let mut package: ProjectPackage = serde_json::from_str(payload)
             .map_err(|error| invalid_package_code("SYNC_PACKAGE_JSON", error))?;
         let compatible = (package.package_version == 3
-            && matches!(package.schema_version, 24 | 25 | 26 | SCHEMA_VERSION))
+            && matches!(package.schema_version, 24 | 25 | 26 | 27 | SCHEMA_VERSION))
             || (matches!(package.package_version, 1 | 2) && package.schema_version == 22);
         if !compatible {
             return Err(invalid_package_code(
                 "SYNC_PACKAGE_VERSION",
                 "unsupported project package version",
+            ));
+        }
+        if package.schema_version < 28
+            && [
+                "illustration_deleted_image_jobs",
+                "illustration_deleted_prompt_drafts",
+            ]
+            .iter()
+            .any(|table| package.tables.contains_key(*table))
+        {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "deleted generation history requires schema version 28",
             ));
         }
         if package.schema_version < 27
@@ -1084,6 +1180,7 @@ impl Storage {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
         ensure_project_settings_unlocked_tx(&transaction, project_id)?;
+        history::merge_local_deletions(&transaction, &mut package, project_id)?;
         let has_images:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM image_assets WHERE project_id=?1) OR EXISTS(SELECT 1 FROM image_prompt_drafts WHERE project_id=?1) OR EXISTS(SELECT 1 FROM illustration_characters WHERE project_id=?1) OR EXISTS(SELECT 1 FROM illustration_prompt_tasks WHERE project_id=?1)",[project_id.to_string()],|row|row.get(0))?;
         let has_primary_choices: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM illustration_primary_portraits WHERE project_id=?1)",
@@ -1119,7 +1216,7 @@ impl Storage {
                 "legacy package cannot replace a project containing illustration data",
             ));
         }
-        let active_images:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM image_generation_jobs WHERE project_id=?1 AND status IN ('queued','sent','running','unknown')) OR EXISTS(SELECT 1 FROM illustration_prompt_tasks WHERE project_id=?1 AND status IN ('queued','running'))",[project_id.to_string()],|row|row.get(0))?;
+        let active_images = history::has_blocking_tasks(&transaction, &package, project_id)?;
         if active_images {
             return Err(invalid_package_code(
                 "SYNC_PACKAGE_RUNNING_PROJECT",
@@ -1328,6 +1425,9 @@ impl Storage {
                 &transaction,
                 Some(project_id),
             )?;
+        }
+        if package.schema_version < 28 {
+            super::illustrations::backfill_abandoned_history(&transaction, Some(project_id))?;
         }
         // Template snapshots are project-owned rows and are inserted above;
         // only now can placeholder templates be promoted to the revision that

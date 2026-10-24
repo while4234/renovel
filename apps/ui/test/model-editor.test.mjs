@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import test from "node:test";
@@ -112,12 +113,59 @@ try { ({ chromium } = require(process.env.RENOVEL_PLAYWRIGHT_MODULE || "playwrig
 catch (error) { if (process.env.RENOVEL_PLAYWRIGHT_MODULE) throw error; }
 
 const longId = "provider-a:" + "very-long-model-identifier-".repeat(14);
-async function renderEditor(t) {
+function compareOcclusionPixels(before, after, roundedBorders) {
+  if (before.width !== after.width || before.height !== after.height) return { equal: false, reason: 'dimensions' };
+  let changed = 0, unexpected = 0;
+  const onRoundedBorder = (x, y) => roundedBorders.some(border => {
+    const { left, top, right, bottom, radius, borderWidth } = border;
+    const cx = x < left + radius ? left + radius : x > right - radius ? right - radius : null;
+    const cy = y < top + radius ? top + radius : y > bottom - radius ? bottom - radius : null;
+    return cx !== null && cy !== null && Math.abs(Math.hypot(x - cx, y - cy) - (radius - borderWidth / 2)) <= 1.5;
+  });
+  for (let offset = 0; offset < before.data.length; offset += 4) {
+    if ([0, 1, 2, 3].every(channel => before.data[offset + channel] === after.data[offset + channel])) continue;
+    changed++;
+    const oneLevelRgb = before.data[offset + 3] === after.data[offset + 3] && [0, 1, 2].every(channel => Math.abs(before.data[offset + channel] - after.data[offset + channel]) <= 1);
+    const pixel = offset / 4;
+    if (!oneLevelRgb || !onRoundedBorder(pixel % before.width + 0.5, Math.floor(pixel / before.width) + 0.5)) unexpected++;
+  }
+  // Repeated screenshots of an unchanged GPU frame can differ by 1 RGB level
+  // at two rounded option-border pixels. Interior/text pixels remain exact.
+  return { equal: unexpected === 0 && changed <= 8, changedPixels: changed, unexpectedPixels: unexpected, maximumAllowedCornerPixels: 8 };
+}
+
+test('occlusion comparison tolerates only bounded one-level rounded-border rasterization', () => {
+  const before = { width: 20, height: 20, data: new Uint8ClampedArray(20 * 20 * 4).fill(100) };
+  const after = { ...before, data: before.data.slice() }, borders = [{ left: 0, top: 0, right: 20, bottom: 20, radius: 8, borderWidth: 1 }];
+  after.data[(2 * 20 + 2) * 4]++;
+  assert.equal(compareOcclusionPixels(before, after, borders).equal, true);
+  after.data[(2 * 20 + 2) * 4]++;
+  assert.equal(compareOcclusionPixels(before, after, borders).equal, false, 'two RGB levels at a border are not accepted');
+  after.data.set(before.data); after.data[(10 * 20 + 10) * 4]++;
+  assert.equal(compareOcclusionPixels(before, after, borders).equal, false, 'even one RGB level in the interior is not accepted');
+  after.data.set(before.data);
+  for (const [x, y] of [[2,2],[3,1],[4,1],[5,0],[6,0],[7,0],[12,0],[13,0],[14,0]]) after.data[(y * 20 + x) * 4]++;
+  const tooManyCorners = compareOcclusionPixels(before, after, borders);
+  assert.equal(tooManyCorners.unexpectedPixels, 0);
+  assert.equal(tooManyCorners.equal, false, 'more than eight changed pixels cannot be hidden by the border exception');
+});
+
+const pickerWallpaper = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><defs><linearGradient id="sky"><stop stop-color="#4c6798"/><stop offset=".5" stop-color="#d49066"/><stop offset="1" stop-color="#365f65"/></linearGradient></defs><rect width="1200" height="900" fill="url(#sky)"/><path d="M0 610L260 170L590 640L780 280L1200 570V900H0Z" fill="#314b68"/><circle cx="870" cy="195" r="90" fill="#f5daa0"/><path d="M0 760L1200 470M0 800L1200 510" stroke="#d6d7bd" stroke-width="12"/><path d="M280 0V900M620 0V900M1020 0V900" stroke="#ad7c70" stroke-width="20"/></svg>');
+async function renderEditor(t, { framed = false, nested = false } = {}) {
   const fixture = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {ModelEditor} from './apps/ui/src/illustrations/model-editor';
 import {IllustrationClient} from './apps/ui/src/illustrations/client';
+import {applySelection} from './packages/skin/src/apply';
+import {DAY_TOKENS,NIGHT_TOKENS} from './packages/skin/src/model';
+import {installSkinStyles} from './packages/skin/src/runtime';
+installSkinStyles(document,Boolean(window.frameElement));
+window.compareOcclusionPixels=${compareOcclusionPixels.toString()};
+window.setPickerTheme=(mode,tone='dark')=>applySelection(document,{schemaVersion:1,mode,customSkinId:mode==='custom'?'picker-fixture':null,updatedAt:0},mode==='custom'?{
+ id:'picker-fixture',tone,tokens:{...(tone==='light'?DAY_TOKENS:NIGHT_TOKENS),background:tone==='light'?'#eef5f8':'#192632',surface:tone==='light'?'#fbf5f0':'#304354',surfaceMuted:tone==='light'?'#e8ded4':'#41566a'}
+}:null,mode==='custom'&&!window.frameElement?${JSON.stringify(pickerWallpaper)}:undefined);
+window.setPickerTheme('dark');
 window.calls=[];
 window.models=[
  {id:'text',name:'文本',provider:'custom',protocol:'openai_responses',model:'gpt-6',baseUrl:'http://localhost/v1',apiKey:'••••••••',credentialRef:'text-secret-ref',temperature:0.35,maxTokens:96000,timeout:480,retryDelaySeconds:17,reasoning:'high',reasoningSupported:true,reasoningOptions:['default','low','high','max']},
@@ -137,7 +185,7 @@ const client=new IllustrationClient(async(command,args)=>{
 },null);
 let mounted;
 window.mountModel=(props={})=>{mounted?.unmount();mounted=createRoot(document.getElementById('root'));mounted.render(<ModelEditor {...props} client={client} onChanged={()=>{}}/>);};
-window.mountModel({modelId:'image'});
+if(document.getElementById('root'))window.mountModel({modelId:'image'});
 `;
   const bundle = await build({ absWorkingDir: root, stdin: { contents: fixture, loader: "tsx", resolveDir: root }, bundle: true, platform: "browser", format: "iife", write: false, define: { "process.env.NODE_ENV": '"production"' } });
   const browser = await chromium.launch({ headless: true, ...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL ? { channel: process.env.RENOVEL_PLAYWRIGHT_CHANNEL } : {}) });
@@ -146,11 +194,23 @@ window.mountModel({modelId:'image'});
   page.setDefaultTimeout(10000);
   // Match entry.tsx's native-shell overlay dimensions so its scrolling
   // content remains inside the viewport instead of growing off-screen.
-  await page.setContent('<!doctype html><html><body style="margin:0"><section class="renovel-illustrations" style="inset:0;width:100%;height:100dvh;visibility:visible"><div class="ri-overlay-content"><div id="root"></div></div></section></body></html>');
-  for (const file of ["styles.css", "model-editor.css"]) await page.addStyleTag({ content: await readFile(new URL(`../src/illustrations/${file}`, import.meta.url), "utf8") });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
-  await page.waitForFunction(() => !document.querySelector('.ri-model-fields').disabled);
-  return page;
+  const shell = '<!doctype html><html><body style="margin:0"><section class="renovel-illustrations" style="inset:0;width:100%;height:100dvh;visibility:visible"><div class="ri-overlay-content"><div id="root"></div></div></section></body></html>';
+  let target = page, parentFrame;
+  if (framed) {
+    await page.setContent('<!doctype html><html><body style="margin:0"><iframe class="novel-workbench-frame" style="position:absolute;left:64px;top:38px;width:calc(100% - 96px);height:calc(100% - 74px);border:4px solid #657080" srcdoc="<!doctype html><html><body></body></html>"></iframe></body></html>');
+    target = await (await page.locator('iframe').elementHandle()).contentFrame();
+    if (nested) {
+      parentFrame = target;
+      await parentFrame.setContent('<!doctype html><html><body style="margin:0"><iframe style="position:absolute;left:16px;top:22px;width:calc(100% - 36px);height:calc(100% - 42px);border:3px solid #657080" srcdoc="<!doctype html><html><body></body></html>"></iframe></body></html>');
+      target = await (await parentFrame.locator('iframe').elementHandle()).contentFrame();
+    }
+    await target.setContent(shell);
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  } else await page.setContent(shell);
+  for (const file of ["styles.css", "model-editor.css"]) await target.addStyleTag({ content: await readFile(new URL(`../src/illustrations/${file}`, import.meta.url), "utf8") });
+  await target.addScriptTag({ content: bundle.outputFiles[0].text });
+  await target.waitForFunction(() => !document.querySelector('.ri-model-fields').disabled);
+  return framed ? { page, frame: target, parentFrame } : page;
 }
 
 test("rendered picker refresh is selection-neutral and manual overrides survive save and reopen", { skip: !chromium }, async t => {
@@ -337,14 +397,404 @@ test("dropdowns remain inside the overlay and visible viewport across narrow, la
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => {
+    window.setPickerTheme('custom', 'dark');
     const viewport = new EventTarget(); Object.assign(viewport, { width: 390, height: 240, offsetLeft: 0, offsetTop: 80 });
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
   });
   await arrow.click();
   const keyboardBounds = await page.locator('.ri-model-dropdown').boundingBox();
   assert.ok(keyboardBounds.y >= 80 && keyboardBounds.y + keyboardBounds.height <= 320, 'keyboard viewport clips neither top nor bottom');
+  if (process.env.RENOVEL_PICKER_SCREENSHOTS) {
+    await mkdir(process.env.RENOVEL_PICKER_SCREENSHOTS, { recursive: true });
+    await page.screenshot({ path: join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'custom-dark-keyboard-390x844.png'), caret: 'hide', animations: 'disabled' });
+  }
   await page.getByRole('searchbox').fill('other');
   await page.getByRole('searchbox').press('ArrowDown'); await page.keyboard.press('Enter');
   assert.equal(await page.locator('.ri-model-picker').first().locator('textarea').inputValue(), 'other-model');
   assert.equal(await page.locator('.ri-model-dropdown').count(), 0);
+});
+
+test("an open model dropdown stays within the visible host after its anchor scrolls offscreen", { skip: !chromium }, async t => {
+  const page = await renderEditor(t);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => {
+    window.setPickerTheme('custom', 'dark');
+    window.mountModel({ modelId: 'text' });
+    // Real scroll space before/after the form reproduces a long configuration
+    // page without replacing any DOM geometry or the picker positioning code.
+    for (const position of ['beforebegin', 'afterend']) {
+      const spacer = document.createElement('div'); spacer.style.height = '800px';
+      document.getElementById('root').insertAdjacentElement(position, spacer);
+    }
+  });
+  await page.waitForFunction(() => !document.querySelector('.ri-model-fields').disabled);
+  await page.getByRole('button', { name: '获取模型列表', exact: true }).click();
+  await page.getByText('当前模型 ID 保持不变。', { exact: false }).waitFor();
+  await page.getByRole('button', { name: '选择模型 ID', exact: true }).click();
+  await page.getByRole('searchbox').waitFor();
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.evaluate(() => { document.querySelector('.ri-overlay-content').scrollTop = 0; });
+  await page.waitForFunction(() => innerWidth === 960 && innerHeight === 640 && document.querySelector('.ri-model-input-row').getBoundingClientRect().top > innerHeight);
+  const inspect = async () => {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return page.locator('.ri-model-dropdown').evaluate(element => {
+      const host = element.parentElement.getBoundingClientRect(), viewport = window.visualViewport;
+      return { popup: element.getBoundingClientRect().toJSON(), anchor: document.querySelector('.ri-model-input-row').getBoundingClientRect().toJSON(),
+        top: Math.max(host.top, viewport.offsetTop) + 8, bottom: Math.min(host.bottom, viewport.offsetTop + viewport.height) - 8,
+        left: Math.max(host.left, viewport.offsetLeft) + 8, right: Math.min(host.right, viewport.offsetLeft + viewport.width) - 8 };
+    });
+  };
+  const assertContained = (metrics, label) => {
+    assert.ok(metrics.popup.top >= metrics.top - 0.5 && metrics.popup.bottom <= metrics.bottom + 0.5, `${label}: popup ${metrics.popup.top}..${metrics.popup.bottom} must fit ${metrics.top}..${metrics.bottom}`);
+    assert.ok(metrics.popup.left >= metrics.left - 0.5 && metrics.popup.right <= metrics.right + 0.5, `${label}: horizontal bounds`);
+  };
+  const below = await inspect();
+  assert.ok(below.anchor.top > 640, 'resize and scrolling leave the real form anchor below the viewport');
+  assertContained(below, 'anchor below viewport');
+  if (process.env.RENOVEL_PICKER_SCREENSHOTS) {
+    await mkdir(process.env.RENOVEL_PICKER_SCREENSHOTS, { recursive: true });
+    await page.screenshot({ path: join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'offscreen-anchor-below-960x640.png'), caret: 'hide', animations: 'disabled' });
+  }
+  await page.evaluate(() => { const pane = document.querySelector('.ri-overlay-content'); pane.scrollTop = pane.scrollHeight; });
+  await page.waitForFunction(() => document.querySelector('.ri-model-input-row').getBoundingClientRect().bottom < 0);
+  const above = await inspect();
+  assert.ok(above.anchor.bottom < 0, 'the same open popup survives scrolling the anchor above the viewport');
+  assertContained(above, 'anchor above viewport');
+  await page.evaluate(() => {
+    const host = document.querySelector('.renovel-illustrations');
+    host.style.top = '100px'; host.style.height = '500px';
+    const viewport = new EventTarget(); Object.assign(viewport, { width: 960, height: 220, offsetLeft: 0, offsetTop: 80 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    window.dispatchEvent(new Event('resize')); viewport.dispatchEvent(new Event('resize'));
+  });
+  const keyboard = await inspect();
+  assertContained(keyboard, 'keyboard viewport intersects an inset overlay');
+  if (process.env.RENOVEL_PICKER_SCREENSHOTS) await writeFile(join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'offscreen-anchor-metrics.json'), JSON.stringify({ below, above, keyboard }, null, 2));
+  await page.getByRole('searchbox').fill('other');
+  await page.getByRole('searchbox').press('ArrowDown'); await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.ri-model-picker').first().locator('textarea').inputValue(), 'other-model');
+  assert.equal(await page.locator('.ri-model-dropdown').count(), 0);
+  assert.equal(await page.locator('.ri-model-popup-backdrop').count(), 0);
+});
+
+test("iframe model dropdown follows the host keyboard viewport without resizing the iframe", { skip: !chromium }, async t => {
+  const { page, frame } = await renderEditor(t, { framed: true });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.locator('iframe').evaluate(element => {
+    Object.assign(element.style, { left: '0', top: '0', width: '320px', height: '740px', border: '0', paddingTop: '24px', boxSizing: 'border-box' });
+    const viewport = new EventTarget();
+    Object.assign(viewport, { width: 320, height: 740, offsetLeft: 0, offsetTop: 0 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+  });
+  await frame.evaluate(() => { window.remote = Array.from({ length: 96 }, (_, index) => ({ id: `keyboard-model-${index}` })); });
+  await frame.getByRole('button', { name: '获取图像模型列表', exact: true }).click();
+  await frame.getByText('当前模型 ID 保持不变。', { exact: false }).waitFor();
+  await frame.getByRole('button', { name: '选择文生图模型 ID', exact: true }).click();
+  const popup = frame.locator('.ri-model-dropdown'), search = popup.getByRole('searchbox');
+  const original = await popup.boundingBox();
+  assert.ok(original.y + original.height > 505, 'fixture starts with the open popup in the keyboard-covered region');
+  const childViewport = await frame.evaluate(() => ({ width: visualViewport.width, height: visualViewport.height }));
+  const evidence = [];
+  for (const viewport of [
+    { width: 320, height: 505, offsetLeft: 0, offsetTop: 0, event: 'resize' },
+    { width: 304, height: 430, offsetLeft: 8, offsetTop: 65, event: 'scroll' },
+  ]) {
+    await page.evaluate(async viewport => {
+      Object.assign(window.visualViewport, viewport);
+      window.visualViewport.dispatchEvent(new Event(viewport.event));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, viewport);
+    const box = await popup.boundingBox(), searchBox = await search.boundingBox();
+    const candidates = await popup.locator('.ri-model-options').boundingBox();
+    evidence.push({ viewport, popup: box, search: searchBox, candidates });
+    assert.ok(box.x >= viewport.offsetLeft && box.x + box.width <= viewport.offsetLeft + viewport.width, `popup is horizontally inside the host visual viewport: ${JSON.stringify(box)}`);
+    assert.ok(box.y >= viewport.offsetTop && box.y + box.height <= viewport.offsetTop + viewport.height, `popup is above the host keyboard: ${JSON.stringify(box)}`);
+    assert.ok(searchBox.y >= box.y && searchBox.y + searchBox.height <= box.y + box.height, 'search stays visible after the host-only event');
+    assert.ok(candidates.height >= 44 && candidates.y + candidates.height <= box.y + box.height, 'at least one candidate row remains available above the keyboard');
+    assert.deepEqual(await frame.evaluate(() => ({ width: visualViewport.width, height: visualViewport.height })), childViewport, 'the iframe viewport does not shrink with the parent keyboard');
+  }
+  if (process.env.RENOVEL_PICKER_SCREENSHOTS) {
+    await mkdir(process.env.RENOVEL_PICKER_SCREENSHOTS, { recursive: true });
+    await writeFile(join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'iframe-keyboard-metrics.json'), JSON.stringify({ original, childViewport, evidence }, null, 2));
+    await page.screenshot({ path: join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'iframe-keyboard-320x740.png'), caret: 'hide', animations: 'disabled' });
+  }
+  await search.fill('keyboard-model-95');
+  assert.equal(await popup.getByRole('option').count(), 1);
+  await search.press('ArrowDown'); await page.keyboard.press('Enter');
+  assert.equal(await frame.locator('.ri-model-picker').first().locator('textarea').inputValue(), 'keyboard-model-95');
+  assert.equal(await popup.count(), 0);
+});
+
+test("landscape host keyboard leaves search, close and a scrollable candidate row visible", { skip: !chromium }, async t => {
+  const { page, frame } = await renderEditor(t, { framed: true });
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.locator('iframe').evaluate(element => {
+    Object.assign(element.style, { left: '0', top: '0', width: '844px', height: '390px', border: '0', paddingTop: '24px', boxSizing: 'border-box' });
+    const viewport = new EventTarget(); Object.assign(viewport, { width: 844, height: 390, offsetLeft: 0, offsetTop: 0 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+  });
+  await frame.evaluate(() => { window.remote = Array.from({ length: 96 }, (_, index) => ({ id: `landscape-model-${index}` })); });
+  await frame.getByRole('button', { name: '获取图像模型列表', exact: true }).click();
+  await frame.getByText('当前模型 ID 保持不变。', { exact: false }).waitFor();
+  const trigger = frame.getByRole('button', { name: '选择文生图模型 ID', exact: true });
+  await trigger.click();
+  await page.evaluate(async () => {
+    visualViewport.height = 190; visualViewport.dispatchEvent(new Event('resize'));
+    const keyboard = document.createElement('div'); keyboard.id = 'keyboard-fixture';
+    keyboard.style.cssText = 'position:fixed;left:0;right:0;top:190px;bottom:0;z-index:999;background:#38434e;color:white;display:grid;place-items:center;pointer-events:none';
+    keyboard.textContent = 'IME fixture — parent visual viewport ends at 190px'; document.body.append(keyboard);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  const popup = frame.locator('.ri-model-dropdown'), search = popup.getByRole('searchbox');
+  const close = popup.getByRole('button', { name: '关闭文生图模型 ID候选列表', exact: true });
+  const box = await popup.boundingBox(), searchBox = await search.boundingBox(), closeBox = await close.boundingBox();
+  const options = popup.locator('.ri-model-options'), optionBox = await options.boundingBox();
+  assert.equal(await frame.evaluate(() => visualViewport.height), 366, 'only the host viewport changes when the keyboard opens');
+  assert.ok(box.y >= 24 && box.y + box.height <= 190, 'the popup itself stays above the keyboard');
+  for (const [name, rect] of [['search', searchBox], ['close', closeBox]]) assert.ok(rect.height >= 44 && rect.y >= box.y && rect.y + rect.height <= box.y + box.height, `${name} remains visible and touchable in the short viewport`);
+  assert.ok(optionBox.height >= 44 && optionBox.y >= box.y && optionBox.y + optionBox.height <= box.y + box.height, `at least one candidate row must actually fit above the keyboard: ${JSON.stringify({ box, optionBox })}`);
+  const first = await popup.getByRole('option').first().boundingBox();
+  assert.ok(first.y >= optionBox.y && first.y + first.height <= optionBox.y + optionBox.height, 'the first candidate is fully visible rather than below the popup overflow');
+  await options.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  assert.ok(await options.evaluate(element => element.scrollTop > 0), 'all remaining candidates are reachable by scrolling the list');
+  if (process.env.RENOVEL_PICKER_SCREENSHOTS) {
+    await mkdir(process.env.RENOVEL_PICKER_SCREENSHOTS, { recursive: true });
+    await writeFile(join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'landscape-keyboard-metrics.json'), JSON.stringify({ hostVisualHeight: 190, frameVisualHeight: 366, popup: box, search: searchBox, close: closeBox, options: optionBox, first }, null, 2));
+    await page.screenshot({ path: join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'landscape-keyboard-844x390.png'), caret: 'hide', animations: 'disabled' });
+  }
+  await close.click(); assert.equal(await popup.count(), 0);
+  await trigger.click();
+  await search.fill('landscape-model-95'); await search.press('ArrowDown'); await page.keyboard.press('Enter');
+  assert.equal(await frame.locator('.ri-model-picker').first().locator('textarea').inputValue(), 'landscape-model-95');
+});
+
+test("nested iframe picker intersects every ancestor viewport through borders, scaling and panning", { skip: !chromium }, async t => {
+  const { page, frame, parentFrame } = await renderEditor(t, { framed: true, nested: true });
+  await page.setViewportSize({ width: 600, height: 900 });
+  for (const [target, scale] of [[page, 'scale(.85,.9)'], [parentFrame, 'scale(.9,.8)']]) {
+    await target.locator('iframe').evaluate((element, scale) => {
+      element.style.transformOrigin = '0 0'; element.style.transform = scale;
+      element.style.padding = '11px 17px 13px 19px'; element.style.boxSizing = 'border-box';
+      const viewport = new EventTarget();
+      Object.assign(viewport, { width: innerWidth, height: innerHeight, offsetLeft: 0, offsetTop: 0 });
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+      const probe = document.createElement('div'); probe.id = 'visible-viewport-probe';
+      probe.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;visibility:hidden;pointer-events:none';
+      document.body.append(probe);
+    }, scale);
+  }
+  await frame.evaluate(() => { window.remote = Array.from({ length: 60 }, (_, index) => ({ id: `nested-model-${index}` })); });
+  await frame.getByRole('button', { name: '获取图像模型列表', exact: true }).click();
+  await frame.getByText('当前模型 ID 保持不变。', { exact: false }).waitFor();
+  await frame.getByRole('button', { name: '选择文生图模型 ID', exact: true }).click();
+  const popup = frame.locator('.ri-model-dropdown'), evidence = [];
+  for (const [target, next, event] of [
+    [parentFrame, { width: 460, height: 400, offsetLeft: 20, offsetTop: 80 }, 'resize'],
+    [page, { width: 330, height: 260, offsetLeft: 110, offsetTop: 150 }, 'scroll'],
+  ]) {
+    await target.evaluate(async ({ next, event }) => {
+      Object.assign(window.visualViewport, next);
+      Object.assign(document.getElementById('visible-viewport-probe').style, { left: `${next.offsetLeft}px`, top: `${next.offsetTop}px`, width: `${next.width}px`, height: `${next.height}px` });
+      window.visualViewport.dispatchEvent(new Event(event));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, { next, event });
+    const box = await popup.boundingBox();
+    const visibleAreas = await Promise.all([page, parentFrame].map(ancestor => ancestor.locator('#visible-viewport-probe').boundingBox()));
+    for (const area of visibleAreas) {
+      assert.ok(box.x >= area.x - .1 && box.y >= area.y - .1 && box.x + box.width <= area.x + area.width + .1 && box.y + box.height <= area.y + area.height + .1,
+        `popup must fit each independent visible-area probe in top-level coordinates: ${JSON.stringify({ box, area, event })}`);
+    }
+    const search = await popup.getByRole('searchbox').boundingBox(), options = await popup.locator('.ri-model-options').boundingBox();
+    assert.ok(search.y >= box.y && search.y + search.height <= box.y + box.height, 'search stays in the ancestor intersection');
+    assert.ok(options.height >= 44 * .9 * .8 - .1 && options.y + options.height <= box.y + box.height + .1, 'scaled candidates remain usable inside the ancestor intersection');
+    evidence.push({ event, viewport: next, popup: box, visibleAreas, search, options });
+  }
+  if (process.env.RENOVEL_PICKER_SCREENSHOTS) {
+    await mkdir(process.env.RENOVEL_PICKER_SCREENSHOTS, { recursive: true });
+    await writeFile(join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'nested-iframe-viewport-metrics.json'), JSON.stringify(evidence, null, 2));
+    await page.screenshot({ path: join(process.env.RENOVEL_PICKER_SCREENSHOTS, 'nested-iframe-viewport.png'), caret: 'hide', animations: 'disabled' });
+  }
+  await popup.getByRole('searchbox').fill('nested-model-59');
+  await popup.getByRole('searchbox').press('ArrowDown'); await page.keyboard.press('Enter');
+  assert.equal(await frame.locator('.ri-model-picker').first().locator('textarea').inputValue(), 'nested-model-59');
+  assert.equal(await popup.count(), 0);
+});
+
+test("the model popup reveals the wallpaper but blocks underlying form pixels while the surrounding skin stays glass", { skip: !chromium }, async t => {
+  const page = await renderEditor(t), evidence = [];
+  const comparePaint = async (before, after, borders) => page.evaluate(async ({ sources, borders }) => {
+    const images = await Promise.all(sources.map(async source => {
+      const image = new Image(); image.src = source; await image.decode();
+      const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+      const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+      return { width: canvas.width, height: canvas.height, data: context.getImageData(0, 0, canvas.width, canvas.height).data };
+    }));
+    return window.compareOcclusionPixels(images[0], images[1], borders);
+  }, { sources: [before, after].map(bytes => `data:image/png;base64,${bytes.toString('base64')}`), borders });
+  const screenshotDirectory = process.env.RENOVEL_PICKER_SCREENSHOTS;
+  if (screenshotDirectory) await mkdir(screenshotDirectory, { recursive: true });
+  const palettes = [{ mode: 'light', tone: 'light' }, { mode: 'dark', tone: 'dark' }, { mode: 'custom', tone: 'dark' }, { mode: 'custom', tone: 'light' }];
+  const candidateId = 'fixture-long:' + 'large-model-name-with-group-'.repeat(10);
+  for (const modelId of ['text', 'image']) {
+    await page.evaluate(({ modelId, candidateId }) => {
+      window.remote = [{ id: candidateId, group: '长 ID 完整换行' }, ...Array.from({ length: 60 }, (_, index) => ({ id: `fixture-${index}`, group: '完整候选列表' }))];
+      window.mountModel({ modelId });
+    }, { modelId, candidateId });
+    await page.waitForFunction(() => { const fields = document.querySelector('.ri-model-fields'); return fields && !fields.disabled; });
+    await page.getByRole('button', { name: modelId === 'image' ? '获取图像模型列表' : '获取模型列表', exact: true }).click();
+    await page.getByText('当前模型 ID 保持不变。', { exact: false }).waitFor();
+    const label = modelId === 'image' ? '文生图模型 ID' : '模型 ID';
+    const arrow = page.getByRole('button', { name: `选择${label}`, exact: true });
+    for (const palette of palettes) for (const [width, height] of [[320,740], [1280,800]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(value => window.setPickerTheme(value.mode, value.tone), palette);
+      await arrow.click();
+      const dropdown = page.locator('.ri-model-dropdown');
+      await dropdown.getByRole('searchbox').fill('');
+      const metrics = await dropdown.evaluate(element => {
+        const bounds = element.getBoundingClientRect(), style = getComputedStyle(element);
+        return { bounds: bounds.toJSON(), background: style.backgroundColor, backgroundImage: style.backgroundImage, isolation: style.isolation,
+          surroundingSurface: getComputedStyle(document.querySelector('.renovel-illustrations')).backgroundColor,
+          wallpaperPresent: Boolean(document.querySelector('.ri-model-popup-wallpaper')),
+          horizontalOverflow: element.scrollWidth > element.clientWidth + 1,
+          optionsScrollHeight: element.querySelector('.ri-model-options').scrollHeight,
+          optionsClientHeight: element.querySelector('.ri-model-options').clientHeight };
+      });
+      const id = `${palette.mode}-${palette.tone}-${modelId}-${width}x${height}`;
+      evidence.push({ id, ...metrics, visualReview: 'pending', environment: 'isolated_chrome_fixture_not_installed_app' });
+      assert.ok(metrics.bounds.left >= 0 && metrics.bounds.right <= width && metrics.bounds.top >= 0 && metrics.bounds.bottom <= height, `${id}: popup stays inside viewport`);
+      assert.equal(metrics.horizontalOverflow, false, `${id}: long ID wraps without widening popup`);
+      assert.ok(metrics.optionsScrollHeight > metrics.optionsClientHeight, `${id}: long catalog has a scrollable list`);
+      if (palette.mode === 'custom') {
+        assert.match(metrics.surroundingSurface, /^rgba\(.+, 0\.58\)$/, `${id}: other glass surfaces remain translucent`);
+        assert.match(metrics.background, /^rgba\(.+, 0\.5\)$/, `${id}: popup retains the original glass tint`);
+        assert.equal(metrics.wallpaperPresent, true, `${id}: popup uses an isolated copy of the actual wallpaper`);
+      } else assert.equal(metrics.wallpaperPresent, false, `${id}: ordinary themes keep their existing surface`);
+
+      // Change only pixels painted by the actual form behind the portal. A reliable
+      // popup surface must look identical; alpha/computed-style assertions alone
+      // would miss bleed-through from another painted layer or a later CSS override.
+      const bounds = metrics.bounds, clip = { x: bounds.x + 14, y: bounds.y + 14, width: bounds.width - 28, height: bounds.height - 28 };
+      const roundedBorders = await dropdown.locator('.ri-model-options > button').evaluateAll((buttons, clip) => buttons.map(button => {
+        const rect = button.getBoundingClientRect(), style = getComputedStyle(button);
+        return { left: rect.left - clip.x, top: rect.top - clip.y, right: rect.right - clip.x, bottom: rect.bottom - clip.y,
+          radius: parseFloat(style.borderTopLeftRadius), borderWidth: parseFloat(style.borderTopWidth) };
+      }), clip);
+      await page.evaluate(async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      await page.locator('.ri-model-fields').evaluate(node => { node.style.background = 'repeating-linear-gradient(0deg,#ff007f 0 10px,#ffffff 10px 20px)'; });
+      const before = await page.screenshot({ clip, caret: 'hide', animations: 'disabled' });
+      await page.locator('.ri-model-fields').evaluate(node => { node.style.background = 'repeating-linear-gradient(0deg,#00ff88 0 10px,#000000 10px 20px)'; });
+      const after = await page.screenshot({ clip, caret: 'hide', animations: 'disabled' });
+      const comparison = await comparePaint(before, after, roundedBorders);
+      evidence[evidence.length - 1].pixelComparison = comparison;
+      if (screenshotDirectory) {
+        await writeFile(join(screenshotDirectory, `${id}-popup-before.png`), before);
+        await writeFile(join(screenshotDirectory, `${id}-popup-after.png`), after);
+        await writeFile(join(screenshotDirectory, 'metrics.json'), JSON.stringify(evidence, null, 2));
+      }
+      assert.ok(comparison.equal, `${id}: underlying form must not show through the model popup (${JSON.stringify(comparison)})`);
+      if (modelId === 'text' && palette.mode === 'custom' && palette.tone === 'dark' && width === 320) {
+        const backdrop = page.locator('.ri-model-popup-backdrop');
+        await backdrop.evaluate(node => { node.style.visibility = 'hidden'; });
+        try {
+          await page.locator('.ri-model-fields').evaluate(node => { node.style.background = 'repeating-linear-gradient(0deg,#ff007f 0 10px,#ffffff 10px 20px)'; });
+          const oldBefore = await page.screenshot({ clip, caret: 'hide', animations: 'disabled' });
+          await page.locator('.ri-model-fields').evaluate(node => { node.style.background = 'repeating-linear-gradient(0deg,#00ff88 0 10px,#000000 10px 20px)'; });
+          const oldAfter = await page.screenshot({ clip, caret: 'hide', animations: 'disabled' });
+          const oldBug = await comparePaint(oldBefore, oldAfter, roundedBorders);
+          assert.equal(oldBug.equal, false, 'removing the isolated wallpaper must reproduce the original bleed-through failure');
+          assert.ok(oldBug.unexpectedPixels > 1000, 'the negative control must change interior pixels, not just GPU border antialiasing');
+          evidence[evidence.length - 1].withoutBackdropNegativeControl = oldBug;
+          if (screenshotDirectory) {
+            await writeFile(join(screenshotDirectory, `${id}-negative-before.png`), oldBefore);
+            await writeFile(join(screenshotDirectory, `${id}-negative-after.png`), oldAfter);
+          }
+        } finally { await backdrop.evaluate(node => { node.style.removeProperty('visibility'); }); }
+      }
+      await page.locator('.ri-model-fields').evaluate(node => { node.style.removeProperty('background'); });
+      if (screenshotDirectory) await page.screenshot({ path: join(screenshotDirectory, `${id}.png`), caret: 'hide', animations: 'disabled' });
+
+      await dropdown.locator('.ri-model-options').evaluate(node => { node.scrollTop = node.scrollHeight; });
+      assert.ok(await dropdown.locator('.ri-model-options').evaluate(node => node.scrollTop > 0), `${id}: candidates remain scrollable`);
+      await dropdown.getByRole('searchbox').fill('fixture-long:');
+      assert.equal(await dropdown.getByRole('option').count(), 1, `${id}: search still filters the full catalog`);
+      await dropdown.getByRole('searchbox').press('ArrowDown');
+      await page.keyboard.press('Enter');
+      assert.equal(await page.getByRole('region', { name: `${label}选择器`, exact: true }).locator('textarea').inputValue(), candidateId, `${id}: keyboard selection retains the entire ID`);
+      assert.equal(await dropdown.count(), 0);
+    }
+  }
+  assert.equal(await page.evaluate(() => window.calls.some(call => call.command === 'illustration_request')), false);
+});
+
+test("custom popup wallpaper stays aligned to the full parent viewport through iframe offsets and resizing", { skip: !chromium }, async t => {
+  const { page, frame } = await renderEditor(t, { framed: true });
+  const screenshotDirectory = process.env.RENOVEL_PICKER_SCREENSHOTS;
+  if (screenshotDirectory) await mkdir(screenshotDirectory, { recursive: true });
+  await page.evaluate(() => window.setPickerTheme('custom', 'dark'));
+  await frame.evaluate(() => window.setPickerTheme('custom', 'dark'));
+  assert.equal(await frame.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--renovel-skin-image').trim()), 'none', 'host wallpaper must not be read from the iframe variable');
+  await frame.getByRole('button', { name: '获取图像模型列表', exact: true }).click();
+  await frame.getByText('当前模型 ID 保持不变。', { exact: false }).waitFor();
+  await frame.getByRole('button', { name: '选择文生图模型 ID', exact: true }).click();
+  for (const [width, height, scale, safeTop] of [[1280,800,1,0], [390,844,1,0], [1280,800,0.8,0], [320,740,1,24], [844,390,1,24], [1280,800,0.8,24]]) {
+    await page.setViewportSize({ width, height });
+    await page.locator('iframe').evaluate((element, { factor, safeTop }) => {
+      Object.assign(element.style, safeTop ? { left: '0', top: '0', width: '100%', height: '100vh', border: '0', boxSizing: 'border-box' }
+        : { left: '64px', top: '38px', width: 'calc(100% - 96px)', height: 'calc(100% - 74px)', border: '4px solid #657080', boxSizing: 'content-box' });
+      element.style.paddingTop = `${safeTop}px`; element.style.transformOrigin = '0 0'; element.style.transform = `scale(${factor})`;
+      window.dispatchEvent(new Event('resize'));
+    }, { factor: scale, safeTop });
+    await frame.waitForFunction(() => Boolean(document.querySelector('.ri-model-popup-wallpaper')));
+    await page.waitForTimeout(50);
+    const popup = frame.locator('.ri-model-dropdown');
+    const box = await popup.boundingBox(), inset = 18 * scale;
+    const clip = { x: Math.round(box.x + inset), y: Math.round(box.y + inset), width: Math.floor(box.width - 2 * inset), height: Math.floor(box.height - 2 * inset) };
+    const metrics = await frame.locator('.ri-model-popup-wallpaper').evaluate(element => ({ width: element.style.width, height: element.style.height, transform: element.style.transform, image: getComputedStyle(element).backgroundImage.includes('data:image/svg+xml') }));
+    assert.equal(metrics.width, `${width}px`, 'wallpaper uses host width, not popup/iframe width');
+    assert.equal(metrics.height, `${height}px`, 'wallpaper uses host height, not popup/iframe height');
+    assert.equal(metrics.image, true, 'actual host wallpaper is available');
+    await popup.evaluate(element => { element.style.visibility = 'hidden'; });
+    await frame.locator('.ri-model-popup-wallpaper').evaluate(element => { element.style.filter = 'none'; });
+    const actual = await page.screenshot({ clip, caret: 'hide', animations: 'disabled' });
+    await page.locator('iframe').evaluate(element => { element.style.visibility = 'hidden'; });
+    const expected = await page.screenshot({ clip, caret: 'hide', animations: 'disabled' });
+    await page.locator('iframe').evaluate(element => { element.style.removeProperty('visibility'); });
+    await popup.evaluate(element => { element.style.removeProperty('visibility'); });
+    await frame.locator('.ri-model-popup-wallpaper').evaluate(element => { element.style.removeProperty('filter'); });
+    const pixelDifference = await page.evaluate(async sources => {
+      const pixels = await Promise.all(sources.map(async source => {
+        const image = new Image(); image.src = source; await image.decode();
+        const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+        const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, canvas.width, canvas.height).data;
+      }));
+      let maximum = 0, total = 0, changedPixels = 0;
+      for (let index = 0; index < pixels[0].length; index += 4) if ([0, 1, 2].some(channel => Math.abs(pixels[0][index + channel] - pixels[1][index + channel]) > 2)) changedPixels++;
+      for (let index = 0; index < pixels[0].length; index++) if (index % 4 !== 3) {
+        const difference = Math.abs(pixels[0][index] - pixels[1][index]); maximum = Math.max(maximum, difference); total += difference;
+      }
+      return { maximum, mean: total / (pixels[0].length / 4 * 3), changedPixelFraction: changedPixels / (pixels[0].length / 4) };
+    }, [actual, expected].map(bytes => `data:image/png;base64,${bytes.toString('base64')}`));
+    if (screenshotDirectory) {
+      await writeFile(join(screenshotDirectory, `host-${width}x${height}-${scale}-safe${safeTop}-actual.png`), actual);
+      await writeFile(join(screenshotDirectory, `host-${width}x${height}-${scale}-safe${safeTop}-expected.png`), expected);
+      await page.screenshot({ path: join(screenshotDirectory, `host-${width}x${height}-${scale}-safe${safeTop}.png`), caret: 'hide', animations: 'disabled' });
+      await writeFile(join(screenshotDirectory, `host-${width}x${height}-${scale}-safe${safeTop}.json`), JSON.stringify({ metrics, pixelDifference, safeTop, source: 'isolated_same_origin_iframe_fixture', visualReview: 'pending' }, null, 2));
+    }
+    // Native 1:1 layers differ by at most two RGB levels from gradient rounding.
+    // A CSS-scaled iframe adds rasterization at diagonal edges (<1% of pixels).
+    // A shifted or independently covered wallpaper fails the mean/area bounds.
+    const aligned = scale === 1 ? pixelDifference.maximum <= 2
+      : pixelDifference.maximum <= 24 && pixelDifference.changedPixelFraction < 0.01;
+    assert.ok(aligned && pixelDifference.mean < 0.4, `${width}x${height} scale ${scale} safe top ${safeTop}: wallpaper pixels align with the unobstructed host viewport (${JSON.stringify(pixelDifference)})`);
+  }
+  await frame.evaluate(() => window.setPickerTheme('light'));
+  await frame.locator('.ri-model-popup-backdrop').waitFor({ state: 'detached' });
+  await frame.evaluate(() => window.setPickerTheme('custom', 'dark'));
+  await frame.locator('.ri-model-popup-backdrop').waitFor();
+  await frame.getByRole('searchbox').fill('other');
+  await frame.getByRole('searchbox').press('ArrowDown'); await page.keyboard.press('Enter');
+  assert.equal(await frame.locator('.ri-model-picker').first().locator('textarea').inputValue(), 'other-model');
+  assert.equal(await frame.locator('.ri-model-popup-backdrop').count(), 0, 'backdrop is removed with the popup');
 });

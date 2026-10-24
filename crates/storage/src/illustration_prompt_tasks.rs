@@ -138,6 +138,9 @@ impl Storage {
         ).optional()?;
         if let Some(payload) = existing {
             let existing: IllustrationPromptTask = decode(&payload)?;
+            if let Some(id) = existing.draft_id {
+                super::illustrations::require_prompt_draft_visible(&transaction, project_id, id)?;
+            }
             if existing.input_hash != input_hash || encode(&existing.input)? != encode(input)? {
                 return Err(invalid("requestId reused with different prompt input"));
             }
