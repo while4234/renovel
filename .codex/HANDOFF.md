@@ -9,7 +9,7 @@ Status: done
 Deliver shared text/image model dropdown glass isolation and persistent cleanup shared by global image notices and project generation history. User confirmed Android manual tests pass and explicitly requested commit/push now.
 
 ## Current Position
-- Final release l (20261025l/schema28) built Android first, Windows second; installed Windows tested first, then Android emulator. Current scoped fixes validated; source and documentation ready to commit/push.
+- Final release l (20261025l/schema28) built Android first, Windows second; installed Windows tested first, then Android emulator. Current scoped fixes validated; implementation commit f906da1 pushed to origin/main. Final delivery documentation follows in a separate commit.
 - Android: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk, 36,678,962bytes, built2026-10-25 05:49, installed06:02. SHA256 7B54D165AFE33940F2B388558469ECEF1DEB43ED262D3814E76F8474A46CFE96; actual installed package matches.
 - Windows: target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe, installed05:55. SHA256 D29C3FE45D52BAE2C43E20E0E7333E2C7F91D8E3FB8FA69BAFACE3304696AC40. Installed EXE191DB70A1DA00E40E225BC307C3FBD4E14897A8C767036EFAFE5095F5E375121.
 
@@ -43,7 +43,7 @@ Deliver shared text/image model dropdown glass isolation and persistent cleanup 
 - Schema28 must not be opened by an old client that discards deletion markers. Preserve backups.
 
 ## Next Steps
-1. Commit/push validated source and docs to main as explicitly authorized, verify origin/main matches HEAD and working tree clean.
+1. No further work required for the latest picker/history fixes; review this delivery or use the final l packages.
 2. For future full-plan work, read open evidence/limits in docs/illustration-acceptance.md before any new generation.
 
 ## Notes For Next Session
