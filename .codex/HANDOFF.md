@@ -48,3 +48,11 @@ Android 五档要求尺寸均已用最终安装的 arm64 Release APK 和用户�
 
 - 当前用户原图皮肤名为 `renovel_glass_nav_test_20261023`；壁纸只由宿主绘制，Workbench iframe 透明。
 - 截图位于 `.codex/responsive-*.png`，只作本机证据，不要提交测试产物。
+
+## Disk cleanup checkpoint — 2026-10-24 22:51 Asia/Shanghai
+
+- User approved removing regenerable files. Reviewed 14 ignored targets; scoped old Android staging cleanup to app/build because jniLibs contains shared links.
+- Status: blocked by automatic approval. Both guarded batch deletion and one explicit old heap-dump deletion were rejected with only "blocked by policy". Neither command started; no files deleted and all 14 targets remain.
+- Before documentation edits, all 298 tracked-file SHA-256 values matched the preflight. Source, databases, backups, toolchains, snapshots, latest releases and existing test binaries remain intact.
+- Scope and verification: docs/maintenance/disk-cleanup-2026-10-24.md; ignored receipt: .codex/disk-cleanup-20261024/receipt.json.
+- Existing illustration objective and acceptance gaps above remain active. Do not bypass the deletion rejection through other tools or scripts.

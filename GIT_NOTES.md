@@ -1,3 +1,10 @@
+# 2026-10-24 — Disk cleanup authorization and execution block
+
+- User authorized deletion of regenerable cache/old build files. All 14 reviewed targets are ignored, inside the workspace and free of reparse points; old Android staging scope was narrowed to app/build to protect shared native links.
+- Automatic approval rejected both the guarded batch and a single explicit heap-dump deletion before execution, returning only "blocked by policy". No files were deleted; no disk-space recovery is claimed.
+- Before documentation updates, hashes of all 298 tracked files were unchanged. Novels, databases/backups, tools, current releases, test executables and pre-existing development changes were preserved.
+- Details: docs/maintenance/disk-cleanup-2026-10-24.md. This local record does not commit unrelated feature work or authorize a push.
+
 # 2026-10-24 — Verify required viewports and restore intermediate desktop navigation
 
 - Rechecked the installed Android custom skin with the user's saved portrait at 320×740, 390×844, 402×874, 440×956, and 844×390. Settings and projects had no horizontal overflow or clipped controls; host wallpaper remained the only drawn copy. Landscape settings scrolled to its lower controls.
