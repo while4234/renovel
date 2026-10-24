@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/runtime.ts",
-    "./quality": "./src/quality.ts"
+    "./quality": "./src/quality.ts",
+    "./illustration": "./src/illustration.ts"
   }
 }

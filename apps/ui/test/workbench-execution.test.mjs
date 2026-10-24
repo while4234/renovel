@@ -25,6 +25,47 @@ async function loadBridgeModule() {
   return bridgeModulePromise;
 }
 
+test("explicit illustrated exports honor the chosen format and use native save without changing project settings", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const previousWindow = globalThis.window;
+  const requests = [], nativeCalls = [];
+  globalThis.window = { location: { origin: "http://renovel.test" }, __TAURI_INTERNALS__: { invoke: async (command, args) => {
+    nativeCalls.push({command,args});
+    if (command === "native_choose_save_file") return {path:`D:/qa/${args.fileName}`};
+    if (command === "native_write_file") return;
+    throw Error(`Unexpected native command ${command}`);
+  } } };
+  try {
+    const bridge = createWorkbenchBridge({
+      requestJson: async (url, init = {}) => {
+        requests.push({url,init});
+        if (url.endsWith("/workspace")) return {project:{id:"qa",name:"验收"},source:{id:"source",revision:1},split:{revision:1}};
+        if (url.endsWith("/settings")) return {settings:{configJson:JSON.stringify({exportFormat:"txt"})}};
+        if (url.endsWith("/exports") && init.method === "POST") {
+          const body=JSON.parse(init.body);
+          const extension=body.mergedEpub?"epub":"txt";
+          return {result:{artifacts:[{format:body.mergedEpub?"merged_epub":"txt",filename:`验收.${extension}`,content:[65,66,67]}]}};
+        }
+        throw Error(`Unexpected request ${url}`);
+      },
+      authFetch: async () => { throw Error("No provider call is permitted"); },
+      iframe: () => ({contentWindow:{postMessage(){}}}),
+    });
+    for (const format of ["epub","txt"]) {
+      const response=await bridge.invoke("export_illustrated_project",{projectId:"qa",format});
+      assert.equal(response.success,true,JSON.stringify(response));
+      assert.equal(response.data,`D:/qa/验收.${format}`);
+    }
+    const exports=requests.filter(request=>request.url.endsWith('/exports')).map(request=>JSON.parse(request.init.body));
+    assert.deepEqual(exports.map(body=>[body.mergedEpub,body.mergedTxt,body.mode]),[[true,false,"full_with_original_fallback"],[false,true,"full_with_original_fallback"]]);
+    assert.ok(requests.every(request=>!request.init.method||request.url.endsWith('/exports')));
+    assert.deepEqual(nativeCalls.filter(call=>call.command==='native_write_file').map(call=>call.args.bytes),[[65,66,67],[65,66,67]]);
+    const previousRequests=requests.length;
+    assert.equal((await bridge.invoke("export_illustrated_project",{projectId:"qa",format:"pdf"})).success,false);
+    assert.equal(requests.length,previousRequests);
+  } finally { globalThis.window=previousWindow; }
+});
+
 function summary(status = "running") {
   const done = status === "succeeded" || status === "completed";
   return {
@@ -3214,6 +3255,66 @@ test("global defaults persist independent summary and rewrite bindings", async (
     rewriteTemplateId: "template-rewrite",
   });
   assert.equal(calls.filter((call) => call.url === "/api/global-config" && call.init.method === "PUT").length, 1);
+});
+
+test("choosing a default image model preserves both text bindings and text default badges", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const textModel = { id: "text-model", provider: "custom_openai", protocol: "openai_chat_completions", modelId: "text-remote", isDefault: true };
+  const imageModel = { id: "image-model", provider: "custom_image", protocol: "openai_images", modelId: "gpt-image-2" };
+  let config = { revision: 1, providerJson: JSON.stringify({ defaults: { summaryModelId: "summary", rewriteModelId: "rewrite" } }), credentialRefsJson: "[]" };
+  const calls = [];
+  const bridge = createWorkbenchBridge({
+    requestJson: async (url, init = {}) => {
+      calls.push([url, init.method ?? "GET"]);
+      if (url.includes("/execution/recover")) return { recovered: 0 };
+      if (url === "/api/models") return { models: [imageModel, textModel] };
+      if (url === "/api/models/image-model") return { model: imageModel };
+      if (url === "/api/global-config") {
+        if (init.method === "PUT") config = { ...JSON.parse(init.body), revision: config.revision + 1 };
+        return { config };
+      }
+      throw new Error(`Unexpected request ${url}`);
+    },
+    authFetch: async () => { throw new Error("No provider calls expected"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+  assert.equal((await bridge.invoke("set_default_ai_model", { id: "image-model" })).success, true);
+  const defaults = JSON.parse(config.providerJson).defaults;
+  assert.equal(defaults.summaryModelId, "summary");
+  assert.equal(defaults.rewriteModelId, "rewrite");
+  assert.equal(defaults.imageModelId, "image-model");
+  const catalog = await bridge.invoke("list_ai_models", {});
+  assert.equal(catalog.success, true);
+  assert.equal(catalog.data.models.find(model => model.id === "image-model").isDefaultImage, true);
+  assert.equal(catalog.data.models.find(model => model.id === "image-model").isDefault, false);
+  assert.equal(catalog.data.models.find(model => model.id === "text-model").isDefault, true);
+  assert.equal(calls.some(([url]) => url.endsWith("/default")), false);
+});
+
+test("illustration prompt default persists independently and can be explicitly cleared", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  let config={revision:1,providerJson:JSON.stringify({defaults:{summaryModelId:"summary",rewriteModelId:"rewrite",imageModelId:"image"}}),credentialRefsJson:"[]"};
+  const bridge=createWorkbenchBridge({requestJson:async(url,init={})=>{
+    assert.equal(url,"/api/global-config");
+    if(init.method==='PUT')config={...JSON.parse(init.body),revision:config.revision+1};
+    return {config};
+  },authFetch:async()=>{throw Error('No provider call expected')},iframe:()=>({contentWindow:{postMessage(){}}})});
+  const first=await bridge.invoke('save_global_defaults',{defaults:{illustrationPromptModelId:'drawing-text',illustrationPromptTemplateId:'drawing-system'}});
+  assert.equal(first.success,true);
+  assert.equal(first.data.defaults.illustrationPromptModelId,'drawing-text');
+  assert.equal(first.data.defaults.illustrationPromptTemplateId,'drawing-system');
+  await bridge.invoke('save_global_defaults',{defaults:{imageModelId:'other-image'}});
+  const defaults=(await bridge.invoke('get_global_defaults',{})).data.defaults;
+  assert.deepEqual([defaults.illustrationPromptModelId,defaults.summaryModelId,defaults.rewriteModelId,defaults.imageModelId],['drawing-text','summary','rewrite','other-image']);
+  assert.equal(defaults.illustrationPromptTemplateId,'drawing-system');
+  const templateCleared=await bridge.invoke('save_global_defaults',{defaults:{illustrationPromptTemplateId:''}});
+  assert.equal(templateCleared.data.defaults.illustrationPromptTemplateId,undefined);
+  assert.equal(templateCleared.data.defaults.illustrationPromptModelId,'drawing-text');
+  assert.equal(JSON.parse(config.providerJson).defaults.illustrationPromptTemplateId,null);
+  const cleared=await bridge.invoke('save_global_defaults',{defaults:{illustrationPromptModelId:''}});
+  assert.equal(cleared.data.defaults.illustrationPromptModelId,undefined);
+  assert.equal(JSON.parse(config.providerJson).defaults.illustrationPromptModelId,null);
+  assert.equal(cleared.data.defaults.summaryModelId,'summary');
 });
 
 test("project role changes persist independently and preserve project prompt copies", async () => {

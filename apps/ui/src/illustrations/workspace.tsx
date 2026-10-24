@@ -1,0 +1,228 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { IllustrationClient, ImageJobsChange } from "./client";
+import { IMAGE_JOBS_CHANGED_EVENT } from "./background-job-state";
+import { AssetImage, AssetLibrary, Empty, Notice, Pager } from "./components";
+import { GenerationPanel } from "./generation-panel";
+import { InsertReader } from "./reader";
+import { JobHistory } from "./job-history";
+import { CharacterMergeDialog } from "./character-merge";
+import { resolveCharacterId, RUNNING_STATUSES } from "./state";
+import type { Character, GeneratorDraft, ImageAsset, ImageJob, IllustrationPurpose, Scene, Workspace } from "./types";
+
+export function announceIllustrationChange(projectId: string, kind: "cover" | "model" | "placement"): void {
+  window.dispatchEvent(new CustomEvent("renovel:illustrations:changed", { detail: { projectId, kind } }));
+}
+function CharacterEditor({ character, projectId, client, onSaved, onClose }: { character: Character; projectId: string; client: IllustrationClient; onSaved: () => Promise<void>; onClose: () => void }) {
+  const [name, setName] = useState(character.name);
+  const [aliases, setAliases] = useState(character.aliases.join("、"));
+  const [description, setDescription] = useState(character.description);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true); setError("");
+    try { await client.request("PATCH", client.path(projectId, `/characters/${encodeURIComponent(character.id)}`), { expectedRevision: character.revision, name: name.trim(), aliases: aliases.split(/[、,，\n]/).map(value => value.trim()).filter(Boolean), description, mergeCharacterIds: [] }); await onSaved(); onClose(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setBusy(false); }
+  };
+  return <div className="ri-modal-mask"><section className="ri-modal" role="dialog" aria-modal="true" aria-label="编辑角色资料"><header><h2>编辑角色资料</h2><button type="button" onClick={onClose}>关闭</button></header><div className="ri-modal-content"><label className="ri-field"><span>角色名</span><input value={name} onChange={event => setName(event.target.value)} /></label><label className="ri-field"><span>别名（用顿号分隔）</span><input value={aliases} onChange={event => setAliases(event.target.value)} /></label><label className="ri-field"><span>外观与角色描述</span><textarea rows={7} value={description} onChange={event => setDescription(event.target.value)} /></label><Notice error>{error}</Notice></div><footer><button type="button" className="ri-primary" disabled={busy || !name.trim()} onClick={() => void save()}>{busy ? "正在保存…" : "保存资料"}</button></footer></section></div>;
+}
+
+type ThumbnailCrop = { x: number; y: number; scale: number };
+function CoverCrop({ asset, initial, client, onSave, onClose }: { asset: ImageAsset; initial?: ThumbnailCrop; client: IllustrationClient; onSave: (crop: ThumbnailCrop) => Promise<void>; onClose: () => void }) {
+  const [crop, setCrop] = useState(initial ?? { x: 0.5, y: 0.5, scale: 1 });
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { let active = true; const lease = client.acquirePreview(asset.projectId, asset.id, true); void lease.url.then(value => { if (active) setUrl(value); }).catch(reason => { if (active) setError(reason.message); }); return () => { active = false; lease.release(); }; }, [asset.id, asset.projectId, client]);
+  return <div className="ri-modal-mask"><section className="ri-modal" role="dialog" aria-modal="true" aria-label="调整封面缩略图"><header><h2>调整缩略图</h2><button type="button" onClick={onClose}>关闭</button></header><div className="ri-modal-content"><p className="ri-hint">调整项目大封面和列表缩略图的显示范围，原图保持完整。</p><div className="ri-crop-preview">{url ? <img src={url} alt="封面缩略图裁剪预览" style={{ objectPosition: `${crop.x * 100}% ${crop.y * 100}%`, transformOrigin: `${crop.x * 100}% ${crop.y * 100}%`, transform: `scale(${crop.scale})` }} /> : null}</div>{([{ key: "x", label: "水平焦点", min: 0, max: 1 }, { key: "y", label: "垂直焦点", min: 0, max: 1 }, { key: "scale", label: "缩放", min: 1, max: 3 }] as const).map(field => <label className="ri-field" key={field.key}><span>{field.label}</span><input type="range" min={field.min} max={field.max} step={0.01} value={crop[field.key]} onChange={event => setCrop(value => ({ ...value, [field.key]: Number(event.target.value) }))} /></label>)}<Notice error>{error}</Notice></div><footer><button type="button" onClick={() => setCrop({ x: 0.5, y: 0.5, scale: 1 })}>居中重置</button><button type="button" className="ri-primary" disabled={busy} onClick={() => { setBusy(true); void onSave(crop).then(onClose).catch(reason => setError(reason.message)).finally(() => setBusy(false)); }}>保存缩略图</button></footer></section></div>;
+}
+
+export function IllustrationWorkspace({ projectId, coverOnly, client, initialTarget }: { projectId: string; coverOnly: boolean; client: IllustrationClient; initialTarget?: { purpose: IllustrationPurpose; targetId: string } }) {
+  const [data, setData] = useState<Workspace | null>(null);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [tab, setTab] = useState<"character" | "scene" | "jobs">(coverOnly ? "jobs" : "character");
+  const [selectedCharacter, setSelectedCharacter] = useState<Character | null>(null);
+  const [selectedSceneId, setSelectedSceneId] = useState("");
+  const [chapter, setChapter] = useState("");
+  const [scenePage, setScenePage] = useState(1);
+  const [editing, setEditing] = useState(false);
+  const [mergingCharacter, setMergingCharacter] = useState<Character | null>(null);
+  const [cropping, setCropping] = useState(false);
+  const [insertAsset, setInsertAsset] = useState<ImageAsset | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [initialJob, setInitialJob] = useState<ImageJob | null>(null);
+  const drafts = useRef(new Map<string, GeneratorDraft>());
+  const loadRevision = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
+  const refreshing = useRef(false);
+  const initialTargetApplied = useRef(false);
+  const pendingInitialCharacter = useRef<string | null>(null);
+  const refresh = useCallback(async () => {
+    const revision = ++loadRevision.current; refreshing.current = true;
+    try {
+      const result = await client.workspace(projectId, page, search);
+      if (revision === loadRevision.current) {
+        setData(result); setError("");
+        setSelectedCharacter(value => {
+          if (!value) return result.characters.items[0] ?? null;
+          // Keep an old identity for one render so the redirect effect can relocate its page.
+          if (resolveCharacterId(value.id, result.characterRedirects) !== value.id) return value;
+          return result.characterIndex.find(item => item.id === value.id) ?? result.characters.items.find(item => item.id === value.id) ?? result.characters.items[0] ?? null;
+        });
+      }
+    } catch (reason) { if (revision === loadRevision.current) setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { if (revision === loadRevision.current) { refreshing.current = false; setLoading(false); } }
+  }, [client, projectId, page, search]);
+  useEffect(() => { setLoading(true); void refresh(); return () => { loadRevision.current += 1; }; }, [refresh]);
+  useEffect(() => {
+    if (!data) return;
+    if (selectedCharacter) {
+      const canonicalId = resolveCharacterId(selectedCharacter.id, data.characterRedirects);
+      if (canonicalId !== selectedCharacter.id) {
+        const index = data.characterIndex.findIndex(item => item.id === canonicalId);
+        if (index >= 0) {
+          pendingInitialCharacter.current = canonicalId;
+          setSelectedCharacter(null); setPage(Math.floor(index / 5) + 1); setSearch(""); setSearchInput("");
+        }
+      }
+    }
+    if (pendingInitialCharacter.current) {
+      const canonicalId = resolveCharacterId(pendingInitialCharacter.current, data.characterRedirects);
+      const index = data.characterIndex.findIndex(item => item.id === canonicalId);
+      if (index >= 0) {
+        const targetPage = Math.floor(index / 5) + 1;
+        if (page !== targetPage || search) { setPage(targetPage); setSearch(""); setSearchInput(""); }
+        const character = data.characters.items.find(item => item.id === canonicalId);
+        if (character && data.characters.page === targetPage && !search) { setSelectedCharacter(character); pendingInitialCharacter.current = null; }
+      }
+    }
+    if (!initialTarget || initialTargetApplied.current) return;
+    initialTargetApplied.current = true;
+    if (initialTarget.purpose === "scene") {
+      const scene = data.scenes.find(item => item.id === initialTarget.targetId);
+      if (scene) { setTab("scene"); setChapter(scene.source.chapterId); setSelectedSceneId(scene.id); }
+    } else if (initialTarget.purpose === "character") {
+      const canonicalId = resolveCharacterId(initialTarget.targetId, data.characterRedirects);
+      const character = data.characters.items.find(item => item.id === canonicalId);
+      setTab("character");
+      if (character) setSelectedCharacter(character);
+      else {
+        const index = data.characterIndex.findIndex(item => item.id === canonicalId);
+        if (index >= 0) {
+          pendingInitialCharacter.current = canonicalId;
+          setSelectedCharacter(null); setPage(Math.floor(index / 5) + 1); setSearch(""); setSearchInput("");
+        }
+      }
+    }
+  }, [data, initialTarget, selectedCharacter, page, search]);
+  useEffect(() => {
+    const reconcileJobs = (event: Event) => {
+      const change = (event as CustomEvent<ImageJobsChange | undefined>).detail;
+      if (change?.projectId && change.projectId !== projectId) return;
+      const job = change?.job;
+      // Preserve the acknowledged task immediately while the full list is reloaded, including after switching targets.
+      if (job?.request?.projectId === projectId) setData(value => value ? { ...value, jobs: [job, ...value.jobs.filter(item => item.id !== job.id)] } : value);
+      void refresh();
+    };
+    window.addEventListener(IMAGE_JOBS_CHANGED_EVENT, reconcileJobs);
+    return () => window.removeEventListener(IMAGE_JOBS_CHANGED_EVENT, reconcileJobs);
+  }, [projectId, refresh]);
+  const pendingJobs = data?.jobs.filter(job => RUNNING_STATUSES.has(job.status)) ?? [];
+  const pending = pendingJobs.map(job => `${job.id}:${job.status}`).join("|");
+  useEffect(() => {
+    if (!pending) return;
+    let active = true;
+    let checking = false;
+    const entries = pending.split("|").map(value => { const [id, status] = value.split(":"); return { id, status }; });
+    const timer = window.setInterval(() => {
+      if (checking || refreshing.current) return;
+      checking = true;
+      void Promise.all(entries.map(async previous => {
+        const { job } = await client.request<{ job: ImageJob }>("GET", client.path(projectId, `/jobs/${encodeURIComponent(previous.id)}`));
+        return job.status !== previous.status;
+      })).then(changed => { if (active && changed.some(Boolean)) return refresh(); })
+        .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); })
+        .finally(() => { checking = false; });
+    }, 2500);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [pending, refresh, client, projectId]);
+  const queryCharacters = (nextPage: number, nextSearch?: string) => { setPage(nextPage); if (nextSearch !== undefined) { setSearch(nextSearch); setSearchInput(nextSearch); } };
+  const perform = async (action: () => Promise<void>) => {
+    setBusy(true); setError(""); setNotice("");
+    try { await action(); await refresh(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setBusy(false); }
+  };
+  if (!data) return <div className="ri-initial"><Notice error>{error}</Notice>{error ? <button type="button" onClick={() => void refresh()}>重新加载</button> : <p role="status">正在读取项目插图资料…</p>}</div>;
+  const activeScene = data.scenes.find(scene => scene.id === selectedSceneId) ?? null;
+  const purpose: IllustrationPurpose = coverOnly ? "cover" : tab === "scene" ? "scene" : "character";
+  const targetId = purpose === "cover" ? null : purpose === "character" ? selectedCharacter?.id ?? null : activeScene?.id ?? null;
+  const draftKey = `${purpose}/${targetId ?? ""}`;
+  const targetAssets = data.assets.filter(asset => asset.purpose === purpose && asset.targetId === targetId);
+  const currentCover = data.assets.find(asset => asset.id === data.cover?.assetId);
+  const uncertainAssetIds = new Set(data.identityRecovery?.uncertainAssetIds ?? []);
+  const uncertainAssets = data.assets.filter(asset => uncertainAssetIds.has(asset.id));
+  const uncertainCharacterNames = [...new Set(uncertainAssets.map(asset => data.characterIndex.find(character => character.id === resolveCharacterId(asset.targetId ?? "", data.characterRedirects))?.name ?? (asset.purpose === "cover" ? "项目封面" : asset.purpose === "scene" ? "场景插图" : "未关联角色的历史图片")))];
+  const chapters = [...new Map(data.scenes.map(scene => [scene.source.chapterId, scene.chapterOrder])).entries()].sort((left, right) => left[1] - right[1]);
+  const scenes = data.scenes.filter(scene => !chapter || scene.source.chapterId === chapter);
+  const scenePages = Math.max(1, Math.ceil(scenes.length / 5));
+  const openCharacter = (id: string) => {
+    const canonicalId = resolveCharacterId(id, data.characterRedirects);
+    const character = data.characters.items.find(item => item.id === canonicalId);
+    setInitialJob(null); setTab("character");
+    if (character) setSelectedCharacter(character);
+    else {
+      const index = data.characterIndex.findIndex(item => item.id === canonicalId);
+      if (index >= 0) { pendingInitialCharacter.current = canonicalId; setSelectedCharacter(null); queryCharacters(Math.floor(index / 5) + 1, ""); }
+      else setError("此任务对应的角色已不存在，请刷新角色资料。");
+    }
+  };
+  const setCover = async (assetId: string | null, crop?: ThumbnailCrop) => {
+    await client.request("PUT", client.path(projectId, "/cover"), { assetId, ...(crop ? { thumbnailCrop: crop } : {}) });
+    announceIllustrationChange(projectId, "cover");
+  };
+  const removeAsset = async (asset: ImageAsset) => {
+    await client.remove(projectId, asset.id);
+    setInsertAsset(value => value?.id === asset.id ? null : value);
+    announceIllustrationChange(projectId, "placement");
+    announceIllustrationChange(projectId, "cover");
+    await refresh();
+    setNotice("图片已删除，正文中的相关插图及封面、主立绘绑定已同步解除。");
+  };
+  const reuseJob = (job: ImageJob) => {
+    if (job.request.purpose === "cover" && !coverOnly) { setError("请在项目封面编辑中载入此任务。"); return; }
+    if (job.request.purpose === "character") openCharacter(job.request.targetId ?? "");
+    if (job.request.purpose === "scene") { setTab("scene"); setSelectedSceneId(job.request.targetId ?? ""); }
+    setInitialJob(job);
+  };
+  const mergedCharacter = async (target: Character) => {
+    if (mergingCharacter) drafts.current.delete(`character/${mergingCharacter.id}`);
+    pendingInitialCharacter.current = target.id;
+    setSelectedCharacter(target); setInitialJob(null); setEditing(false); setTab("character");
+    setSearch(""); setSearchInput("");
+    await refresh();
+    setNotice(`已合并到「${target.name}」，立绘已在该角色资产库共同管理。`);
+  };
+  return <div className="ri-workspace"><div className="ri-workspace-heading"><div><p className="ri-eyebrow">{data.projectName}</p><h1>{coverOnly ? "封面编辑与生成" : "插图工作台"}</h1></div><div className="ri-actions"><button type="button" disabled={loading || busy} onClick={() => void refresh()}>{loading ? "正在刷新…" : "刷新资料"}</button>{coverOnly ? <button type="button" disabled={busy} onClick={() => void perform(async () => { const asset = await client.importImage(projectId, "cover", null); if (asset) { await setCover(asset.id); setNotice("封面已上传并应用。"); } })}>上传封面</button> : null}</div></div>
+    <Notice error>{error}</Notice><Notice>{notice}</Notice>
+    {uncertainAssets.length ? <Notice><p>历史图片归属无法确认，已保留当前资产库。</p><details className="ri-recovery-notice"><summary>查看相关角色或图片（{uncertainAssets.length} 张）</summary><p>{uncertainCharacterNames.join("、")}</p></details></Notice> : null}
+    {!coverOnly ? <nav className="ri-tabs" aria-label="插图工作台分类">{([{ id: "character", label: "角色立绘" }, { id: "scene", label: "场景插图" }, { id: "jobs", label: "生成记录" }] as const).map(item => <button type="button" key={item.id} className={tab === item.id ? "ri-active" : ""} aria-current={tab === item.id ? "page" : undefined} onClick={() => { setTab(item.id); setInitialJob(null); }}>{item.label}{item.id === "jobs" && pending ? <span className="ri-badge">进行中</span> : null}</button>)}</nav> : null}
+    {coverOnly || tab !== "jobs" ? <div className="ri-workspace-grid"><aside className="ri-sidebar">
+      {coverOnly ? <section><h2>当前封面</h2>{currentCover ? <><AssetImage asset={currentCover} client={client} thumbnail label="当前完整项目封面" /><div className="ri-actions"><button type="button" onClick={() => setCropping(true)}>调整缩略图</button><button type="button" disabled={busy} onClick={() => void perform(() => setCover(null))}>恢复占位封面</button></div></> : <Empty title="RENovel">上传或生成一张封面，为作品添加专属画面。</Empty>}</section> : tab === "character" ? <section><h2>作品角色</h2><p className="ri-hint">按出现概率排序，每页 5 位 · 已总结 {data.characters.summarizedChapters} 章</p><form className="ri-search" onSubmit={event => { event.preventDefault(); queryCharacters(1, searchInput); }}><input aria-label="搜索作品角色" value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="搜索姓名或别名" /><button type="submit">搜索</button></form>
+        {!data.characters.items.length ? <Empty title="没有匹配角色">先完成章节总结，或修改搜索词。</Empty> : <div className="ri-character-list">{data.characters.items.map(character => <article className={selectedCharacter?.id === character.id ? "ri-character-row ri-selected" : "ri-character-row"} key={character.id}><button type="button" className={selectedCharacter?.id === character.id ? "ri-character ri-selected" : "ri-character"} onClick={() => { setSelectedCharacter(character); setInitialJob(null); }}><span className="ri-character-top"><strong>{character.name}</strong><span>{Math.round(character.appearanceProbability * 100)}%</span></span><small>{character.appearanceChapters} / {character.summarizedChapters} 章出现</small>{character.aliases.length ? <small>别名：{character.aliases.join("、")}</small> : null}<p>{character.description || "尚无外观描述，可编辑补充"}</p></button><div className="ri-character-row-actions"><button type="button" aria-label={`合并角色：${character.name}`} disabled={busy} onClick={() => setMergingCharacter(character)}>合并</button></div></article>)}</div>}
+        <Pager page={data.characters.page} totalPages={data.characters.totalPages} total={data.characters.total} onChange={next => queryCharacters(next)} /><button type="button" disabled={busy} onClick={() => void perform(async () => { await client.request("POST", client.path(projectId, "/characters/refresh")); })}>从总结刷新角色</button>
+      </section> : <section><h2>已识别场景</h2><p className="ri-hint">仅展示当前总结中已有的识别场景，生成要求不会修改这些内容。</p><label className="ri-field"><span>章节</span><select value={chapter} onChange={event => { setChapter(event.target.value); setScenePage(1); }}><option value="">全部章节</option>{chapters.map(([id, order]) => <option value={id} key={id}>第 {order + 1} 章</option>)}</select></label>{!scenes.length ? <Empty title="暂无识别场景">先完成章节总结与场景识别。</Empty> : <div className="ri-scene-list">{scenes.slice((Math.min(scenePage, scenePages) - 1) * 5, Math.min(scenePage, scenePages) * 5).map((scene, index) => <button type="button" key={scene.id} className={scene.id === selectedSceneId ? "ri-scene ri-selected" : "ri-scene"} onClick={() => { setSelectedSceneId(scene.id); setInitialJob(null); }}><strong>第 {scene.chapterOrder + 1} 章 · 场景 {(scenePage - 1) * 5 + index + 1}</strong><p>{scene.evidence || "选择场景以确认画面内容"}</p>{scene.reviewRequired ? <small>需要确认原文位置</small> : null}</button>)}</div>}<Pager page={Math.min(scenePage, scenePages)} totalPages={scenePages} total={scenes.length} onChange={setScenePage} /></section>}
+    </aside><main className="ri-main" ref={panel}>{purpose === "cover" || targetId ? <>
+      {purpose === "character" && selectedCharacter ? <div className="ri-target-summary"><div><p>{selectedCharacter.description}</p><p className="ri-hint">{selectedCharacter.primaryPortraitAssetId ? "已有主立绘，场景图生图会默认选用；可在下方资产库切换。" : targetAssets.length ? "尚未设置主立绘，可在下方资产库指定。" : "首张立绘会自动成为主图，之后可在资产库切换。"}</p></div><button type="button" onClick={() => setEditing(true)}>编辑角色资料</button></div> : null}
+      <GenerationPanel key={`${purpose}/${targetId}/${initialJob?.id ?? "new"}`} projectId={projectId} purpose={purpose} targetId={targetId} title={purpose === "cover" ? "制作作品封面" : purpose === "character" ? selectedCharacter?.name ?? "角色" : `第 ${(activeScene?.chapterOrder ?? 0) + 1} 章场景`} scene={activeScene ?? undefined} workspace={data} client={client} onRefresh={refresh} onJob={job => setData(value => value ? { ...value, jobs: [job, ...value.jobs.filter(item => item.id !== job.id)] } : value)} onOpenCharacter={openCharacter} initialJob={initialJob} savedDraft={drafts.current.get(draftKey)} onDraftChange={draft => drafts.current.set(draftKey, draft)} />
+      <AssetLibrary key={`${purpose}/${targetId}/assets`} assets={targetAssets} client={client} coverId={data.cover?.assetId} primaryPortraitId={purpose === "character" ? selectedCharacter?.primaryPortraitAssetId : null} onSetPrimaryPortrait={purpose === "character" && targetId ? async assetId => { await client.setPrimaryPortrait(projectId, targetId, assetId); await refresh(); setNotice(assetId ? "主立绘已更新，之后选入场景时会默认使用。" : "已取消主立绘，现有图片和已选参考版本保持不变。"); } : undefined} onApplyCover={purpose === "cover" ? async asset => { await setCover(asset.id); await refresh(); } : undefined} onInsert={purpose === "scene" ? setInsertAsset : undefined} onRemove={removeAsset} onSaved={() => setNotice("图片已保存。")} />
+    </> : <Empty title={purpose === "scene" ? "选择一个场景" : "选择一个角色"}>选择后可生成、管理图片并查看历史资产。</Empty>}</main></div> : null}
+    {tab === "jobs" || coverOnly ? <JobHistory jobs={coverOnly ? data.jobs.filter(job => job.request.purpose === "cover") : data.jobs} projectId={projectId} client={client} onRefresh={refresh} onReuse={reuseJob} /> : null}
+    {editing && selectedCharacter ? <CharacterEditor character={selectedCharacter} projectId={projectId} client={client} onSaved={refresh} onClose={() => setEditing(false)} /> : null}
+    {mergingCharacter ? <CharacterMergeDialog source={mergingCharacter} characters={data.characterIndex} projectId={projectId} client={client} onMerged={mergedCharacter} onClose={() => setMergingCharacter(null)} /> : null}
+    {cropping && currentCover ? <CoverCrop asset={currentCover} initial={data.cover?.thumbnailCrop} client={client} onClose={() => setCropping(false)} onSave={async crop => { await setCover(currentCover.id, crop); await refresh(); }} /> : null}
+    {insertAsset && activeScene ? <InsertReader projectId={projectId} scene={activeScene} asset={insertAsset} client={client} onClose={() => setInsertAsset(null)} onInserted={async () => { announceIllustrationChange(projectId, "placement"); setNotice("插图已插入，合并输出可查看正文与插画。"); await refresh(); }} onRemoved={async () => { announceIllustrationChange(projectId, "placement"); setNotice("插图已从正文移除，原图仍保存在资产库。"); await refresh(); }} /> : null}
+  </div>;
+}

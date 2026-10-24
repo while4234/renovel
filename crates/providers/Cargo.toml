@@ -7,7 +7,9 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-reqwest.workspace = true
+base64.workspace = true
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
+reqwest = { workspace = true, features = ["multipart", "stream"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -1,11 +1,21 @@
 import { createSkinRuntime, applyCachedSelection, installSkinStyles } from "./runtime.ts";
 import { createSkinRepository } from "./store.ts";
 import { previewSkin } from "./image-processor.ts";
+import READING_CSS from "./reading.css";
+import PROJECT_OVERLAYS_CSS from "./project-overlays.css";
 
 const repository = createSkinRepository();
 const runtime = createSkinRuntime(repository);
 applyCachedSelection(document);
 installSkinStyles(document, true);
+const readingStyle = document.createElement("style");
+readingStyle.id = "renovel-shared-reading-styles";
+readingStyle.textContent = READING_CSS;
+document.head.appendChild(readingStyle);
+const projectOverlayStyle = document.createElement("style");
+projectOverlayStyle.id = "renovel-project-overlay-styles";
+projectOverlayStyle.textContent = PROJECT_OVERLAYS_CSS;
+document.head.appendChild(projectOverlayStyle);
 // This adapter owns no palette, persistence, or rendering logic.
 const api = {
   ...runtime,

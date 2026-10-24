@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod illustrations;
+pub use illustrations::*;
+
 pub type EntityId = uuid::Uuid;
 
 pub const DEFAULT_AUTO_RETRY_COUNT: i64 = 3;
@@ -997,6 +1000,8 @@ pub struct ExportChapterSnapshot {
     pub summary_json: Option<String>,
     pub identification_json: Option<String>,
     pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ExportImagePlacement>,
 }
 
 /// A frozen, source-bound export selection.  All rendering and statistics use
@@ -1019,6 +1024,10 @@ pub struct ExportSnapshot {
     pub include_short_candidates: bool,
     pub created_at: i64,
     pub snapshot_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ExportImagePlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<ImageAsset>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,0 +1,16 @@
+.ri-character-row{min-width:0;border:1px solid var(--border-default);border-radius:9px;background:var(--surface-0);overflow:hidden}
+.renovel-illustrations .ri-character-row>.ri-character{border:0;border-radius:0;box-shadow:none;background:transparent}
+.ri-character-row-actions{display:flex;justify-content:flex-end;padding:0 8px 8px;gap:8px}
+.renovel-illustrations .ri-character-row-actions>button{min-height:44px;min-width:64px;padding:7px 12px}
+.ri-character-row.ri-selected>.ri-character{box-shadow:none!important}
+.ri-character-merge .ri-modal-content{display:flex;flex-direction:column;gap:10px;min-width:0}
+.ri-character-merge :is(h2,h3,p,strong,small,span){overflow-wrap:anywhere;min-width:0}
+.ri-character-merge .ri-merge-search{margin:4px 0 0}
+.ri-merge-candidates{display:flex;flex-direction:column;gap:8px;overflow:auto;overscroll-behavior:contain;max-height:44dvh;min-height:88px;padding:2px;flex:1 1 auto;scrollbar-gutter:stable}
+.ri-merge-candidate{display:flex;flex:0 0 auto;align-items:flex-start;gap:10px;padding:12px;border:1px solid var(--border-default);border-radius:9px;background:var(--surface-1);min-height:64px;cursor:pointer}
+.renovel-illustrations .ri-character-merge .ri-merge-candidate input[type=radio]{flex:0 0 20px;width:20px;min-width:20px;height:20px;min-height:20px;margin:2px 0 0;padding:0;accent-color:var(--accent-primary)}
+.ri-merge-candidate>span{display:flex;flex:1;flex-direction:column;gap:4px}
+.ri-merge-candidate small,.ri-merge-candidate>span>span{font-size:12px;color:var(--text-secondary)}
+.ri-merge-candidate>span>span{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ri-merge-confirm{display:flex;flex-direction:column;gap:12px;padding:12px 0}
+@media(max-width:900px){.ri-character-merge-mask{padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}.ri-character-merge footer>button{flex:1;min-width:0}.ri-merge-candidates{max-height:42dvh;scrollbar-gutter:auto}.ri-merge-candidate{padding:10px}}

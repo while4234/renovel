@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use rusqlite::{
-    Connection, OptionalExtension, params, params_from_iter,
+    Connection, OptionalExtension, TransactionBehavior, params, params_from_iter,
     types::{Value as SqlValue, ValueRef},
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,9 @@ use super::{
     EntityId, SCHEMA_VERSION, Storage, StorageError, SyncEntityRecord,
     ensure_project_settings_unlocked_tx, sync_sha256_hex,
 };
+
+#[cfg(test)]
+mod illustration_tests;
 
 const SOURCE: &str = "SELECT id FROM sources WHERE project_id = ?1";
 const RUN: &str = "SELECT id FROM runs WHERE project_id = ?1";
@@ -66,6 +69,43 @@ fn project_tables() -> Vec<(&'static str, String)> {
         ("rewrite_current", format!("source_id IN ({SOURCE})")),
         ("rewrite_window_cache", "project_id = ?1".into()),
         ("export_snapshots", "project_id = ?1".into()),
+        ("illustration_project_state", "project_id = ?1".into()),
+        ("illustration_characters", "project_id = ?1".into()),
+        ("illustration_character_redirects", "project_id = ?1".into()),
+        (
+            "illustration_character_manual_merges",
+            "project_id = ?1".into(),
+        ),
+        ("illustration_identity_recovery", "project_id = ?1".into()),
+        (
+            "illustration_character_occurrences",
+            "project_id = ?1".into(),
+        ),
+        ("illustration_scene_drafts", "project_id = ?1".into()),
+        ("illustration_scene_characters", "project_id = ?1".into()),
+        ("image_prompt_drafts", "project_id = ?1".into()),
+        ("illustration_prompt_tasks", "project_id = ?1".into()),
+        ("image_assets", "project_id = ?1".into()),
+        (
+            "illustration_asset_character_origins",
+            "project_id = ?1".into(),
+        ),
+        ("illustration_primary_portraits", "project_id = ?1".into()),
+        (
+            "image_asset_references",
+            "asset_id IN (SELECT id FROM image_assets WHERE project_id = ?1)".into(),
+        ),
+        ("image_generation_jobs", "project_id = ?1".into()),
+        (
+            "image_job_references",
+            "job_id IN (SELECT id FROM image_generation_jobs WHERE project_id = ?1)".into(),
+        ),
+        ("project_cover_images", "project_id = ?1".into()),
+        ("illustration_placements", "project_id = ?1".into()),
+        (
+            "export_snapshot_images",
+            "snapshot_id IN (SELECT id FROM export_snapshots WHERE project_id = ?1)".into(),
+        ),
     ]
 }
 
@@ -386,6 +426,303 @@ fn validate_package_integrity(
             }
         }
     }
+    validate_illustration_package(package)?;
+    Ok(())
+}
+
+fn validate_illustration_package(package: &ProjectPackage) -> Result<(), StorageError> {
+    if package.schema_version >= 27 {
+        for table in [
+            "illustration_character_manual_merges",
+            "illustration_asset_character_origins",
+            "illustration_identity_recovery",
+        ] {
+            if !package.tables.contains_key(table) {
+                return Err(invalid_package_code(
+                    "SYNC_CHARACTER_EVIDENCE_TABLE",
+                    "schema 27 package must preserve character identity evidence and asset origins",
+                ));
+            }
+        }
+    }
+    if package.schema_version >= 26
+        && !package
+            .tables
+            .contains_key("illustration_character_redirects")
+    {
+        return Err(invalid_package_code(
+            "SYNC_CHARACTER_REDIRECT_TABLE",
+            "schema 26 package must preserve canonical character redirects",
+        ));
+    }
+    if package.schema_version >= 25
+        && !package
+            .tables
+            .contains_key("illustration_primary_portraits")
+    {
+        return Err(invalid_package_code(
+            "SYNC_PRIMARY_PORTRAIT_TABLE",
+            "schema 25 package must preserve primary portrait choices",
+        ));
+    }
+    let rows = |name: &str| {
+        package
+            .tables
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
+    let assets = rows("image_assets")
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str).map(|id| (id, r)))
+        .collect::<BTreeMap<_, _>>();
+    let characters = rows("illustration_characters")
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str))
+        .collect::<BTreeSet<_>>();
+    let mut redirect_sources = BTreeSet::new();
+    for row in rows("illustration_character_redirects") {
+        let source = required_string(row, "source_character_id", "SYNC_CHARACTER_REFERENCE")?;
+        let canonical = required_string(row, "canonical_character_id", "SYNC_CHARACTER_REFERENCE")?;
+        if source == canonical
+            || characters.contains(source.as_str())
+            || !characters.contains(canonical.as_str())
+            || !redirect_sources.insert(source)
+        {
+            return Err(invalid_package_code(
+                "SYNC_CHARACTER_REFERENCE",
+                "redirect must identify one removed identity and a current character in this project",
+            ));
+        }
+    }
+    let resolve = |id: &str| -> Option<String> {
+        if characters.contains(id) {
+            return Some(id.to_owned());
+        }
+        rows("illustration_character_redirects")
+            .iter()
+            .find(|row| row.get("source_character_id").and_then(Value::as_str) == Some(id))
+            .and_then(|row| row.get("canonical_character_id").and_then(Value::as_str))
+            .map(str::to_owned)
+    };
+    for row in rows("illustration_character_manual_merges") {
+        let source = required_string(row, "source_character_id", "SYNC_CHARACTER_REFERENCE")?;
+        let target = required_string(row, "target_character_id", "SYNC_CHARACTER_REFERENCE")?;
+        let names = required_string(row, "source_names_json", "SYNC_CHARACTER_REFERENCE")?;
+        let names: Vec<String> = serde_json::from_str(&names).map_err(invalid_package)?;
+        if !redirect_sources.contains(&source)
+            || source == target
+            || resolve(&source).is_none()
+            || resolve(&source) != resolve(&target)
+            || names.is_empty()
+            || names.iter().any(|name| name.trim().is_empty())
+        {
+            return Err(invalid_package_code(
+                "SYNC_CHARACTER_REFERENCE",
+                "manual merge must retain confirmed names and resolve within this project",
+            ));
+        }
+    }
+    for row in rows("illustration_asset_character_origins") {
+        let id = required_string(row, "asset_id", "SYNC_IMAGE_REFERENCE")?;
+        let character = required_string(row, "character_id", "SYNC_CHARACTER_REFERENCE")?;
+        let evidence = required_string(row, "evidence", "SYNC_CHARACTER_REFERENCE")?;
+        let asset = assets.get(id.as_str()).ok_or_else(|| {
+            invalid_package_code(
+                "SYNC_IMAGE_REFERENCE",
+                "origin asset is outside this project",
+            )
+        })?;
+        if asset.get("purpose").and_then(Value::as_str) != Some("character")
+            || resolve(&character).is_none()
+            || row.get("identity_name").and_then(Value::as_str).is_none()
+            || (!evidence.starts_with("legacy_")
+                && row
+                    .get("identity_name")
+                    .and_then(Value::as_str)
+                    .is_none_or(|name| name.trim().is_empty()))
+            || !matches!(
+                evidence.as_str(),
+                "asset_submission"
+                    | "generation_request"
+                    | "frozen_generation_target"
+                    | "legacy_current_owner_uncertain"
+                    | "legacy_target_identity_uncertain"
+            )
+        {
+            return Err(invalid_package_code(
+                "SYNC_CHARACTER_REFERENCE",
+                "asset original identity must remain resolvable in this project",
+            ));
+        }
+    }
+    let jobs = rows("image_generation_jobs")
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str))
+        .collect::<BTreeSet<_>>();
+    let drafts = rows("image_prompt_drafts")
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str))
+        .collect::<BTreeSet<_>>();
+    for row in rows("illustration_primary_portraits") {
+        let character = required_string(row, "character_id", "SYNC_CHARACTER_REFERENCE")?;
+        if !characters.contains(character.as_str()) {
+            return Err(invalid_package_code(
+                "SYNC_CHARACTER_REFERENCE",
+                "primary portrait character is outside this project",
+            ));
+        }
+        if let Some(id) = row.get("asset_id").and_then(Value::as_str) {
+            let asset = assets.get(id).ok_or_else(|| {
+                invalid_package_code(
+                    "SYNC_IMAGE_REFERENCE",
+                    "primary portrait asset is outside this project",
+                )
+            })?;
+            if asset.get("purpose").and_then(Value::as_str) != Some("character")
+                || asset.get("target_id").and_then(Value::as_str) != Some(character.as_str())
+            {
+                return Err(invalid_package_code(
+                    "SYNC_PRIMARY_PORTRAIT_TARGET",
+                    "primary portrait must target its own character",
+                ));
+            }
+        } else if row.get("asset_id") != Some(&Value::Null) {
+            return Err(invalid_package_code(
+                "SYNC_PRIMARY_PORTRAIT_TARGET",
+                "primary portrait must explicitly contain an asset or null",
+            ));
+        }
+    }
+    for (name, values) in &package.tables {
+        if !(name.starts_with("illustration_")
+            || name.starts_with("image_")
+            || name == "project_cover_images")
+        {
+            continue;
+        }
+        for row in values {
+            if row
+                .get("project_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id != package.project_id)
+            {
+                return Err(invalid_package_code(
+                    "SYNC_IMAGE_PROJECT",
+                    "image data belongs to another project",
+                ));
+            }
+            if let Some(payload) = row.get("payload_json").and_then(Value::as_str) {
+                let value: Value = serde_json::from_str(payload)
+                    .map_err(|e| invalid_package_code("SYNC_IMAGE_PAYLOAD", e))?;
+                for (column, key) in [
+                    ("project_id", "projectId"),
+                    ("id", "id"),
+                    ("blob_hash", "blobHash"),
+                    ("purpose", "purpose"),
+                    ("target_id", "targetId"),
+                    ("status", "status"),
+                    ("draft_id", "draftId"),
+                    ("input_hash", "inputHash"),
+                ] {
+                    if let Some(expected) = row.get(column) {
+                        if value.get(key) != Some(expected) {
+                            return Err(invalid_package_code(
+                                "SYNC_IMAGE_PAYLOAD",
+                                "image payload differs from its indexed fields",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for table in [
+        "project_cover_images",
+        "illustration_placements",
+        "image_job_references",
+    ] {
+        for row in rows(table) {
+            let id = required_string(row, "asset_id", "SYNC_IMAGE_REFERENCE")?;
+            if !assets.contains_key(id.as_str()) {
+                return Err(invalid_package_code(
+                    "SYNC_IMAGE_REFERENCE",
+                    "referenced image is outside this project package",
+                ));
+            }
+        }
+    }
+    for row in rows("image_job_references") {
+        let job = required_string(row, "job_id", "SYNC_IMAGE_REFERENCE")?;
+        if !jobs.contains(job.as_str()) {
+            return Err(invalid_package_code(
+                "SYNC_IMAGE_REFERENCE",
+                "reference job is outside this project",
+            ));
+        }
+        let id = required_string(row, "asset_id", "SYNC_IMAGE_REFERENCE")?;
+        if row.get("blob_hash") != assets[id.as_str()].get("blob_hash") {
+            return Err(invalid_package_code(
+                "SYNC_IMAGE_REFERENCE",
+                "reference bytes do not match the selected image",
+            ));
+        }
+    }
+    for row in rows("illustration_prompt_tasks") {
+        if let Some(id) = row.get("draft_id").and_then(Value::as_str) {
+            if !drafts.contains(id) {
+                return Err(invalid_package_code(
+                    "SYNC_IMAGE_REFERENCE",
+                    "prompt task draft is outside this project package",
+                ));
+            }
+        }
+    }
+    for row in rows("image_asset_references") {
+        let id = required_string(row, "asset_id", "SYNC_IMAGE_REFERENCE")?;
+        if !assets.contains_key(id.as_str()) {
+            return Err(invalid_package_code(
+                "SYNC_IMAGE_REFERENCE",
+                "derived image is outside this project",
+            ));
+        }
+        if let Some(id) = row.get("reference_asset_id").and_then(Value::as_str) {
+            if !assets.contains_key(id) {
+                return Err(invalid_package_code(
+                    "SYNC_IMAGE_REFERENCE",
+                    "source image is outside this project",
+                ));
+            }
+        }
+    }
+    for table in [
+        "illustration_scene_characters",
+        "illustration_character_occurrences",
+    ] {
+        for row in rows(table) {
+            let id = required_string(row, "character_id", "SYNC_CHARACTER_REFERENCE")?;
+            if !characters.contains(id.as_str()) {
+                return Err(invalid_package_code(
+                    "SYNC_CHARACTER_REFERENCE",
+                    "character is outside this project",
+                ));
+            }
+        }
+    }
+    if rows("image_generation_jobs")
+        .iter()
+        .chain(rows("illustration_prompt_tasks"))
+        .any(|r| {
+            r.get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|s| matches!(s, "queued" | "sent" | "running"))
+        })
+    {
+        return Err(invalid_package_code(
+            "SYNC_PACKAGE_RUNNING_PROJECT",
+            "finish or cancel image or prompt generation before synchronizing",
+        ));
+    }
     Ok(())
 }
 
@@ -480,9 +817,18 @@ impl Storage {
         include_templates: bool,
     ) -> Result<Value, StorageError> {
         let sync_key = self.get_or_create_sync_project_key(project_id)?;
-        let connection = self.lock()?;
-        let transaction = connection.unchecked_transaction()?;
+        let mut connection = self.lock()?;
+        // Export can repair missing image files from the verified sync cache.
+        // Keep that publication and the captured references stable against GC.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project_settings_unlocked_tx(&transaction, project_id)?;
+        let active_images:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM image_generation_jobs WHERE project_id=?1 AND status IN ('queued','sent','running')) OR EXISTS(SELECT 1 FROM illustration_prompt_tasks WHERE project_id=?1 AND status IN ('queued','running'))",[project_id.to_string()],|row|row.get(0))?;
+        if active_images {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_RUNNING_PROJECT",
+                "finish or cancel image generation before synchronizing",
+            ));
+        }
         let mut tables = BTreeMap::new();
         for (table, condition) in project_tables() {
             tables.insert(
@@ -503,7 +849,7 @@ impl Storage {
             );
         }
         if include_templates {
-            let mut template_ids = referenced_ids(&tables, &["templateId", "template_id"]);
+            let mut template_ids = referenced_template_ids(&tables);
             template_ids.extend(query_ids(
                 &transaction,
                 SNAPSHOT_TEMPLATE,
@@ -555,6 +901,11 @@ impl Storage {
                         ));
                     };
                     self.blobs.publish(bytes)?;
+                    #[cfg(test)]
+                    super::illustrations::concurrency_tests::notify(
+                        &hash,
+                        super::illustrations::concurrency_tests::HookPoint::AfterImagePublish,
+                    );
                     bytes.clone()
                 }
                 Err(error) => return Err(error),
@@ -572,7 +923,7 @@ impl Storage {
         ).unwrap_or(0);
         transaction.commit()?;
         serde_json::to_value(ProjectPackage {
-            package_version: 2,
+            package_version: 3,
             schema_version: SCHEMA_VERSION,
             project_id: project_id.to_string(),
             sync_key,
@@ -595,10 +946,47 @@ impl Storage {
         })?;
         let mut package: ProjectPackage = serde_json::from_str(payload)
             .map_err(|error| invalid_package_code("SYNC_PACKAGE_JSON", error))?;
-        if !matches!(package.package_version, 1 | 2) || package.schema_version != SCHEMA_VERSION {
+        let compatible = (package.package_version == 3
+            && matches!(package.schema_version, 24 | 25 | 26 | SCHEMA_VERSION))
+            || (matches!(package.package_version, 1 | 2) && package.schema_version == 22);
+        if !compatible {
             return Err(invalid_package_code(
                 "SYNC_PACKAGE_VERSION",
                 "unsupported project package version",
+            ));
+        }
+        if package.schema_version < 27
+            && [
+                "illustration_character_manual_merges",
+                "illustration_asset_character_origins",
+                "illustration_identity_recovery",
+            ]
+            .iter()
+            .any(|table| package.tables.contains_key(*table))
+        {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "character evidence and asset origins require schema version 27",
+            ));
+        }
+        if package.schema_version < 26
+            && package
+                .tables
+                .contains_key("illustration_character_redirects")
+        {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "character redirect data requires schema version 26",
+            ));
+        }
+        if package.schema_version < 25
+            && package
+                .tables
+                .contains_key("illustration_primary_portraits")
+        {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "primary portrait data requires schema version 25",
             ));
         }
         let project_id = EntityId::parse_str(&entity.entity_id).map_err(invalid_package)?;
@@ -673,10 +1061,10 @@ impl Storage {
                 "project package must contain exactly one root",
             ));
         }
-        // Publish immutable files first. A rollback may leave collectible
-        // files, but cannot leave any visible half-project database records.
+        // Decode and validate before taking the writer lock. Publication must
+        // wait for that lock so GC cannot remove deduplicated files before the
+        // imported references become visible.
         let mut decoded_blobs = BTreeMap::new();
-        let mut published = Vec::new();
         for (hash, encoded) in &package.blobs {
             let bytes = BASE64
                 .decode(encoded)
@@ -687,16 +1075,57 @@ impl Storage {
                     format!("project blob checksum mismatch for {hash}"),
                 ));
             }
-            decoded_blobs.insert(hash.clone(), bytes.clone());
-            published.push(self.blobs.publish(&bytes)?);
+            decoded_blobs.insert(hash.clone(), bytes);
         }
         if package.package_version >= 2 {
             validate_package_integrity(&package, project_id, &decoded_blobs)?;
         }
-        let connection = self.lock()?;
-        let transaction = connection.unchecked_transaction()?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
         ensure_project_settings_unlocked_tx(&transaction, project_id)?;
+        let has_images:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM image_assets WHERE project_id=?1) OR EXISTS(SELECT 1 FROM image_prompt_drafts WHERE project_id=?1) OR EXISTS(SELECT 1 FROM illustration_characters WHERE project_id=?1) OR EXISTS(SELECT 1 FROM illustration_prompt_tasks WHERE project_id=?1)",[project_id.to_string()],|row|row.get(0))?;
+        let has_primary_choices: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM illustration_primary_portraits WHERE project_id=?1)",
+            [project_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let has_redirects: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM illustration_character_redirects WHERE project_id=?1)",
+            [project_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if package.schema_version < 27 && has_images {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "older package cannot replace conservative character identity evidence; upgrade the sending app",
+            ));
+        }
+        if package.schema_version < 26 && has_redirects {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "older package cannot replace canonical character redirects; upgrade the sending app",
+            ));
+        }
+        if package.schema_version < 25 && has_primary_choices {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "older package cannot replace explicit primary portrait choices; upgrade the sending app",
+            ));
+        }
+        if package.package_version < 3 && has_images {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VERSION",
+                "legacy package cannot replace a project containing illustration data",
+            ));
+        }
+        let active_images:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM image_generation_jobs WHERE project_id=?1 AND status IN ('queued','sent','running','unknown')) OR EXISTS(SELECT 1 FROM illustration_prompt_tasks WHERE project_id=?1 AND status IN ('queued','running'))",[project_id.to_string()],|row|row.get(0))?;
+        if active_images {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_RUNNING_PROJECT",
+                "finish image generation or explicitly abandon unknown outcomes before replacing this project",
+            ));
+        }
         if package.package_version >= 2 {
             let source_id = package
                 .tables
@@ -840,7 +1269,17 @@ impl Storage {
                 ));
             }
         }
-        for blob in published {
+        // Immutable publication, registration and every imported reference are
+        // serialized with image deletion/GC, including other Storage instances.
+        // A failed transaction may leave collectible files, never live rows
+        // referring to files collected between publication and reference commit.
+        for bytes in decoded_blobs.values() {
+            let blob = self.blobs.publish(bytes)?;
+            #[cfg(test)]
+            super::illustrations::concurrency_tests::notify(
+                &blob.hash,
+                super::illustrations::concurrency_tests::HookPoint::AfterImagePublish,
+            );
             transaction.execute(
                 "INSERT OR IGNORE INTO blobs(hash, byte_len, created_at) VALUES (?1, ?2, ?3)",
                 params![blob.hash, blob.byte_len, super::now()],
@@ -876,6 +1315,18 @@ impl Storage {
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 false,
+            )?;
+        }
+        if package.schema_version < 25 {
+            super::illustrations::backfill_primary_portraits(&transaction, Some(project_id))?;
+        }
+        if package.schema_version < 26 {
+            super::illustrations::reconcile_character_identities(&transaction, project_id, &[])?;
+        }
+        if package.schema_version < 27 {
+            super::illustrations::repair_legacy_character_identities(
+                &transaction,
+                Some(project_id),
             )?;
         }
         // Template snapshots are project-owned rows and are inserted above;
@@ -1069,6 +1520,31 @@ fn referenced_ids(
     ids
 }
 
+/// v5 drawing contexts freeze a template snapshot under context.promptTemplate,
+/// whose `id` must not be mistaken for every unrelated record's generic id.
+fn referenced_template_ids(tables: &BTreeMap<String, Vec<Map<String, Value>>>) -> BTreeSet<String> {
+    let mut ids = referenced_ids(tables, &["templateId", "template_id"]);
+    for table in ["image_prompt_drafts", "illustration_prompt_tasks"] {
+        for row in tables.get(table).into_iter().flatten() {
+            // Parse only the database record, never JSON-shaped novel/prompt
+            // strings contained inside its user-authored material fields.
+            let payload = row
+                .get("payload_json")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            if let Some(id) = payload
+                .as_ref()
+                .and_then(|value| value.pointer("/context/promptTemplate/id"))
+                .and_then(Value::as_str)
+                .filter(|id| EntityId::parse_str(id).is_ok())
+            {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    ids
+}
+
 /// A project package may intentionally omit global model/template catalogs.
 /// Keep the project snapshot's foreign keys valid with empty local bindings;
 /// users can replace them from project settings after the import. These rows
@@ -1121,7 +1597,7 @@ fn ensure_dependency_placeholders(
         ]));
     }
 
-    let template_ids = referenced_ids(tables, &["templateId", "template_id"]);
+    let template_ids = referenced_template_ids(tables);
     let template_rows = tables.entry("templates".to_owned()).or_default();
     for id in template_ids {
         if template_rows

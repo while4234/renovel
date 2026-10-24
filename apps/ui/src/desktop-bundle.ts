@@ -6,14 +6,21 @@
  * modelCreate, which immediately persists them in the destination store.
  */
 const DESKTOP_BUNDLE_KIND = "renovel-desktop-bundle";
-export const DESKTOP_BUNDLE_VERSION = 1;
+export const DESKTOP_BUNDLE_VERSION = 3;
 const DESKTOP_BUNDLE_ITERATIONS = 210_000;
 
 export type DesktopBundleModel = {
+  // Required in v3 exports; absent only when reading older configuration packages.
+  sourceId?: string;
   provider: string;
   modelId: string;
   displayName: string;
-  protocol: "openai_chat_completions" | "openai_responses" | "anthropic_messages";
+  protocol: "openai_chat_completions" | "openai_responses" | "anthropic_messages" | "openai_images";
+  modelKind?: "text" | "image";
+  generationModelId?: string;
+  editModelId?: string;
+  editModelFollowsGeneration?: boolean;
+  imageCapability?: Record<string, unknown>;
   baseUrl: string;
   temperature: number;
   maxTokens: number;
@@ -24,6 +31,7 @@ export type DesktopBundleModel = {
 };
 
 export type DesktopBundleTemplate = {
+  sourceId?: string;
   name: string;
   content: string;
 };
@@ -32,11 +40,97 @@ export type DesktopBundlePayload = {
   version: typeof DESKTOP_BUNDLE_VERSION;
   models: DesktopBundleModel[];
   templates: DesktopBundleTemplate[];
+  defaults?: DesktopBundleDefaults;
 };
+
+const MODEL_DEFAULT_KINDS = {
+  imageModelId: "image",
+  illustrationPromptModelId: "text",
+  summaryModelId: "text",
+  rewriteModelId: "text",
+} as const;
+const TEMPLATE_DEFAULT_KEYS = ["illustrationPromptTemplateId", "summaryTemplateId", "rewriteTemplateId"] as const;
+type ModelDefaultKey = keyof typeof MODEL_DEFAULT_KINDS;
+type TemplateDefaultKey = typeof TEMPLATE_DEFAULT_KEYS[number];
+// Only configured IDs are transferred. Omitted choices preserve the destination selection.
+export type DesktopBundleDefaults = Partial<Record<ModelDefaultKey | TemplateDefaultKey, string>>;
+export type ImportedBundleModel = { id: string; modelKind: "text" | "image" };
+
+function bundleRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function sourceIds(items: unknown[], required: boolean, label: string): Map<string, Record<string, unknown>> {
+  const result = new Map<string, Record<string, unknown>>();
+  for (const item of items) {
+    const row = bundleRecord(item);
+    const sourceId = typeof row.sourceId === "string" ? row.sourceId.trim() : "";
+    if (required && !sourceId) throw new Error(`配置包中的${label}缺少来源 ID`);
+    if (!sourceId) continue;
+    if (result.has(sourceId)) throw new Error(`配置包中的${label}来源 ID 重复，无法确定默认选择`);
+    result.set(sourceId, row);
+  }
+  return result;
+}
+
+function bundleModelKind(model: Record<string, unknown>): "text" | "image" {
+  return model.protocol === "openai_images" || model.provider === "custom_image" ? "image" : "text";
+}
+
+function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundlePayload {
+  const payload = bundleRecord(value);
+  if (![1, 2, DESKTOP_BUNDLE_VERSION].includes(Number(payload.version)) || payload.version !== envelopeVersion || !Array.isArray(payload.models) || !Array.isArray(payload.templates)) {
+    throw new Error("电脑配置包内容或版本不完整");
+  }
+  const current = payload.version === DESKTOP_BUNDLE_VERSION;
+  const models = sourceIds(payload.models, current, "模型");
+  const templates = sourceIds(payload.templates, current, "模板");
+  for (const item of payload.models) {
+    const model = bundleRecord(item);
+    if (typeof model.modelId !== "string" || !model.modelId.trim() || typeof model.provider !== "string" || !model.provider.trim()) throw new Error("电脑配置包包含无效模型");
+    if (!["openai_chat_completions", "openai_responses", "anthropic_messages", "openai_images"].includes(String(model.protocol))) throw new Error("电脑配置包包含不支持的模型协议");
+    if (current && model.modelKind !== undefined && model.modelKind !== bundleModelKind(model)) throw new Error("电脑配置包中的模型类型与协议不一致");
+  }
+  let defaults: DesktopBundleDefaults | undefined;
+  if (payload.defaults !== undefined) {
+    if (!current || !payload.defaults || typeof payload.defaults !== "object" || Array.isArray(payload.defaults)) throw new Error("配置包的默认选择格式或版本不受支持");
+    defaults = {};
+    for (const [key, value] of Object.entries(payload.defaults)) {
+      if (typeof value !== "string" || !value.trim()) throw new Error("配置包包含无效的默认选择 ID");
+      const sourceId = value.trim();
+      if (Object.hasOwn(MODEL_DEFAULT_KINDS, key)) {
+        const model = models.get(sourceId);
+        if (!model) throw new Error("配置包的默认模型未包含在导出模型中，无法迁移");
+        if (bundleModelKind(model) !== MODEL_DEFAULT_KINDS[key as ModelDefaultKey]) throw new Error("配置包的默认模型类型不匹配：生图默认需图像模型，其余默认需文本模型");
+      } else if ((TEMPLATE_DEFAULT_KEYS as readonly string[]).includes(key)) {
+        if (!templates.has(sourceId)) throw new Error("配置包的默认模板未包含在导出模板中，无法迁移");
+      } else throw new Error("配置包包含不支持的默认选择，请升级后再导入");
+      defaults[key as keyof DesktopBundleDefaults] = sourceId;
+    }
+  }
+  return { version: DESKTOP_BUNDLE_VERSION, models: payload.models as DesktopBundleModel[], templates: payload.templates as DesktopBundleTemplate[], ...(defaults === undefined ? {} : { defaults }) };
+}
+
+/** Resolve only resources imported by this operation; never guess from a display name or target UUID. */
+export function resolveDesktopBundleDefaults(payload: DesktopBundlePayload, models: ReadonlyMap<string, ImportedBundleModel>, templates: ReadonlyMap<string, string>): DesktopBundleDefaults {
+  const defaults: DesktopBundleDefaults = {};
+  for (const [key, sourceId] of Object.entries(payload.defaults ?? {})) {
+    if (Object.hasOwn(MODEL_DEFAULT_KINDS, key)) {
+      const model = models.get(sourceId);
+      if (!model?.id || model.modelKind !== MODEL_DEFAULT_KINDS[key as ModelDefaultKey]) throw new Error("默认模型未成功导入或类型不匹配，原默认选择保持不变");
+      defaults[key as ModelDefaultKey] = model.id;
+    } else {
+      const templateId = templates.get(sourceId);
+      if (!templateId) throw new Error("默认模板未成功导入，原默认选择保持不变");
+      defaults[key as TemplateDefaultKey] = templateId;
+    }
+  }
+  return defaults;
+}
 
 type EncryptedDesktopBundle = {
   kind: typeof DESKTOP_BUNDLE_KIND;
-  version: typeof DESKTOP_BUNDLE_VERSION;
+  version: number;
   kdf: "PBKDF2-SHA-256";
   iterations: number;
   salt: string;
@@ -89,11 +183,12 @@ async function transferKey(passphrase: string, salt: Uint8Array): Promise<Crypto
 }
 
 export async function encryptDesktopBundle(payload: DesktopBundlePayload, passphrase: string): Promise<Uint8Array> {
+  const validated = validatedPayload(payload, DESKTOP_BUNDLE_VERSION);
   const { subtle, random } = transferCrypto();
   const salt = random(new Uint8Array(16));
   const iv = random(new Uint8Array(12));
   const key = await transferKey(passphrase, salt);
-  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+  const plaintext = new TextEncoder().encode(JSON.stringify(validated));
   let ciphertext: Uint8Array;
   try {
     ciphertext = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext));
@@ -114,7 +209,7 @@ export async function encryptDesktopBundle(payload: DesktopBundlePayload, passph
 
 export async function decryptDesktopBundle(bytes: Uint8Array, passphrase: string): Promise<DesktopBundlePayload> {
   const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Partial<EncryptedDesktopBundle>;
-  if (parsed.kind !== DESKTOP_BUNDLE_KIND || parsed.version !== DESKTOP_BUNDLE_VERSION || parsed.kdf !== "PBKDF2-SHA-256") {
+  if (parsed.kind !== DESKTOP_BUNDLE_KIND || ![1, 2, DESKTOP_BUNDLE_VERSION].includes(parsed.version ?? 0) || parsed.kdf !== "PBKDF2-SHA-256") {
     throw new Error("不是有效的 RENovel 电脑配置包");
   }
   if (parsed.iterations !== DESKTOP_BUNDLE_ITERATIONS || !parsed.salt || !parsed.iv || !parsed.ciphertext) {
@@ -131,18 +226,11 @@ export async function decryptDesktopBundle(bytes: Uint8Array, passphrase: string
     throw new Error("配置包密码错误或文件已损坏");
   }
   const plaintextBytes = new Uint8Array(plaintext);
-  let payload: Partial<DesktopBundlePayload>;
+  let payload: unknown;
   try {
-    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintextBytes)) as Partial<DesktopBundlePayload>;
+    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintextBytes));
   } finally {
     plaintextBytes.fill(0);
   }
-  if (payload.version !== DESKTOP_BUNDLE_VERSION || !Array.isArray(payload.models) || !Array.isArray(payload.templates)) {
-    throw new Error("电脑配置包内容不完整");
-  }
-  return {
-    version: DESKTOP_BUNDLE_VERSION,
-    models: payload.models as DesktopBundleModel[],
-    templates: payload.templates as DesktopBundleTemplate[],
-  };
+  return validatedPayload(payload, parsed.version!);
 }

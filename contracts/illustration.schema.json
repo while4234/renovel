@@ -1,0 +1,4132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://renovel.local/contracts/illustration.v1.schema.json",
+  "title": "Renovel illustration contract",
+  "x-contract-version": "illustration.v1",
+  "description": "Request and response definitions for native, Android, and web illustration clients. Model IDs are explicit; image jobs are never automatically retried.",
+  "$defs": {
+    "ImageJobOverviewEntry": {
+      "type": "object",
+      "description": "A lightweight global progress entry without generation prompts or reference contents.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ImageJobStatus"
+        },
+        "purpose": {
+          "$ref": "#/$defs/IllustrationPurpose"
+        },
+        "targetId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assetId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "projectName",
+        "status",
+        "purpose",
+        "targetId",
+        "assetId",
+        "error",
+        "createdAt",
+        "updatedAt"
+      ],
+      "additionalProperties": false
+    },
+    "ImageJobOverviewResponse": {
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageJobOverviewEntry"
+          }
+        }
+      },
+      "required": [
+        "jobs"
+      ],
+      "additionalProperties": false
+    },
+    "PromptDraftHistoryEntry": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/ImagePromptDraft"
+        },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IllustrationInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "draft",
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    "PromptDraftHistoryResponse": {
+      "type": "object",
+      "properties": {
+        "drafts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptDraftHistoryEntry"
+          }
+        }
+      },
+      "required": [
+        "drafts"
+      ],
+      "additionalProperties": false
+    },
+    "PromptDraftEditRequest": {
+      "type": "object",
+      "description": "Append a revision to the original draft key without calling a model. Context changes require a new draft request.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/IllustrationInput"
+        },
+        "effectivePrompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "input",
+        "effectivePrompt",
+        "expectedRevision"
+      ],
+      "additionalProperties": false
+    },
+    "PromptDraftEditResponse": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/ImagePromptDraft"
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "additionalProperties": false
+    },
+    "PromptTaskStatus": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ]
+    },
+    "IllustrationPromptTask": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "inputHash": {
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/IllustrationInput"
+        },
+        "status": {
+          "$ref": "#/$defs/PromptTaskStatus"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IllustrationPromptContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "errorMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providerRequestSent": {
+          "type": "boolean"
+        },
+        "draftId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "x-rust": "IllustrationPromptTask",
+      "required": [
+        "id",
+        "projectId",
+        "requestId",
+        "inputHash",
+        "input",
+        "status",
+        "context",
+        "errorCode",
+        "errorMessage",
+        "providerRequestSent",
+        "draftId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PromptTaskResponse": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/IllustrationPromptTask"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "additionalProperties": false
+    },
+    "PromptTaskListResponse": {
+      "type": "object",
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IllustrationPromptTask"
+          }
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "additionalProperties": false
+    },
+    "IllustrationPurpose": {
+      "type": "string",
+      "enum": [
+        "cover",
+        "character",
+        "scene"
+      ]
+    },
+    "GenerationMode": {
+      "type": "string",
+      "enum": [
+        "text_to_image",
+        "image_to_image"
+      ]
+    },
+    "IllustrationStyleId": {
+      "type": "string",
+      "enum": [
+        "photorealistic",
+        "japanese_game_cg",
+        "japanese_anime",
+        "korean_manhwa"
+      ]
+    },
+    "ImageJobStatus": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "sent",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "unknown",
+        "abandoned"
+      ]
+    },
+    "ImageMimeType": {
+      "type": "string",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/webp"
+      ]
+    },
+    "ImageSize": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*x[1-9][0-9]*$",
+      "description": "A preset explicitly supported by the selected model; never infer unsupported dimensions."
+    },
+    "IllustrationCharacter": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "appearanceChapters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summarizedChapters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "appearanceProbability": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "firstChapterOrder": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "primaryPortraitAssetId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "name",
+        "aliases",
+        "description",
+        "appearanceChapters",
+        "summarizedChapters",
+        "appearanceProbability",
+        "firstChapterOrder",
+        "revision",
+        "primaryPortraitAssetId"
+      ],
+      "additionalProperties": false,
+      "x-rust": "IllustrationCharacter"
+    },
+    "CharacterPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IllustrationCharacter"
+          },
+          "maxItems": 5
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pageSize": {
+          "const": 5
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totalPages": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "summarizedChapters": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "items",
+        "page",
+        "pageSize",
+        "total",
+        "totalPages",
+        "summarizedChapters"
+      ],
+      "additionalProperties": false,
+      "x-rust": "CharacterPage"
+    },
+    "CharacterUpdate": {
+      "type": "object",
+      "properties": {
+        "expectedRevision": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "mergeCharacterIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "name"
+      ],
+      "additionalProperties": false,
+      "x-rust": "CharacterUpdate"
+    },
+    "CharacterMergeRequest": {
+      "type": "object",
+      "properties": {
+        "targetCharacterId": { "type": "string", "format": "uuid" },
+        "expectedSourceRevision": { "type": "integer", "minimum": 1 },
+        "expectedTargetRevision": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["targetCharacterId", "expectedSourceRevision", "expectedTargetRevision"],
+      "additionalProperties": false,
+      "x-rust": "CharacterMergeRequest"
+    },
+    "IllustrationSourceBinding": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sourceRevision": {
+          "type": "integer"
+        },
+        "splitRevision": {
+          "type": "integer"
+        },
+        "chapterId": {
+          "type": "string"
+        },
+        "chapterHash": {
+          "type": "string"
+        },
+        "summaryRevisionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "candidateId": {
+          "type": "string"
+        },
+        "startByte": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endByte": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sourceId",
+        "sourceRevision",
+        "splitRevision",
+        "chapterId",
+        "chapterHash",
+        "summaryRevisionId",
+        "candidateId",
+        "startByte",
+        "endByte"
+      ],
+      "additionalProperties": false,
+      "x-rust": "IllustrationSourceBinding"
+    },
+    "SceneDraftRequest": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sceneId": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "integer"
+        },
+        "description": {
+          "type": "string"
+        },
+        "characterIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "charactersConfirmed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "sceneId",
+        "description",
+        "charactersConfirmed"
+      ],
+      "additionalProperties": false,
+      "x-rust": "SceneDraftRequest"
+    },
+    "SceneDraftUpdateRequest": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sceneId": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "integer"
+        },
+        "description": {
+          "type": "string"
+        },
+        "characterIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "charactersConfirmed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "description",
+        "charactersConfirmed"
+      ],
+      "additionalProperties": false
+    },
+    "IllustrationSceneDraft": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sceneId": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/IllustrationSourceBinding"
+        },
+        "description": {
+          "type": "string"
+        },
+        "characterIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "charactersConfirmed": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projectId",
+        "sceneId",
+        "source",
+        "description",
+        "characterIds",
+        "charactersConfirmed",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "x-rust": "IllustrationSceneDraft"
+    },
+    "IllustrationScene": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "chapterOrder": {
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/IllustrationSourceBinding"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "reviewRequired": {
+          "type": "boolean"
+        },
+        "rewriteDecision": {
+          "type": "string"
+        },
+        "draft": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IllustrationSceneDraft"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidateCharacterIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "uniqueItems": true
+        },
+        "participantSelectionRequired": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "chapterOrder",
+        "source",
+        "evidence",
+        "reviewRequired",
+        "rewriteDecision",
+        "draft",
+        "candidateCharacterIds",
+        "participantSelectionRequired"
+      ],
+      "additionalProperties": false,
+      "x-rust": "IllustrationScene"
+    },
+    "ImageAssetFilter": {
+      "type": "object",
+      "properties": {
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "targetId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "x-rust": "ImageAssetFilter"
+    },
+    "ImageAssetRequest": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "purpose": {
+          "$ref": "#/$defs/IllustrationPurpose"
+        },
+        "targetId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ImageMimeType"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requestedSize": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originStyleGroup": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "promptDraftId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provenance": {}
+      },
+      "required": [
+        "projectId",
+        "purpose",
+        "mimeType",
+        "width",
+        "height"
+      ],
+      "additionalProperties": false,
+      "x-rust": "ImageAssetRequest"
+    },
+    "ImageAssetImportRequest": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "purpose": {
+          "$ref": "#/$defs/IllustrationPurpose"
+        },
+        "targetId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ImageMimeType"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requestedSize": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originStyleGroup": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "promptDraftId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provenance": {},
+        "contentBase64": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "maxLength": 27962028
+        }
+      },
+      "required": [
+        "purpose",
+        "contentBase64"
+      ],
+      "additionalProperties": false
+    },
+    "ImageAsset": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "purpose": {
+          "$ref": "#/$defs/IllustrationPurpose"
+        },
+        "targetId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "blobHash": {
+          "type": "string"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ImageMimeType"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requestedSize": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "byteLen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "originStyleGroup": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "promptDraftId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provenance": {},
+        "createdAt": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "purpose",
+        "targetId",
+        "blobHash",
+        "mimeType",
+        "width",
+        "height",
+        "requestedSize",
+        "byteLen",
+        "originStyleGroup",
+        "promptDraftId",
+        "provenance",
+        "createdAt"
+      ],
+      "additionalProperties": false,
+      "x-rust": "ImageAsset"
+    },
+    "ImageReferenceBinding": {
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "characterId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assetId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "blobHash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ordinal",
+        "characterId",
+        "assetId"
+      ],
+      "additionalProperties": false,
+      "x-rust": "ImageReferenceBinding"
+    },
+    "IllustrationInput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "text_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "$ref": "#/$defs/IllustrationStyleId"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 0
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "projectId",
+            "purpose",
+            "mode",
+            "targetId",
+            "styleId",
+            "userInstructions",
+            "referenceAssetIds",
+            "participantCharacterIds",
+            "unknownStyleConfirmed",
+            "requestedSize",
+            "contextRevision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "image_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "type": "null"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "projectId",
+            "purpose",
+            "mode",
+            "targetId",
+            "styleId",
+            "userInstructions",
+            "referenceAssetIds",
+            "participantCharacterIds",
+            "unknownStyleConfirmed",
+            "requestedSize",
+            "contextRevision"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "x-rust": "IllustrationInput"
+    },
+    "PromptDraftCreateRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "text_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "$ref": "#/$defs/IllustrationStyleId"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 0
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "imageModelId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "purpose",
+            "mode",
+            "styleId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "image_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "type": "null"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "imageModelId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "purpose",
+            "mode",
+            "referenceAssetIds",
+            "imageModelId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PromptSourceReference": {
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string"
+        },
+        "chapterId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summaryRevisionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contentHash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ordinal",
+        "kind",
+        "chapterId",
+        "summaryRevisionId",
+        "contentHash"
+      ],
+      "additionalProperties": false,
+      "x-rust": "PromptSourceReference"
+    },
+    "IllustrationPromptTemplateSnapshot": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "hash": { "type": "string" },
+        "systemPrompt": { "type": "string" },
+        "systemPromptAfter": { "type": "string" }
+      },
+      "required": ["id", "revision", "hash", "systemPrompt", "systemPromptAfter"],
+      "additionalProperties": false,
+      "x-rust": "IllustrationPromptTemplateSnapshot"
+    },
+    "PromptCharacterCoverage": {
+      "type": "object",
+      "properties": {
+        "characterId": { "type": "string", "format": "uuid" },
+        "availableAliases": { "type": "integer", "minimum": 0 },
+        "includedAliases": { "type": "integer", "minimum": 0 },
+        "availableFacts": { "type": "integer", "minimum": 0 },
+        "includedFacts": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["characterId", "availableAliases", "includedAliases", "availableFacts", "includedFacts"],
+      "additionalProperties": false,
+      "x-rust": "PromptCharacterCoverage"
+    },
+    "PromptMaterialCoverage": {
+      "type": "object",
+      "properties": {
+        "availableChapters": { "type": "integer", "minimum": 0 },
+        "includedChapters": { "type": "integer", "minimum": 0 },
+        "characters": { "type": "array", "items": { "$ref": "#/$defs/PromptCharacterCoverage" } },
+        "compacted": { "type": "boolean" }
+      },
+      "required": ["availableChapters", "includedChapters", "characters", "compacted"],
+      "additionalProperties": false,
+      "x-rust": "PromptMaterialCoverage"
+    },
+    "IllustrationPromptContext": {
+      "type": "object",
+      "properties": {
+        "promptTemplate": {
+          "anyOf": [{ "$ref": "#/$defs/IllustrationPromptTemplateSnapshot" }, { "type": "null" }]
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "purpose": {
+          "$ref": "#/$defs/IllustrationPurpose"
+        },
+        "mode": {
+          "$ref": "#/$defs/GenerationMode"
+        },
+        "styleId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IllustrationStyleId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelScope": {
+          "type": "string"
+        },
+        "modelId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelRevision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settingsRevision": {
+          "type": "integer"
+        },
+        "sourceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sourceRevision": {
+          "type": "integer"
+        },
+        "splitRevision": {
+          "type": "integer"
+        },
+        "material": {
+          "type": "string"
+        },
+        "materialBudget": {
+          "description": "Frozen character budget for JSON-escaped material, excluding its surrounding quotes. Missing on legacy drafts.",
+          "type": ["integer", "null"],
+          "minimum": 512,
+          "maximum": 12000
+        },
+        "materialCoverage": {
+          "anyOf": [{ "$ref": "#/$defs/PromptMaterialCoverage" }, { "type": "null" }]
+        },
+        "sourceReferences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptSourceReference"
+          }
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageReferenceBinding"
+          }
+        },
+        "availableChapters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "includedChapters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "contextHash": {
+          "type": "string"
+        },
+        "templateVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "purpose",
+        "mode",
+        "styleId",
+        "modelScope",
+        "modelId",
+        "modelRevision",
+        "settingsRevision",
+        "sourceId",
+        "sourceRevision",
+        "splitRevision",
+        "material",
+        "sourceReferences",
+        "references",
+        "availableChapters",
+        "includedChapters",
+        "contextHash",
+        "templateVersion"
+      ],
+      "additionalProperties": false,
+      "x-rust": "IllustrationPromptContext"
+    },
+    "PromptDraftRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "text_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "$ref": "#/$defs/IllustrationStyleId"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 0
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "draftKey": {
+              "type": "string"
+            },
+            "expectedRevision": {
+              "type": "integer"
+            },
+            "generatedPrompt": {
+              "type": "string"
+            },
+            "effectivePrompt": {
+              "type": "string"
+            },
+            "context": {
+              "$ref": "#/$defs/IllustrationPromptContext"
+            }
+          },
+          "required": [
+            "projectId",
+            "purpose",
+            "mode",
+            "targetId",
+            "styleId",
+            "userInstructions",
+            "referenceAssetIds",
+            "participantCharacterIds",
+            "unknownStyleConfirmed",
+            "requestedSize",
+            "contextRevision",
+            "draftKey",
+            "generatedPrompt",
+            "effectivePrompt",
+            "context"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "image_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "type": "null"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "draftKey": {
+              "type": "string"
+            },
+            "expectedRevision": {
+              "type": "integer"
+            },
+            "generatedPrompt": {
+              "type": "string"
+            },
+            "effectivePrompt": {
+              "type": "string"
+            },
+            "context": {
+              "$ref": "#/$defs/IllustrationPromptContext"
+            }
+          },
+          "required": [
+            "projectId",
+            "purpose",
+            "mode",
+            "targetId",
+            "styleId",
+            "userInstructions",
+            "referenceAssetIds",
+            "participantCharacterIds",
+            "unknownStyleConfirmed",
+            "requestedSize",
+            "contextRevision",
+            "draftKey",
+            "generatedPrompt",
+            "effectivePrompt",
+            "context"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "x-rust": "PromptDraftRequest"
+    },
+    "ImagePromptDraft": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "targetId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "draftKey": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "purpose": {
+          "$ref": "#/$defs/IllustrationPurpose"
+        },
+        "mode": {
+          "$ref": "#/$defs/GenerationMode"
+        },
+        "styleId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IllustrationStyleId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generatedPrompt": {
+          "type": "string"
+        },
+        "effectivePrompt": {
+          "type": "string"
+        },
+        "effectivePromptHash": {
+          "type": "string"
+        },
+        "context": {
+          "$ref": "#/$defs/IllustrationPromptContext"
+        },
+        "createdAt": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "targetId",
+        "draftKey",
+        "revision",
+        "purpose",
+        "mode",
+        "styleId",
+        "generatedPrompt",
+        "effectivePrompt",
+        "effectivePromptHash",
+        "context",
+        "createdAt"
+      ],
+      "additionalProperties": false,
+      "x-rust": "ImagePromptDraft"
+    },
+    "ImageJobRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "text_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "$ref": "#/$defs/IllustrationStyleId"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 0
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "modelId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "modelRevision": {
+              "type": "integer"
+            },
+            "effectivePrompt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "promptDraftId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "referenceBindings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ImageReferenceBinding"
+              }
+            },
+            "parameters": {}
+          },
+          "required": [
+            "projectId",
+            "purpose",
+            "mode",
+            "targetId",
+            "styleId",
+            "userInstructions",
+            "referenceAssetIds",
+            "participantCharacterIds",
+            "unknownStyleConfirmed",
+            "requestedSize",
+            "contextRevision",
+            "requestId",
+            "modelId",
+            "effectivePrompt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "image_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "type": "null"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "modelId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "modelRevision": {
+              "type": "integer"
+            },
+            "effectivePrompt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "promptDraftId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "referenceBindings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ImageReferenceBinding"
+              }
+            },
+            "parameters": {}
+          },
+          "required": [
+            "projectId",
+            "purpose",
+            "mode",
+            "targetId",
+            "styleId",
+            "userInstructions",
+            "referenceAssetIds",
+            "participantCharacterIds",
+            "unknownStyleConfirmed",
+            "requestedSize",
+            "contextRevision",
+            "requestId",
+            "modelId",
+            "effectivePrompt"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "x-rust": "ImageJobRequest"
+    },
+    "ImageJobCreateRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "text_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "$ref": "#/$defs/IllustrationStyleId"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 0
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "modelId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "modelRevision": {
+              "type": "integer"
+            },
+            "effectivePrompt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "promptDraftId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "referenceBindings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ImageReferenceBinding"
+              }
+            },
+            "parameters": {}
+          },
+          "required": [
+            "purpose",
+            "mode",
+            "styleId",
+            "requestId",
+            "modelId",
+            "effectivePrompt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "purpose": {
+              "$ref": "#/$defs/IllustrationPurpose"
+            },
+            "mode": {
+              "const": "image_to_image"
+            },
+            "targetId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "styleId": {
+              "type": "null"
+            },
+            "userInstructions": {
+              "type": "string"
+            },
+            "referenceAssetIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true
+            },
+            "participantCharacterIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "uniqueItems": true
+            },
+            "unknownStyleConfirmed": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "$ref": "#/$defs/ImageSize"
+            },
+            "contextRevision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "modelId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "modelRevision": {
+              "type": "integer"
+            },
+            "effectivePrompt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "promptDraftId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "referenceBindings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ImageReferenceBinding"
+              }
+            },
+            "parameters": {}
+          },
+          "required": [
+            "purpose",
+            "mode",
+            "referenceAssetIds",
+            "requestId",
+            "modelId",
+            "effectivePrompt"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ImageGenerationJob": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "requestHash": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/ImageJobRequest"
+        },
+        "status": {
+          "$ref": "#/$defs/ImageJobStatus"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assetId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "requestId",
+        "requestHash",
+        "request",
+        "status",
+        "error",
+        "assetId",
+        "createdAt",
+        "updatedAt"
+      ],
+      "additionalProperties": false,
+      "x-rust": "ImageGenerationJob"
+    },
+    "PlacementRequest": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sceneId": {
+          "type": "string"
+        },
+        "assetId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expectedOutputHash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manualAfterByte": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "caption": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "sceneId",
+        "assetId"
+      ],
+      "additionalProperties": false,
+      "x-rust": "PlacementRequest"
+    },
+    "PlacementCreateRequest": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sceneId": {
+          "type": "string"
+        },
+        "assetId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expectedOutputHash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manualAfterByte": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "caption": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sceneId",
+        "assetId"
+      ],
+      "additionalProperties": false
+    },
+    "IllustrationPlacement": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sceneId": {
+          "type": "string"
+        },
+        "assetId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source": {
+          "$ref": "#/$defs/IllustrationSourceBinding"
+        },
+        "outputHash": {
+          "type": "string"
+        },
+        "rewriteRevisionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "afterByte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "manual": {
+          "type": "boolean"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "ordinal": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "sceneId",
+        "assetId",
+        "source",
+        "outputHash",
+        "rewriteRevisionId",
+        "afterByte",
+        "manual",
+        "caption",
+        "ordinal",
+        "status"
+      ],
+      "additionalProperties": false,
+      "x-rust": "IllustrationPlacement"
+    },
+    "IllustratedBlock": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "text"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "image"
+            },
+            "asset": {
+              "$ref": "#/$defs/ImageAsset"
+            },
+            "caption": {
+              "type": "string"
+            },
+            "placementId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "type",
+            "asset",
+            "caption",
+            "placementId"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "x-rust": "IllustratedBlock"
+    },
+    "IllustratedChapter": {
+      "type": "object",
+      "properties": {
+        "chapterId": {
+          "type": "string"
+        },
+        "outputHash": {
+          "type": "string"
+        },
+        "rewriteRevisionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IllustratedBlock"
+          }
+        },
+        "unresolvedPlacementIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "required": [
+        "chapterId",
+        "outputHash",
+        "rewriteRevisionId",
+        "blocks",
+        "unresolvedPlacementIds"
+      ],
+      "additionalProperties": false,
+      "x-rust": "IllustratedChapter"
+    },
+    "ExportImagePlacement": {
+      "type": "object",
+      "properties": {
+        "afterByte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "asset": {
+          "$ref": "#/$defs/ImageAsset"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "placementId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "afterByte",
+        "asset",
+        "caption",
+        "placementId"
+      ],
+      "additionalProperties": false,
+      "x-rust": "ExportImagePlacement"
+    },
+    "ImageSizePreset": {
+      "type": "object",
+      "properties": {
+        "ratio": {
+          "type": "string"
+        },
+        "size": {
+          "$ref": "#/$defs/ImageSize"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ratio",
+        "size",
+        "width",
+        "height"
+      ],
+      "additionalProperties": false
+    },
+    "ImageCapability": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string"
+        },
+        "generationModelId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "editModelId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxReferences": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "sizes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageSizePreset"
+          }
+        },
+        "acceptedMediaTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageMimeType"
+          }
+        },
+        "evidence": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "modelId",
+        "generationModelId",
+        "editModelId",
+        "maxReferences",
+        "sizes",
+        "acceptedMediaTypes",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "ImageModelConfiguration": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "openai_images"
+        },
+        "modelKind": {
+          "const": "image"
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "allowInsecureHttp": {
+          "type": "boolean"
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "credentialRef": {
+          "type": "string"
+        },
+        "generationModelId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "editModelId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "imageCapability": {
+          "$ref": "#/$defs/ImageCapability"
+        },
+        "completionRoute": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "editRoute": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelsRoute": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "modelKind",
+        "baseUrl",
+        "timeoutSeconds"
+      ],
+      "additionalProperties": false
+    },
+    "ImageModelConnectionRequest": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "const": "custom_image"
+        },
+        "protocol": {
+          "const": "openai_images"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "apiKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "credentialRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "allowInsecureHttp": {
+          "type": "boolean"
+        },
+        "completionRoute": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelsRoute": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "configJson": {
+          "type": "string",
+          "x-json-schema": "#/$defs/ImageModelConfiguration"
+        },
+        "expectedRevision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "modelId",
+        "displayName"
+      ],
+      "additionalProperties": false
+    },
+    "ImageModel": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "baseUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "protocol": {
+          "const": "openai_images"
+        },
+        "modelKind": {
+          "const": "image"
+        },
+        "generationModelId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "editModelId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "imageCapability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeoutSeconds": {
+          "type": "integer"
+        },
+        "allowInsecureHttp": {
+          "type": "boolean"
+        },
+        "completionRoute": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelsRoute": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "credentialRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "apiKeyMasked": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "credentialRefMasked": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "configHash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "modelId",
+        "displayName",
+        "baseUrl",
+        "protocol",
+        "modelKind",
+        "generationModelId",
+        "editModelId",
+        "imageCapability",
+        "timeoutSeconds",
+        "allowInsecureHttp",
+        "completionRoute",
+        "modelsRoute",
+        "credentialRef",
+        "apiKeyMasked",
+        "credentialRefMasked",
+        "isDefault",
+        "revision",
+        "configHash"
+      ],
+      "additionalProperties": true
+    },
+    "ImageCatalogEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "display_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "owned_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "owned_by",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "ImageModelResponse": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ImageModel"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "ImageCatalogResponse": {
+      "type": "object",
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageCatalogEntry"
+          }
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "additionalProperties": false
+    },
+    "ImageConnectionTestRequest": {
+      "type": "object",
+      "properties": {
+        "apiKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "type": "string"
+        },
+        "reasoning": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "ImageConnectionTestResponse": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "generationTested": {
+          "const": false
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageCatalogEntry"
+          }
+        },
+        "model": {
+          "$ref": "#/$defs/ImageModel"
+        }
+      },
+      "required": [
+        "ok",
+        "kind",
+        "message"
+      ],
+      "additionalProperties": true
+    },
+    "ImageCapabilitiesResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "capability": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResolvedImageCapability"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "capability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "models": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ImageModel"
+              }
+            }
+          },
+          "required": [
+            "models"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CoverThumbnailCrop": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "scale": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 3
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "scale"
+      ],
+      "additionalProperties": false
+    },
+    "CoverUpdateRequest": {
+      "type": "object",
+      "properties": {
+        "assetId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thumbnailCrop": {
+          "$ref": "#/$defs/CoverThumbnailCrop"
+        }
+      },
+      "required": [
+        "assetId"
+      ],
+      "additionalProperties": false
+    },
+    "CoverResponse": {
+      "type": "object",
+      "properties": {
+        "cover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageAsset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thumbnailCrop": {
+          "$ref": "#/$defs/CoverThumbnailCrop"
+        }
+      },
+      "required": [
+        "cover",
+        "thumbnailCrop"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterIdentityRecovery": {
+      "type": "object",
+      "properties": {
+        "version": { "const": 1 },
+        "uncertainAssetIds": { "type": "array", "items": { "type": "string", "format": "uuid" }, "uniqueItems": true },
+        "restoredCharacterIds": { "type": "array", "items": { "type": "string", "format": "uuid" }, "uniqueItems": true },
+        "requiresSceneConfirmation": { "type": "boolean" }
+      },
+      "required": ["version", "uncertainAssetIds", "restoredCharacterIds", "requiresSceneConfirmation"],
+      "additionalProperties": false
+    },
+    "IllustrationWorkspace": {
+      "type": "object",
+      "properties": {
+        "identityRecovery": {
+          "oneOf": [{ "$ref": "#/$defs/CharacterIdentityRecovery" }, { "type": "null" }]
+        },
+        "characterRedirects": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "format": "uuid" }
+        },
+        "characters": {
+          "$ref": "#/$defs/CharacterPage"
+        },
+        "characterIndex": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IllustrationCharacter"
+          }
+        },
+        "scenes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IllustrationScene"
+          }
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageAsset"
+          }
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageGenerationJob"
+          }
+        },
+        "placements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IllustrationPlacement"
+          }
+        },
+        "cover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageAsset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thumbnailCrop": {
+          "$ref": "#/$defs/CoverThumbnailCrop"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageModel"
+          }
+        }
+      },
+      "required": [
+        "characters",
+        "characterIndex",
+        "scenes",
+        "assets",
+        "jobs",
+        "placements",
+        "cover",
+        "thumbnailCrop",
+        "models"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterPageResponse": {
+      "type": "object",
+      "properties": {
+        "characters": {
+          "$ref": "#/$defs/CharacterPage"
+        }
+      },
+      "required": [
+        "characters"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterResponse": {
+      "type": "object",
+      "properties": {
+        "character": {
+          "$ref": "#/$defs/IllustrationCharacter"
+        }
+      },
+      "required": [
+        "character"
+      ],
+      "additionalProperties": false
+    },
+    "SceneDraftResponse": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/IllustrationSceneDraft"
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "additionalProperties": false
+    },
+    "PromptDraftResponse": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/ImagePromptDraft"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "visionUsed": {
+          "const": false
+        },
+        "task": {
+          "$ref": "#/$defs/IllustrationPromptTask"
+        }
+      },
+      "required": [
+        "draft",
+        "requestId",
+        "visionUsed",
+        "task"
+      ],
+      "additionalProperties": false
+    },
+    "ImageJobResponse": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/ImageGenerationJob"
+        },
+        "asset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageAsset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "additionalProperties": false
+    },
+    "ImageAssetResponse": {
+      "type": "object",
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/ImageAsset"
+        }
+      },
+      "required": [
+        "asset"
+      ],
+      "additionalProperties": false
+    },
+    "PlacementResponse": {
+      "type": "object",
+      "properties": {
+        "placement": {
+          "$ref": "#/$defs/IllustrationPlacement"
+        }
+      },
+      "required": [
+        "placement"
+      ],
+      "additionalProperties": false
+    },
+    "IllustratedChapterResponse": {
+      "type": "object",
+      "properties": {
+        "reader": {
+          "$ref": "#/$defs/IllustratedChapter"
+        }
+      },
+      "required": [
+        "reader"
+      ],
+      "additionalProperties": false
+    },
+    "DeleteIllustrationResponse": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "const": true
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "additionalProperties": false
+    },
+    "CancelPromptResponse": {
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "const": true
+        },
+        "task": {
+          "$ref": "#/$defs/IllustrationPromptTask"
+        }
+      },
+      "required": [
+        "cancelled"
+      ],
+      "additionalProperties": false
+    },
+    "IllustrationErrorResponse": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "additionalProperties": true
+    },
+    "ImageContent": {
+      "type": "string",
+      "contentMediaType": "application/octet-stream",
+      "x-typescript-type": "Uint8Array",
+      "description": "Binary HTTP body. Original PNG/JPEG/WebP unless thumbnail=true; thumbnails are PNG."
+    },
+    "IllustrationWorkspaceQuery": {
+      "type": "object",
+      "properties": {
+        "characterPage": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "search": {
+          "type": "string"
+        },
+        "chapterId": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "ImageCapabilitiesQuery": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "ImageContentQuery": {
+      "type": "object",
+      "properties": {
+        "thumbnail": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "IllustrationOpenView": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "cover",
+            "workspace",
+            "model"
+          ]
+        },
+        "modelId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "projectId",
+        "view"
+      ],
+      "additionalProperties": false
+    },
+    "IllustrationBridgeRequest": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/api/(illustration-capabilities|illustration-jobs|projects/[a-fA-F0-9-]+/(illustrations|illustration-prompt-drafts))"
+        },
+        "body": {}
+      },
+      "required": [
+        "method",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "ImageAssetAddress": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "assetId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "thumbnail": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "assetId"
+      ],
+      "additionalProperties": false
+    },
+    "ImageAssetUrl": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "PickedImage": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ImageMimeType"
+        },
+        "contentBase64": {
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      },
+      "required": [
+        "name",
+        "mimeType",
+        "contentBase64"
+      ],
+      "additionalProperties": false
+    },
+    "ImageSaveResponse": {
+      "type": "object",
+      "properties": {
+        "saved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "saved"
+      ],
+      "additionalProperties": false
+    },
+    "PrimaryPortraitUpdateRequest": {
+      "type": "object",
+      "properties": {
+        "assetId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "assetId"
+      ],
+      "additionalProperties": false
+    },
+    "ResolvedImageCapability": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string"
+        },
+        "generationModelId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "editModelId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxReferences": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "sizes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageSizePreset"
+          }
+        },
+        "acceptedMediaTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageMimeType"
+          }
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "maxReferenceImages": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "referenceLimitSource": {
+          "enum": [
+            "reviewed",
+            "conservative"
+          ]
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "text_to_image",
+              "image_to_image"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "modeLimits": {
+          "type": "object",
+          "properties": {
+            "text_to_image": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "type": "boolean"
+                },
+                "maxReferenceImages": {
+                  "const": 0
+                }
+              },
+              "required": [
+                "supported",
+                "maxReferenceImages"
+              ],
+              "additionalProperties": false
+            },
+            "image_to_image": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "type": "boolean"
+                },
+                "maxReferenceImages": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 16
+                }
+              },
+              "required": [
+                "supported",
+                "maxReferenceImages"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "text_to_image",
+            "image_to_image"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "modelId",
+        "generationModelId",
+        "editModelId",
+        "maxReferences",
+        "sizes",
+        "acceptedMediaTypes",
+        "evidence",
+        "maxReferenceImages",
+        "referenceLimitSource",
+        "modes",
+        "modeLimits"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "x-http-operations": {
+    "GET /api/illustration-jobs": {
+      "handler": "global_jobs",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageJobOverviewResponse"
+      }
+    },
+    "GET /api/projects/{projectId}/illustration-prompt-drafts": {
+      "handler": "list_prompt_drafts",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/PromptDraftHistoryResponse"
+      }
+    },
+    "PATCH /api/projects/{projectId}/illustration-prompt-drafts/{draftId}": {
+      "handler": "edit_prompt_draft",
+      "request": {
+        "$ref": "#/$defs/PromptDraftEditRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/PromptDraftEditResponse"
+      }
+    },
+    "GET /api/projects/{projectId}/illustration-prompt-drafts/tasks": {
+      "handler": "list_prompt_tasks",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/PromptTaskListResponse"
+      }
+    },
+    "GET /api/projects/{projectId}/illustration-prompt-drafts/tasks/{taskId}": {
+      "handler": "get_prompt_task",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/PromptTaskResponse"
+      }
+    },
+    "GET /api/illustration-capabilities": {
+      "handler": "capabilities",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageCapabilitiesResponse"
+      },
+      "query": {
+        "$ref": "#/$defs/ImageCapabilitiesQuery"
+      }
+    },
+    "GET /api/projects/{projectId}/illustrations": {
+      "handler": "workspace",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/IllustrationWorkspace"
+      },
+      "query": {
+        "$ref": "#/$defs/IllustrationWorkspaceQuery"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/characters/refresh": {
+      "handler": "refresh_characters",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/CharacterPageResponse"
+      }
+    },
+    "PATCH /api/projects/{projectId}/illustrations/characters/{characterId}": {
+      "handler": "update_character",
+      "request": {
+        "$ref": "#/$defs/CharacterUpdate"
+      },
+      "response": {
+        "$ref": "#/$defs/CharacterResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/characters/{characterId}/merge": {
+      "handler": "merge_character",
+      "request": { "$ref": "#/$defs/CharacterMergeRequest" },
+      "response": { "$ref": "#/$defs/CharacterResponse" }
+    },
+    "PUT /api/projects/{projectId}/illustrations/scenes/{sceneId}/draft": {
+      "handler": "save_scene",
+      "request": {
+        "$ref": "#/$defs/SceneDraftUpdateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/SceneDraftResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustration-prompt-drafts": {
+      "handler": "generate_prompt",
+      "request": {
+        "$ref": "#/$defs/PromptDraftCreateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/PromptDraftResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustration-prompt-drafts/{requestId}/cancel": {
+      "handler": "cancel_prompt",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/CancelPromptResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/jobs": {
+      "handler": "create_job",
+      "request": {
+        "$ref": "#/$defs/ImageJobCreateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageJobResponse"
+      }
+    },
+    "GET /api/projects/{projectId}/illustrations/jobs/{jobId}": {
+      "handler": "get_job",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageJobResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/jobs/{jobId}/cancel": {
+      "handler": "cancel_job",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageJobResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/jobs/{jobId}/abandon": {
+      "handler": "abandon_job",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageJobResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/assets": {
+      "handler": "import_asset",
+      "request": {
+        "$ref": "#/$defs/ImageAssetImportRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageAssetResponse"
+      }
+    },
+    "GET /api/projects/{projectId}/illustrations/assets/{assetId}/content": {
+      "handler": "asset_content",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageContent"
+      },
+      "query": {
+        "$ref": "#/$defs/ImageContentQuery"
+      }
+    },
+    "DELETE /api/projects/{projectId}/illustrations/assets/{assetId}": {
+      "handler": "delete_asset",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/DeleteIllustrationResponse"
+      }
+    },
+    "GET /api/projects/{projectId}/illustrations/cover": {
+      "handler": "get_cover",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/CoverResponse"
+      }
+    },
+    "PUT /api/projects/{projectId}/illustrations/cover": {
+      "handler": "set_cover",
+      "request": {
+        "$ref": "#/$defs/CoverUpdateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/CoverResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/placements": {
+      "handler": "insert_placement",
+      "request": {
+        "$ref": "#/$defs/PlacementCreateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/PlacementResponse"
+      }
+    },
+    "DELETE /api/projects/{projectId}/illustrations/placements/{placementId}": {
+      "handler": "delete_placement",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/DeleteIllustrationResponse"
+      }
+    },
+    "GET /api/projects/{projectId}/illustrations/chapters/{chapterId}/reader": {
+      "handler": "reader",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/IllustratedChapterResponse"
+      }
+    },
+    "POST /api/models": {
+      "handler": "create_model",
+      "request": {
+        "$ref": "#/$defs/ImageModelConnectionRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageModelResponse"
+      }
+    },
+    "GET /api/models/{modelId}": {
+      "handler": "get_model",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageModelResponse"
+      }
+    },
+    "PUT /api/models/{modelId}": {
+      "handler": "update_model",
+      "request": {
+        "$ref": "#/$defs/ImageModelConnectionRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageModelResponse"
+      }
+    },
+    "PATCH /api/models/{modelId}": {
+      "handler": "update_model",
+      "request": {
+        "$ref": "#/$defs/ImageModelConnectionRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageModelResponse"
+      }
+    },
+    "POST /api/models/preview/info": {
+      "handler": "preview_model_info",
+      "request": {
+        "$ref": "#/$defs/ImageModelConnectionRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageCatalogResponse"
+      }
+    },
+    "POST /api/models/preview/test": {
+      "handler": "preview_model_test",
+      "request": {
+        "$ref": "#/$defs/ImageModelConnectionRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageConnectionTestResponse"
+      }
+    },
+    "GET /api/models/{modelId}/info": {
+      "handler": "model_info",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageCatalogResponse"
+      }
+    },
+    "POST /api/models/{modelId}/test": {
+      "handler": "test_model_connection",
+      "request": {
+        "$ref": "#/$defs/ImageConnectionTestRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageConnectionTestResponse"
+      }
+    },
+    "PUT /api/projects/{projectId}/illustrations/characters/{characterId}/primary-portrait": {
+      "handler": "set_primary_portrait",
+      "request": {
+        "$ref": "#/$defs/PrimaryPortraitUpdateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/CharacterResponse"
+      }
+    }
+  },
+  "x-bridge-commands": {
+    "illustration_request": {
+      "request": {
+        "$ref": "#/$defs/IllustrationBridgeRequest"
+      },
+      "response": {}
+    },
+    "illustration_asset_url": {
+      "request": {
+        "$ref": "#/$defs/ImageAssetAddress"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageAssetUrl"
+      }
+    },
+    "illustration_release_asset_url": {
+      "request": {
+        "$ref": "#/$defs/ImageAssetAddress"
+      },
+      "response": {
+        "type": "null"
+      }
+    },
+    "illustration_pick_image": {
+      "request": {
+        "type": "null"
+      },
+      "response": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PickedImage"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "illustration_save_asset": {
+      "request": {
+        "$ref": "#/$defs/ImageAssetAddress"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageSaveResponse"
+      }
+    }
+  }
+}

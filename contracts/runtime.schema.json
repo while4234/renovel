@@ -142,7 +142,8 @@
         "outputHash": { "type": "string" },
         "summaryJson": { "type": ["string", "null"] },
         "identificationJson": { "type": ["string", "null"] },
-        "warning": { "type": ["string", "null"] }
+        "warning": { "type": ["string", "null"] },
+        "images": { "type": "array", "items": { "$ref": "illustration.schema.json#/$defs/ExportImagePlacement" } }
       }
     },
     "ExportStatistics": {
@@ -176,7 +177,9 @@
         "scopeOutputText": { "type": "string" },
         "includeShortCandidates": { "type": "boolean" },
         "createdAt": { "type": "integer" },
-        "snapshotHash": { "type": "string" }
+        "snapshotHash": { "type": "string" },
+        "images": { "type": "array", "items": { "$ref": "illustration.schema.json#/$defs/ExportImagePlacement" } },
+        "cover": { "anyOf": [{ "$ref": "illustration.schema.json#/$defs/ImageAsset" }, { "type": "null" }] }
       }
     },
     "ExportManifest": {

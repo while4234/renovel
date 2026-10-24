@@ -5,6 +5,17 @@
 - Before documentation updates, hashes of all 298 tracked files were unchanged. Novels, databases/backups, tools, current releases, test executables and pre-existing development changes were preserved.
 - Details: docs/maintenance/disk-cleanup-2026-10-24.md. This local record does not commit unrelated feature work or authorize a push.
 
+# 2026-10-24 — OpenAI image and illustration workbench (implementation in progress)
+
+- Added an independent OpenAI image provider, dual operation bindings, capability-based model discovery, safe one-request image transport, and dedicated versioned text prompt templates.
+- Added project cover/character/scene assets, chapter-frequency indexing, source-bound illustration placements, rich EPUB and versioned backup/sync references, including persisted primary portraits. Windows h is installed with schema 27, conservative identity recovery, persistent manual merges and recorded portrait ownership.
+- Integrated the responsive workbench with the recovered UI; added durable prompt jobs/history, background image task visibility, shared model editors and scene-only character selection. Installed c completed the original 33 prompt/image chains. Android h was built and signed at22:01 and delivered for user testing; Windows h was installed at22:29, with six h resources and schema27 verified. Full installed acceptance remains in progress.
+- The dedicated global prompt model and optional drawing-only system template use bounded prompt v5 material selection for long novels. All new real image calls use verified AI2API GPT Image 2.5 IDs. Output-size differences are informational and do not trigger retries. D05 passed actual input/output review; earlier D01–D04 style/identity observations and Android follow-ups remain open.
+- Added local notification deletion (single, cross-page selection, all and unsuccessful only), without deleting assets or stopping active jobs. Project covers fill both frames with saved crop focus; intermediate desktop project details now scroll to all actions. These changes are tested in source and await h installed checks.
+- Manual role merges require an explicitly selected, strictly more frequent target and current source/target revisions. Automated identity matching accepts only certain evidence; descriptions display the earliest chapter observation. Scene aliases resolve to the canonical role library and main portrait while frozen task traces remain unchanged. The old-name/no-portrait path passes application and HTTP regression checks.
+- h gates: Rust420passed/1ignored, UI343passed, image HTTP33passed, skin25passed, typecheck and contracts87definitions/34HTTP/5bridge passed. An isolated schema26-to27 migration and official backup/restore preserved25images and19tables; six uncertain legacy portraits remain flagged and the unsafe default is cleared. Native UI/sync and Android follow-ups are tracked separately.
+- Local backups, real QA manuscript excerpts, screenshots and generated images are ignored under `.codex/acceptance-image/`. Original project data is preserved. Final verification and commit follow native acceptance.
+
 # 2026-10-24 — Verify required viewports and restore intermediate desktop navigation
 
 - Rechecked the installed Android custom skin with the user's saved portrait at 320×740, 390×844, 402×874, 440×956, and 844×390. Settings and projects had no horizontal overflow or clipped controls; host wallpaper remained the only drawn copy. Landscape settings scrolled to its lower controls.

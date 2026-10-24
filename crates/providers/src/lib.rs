@@ -5,6 +5,19 @@
 //! services. Credentials are addressed by opaque references and are never
 //! serialised by these types.
 
+mod image_capabilities;
+mod images;
+
+pub use image_capabilities::{
+    ImageCapability, ImageSizePreset, filter_image_models, image_capability,
+    image_capability_for_config, supported_image_sizes,
+};
+pub use images::{
+    GeneratedImage, ImageClient, ImageEditRequest, ImageError, ImageGenerationRequest,
+    ImageMetadata, ImageReference, ImageResult, MAX_IMAGE_BYTES, MAX_TOTAL_REFERENCE_BYTES,
+    image_thumbnail, inspect_image,
+};
+
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -35,7 +48,7 @@ const EMPTY_COMPLETION_RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_TRANSIENT_COMPLETION_RETRIES: usize = 1;
 const TRANSIENT_COMPLETION_RETRY_DELAY: Duration = Duration::from_secs(1);
 
-/// The three wire protocols supported by V1.
+/// Text and image protocols. Image models cannot execute text completions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Protocol {
     #[serde(rename = "openai_chat_completions")]
@@ -44,6 +57,8 @@ pub enum Protocol {
     OpenAiResponses,
     #[serde(rename = "anthropic_messages")]
     AnthropicMessages,
+    #[serde(rename = "openai_images")]
+    OpenAiImages,
 }
 
 impl Protocol {
@@ -56,6 +71,7 @@ impl Protocol {
             Self::OpenAiChatCompletions => "chat/completions",
             Self::OpenAiResponses => "responses",
             Self::AnthropicMessages => "messages",
+            Self::OpenAiImages => "images/generations",
         }
     }
 }
@@ -657,6 +673,11 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         request: ProviderRequest,
         cancellation: &CancellationToken,
     ) -> Result<UnifiedResponse, ProviderError> {
+        if self.config.protocol == Protocol::OpenAiImages {
+            return Err(ProviderError::InvalidRequest(
+                "image models cannot execute text completions".to_owned(),
+            ));
+        }
         request.validate()?;
         let secret = self
             .secrets
@@ -805,7 +826,9 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         if let Some(cursor) = cursor {
             let key = match self.config.protocol {
                 Protocol::AnthropicMessages => "after_id",
-                Protocol::OpenAiChatCompletions | Protocol::OpenAiResponses => "after",
+                Protocol::OpenAiChatCompletions
+                | Protocol::OpenAiResponses
+                | Protocol::OpenAiImages => "after",
             };
             url.query_pairs_mut().append_pair(key, cursor);
         }
@@ -823,6 +846,11 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
             Protocol::OpenAiChatCompletions => chat_body(request),
             Protocol::OpenAiResponses => responses_body(request),
             Protocol::AnthropicMessages => anthropic_body(request)?,
+            Protocol::OpenAiImages => {
+                return Err(ProviderError::InvalidRequest(
+                    "image models cannot execute text completions".to_owned(),
+                ));
+            }
         };
         builder = builder.json(&body);
         Ok(builder)
@@ -845,7 +873,9 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
                     .header("x-api-key", secret)
                     .header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
             }
-            Protocol::OpenAiChatCompletions | Protocol::OpenAiResponses => {
+            Protocol::OpenAiChatCompletions
+            | Protocol::OpenAiResponses
+            | Protocol::OpenAiImages => {
                 builder = builder.header(header::AUTHORIZATION, format!("Bearer {secret}"));
             }
         }
@@ -1117,6 +1147,9 @@ fn parse_completion_response(
         Protocol::OpenAiChatCompletions => parse_chat_response(payload),
         Protocol::OpenAiResponses => parse_responses_response(payload),
         Protocol::AnthropicMessages => parse_anthropic_response(payload),
+        Protocol::OpenAiImages => Err(ProviderError::InvalidRequest(
+            "image responses must be decoded by ImageClient".to_owned(),
+        )),
     }
 }
 
@@ -1287,7 +1320,7 @@ fn parse_model_page(
                 id: id.to_owned(),
                 display_name: item["display_name"].as_str().map(str::to_owned),
                 owned_by: item["owned_by"].as_str().map(str::to_owned),
-                capabilities: item.get("capabilities").cloned(),
+                capabilities: image_capabilities::model_capability_metadata(item),
             })
         })
         .collect();

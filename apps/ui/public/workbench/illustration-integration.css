@@ -1,0 +1,77 @@
+.detail-hero > .cover, .project-item > .thumb { cursor: pointer; overflow: hidden; }
+.detail-hero > .cover > .cover-img, .project-item > .thumb > .thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+/* The desktop project card can be taller than its bounded management pane. */
+@media (min-width: 901px) {
+  .main[data-v-af6b5bbc] .detail {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .main[data-v-af6b5bbc] .detail > .detail-hero {
+    flex-shrink: 0;
+  }
+}
+.renovel-inline-illustration { margin: 1.5em 0; text-align: center; }
+.renovel-inline-illustration img { display: block; width: auto; max-width: 100%; max-height: 80vh; height: auto; object-fit: contain; margin: auto; border-radius: 10px; }
+.renovel-inline-illustration figcaption { margin-top: .5em; font-size: .875em; opacity: .8; }
+.renovel-illustration-controls { margin-top: 12px; font-family: var(--font-family, sans-serif); font-size: 14px; line-height: 1.5; }
+.renovel-illustration-controls button { min-height: 44px; margin: 4px; padding: 8px 14px; font: inherit; color: var(--text-primary); background: var(--bg-secondary); border: 1px solid var(--border-default); border-radius: 8px; cursor: pointer; }
+.renovel-illustration-controls button:disabled { opacity: .6; cursor: wait; }
+.renovel-illustration-controls button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.renovel-illustration-remove-confirm { padding: 12px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-secondary); }
+.renovel-illustration-controls [hidden] { display: none !important; }
+.renovel-illustration-controls p { margin: 4px 0; }
+.renovel-illustration-remove-status:empty { display: none; }
+.renovel-illustration-warning { padding: 12px; border: 1px solid currentColor; border-radius: 8px; }
+.renovel-merge-export { display: grid; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border-default); }
+.renovel-merge-export h4, .renovel-merge-export p { margin: 0; }
+.renovel-merge-export p { font-size: 13px; line-height: 1.6; color: var(--text-secondary); overflow-wrap: anywhere; }
+.renovel-merge-export button { width: 100%; min-height: 44px; justify-content: center; white-space: normal; }
+.renovel-image-bindings .info-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.renovel-image-bindings .info-value { overflow-wrap: anywhere; }
+.renovel-image-bindings .info-hint { margin: 10px 0 0; color: var(--text-secondary); font-size: 12px; }
+.renovel-image-provider-menu .arco-select-option-content { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+.renovel-image-provider-menu .arco-select-option { height: auto; min-height: 36px; line-height: 1.4; padding-block: 8px; }
+.pipeline-header .header-actions .renovel-illustration-entry {
+  width: auto;
+  min-width: max-content;
+  max-width: none;
+  min-height: 44px;
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+@media (max-width: 900px) {
+  .pipeline-workspace .pipeline-header {
+    flex: 0 0 auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+  .pipeline-header .header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    width: 100%;
+    min-width: 0;
+    gap: 8px;
+  }
+  .pipeline-header .header-actions .header-action-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .pipeline-header .header-actions .renovel-illustration-entry {
+    min-width: max-content;
+  }
+}
+@media (max-width: 600px) {
+  .renovel-image-bindings .info-grid { grid-template-columns: minmax(0, 1fr); }
+}

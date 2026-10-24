@@ -109,6 +109,9 @@ export interface ApprovedSceneSetResponse {
   createdAt: number;
 }
 
+export * from "./illustration";
+import type { ExportImagePlacement, ImageAsset } from "./illustration";
+
 export type ExportMode = "full_with_original_fallback" | "selected";
 
 export type ExportConflictPolicy = "fail" | "increment";
@@ -153,6 +156,7 @@ export interface ExportChapterSnapshot {
   summaryJson?: string | null;
   identificationJson?: string | null;
   warning?: string | null;
+  images?: ExportImagePlacement[];
 }
 
 export interface ExportStatistics {
@@ -181,6 +185,8 @@ export interface ExportSnapshot {
   includeShortCandidates: boolean;
   createdAt: number;
   snapshotHash: string;
+  images?: ExportImagePlacement[];
+  cover?: ImageAsset | null;
 }
 
 export interface ExportManifest {

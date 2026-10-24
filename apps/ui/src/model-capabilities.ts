@@ -1,4 +1,4 @@
-export type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages";
+export type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages" | "openai_images";
 
 export type ReasoningSelection = "default" | "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -70,6 +70,7 @@ function familyCapability(
 
 /** Infer a conservative capability for an unsaved model form. */
 export function inferModelCapability(provider: string, modelIdValue: string, _protocol: ModelProtocol): ModelCapability {
+  if (_protocol === "openai_images" || provider === "custom_image") return defaultCapability();
   const modelId = normalizeModelToken(modelIdValue);
   const providerName = normalizeModelToken(provider);
   if (!modelId || hasUnstableSuffix(modelId)) return defaultCapability();

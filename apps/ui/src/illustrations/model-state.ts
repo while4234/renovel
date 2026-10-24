@@ -1,0 +1,89 @@
+import { asRecord } from "./client";
+import { normalizeReasoningSelection, type ModelProtocol, type ReasoningSelection } from "../model-capabilities";
+
+export interface ImageCapabilityMetadata extends Record<string, unknown> {
+  modelId?: string;
+  generationModelId?: string | null;
+  editModelId?: string | null;
+}
+export interface RemoteImageModel { id: string; group?: string; imageCapability?: ImageCapabilityMetadata | null }
+export interface ImageModelForm {
+  name: string; baseUrl: string; apiKey: string; generationModelId: string; editModelId: string; timeout: number;
+  editModelFollowsGeneration?: boolean; credentialRef?: string;
+}
+export interface ModelForm extends ImageModelForm {
+  provider: string; protocol: ModelProtocol; model: string; temperature: number; maxTokens: number;
+  retryDelaySeconds: number; reasoning: ReasoningSelection; editModelFollowsGeneration: boolean;
+}
+export const MODEL_PROVIDERS = [
+  { id: "custom", label: "Custom (OpenAI Compatible)" },
+  { id: "anthropic", label: "Custom (Anthropic Compatible)" },
+  { id: "ollama", label: "Ollama (Local)" },
+  { id: "custom_image", label: "Custom (OpenAI Image Compatible)" },
+];
+export function isImageModel(value: Record<string, unknown>): boolean {
+  return value.provider === "custom_image" || value.protocol === "openai_images" || value.modelKind === "image";
+}
+export function newModelForm(provider = "custom_image"): ModelForm {
+  return { name: "", provider, protocol: provider === "custom_image" ? "openai_images" : provider === "anthropic" ? "anthropic_messages" : "openai_chat_completions",
+    baseUrl: provider === "ollama" ? "http://localhost:11434" : "", apiKey: "", model: "", generationModelId: "", editModelId: "",
+    editModelFollowsGeneration: true, timeout: 300, temperature: 0.7, maxTokens: 128000, retryDelaySeconds: 5, reasoning: "default" };
+}
+export function modelFormFromRecord(value: Record<string, unknown>): ModelForm {
+  const image = isImageModel(value), provider = image ? "custom_image" : String(value.provider || "custom");
+  const initial = newModelForm(provider);
+  const generationModelId = String(value.generationModelId ?? value.model ?? ""), editModelId = String(value.editModelId ?? "");
+  const explicitFollow = value.editModelFollowsGeneration;
+  return { ...initial, name: String(value.name ?? value.displayName ?? ""), apiKey: "", baseUrl: String(value.baseUrl ?? initial.baseUrl),
+    protocol: (value.protocol ?? initial.protocol) as ModelProtocol, credentialRef: String(value.credentialRef ?? ""),
+    model: String(value.model ?? ""), generationModelId, editModelId,
+    editModelFollowsGeneration: generationModelId !== "" && generationModelId === editModelId && explicitFollow !== false,
+    temperature: Number(value.temperature ?? initial.temperature), maxTokens: Number(value.maxTokens ?? initial.maxTokens), timeout: Number(value.timeout ?? initial.timeout),
+    retryDelaySeconds: Number(value.retryDelaySeconds ?? initial.retryDelaySeconds), reasoning: normalizeReasoningSelection(value.reasoning) };
+}
+export function changeGenerationBinding(form: ModelForm, id: string): ModelForm {
+  return { ...form, generationModelId: id, ...(form.editModelFollowsGeneration ? { editModelId: id } : {}) };
+}
+export function changeEditBinding(form: ModelForm, id: string): ModelForm {
+  return { ...form, editModelId: id, editModelFollowsGeneration: false };
+}
+export function followGenerationBinding(form: ModelForm): ModelForm {
+  return { ...form, editModelId: form.generationModelId, editModelFollowsGeneration: true };
+}
+export function matchingImageCapability(form: ImageModelForm, candidates: RemoteImageModel[], saved: ImageCapabilityMetadata | null): ImageCapabilityMetadata | null {
+  const capabilities = [...candidates.filter(item => item.id === form.generationModelId).map(item => item.imageCapability), saved];
+  // Output evidence belongs to the selected model. Endpoint IDs remain user
+  // choices; the provider resolves separate edit limits without rewriting them.
+  return capabilities.find(capability => capabilityMatchesModel(capability, form.generationModelId)) ?? null;
+}
+function capabilityMatchesModel(capability: ImageCapabilityMetadata | null | undefined, modelId: string): boolean {
+  if (!capability || !modelId) return false;
+  return typeof capability.modelId === "string" ? capability.modelId === modelId : capability.generationModelId === modelId;
+}
+export function storedImageCapability(value: unknown): ImageCapabilityMetadata | null {
+  const record = asRecord(value);
+  let config = asRecord(record.config);
+  if (typeof record.configJson === "string") {
+    try { config = asRecord(JSON.parse(record.configJson)); } catch { /* Invalid saved metadata must be refreshed from the provider. */ }
+  }
+  const capability = record.imageCapability ?? config.imageCapability;
+  return capability && typeof capability === "object" && !Array.isArray(capability) ? capability as ImageCapabilityMetadata : null;
+}
+export function imageModelConfig(form: ImageModelForm, savedId: string, imageCapability: ImageCapabilityMetadata | null): Record<string, unknown> {
+  return { name: form.name, baseUrl: form.baseUrl, apiKey: form.apiKey, timeout: form.timeout,
+    generationModelId: form.generationModelId, editModelId: form.editModelId,
+    ...(typeof form.editModelFollowsGeneration === "boolean" ? { editModelFollowsGeneration: form.editModelFollowsGeneration } : {}),
+    ...(savedId ? { id: savedId, credentialRef: form.credentialRef } : {}), imageCapability,
+    provider: "custom_image", protocol: "openai_images", modelKind: "image", model: form.generationModelId };
+}
+export function remoteGenerationChoice(id: string, models: RemoteImageModel[]): { imageCapability: ImageCapabilityMetadata | null; editModelId?: string } {
+  const capability = models.find(model => model.id === id)?.imageCapability ?? null;
+  return { imageCapability: capabilityMatchesModel(capability, id) ? capability : null, editModelId: id };
+}
+export function modelConfig(form: ModelForm, savedId: string, imageCapability: ImageCapabilityMetadata | null): Record<string, unknown> {
+  if (form.provider === "custom_image") return imageModelConfig(form, savedId, imageCapability);
+  return { name: form.name, provider: form.provider, protocol: form.protocol, modelKind: "text", model: form.model,
+    baseUrl: form.baseUrl, apiKey: form.apiKey, temperature: form.temperature, maxTokens: form.maxTokens,
+    timeout: form.timeout, retryDelaySeconds: form.retryDelaySeconds, reasoning: form.reasoning,
+    ...(savedId ? { id: savedId, credentialRef: form.credentialRef } : {}) };
+}

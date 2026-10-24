@@ -113,3 +113,18 @@ test("legacy model management dispatches catalog invalidation after direct paren
   assert.equal(calls[0][0], "create_ai_model");
   assert.deepEqual(events, ["renovel-model-catalog-changed"]);
 });
+
+test("shared model editor invalidates the same catalog as the legacy defaults selectors", async () => {
+  const hooks=fs.readFileSync(new URL('../public/workbench/illustration-hooks.js',import.meta.url),'utf8');
+  const handlers=new Map(),events=[];
+  let refreshes=0;
+  const context={document:{addEventListener(){}},CustomEvent:class {constructor(type){this.type=type}},window:{
+    addEventListener:(type,handler)=>handlers.set(type,handler),
+    __RENOVEL_REFRESH_MODELS__:async()=>{refreshes+=1},
+    dispatchEvent:event=>events.push(event.type),
+  }};
+  vm.runInNewContext(hooks,context);
+  await handlers.get('renovel:illustrations:changed')({detail:{kind:'model'}});
+  assert.equal(refreshes,1);
+  assert.deepEqual(events,['renovel-model-catalog-changed']);
+});

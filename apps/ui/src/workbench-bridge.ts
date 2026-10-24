@@ -1,5 +1,7 @@
 import { createWorkbenchReadCache } from "./workbench-read-cache";
-import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, type DesktopBundleModel, type DesktopBundleTemplate } from "./desktop-bundle";
+import { createIllustrationBridge } from "./illustration-bridge";
+import { illustrationReaderHtml } from "./illustration-reader";
+import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, resolveDesktopBundleDefaults, type DesktopBundleDefaults, type DesktopBundleModel, type DesktopBundleTemplate, type ImportedBundleModel } from "./desktop-bundle";
 import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 import { sourceUploadHeaders } from "./source-upload";
@@ -29,6 +31,9 @@ type LegacyResult = { success: boolean; data?: unknown; error?: { message: strin
 type VirtualFile = { name: string; bytes: Uint8Array };
 type StoredSource = { draftId: string; sourceId: string; sourceRevision: number; displayName: string; splitRevision?: number; preview?: Record<string, unknown>; previewOptions?: Record<string, unknown> };
 type GlobalDefaults = {
+  imageModelId?: string;
+  illustrationPromptModelId?: string;
+  illustrationPromptTemplateId?: string;
   summaryModelId?: string;
   rewriteModelId?: string;
   summaryTemplateId?: string;
@@ -347,6 +352,9 @@ function globalDefaultsFromConfig(value: unknown): GlobalDefaults {
   const models = record(defaults.models ?? defaults.model);
   const templates = record(defaults.templates ?? defaults.template);
   return {
+    ...(stringValue(defaults.imageModelId).trim() ? { imageModelId: stringValue(defaults.imageModelId).trim() } : {}),
+    ...(stringValue(defaults.illustrationPromptModelId).trim() ? { illustrationPromptModelId: stringValue(defaults.illustrationPromptModelId).trim() } : {}),
+    ...(stringValue(defaults.illustrationPromptTemplateId).trim() ? { illustrationPromptTemplateId: stringValue(defaults.illustrationPromptTemplateId).trim() } : {}),
     summaryModelId: stringValue(defaults.summaryModelId ?? defaults.summary_model_id ?? models.summaryModelId ?? models.summary_model_id).trim() || undefined,
     rewriteModelId: stringValue(defaults.rewriteModelId ?? defaults.rewrite_model_id ?? models.rewriteModelId ?? models.rewrite_model_id).trim() || undefined,
     summaryTemplateId: stringValue(defaults.summaryTemplateId ?? defaults.summary_template_id ?? templates.summaryTemplateId ?? templates.summary_template_id).trim() || undefined,
@@ -354,10 +362,11 @@ function globalDefaultsFromConfig(value: unknown): GlobalDefaults {
   };
 }
 
-type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages";
+type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages" | "openai_images";
 
 function normalizeModelProtocol(value: unknown, provider: unknown): ModelProtocol {
   const protocol = stringValue(value).trim().toLowerCase().replace(/-/g, "_");
+  if (protocol === "openai_images" || provider === "custom_image") return "openai_images";
   if (protocol === "anthropic_messages" || protocol === "anthropic") return "anthropic_messages";
   if (protocol === "openai_responses" || protocol === "responses") return "openai_responses";
   if (protocol === "openai_chat_completions" || protocol === "chat_completions") return "openai_chat_completions";
@@ -1287,6 +1296,10 @@ type BridgeOptions = {
 
 export function createWorkbenchBridge(options: BridgeOptions) {
   const readCache = createWorkbenchReadCache(options.requestJson);
+  const illustrationBridge = createIllustrationBridge(options.requestJson, options.authFetch);
+  const catalogCoverUrls = new Map<string, { assetId: string; url: string }>();
+  let readerRequestSequence = 0;
+  let readerUrls = new Map<string, { projectId: string; assetId: string; url: string }>();
   options = { ...options, requestJson: readCache.read };
   const files = new Map<string, VirtualFile>();
   const pendingFiles = new Map<string, Promise<VirtualFile>>();
@@ -2422,6 +2435,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       apiKey: stringValue(raw.apiKeyMasked ?? raw.api_key_masked, raw.credentialRef ? "••••••••" : ""),
       baseUrl: normalizeProviderBaseUrl(stringValue(raw.baseUrl ?? raw.base_url, stringValue(config.baseUrl ?? config.base_url))),
       model: modelId,
+      modelKind: protocol === "openai_images" ? "image" : "text",
+      generationModelId: raw.generationModelId ?? config.generationModelId ?? modelId,
+      editModelId: raw.editModelId ?? config.editModelId ?? "",
+      editModelFollowsGeneration: raw.editModelFollowsGeneration ?? config.editModelFollowsGeneration,
+      imageCapability: raw.imageCapability ?? record(raw.capability).image ?? config.imageCapability,
       temperature: numberValue(raw.temperature ?? config.temperature, 0.7),
       maxTokens: numberValue(raw.maxTokens ?? raw.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
       timeout: timeoutSeconds > 0 ? timeoutSeconds : 300,
@@ -2500,6 +2518,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const provider = parseJson(current.providerJson ?? current.provider_json);
     const previous = globalDefaultsFromConfig(current);
     const defaults = {
+      ...((patch.imageModelId?.trim() || previous.imageModelId) ? { imageModelId: patch.imageModelId?.trim() || previous.imageModelId } : {}),
+      ...(Object.hasOwn(patch, "illustrationPromptModelId") ? { illustrationPromptModelId: patch.illustrationPromptModelId?.trim() || null } : previous.illustrationPromptModelId ? { illustrationPromptModelId: previous.illustrationPromptModelId } : {}),
+      ...(Object.hasOwn(patch, "illustrationPromptTemplateId") ? { illustrationPromptTemplateId: patch.illustrationPromptTemplateId?.trim() || null } : previous.illustrationPromptTemplateId ? { illustrationPromptTemplateId: previous.illustrationPromptTemplateId } : {}),
       summaryModelId: patch.summaryModelId?.trim() || previous.summaryModelId || null,
       rewriteModelId: patch.rewriteModelId?.trim() || previous.rewriteModelId || null,
       summaryTemplateId: patch.summaryTemplateId?.trim() || previous.summaryTemplateId || null,
@@ -2552,6 +2573,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)),
       retryDelaySeconds: Math.max(0, Math.min(3_600, numberValue(data.retryDelaySeconds, Number(existingConfig.retryDelaySeconds ?? existingConfig.retry_delay_seconds ?? existingConfig.retryDelay ?? 5)))),
     } as Record<string, unknown>;
+    if (protocol === "openai_images") {
+      nextConfig.modelKind = "image";
+      nextConfig.generationModelId = stringValue(data.generationModelId, requestedModelId);
+      nextConfig.editModelId = stringValue(data.editModelId, stringValue(existingConfig.editModelId));
+      if (typeof data.editModelFollowsGeneration === "boolean") nextConfig.editModelFollowsGeneration = data.editModelFollowsGeneration;
+      if ("imageCapability" in data) {
+        if (data.imageCapability && typeof data.imageCapability === "object") nextConfig.imageCapability = data.imageCapability;
+        else delete nextConfig.imageCapability;
+      }
+      for (const key of ["temperature", "maxTokens", "max_tokens", "retryDelaySeconds", "retry_delay_seconds", "retryDelay", "reasoning", "reasoningEffort", "reasoning_effort"]) delete nextConfig[key];
+    }
     if (baseUrl) {
       nextConfig.baseUrl = baseUrl;
       nextConfig.allowInsecureHttp = allowInsecureHttp;
@@ -2610,11 +2642,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       if (credentialRef && !secret) {
         throw new Error(`模型“${stringValue(model.displayName ?? model.display_name, modelId)}”的凭据不可用，请先在电脑端重新保存 API key`);
       }
+      const protocol = normalizeModelProtocol(model.protocol ?? config.protocol, model.provider);
       bundleModels.push({
+        sourceId: stringValue(model.id).trim(),
         provider: stringValue(model.provider, "custom"),
         modelId,
         displayName: stringValue(model.displayName ?? model.display_name, modelId),
-        protocol: normalizeModelProtocol(model.protocol ?? config.protocol, model.provider),
+        protocol,
+        modelKind: protocol === "openai_images" ? "image" : "text",
+        generationModelId: stringValue(model.generationModelId ?? config.generationModelId),
+        editModelId: stringValue(model.editModelId ?? config.editModelId),
+        ...(typeof (model.editModelFollowsGeneration ?? config.editModelFollowsGeneration) === "boolean" ? { editModelFollowsGeneration: (model.editModelFollowsGeneration ?? config.editModelFollowsGeneration) as boolean } : {}),
+        imageCapability: (model.imageCapability ?? config.imageCapability) ? record(model.imageCapability ?? config.imageCapability) : undefined,
         baseUrl: stringValue(model.baseUrl ?? model.base_url, stringValue(config.baseUrl ?? config.base_url)),
         temperature: numberValue(model.temperature ?? config.temperature, 0.7),
         maxTokens: numberValue(model.maxTokens ?? model.max_tokens ?? config.maxTokens ?? config.max_tokens, 128_000),
@@ -2630,15 +2669,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const metadata = record(raw);
       const templateId = stringValue(metadata.id).trim();
       if (!templateId) continue;
-      const document = await fetchDocument(templateId).catch(() => null);
-      if (!document) continue;
+      const document = await fetchDocument(templateId);
       bundleTemplates.push({
+        sourceId: templateId,
         name: stringValue(document.name, stringValue(metadata.name, "未命名模板")),
         content: JSON.stringify(document),
       });
     }
+    const defaults = Object.fromEntries(Object.entries(await loadGlobalDefaults()).filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1].trim()))) as DesktopBundleDefaults;
     const passphrase = transferPassphrase("export");
-    const bytes = await encryptDesktopBundle({ version: DESKTOP_BUNDLE_VERSION, models: bundleModels, templates: bundleTemplates }, passphrase);
+    const bytes = await encryptDesktopBundle({ version: DESKTOP_BUNDLE_VERSION, models: bundleModels, templates: bundleTemplates, defaults }, passphrase);
     const selectedPath = await openFile(true, {
       title: "导出配置",
       defaultPath: "renovel-desktop-bundle.json",
@@ -2660,20 +2700,29 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const file = await fileForPath(selectedPath);
     const payload = await decryptDesktopBundle(file.bytes, transferPassphrase("import"));
     const existingModels = (await loadModelCatalog()).map(record);
+    const usedModelNames = new Set(existingModels.map(model => stringValue(model.displayName ?? model.display_name).trim()));
+    const modelIds = new Map<string, ImportedBundleModel>();
+    const templateIds = new Map<string, string>();
     const importedModels: Record<string, unknown>[] = [];
     for (const raw of payload.models) {
       const model = record(raw);
       const modelId = stringValue(model.modelId).trim();
       const provider = stringValue(model.provider, "custom").trim();
       if (!provider || !modelId) throw new Error("电脑配置包包含无效模型");
-      const displayName = stringValue(model.displayName, modelId).trim();
-      const existingModelId = stringValue(existingModels.find((saved) =>
-        stringValue(saved.displayName ?? saved.display_name).trim() === displayName)?.id).trim() || undefined;
+      const originalName = stringValue(model.displayName, modelId).trim() || modelId;
+      let displayName = originalName;
+      for (let suffix = 2; usedModelNames.has(displayName); suffix += 1) displayName = `${originalName}（导入 ${suffix}）`;
+      usedModelNames.add(displayName);
+      const protocol = normalizeModelProtocol(model.protocol, provider);
       const imported = await modelCreate({
         provider,
         model: modelId,
         name: displayName,
-        protocol: normalizeModelProtocol(model.protocol, provider),
+        protocol,
+        generationModelId: stringValue(model.generationModelId, modelId),
+        editModelId: stringValue(model.editModelId),
+        ...(typeof model.editModelFollowsGeneration === "boolean" ? { editModelFollowsGeneration: model.editModelFollowsGeneration } : {}),
+        imageCapability: model.imageCapability,
         baseUrl: stringValue(model.baseUrl),
         apiKey: stringValue(model.apiKey),
         temperature: numberValue(model.temperature, 0.7),
@@ -2681,9 +2730,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         timeout: numberValue(model.timeout, 300),
         retryDelaySeconds: numberValue(model.retryDelaySeconds ?? model.retry_delay_seconds ?? model.retryDelay, 5),
         reasoning: normalizeReasoningSelection(model.reasoning),
-      }, existingModelId);
+      });
+      const importedId = stringValue(imported.id).trim();
+      const modelKind = protocol === "openai_images" ? "image" : "text";
+      if (!importedId || imported.modelKind !== modelKind) throw new Error("模型导入未返回有效 ID 或类型不匹配，原默认选择保持不变");
       importedModels.push(imported);
-      if (!existingModelId) existingModels.push({ id: imported.id, displayName });
+      const sourceId = stringValue(model.sourceId).trim();
+      if (sourceId) modelIds.set(sourceId, { id: importedId, modelKind });
     }
     const importedTemplates: string[] = [];
     for (const raw of payload.templates) {
@@ -2694,14 +2747,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         method: "POST",
         body: JSON.stringify({ content, conflictStrategy: "rename" }),
       });
-      if (stringValue(response.status).toLowerCase() === "skipped") continue;
+      if (stringValue(response.status).toLowerCase() === "skipped") throw new Error("模板未完成导入，原默认选择保持不变");
       const metadata = record(response.template);
       const idValue = stringValue(metadata.id).trim();
       if (!idValue) throw new Error("模板导入成功但服务端没有返回模板 ID");
       importedTemplates.push(stringValue(metadata.name, stringValue(template.name, "未命名模板")));
       const document = await fetchDocument(idValue);
       templates.set(idValue, legacyTemplate(document, metadata));
+      const sourceId = stringValue(template.sourceId).trim();
+      if (sourceId) templateIds.set(sourceId, idValue);
     }
+    // Commit defaults only after every resource and native credential is available.
+    // Legacy bundles and omitted fields preserve the destination's choices.
+    const defaults = resolveDesktopBundleDefaults(payload, modelIds, templateIds);
+    if (Object.keys(defaults).length) await saveGlobalDefaults(defaults);
     return { path: selectedPath, models: importedModels, templates: importedTemplates };
   };
 
@@ -2759,6 +2818,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
   const attachSavedCredential = (config: Record<string, unknown>, models: unknown[]): Record<string, unknown> => {
     if (stringValue(config.credentialRef).trim() || hasInlineApiKey(config)) return config;
+    if (config.id) {
+      const selected = models.map(record).find(model => model.id === config.id && matchesModelConnection(model, config));
+      if (selected) return { ...config, credentialRef: selected.credentialRef ?? selected.credential_ref };
+      throw new Error("已保存的模型连接已变更，请重新填写凭据");
+    }
     const provider = stringValue(config.provider).trim().toLowerCase();
     const baseUrl = normalizeProviderBaseUrl(stringValue(config.baseUrl)).replace(/\/+$/, "");
     const modelId = stringValue(config.model).trim();
@@ -2808,10 +2872,22 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     try {
       const value = record(args);
       switch (command) {
+        case "illustration_request": {
+          const response = await illustrationBridge.request(value);
+          if (String(value.method ?? "GET").toUpperCase() !== "GET") readCache.invalidate();
+          return result(response);
+        }
+        case "illustration_asset_url": return result(await illustrationBridge.assetUrl(value));
+        case "illustration_release_asset_url": illustrationBridge.releaseAssetUrl(value); return result(true);
+        case "illustration_pick_image": return result(await illustrationBridge.pickImage());
+        case "illustration_save_asset": return result(await illustrationBridge.saveAsset(value));
         case "list_ai_models": {
           const models = (await loadModelCatalog()).map((model) => modelData(record(model)));
-          state.defaultModelId = models.find((model) => Boolean(model.isDefault))?.id as string | undefined;
-          return result({ models });
+          state.defaultModelId = models.find((model) => model.modelKind !== "image" && Boolean(model.isDefault))?.id as string | undefined;
+          const defaults = models.some(model => model.modelKind === "image") ? await loadGlobalDefaults() : null;
+          return result({ models: models.map(model => model.modelKind === "image"
+            ? { ...model, isDefault: false, isDefaultImage: defaults?.imageModelId === model.id }
+            : model) });
         }
         case "get_global_defaults": {
           return result({ defaults: await loadGlobalDefaults() });
@@ -2819,6 +2895,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "save_global_defaults": {
           const defaults = record(value.defaults);
           return result({ defaults: await saveGlobalDefaults({
+            ...(stringValue(defaults.imageModelId).trim() ? { imageModelId: stringValue(defaults.imageModelId).trim() } : {}),
+            ...(Object.hasOwn(defaults, "illustrationPromptModelId") ? { illustrationPromptModelId: stringValue(defaults.illustrationPromptModelId).trim() } : {}),
+            ...(Object.hasOwn(defaults, "illustrationPromptTemplateId") ? { illustrationPromptTemplateId: stringValue(defaults.illustrationPromptTemplateId).trim() } : {}),
             summaryModelId: stringValue(defaults.summaryModelId).trim() || undefined,
             rewriteModelId: stringValue(defaults.rewriteModelId).trim() || undefined,
             summaryTemplateId: stringValue(defaults.summaryTemplateId).trim() || undefined,
@@ -2826,20 +2905,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }) });
         }
         case "get_config": {
-          const models = (await loadModelCatalog()).map((model) => modelData(record(model)));
+          const models = (await loadModelCatalog()).map((model) => modelData(record(model))).filter(model => model.modelKind !== "image");
           const defaults = await loadGlobalDefaults();
           return result({ config: { ai: { defaultModelId: defaults.rewriteModelId ?? state.defaultModelId ?? models.find((model) => Boolean(model.isDefault))?.id ?? models[0]?.id ?? null }, defaults } });
         }
         case "create_ai_model": {
           const data = { ...record(value.data) };
           const reasoning = reasoningFromLegacyEditor();
-          if (reasoning) data.reasoning = reasoning;
+          if (reasoning && !Object.prototype.hasOwnProperty.call(data, "reasoning")) data.reasoning = reasoning;
           return result({ model: await modelCreate(data) });
         }
         case "update_ai_model": {
           const data = { ...record(value.data) };
           const reasoning = reasoningFromLegacyEditor();
-          if (reasoning) data.reasoning = reasoning;
+          if (reasoning && !Object.prototype.hasOwnProperty.call(data, "reasoning")) data.reasoning = reasoning;
           return result({ model: await modelCreate(data, stringValue(value.id)) });
         }
         case "export_desktop_bundle": {
@@ -2925,8 +3004,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result(true);
         }
         case "set_default_ai_model": {
-          const payload = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(stringValue(value.id))}/default`, { method: "POST" });
-          state.defaultModelId = stringValue(record(payload.model).id, stringValue(value.id));
+          const selectedId = stringValue(value.id);
+          const current = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(selectedId)}`);
+          if (modelData(record(current.model)).modelKind === "image") {
+            await saveGlobalDefaults({ imageModelId: selectedId });
+            return result(true);
+          }
+          const payload = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(selectedId)}/default`, { method: "POST" });
+          state.defaultModelId = stringValue(record(payload.model).id, selectedId);
           return result(true);
         }
         case "test_ai_connection": {
@@ -2960,7 +3045,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const info = sameConnection
             ? await options.requestJson<{ models?: unknown[] }>(`/api/models/${encodeURIComponent(stringValue(record(sameConnection).id))}/info`)
             : await options.requestJson<{ models?: unknown[] }>("/api/models/preview/info", { method: "POST", body: JSON.stringify(previewModelRequest(attachSavedCredential(config, models))) });
-          return result((info.models ?? []).map((model) => ({ id: stringValue(record(model).id), group: record(model).ownedBy ?? record(model).owned_by ?? "" })));
+          return result((info.models ?? []).map((model) => ({ id: stringValue(record(model).id), group: record(model).ownedBy ?? record(model).owned_by ?? "", ...(record(model).capabilities ? { imageCapability: record(model).capabilities } : {}) })));
         }
         case "list_prompt_templates": {
           const payload = await options.requestJson<{ templates?: unknown[] }>("/api/templates");
@@ -2993,6 +3078,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "create_prompt_template": {
           const data = record(value.data);
           const template = await createTemplateFromData(stringValue(data.name, "新模板"));
+          emit("template-catalog-changed", { action: "create", templateId: template.id });
           return result({ template });
         }
         case "update_prompt_template": {
@@ -3004,6 +3090,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const payload = await options.requestJson<{ document?: unknown; template?: unknown }>(`/api/templates/${encodeURIComponent(templateId)}/document?expected_revision=${template.currentRevision}`, { method: "PUT", body: JSON.stringify({ expectedRevision: template.currentRevision, document }) });
           const updated = legacyTemplate(record(payload.document ?? document), record(payload.template));
           templates.set(templateId, updated);
+          emit("template-catalog-changed", { action: "update", templateId });
           return result({ template: updated });
         }
         case "delete_prompt_template": {
@@ -3011,6 +3098,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const template = templates.get(templateId) ?? legacyTemplate(await fetchDocument(templateId));
           await options.requestJson(`/api/templates/${encodeURIComponent(templateId)}?expectedRevision=${template.currentRevision}`, { method: "DELETE" });
           templates.delete(templateId);
+          emit("template-catalog-changed", { action: "delete", templateId });
           return result(true);
         }
         case "export_prompt_template": {
@@ -3043,6 +3131,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const document = await fetchDocument(templateId);
           const template = legacyTemplate(document, meta);
           templates.set(template.id, template);
+          emit("template-catalog-changed", { action: "import", templateId });
           return result({ template });
         }
         case "list_projects": {
@@ -3060,6 +3149,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     totalChapters: numberValue(project.chapterCount ?? project.chapter_count),
                     totalWords: numberValue(project.totalWords ?? project.total_words),
                   }, settings);
+                  const cover = record(project.cover);
+                  const previousCover = catalogCoverUrls.get(projectId);
+                  if (previousCover && previousCover.assetId !== cover.id) {
+                    illustrationBridge.releaseAssetUrl({ projectId, ...previousCover, thumbnail: true });
+                    catalogCoverUrls.delete(projectId);
+                  }
+                  if (cover.id) {
+                    let image = catalogCoverUrls.get(projectId);
+                    if (!image) {
+                      const acquired = await illustrationBridge.assetUrl({ projectId, assetId: cover.id, thumbnail: true });
+                      image = { assetId: String(cover.id), url: acquired.url };
+                      catalogCoverUrls.set(projectId, image);
+                    }
+                    normalized.bookMetadata = { ...record(normalized.bookMetadata), coverImage: image.url, thumbnailCrop: project.thumbnailCrop };
+                  }
                   return withProjectOverrides({
                     ...normalized,
                     status: Boolean(project.hasRunningTask) ? "running" : project.runStatus === "paused" ? "paused" : "pending",
@@ -3070,6 +3174,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     hasRunningTask: Boolean(project.hasRunningTask ?? project.has_running_task),
                   });
                 }));
+                const liveIds = new Set(projects.map(project => project.id));
+                for (const [projectId, image] of catalogCoverUrls) {
+                  if (!liveIds.has(projectId)) {
+                    illustrationBridge.releaseAssetUrl({ projectId, ...image, thumbnail: true });
+                    catalogCoverUrls.delete(projectId);
+                  }
+                }
                 return projects;
               })
               .catch(async () => {
@@ -3222,9 +3333,31 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result({ id: chapterId, chapterId, content, wordCount: countGraphemesNonWhitespace(content), qualityMetricVersion });
         }
         case "get_chapter_reader_content": {
+          const requestSequence = ++readerRequestSequence;
           const chapterId = stringValue(value.id ?? value.chapterId);
           if (!chapterId) throw new Error("章节 ID 不能为空");
-          const reader = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(resolveChapterProject(chapterId, stringValue(value.projectId)))}/chapters/${encodeURIComponent(chapterId)}/reader`);
+          const projectId = resolveChapterProject(chapterId, stringValue(value.projectId));
+          const reader = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/chapters/${encodeURIComponent(chapterId)}/reader`);
+          const illustrated = await illustrationBridge.request({ path: `/api/projects/${encodeURIComponent(projectId)}/illustrations/chapters/${encodeURIComponent(chapterId)}/reader` });
+          const blocks = record(record(illustrated).reader).blocks;
+          const acquiredUrls = new Map<string, { projectId: string; assetId: string; url: string }>();
+          const illustratedHtml = Array.isArray(blocks) && blocks.some(block => record(block).type === "image")
+            ? await illustrationReaderHtml(blocks, async assetId => {
+                const key = `${projectId}/${assetId}`;
+                let image = acquiredUrls.get(key);
+                if (!image) {
+                  image = { projectId, assetId, ...(await illustrationBridge.assetUrl({ projectId, assetId })) };
+                  acquiredUrls.set(key, image);
+                }
+                return image.url;
+              }, projectId) : "";
+          if (requestSequence === readerRequestSequence) {
+            const previousUrls = readerUrls;
+            readerUrls = acquiredUrls;
+            setTimeout(() => previousUrls.forEach(image => illustrationBridge.releaseAssetUrl(image)), 0);
+          } else {
+            acquiredUrls.forEach(image => illustrationBridge.releaseAssetUrl(image));
+          }
           const content = stringValue(reader.displayText ?? reader.content);
           const source = stringValue(reader.sourceType ?? reader.source, "original");
           const rewriteStatus = source === "rewrite" ? "completed" : "pending";
@@ -3234,6 +3367,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             chapterId,
             title: stringValue(reader.title, chapterId),
             content,
+            illustratedHtml,
+            unresolvedPlacementIds: record(record(illustrated).reader).unresolvedPlacementIds ?? [],
             source: useRewrite ? "rewrite" : "original",
             originalContent: stringValue(record(reader.source).text),
             rewrittenContent: source === "rewrite" ? content : null,
@@ -3756,6 +3891,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         case "export_manual_project":
           return result(await exportProject(stringValue(value.projectId), false));
+        case "export_illustrated_project": {
+          const format = stringValue(value.format);
+          if (format !== "txt" && format !== "epub") throw new Error("请选择 EPUB 或 TXT 导出格式");
+          return result(await exportProject(stringValue(value.projectId), false, format));
+        }
         case "export_chapter_summary":
           return result(await exportProject(stringValue(value.projectId), true));
         case "get_project_category_config":
@@ -4430,7 +4570,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
   };
 
-  const exportProject = async (projectId: string, summaryOnly: boolean): Promise<string> => {
+  const exportProject = async (projectId: string, summaryOnly: boolean, requestedFormat?: "txt" | "epub"): Promise<string> => {
     if (!projectId) throw new Error("请选择项目");
     const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
     const source = record(workspace.source);
@@ -4438,7 +4578,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const project = record(workspace.project);
     const settings = await readProjectSettings(options.requestJson, projectId);
     const config = parseJson(settings.configJson);
-    const exportFormat = normalizeExportFormat(config.exportFormat);
+    const exportFormat = normalizeExportFormat(requestedFormat ?? config.exportFormat);
     const sourceStem = stringValue(source.displayName).replace(/\.[^.]+$/, "").trim();
     const fallbackName = summaryOnly ? "renovel-summary" : sourceStem || "renovel-export";
     const rawName = stringValue(project.name).trim() || fallbackName;

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkIllustrationContracts } from "./illustration-contract-test.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const schema = JSON.parse(
@@ -21,3 +22,5 @@ for (const field of [...requiredHealthFields, ...requiredRuntimeFields]) {
 if (!runtime.includes('"native" | "web"')) {
   throw new Error("Generated DTO omits the host discriminator");
 }
+
+await checkIllustrationContracts(root);

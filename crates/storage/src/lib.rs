@@ -31,17 +31,17 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-// The logical project package schema remains 22 for compatibility with
-// released desktop/Android databases. Transfer events are additive and are
-// created below without changing the package row schema version. A newer
-// desktop may already have recorded that additive change as marker 23, so
-// opening such a database must remain a read-compatible operation.
-const SCHEMA_VERSION: i64 = 22;
-const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 23;
+// Images add durable blob references. Older clients must reject this schema
+// instead of silently discarding assets or garbage-collecting their bytes.
+const SCHEMA_VERSION: i64 = 27;
+const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 27;
 mod chapter_index;
+pub mod illustration_prompt_tasks;
+mod illustrations;
 mod sync_package;
 mod workbench;
 pub use chapter_index::SplitChapterIndex;
+pub use illustrations::CharacterObservation;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -2346,10 +2346,22 @@ impl Storage {
     /// Delete a project and all rows owned by it. Foreign-key cascades remove
     /// source revisions, runs, summaries, and export snapshots atomically.
     pub fn delete_project(&self, project_id: EntityId) -> Result<(), StorageError> {
-        let connection = self.lock()?;
-        let transaction = connection.unchecked_transaction()?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let project_key = project_id.to_string();
         ensure_exists(&transaction, "projects", project_id)?;
+        let (image_jobs, prompt_tasks): (i64, i64) = transaction.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM image_generation_jobs WHERE project_id=?1 AND status IN ('queued','sent','running','unknown')),
+                (SELECT COUNT(*) FROM illustration_prompt_tasks WHERE project_id=?1 AND status IN ('queued','running'))",
+            [&project_key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if image_jobs > 0 || prompt_tasks > 0 {
+            return Err(StorageError::InvalidPipelineConfig(format!(
+                "ILLUSTRATION_PROJECT_BUSY: {image_jobs} image job(s) and {prompt_tasks} prompt task(s) must finish or be cancelled before project deletion; explicitly abandon unknown image outcomes"
+            )));
+        }
         let wizard_draft_id: Option<String> = transaction
             .query_row(
                 "SELECT draft_id FROM wizard_sources WHERE project_id = ?1",
@@ -2362,6 +2374,44 @@ impl Storage {
         // preserve source-bound history.  Remove only the rows owned by this
         // project in dependency order, then let the project/source cascades
         // remove the remaining project-owned rows atomically.
+        transaction.execute(
+            "DELETE FROM project_cover_images WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM illustration_placements WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM image_generation_jobs WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM illustration_prompt_tasks WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM illustration_primary_portraits WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        transaction.execute(
+            "DELETE FROM illustration_character_redirects WHERE project_id = ?1",
+            [&project_key],
+        )?;
+        for table in [
+            "illustration_character_manual_merges",
+            "illustration_asset_character_origins",
+            "illustration_identity_recovery",
+        ] {
+            transaction.execute(
+                &format!("DELETE FROM {table} WHERE project_id = ?1"),
+                [&project_key],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM image_assets WHERE project_id = ?1",
+            [&project_key],
+        )?;
         transaction.execute(
             "DELETE FROM approved_scene_set_chapters WHERE set_id IN (SELECT id FROM approved_scene_sets WHERE project_id = ?1)",
             [&project_key],
@@ -5098,6 +5148,19 @@ impl Storage {
                 snapshot.created_at,
             ],
         )?;
+        for asset in snapshot
+            .images
+            .iter()
+            .map(|image| &image.asset)
+            .chain(snapshot.cover.iter())
+        {
+            if asset.project_id != snapshot.project_id {
+                return Err(StorageError::InvalidPipelineConfig(
+                    "export image belongs to another project".into(),
+                ));
+            }
+            transaction.execute("INSERT OR IGNORE INTO export_snapshot_images(snapshot_id,image_key,blob_hash,payload_json) VALUES(?1,?2,?3,?4)",params![snapshot.id.to_string(),asset.id.to_string(),asset.blob_hash,serde_json::to_string(asset).map_err(|e|StorageError::Io(io::Error::other(e.to_string())))?])?;
+        }
         transaction.commit()?;
         Ok(ExportSnapshotRecord {
             id: snapshot.id,
@@ -8120,6 +8183,24 @@ impl Storage {
             fs::create_dir_all(parent)?;
         }
         let connection = self.lock()?;
+        // SQLite backup cannot progress if its source connection itself owns a
+        // write transaction. A separate guard serializes other Storage writers
+        // and GC until both the committed database and its files are captured.
+        // An unnamed in-memory database has no independent writers to guard.
+        let mut guard = connection
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(|path| {
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            })
+            .transpose()?;
+        if let Some(guard) = guard.as_ref() {
+            guard.busy_timeout(Duration::from_secs(5))?;
+        }
+        let guard_transaction = guard
+            .as_mut()
+            .map(|guard| guard.transaction_with_behavior(TransactionBehavior::Immediate))
+            .transpose()?;
         let mut target = Connection::open(&database_destination)?;
         rusqlite::backup::Backup::new(&connection, &mut target)?.run_to_completion(
             5,
@@ -8127,7 +8208,15 @@ impl Storage {
             None,
         )?;
         drop(target);
+        #[cfg(test)]
+        illustrations::concurrency_tests::notify(
+            connection.path().unwrap_or(":memory:"),
+            illustrations::concurrency_tests::HookPoint::AfterBackupSnapshot,
+        );
         self.blobs.copy_to(&blob_destination)?;
+        // The guard intentionally makes no changes. Dropping it releases the
+        // writer reservation only after every captured blob has been copied.
+        drop(guard_transaction);
         Ok(())
     }
 
@@ -8161,19 +8250,41 @@ impl Storage {
     }
 
     fn cleanup_unreferenced_blob(&self, hash: &str) {
-        let Ok(connection) = self.lock() else {
+        let Ok(mut connection) = self.lock() else {
             return;
         };
-        let references = connection
+        let Ok(transaction) = connection.transaction_with_behavior(TransactionBehavior::Immediate)
+        else {
+            return;
+        };
+        let references = transaction
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_revisions WHERE result_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_window_cache WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_checkpoints WHERE replacement_blob_hash = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_revisions WHERE result_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_window_cache WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_checkpoints WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_assets WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_job_references WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_asset_references WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM export_snapshot_images WHERE blob_hash = ?1)",
                 [hash],
                 |row| row.get::<_, i64>(0),
             )
             .unwrap_or(1);
         if references == 0 {
-            let _ = connection.execute("DELETE FROM blobs WHERE hash = ?1", [hash]);
-            let _ = fs::remove_file(self.blobs.path_for(hash));
+            #[cfg(test)]
+            illustrations::concurrency_tests::notify(
+                hash,
+                illustrations::concurrency_tests::HookPoint::BeforeGcDelete,
+            );
+            // Keep the write transaction through physical removal. Image
+            // publication takes the same database lock before touching bytes.
+            // A failed DELETE (including an unrecognized FK) must preserve them.
+            if transaction
+                .execute("DELETE FROM blobs WHERE hash = ?1", [hash])
+                .is_err()
+            {
+                return;
+            }
+            match fs::remove_file(self.blobs.path_for(hash)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return,
+            }
+            let _ = transaction.commit();
         }
     }
 
@@ -8886,6 +8997,54 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
             cleanup_project_sync_placeholders(&transaction)?;
             transaction.execute_batch(MIGRATION_23)?;
             transaction.execute_batch(MIGRATION_REWRITE_CHECKPOINTS)?;
+            transaction.execute_batch(illustrations::MIGRATION_24)?;
+            illustration_prompt_tasks::ensure_schema(&transaction)?;
+            transaction.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (24, ?1)",
+                [now()],
+            )?;
+            transaction.execute_batch(illustrations::MIGRATION_25)?;
+            let has_primary_migration: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=25)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_primary_migration {
+                illustrations::backfill_primary_portraits(&transaction, None)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (25, ?1)",
+                    [now()],
+                )?;
+            }
+            transaction.execute_batch(illustrations::MIGRATION_26)?;
+            let has_identity_migration: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=26)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_identity_migration {
+                illustrations::reconcile_all_character_identities(&transaction)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (26, ?1)",
+                    [now()],
+                )?;
+            }
+            // Also compensate already-upgraded schema26 databases before they
+            // can export a package containing an obsolete character FK.
+            illustrations::repair_redirected_character_occurrences(&transaction)?;
+            transaction.execute_batch(illustrations::MIGRATION_27)?;
+            let has_conservative_identity_migration: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=27)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_conservative_identity_migration {
+                illustrations::repair_legacy_character_identities(&transaction, None)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(27, ?1)",
+                    [now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(())
         })();

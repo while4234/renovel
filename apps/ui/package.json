@@ -6,10 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && node ../../scripts/build-legacy-skin.mjs && node ../../scripts/patch-legacy-prompts.mjs && node ../../scripts/patch-legacy-progress.mjs && node ../../scripts/patch-legacy-modes.mjs && node ../../scripts/patch-legacy-export.mjs && node ../../scripts/patch-legacy-skin.mjs && vite build",
+    "build": "tsc --noEmit && node ../../scripts/build-legacy-skin.mjs && node ../../scripts/patch-legacy-prompts.mjs && node ../../scripts/patch-legacy-progress.mjs && node ../../scripts/patch-legacy-modes.mjs && node ../../scripts/patch-legacy-export.mjs && node ../../scripts/patch-legacy-skin.mjs && node ../../scripts/build-illustrations.mjs && node ../../scripts/patch-legacy-illustrations.mjs && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test:unit": "node --test test/contracts.test.mjs test/ui-baseline.test.mjs test/workbench.test.mjs test/workbench-execution.test.mjs test/quality.test.mjs test/android-release-config.test.mjs test/merge-reader.test.mjs test/rewrite-events.test.mjs test/provider-url.test.mjs test/skin.test.mjs"
+    "test:unit": "node --test test/contracts.test.mjs test/ui-baseline.test.mjs test/workbench.test.mjs test/workbench-execution.test.mjs test/quality.test.mjs test/android-release-config.test.mjs test/merge-reader.test.mjs test/rewrite-events.test.mjs test/provider-url.test.mjs test/skin.test.mjs test/illustrations.test.mjs test/illustration-bridge.test.mjs test/image-submission.test.mjs test/background-job-layout.test.mjs test/model-editor.test.mjs test/model-catalog-refresh.test.mjs test/merge-reader-ui.test.mjs test/illustration-navigation-ui.test.mjs test/illustration-responsive-ui.test.mjs test/image-submission-ui.test.mjs test/scene-generation-ui.test.mjs test/character-redirects-ui.test.mjs test/shared-reading-ui.test.mjs test/project-loading-ui.test.mjs test/asset-deletion-ui.test.mjs test/desktop-bundle.test.mjs test/template-catalog-refresh.test.mjs test/background-job-dismissals.test.mjs test/background-job-notifications-ui.test.mjs test/project-cover-ui.test.mjs test/character-merge-ui.test.mjs"
   },
   "dependencies": {
     "@renovel/contracts": "0.1.0",

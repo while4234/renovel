@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {createRequire} from "node:module";
+import test from "node:test";
+import {build} from "esbuild";
+
+const require=createRequire(import.meta.url);
+let chromium;
+try { ({chromium}=require(process.env.RENOVEL_PLAYWRIGHT_MODULE||"playwright")); }
+catch(error) { if(process.env.RENOVEL_PLAYWRIGHT_MODULE)throw error; }
+
+test("legacy merge renderer mounts text and illustrations after async loading and chapter changes",{skip:!chromium},async t=>{
+  const runtime=await readFile(new URL('../public/workbench/assets/index-BgQ00rP4.js',import.meta.url),'utf8');
+  const mount=runtime.indexOf('const Gr=pp(XT)');
+  assert.ok(mount>0);
+  const browser=await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.setContent('<!doctype html><html><body><div id="app"></div></body></html>');
+  // Reuse the bundled Vue runtime, without booting the application or its native bridge.
+  await page.addScriptTag({type:'module',content:runtime.slice(0,mount)+'\nwindow.MergeTestVue={createApp:pp,ie:Y,S:v,w:A,e:Q,ne:Ee,de:xt,p:$,te:I,U:le,ee:ie,A:ll,O:xe,le:sh,K:D,q:Be,Se:ot,D:d,Q:ee,Nt:tn};'});
+  await page.waitForFunction(()=>Boolean(window.MergeTestVue));
+  const progress=await readFile(new URL('../public/workbench/assets/Progress-DLX7DR-T.js',import.meta.url),'utf8');
+  const start=progress.indexOf('gn={class:"stage-container"}');
+  const end=progress.indexOf('Mn=le(Rn',start);
+  assert.ok(start>0&&end>start);
+  const component='const '+progress.slice(start,end).replace(/,$/,';');
+  await page.addScriptTag({content:`(()=>{
+    const {createApp,ie,S,w,e,ne,de,p,te,U,ee,A,O,le,K,q,Se,D,Q,Nt}=window.MergeTestVue;
+    const _e=()=>({currentProject:{id:'qa',status:'pending'},currentChapters:[]});
+    const ke=()=>({initEventListeners(){},fetchStatus(){}});
+    const ge=value=>value.length,k={MERGE_BOOK:5,COMPLETED:6},Y={COMPLETED:'completed'},x={COMPLETED:'completed'},ss={render:()=>e('span')};
+    const z={error:message=>{throw Error(message)}};
+    const Z=async(command,args)=>new Promise(resolve=>{window.resolveReader=()=>resolve({success:true,data:{content:'正文 '+args.id,illustratedHtml:args.id==='chapter-2'?'<p>前文</p><figure class="renovel-inline-illustration"><img alt="插图" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=" /></figure><p>后文</p>':'',source:'original',wordCount:12}})});
+    ${component}
+    const chapter=K({id:'chapter-2',title:'第三章'});window.selectChapter=id=>{chapter.value={id,title:id}};
+    const app=createApp({setup:()=>()=>D(Rn,{projectId:'qa',selectedChapter:chapter.value})});
+    app.component('a-skeleton',{render:()=>e('div',{class:'test-loading'},'加载中')});
+    app.component('a-empty',{render:()=>e('div',{class:'test-empty'},'暂无正文')});
+    app.mount('#app');
+  })()`});
+  await page.waitForFunction(()=>Boolean(window.resolveReader));
+  await page.evaluate(()=>window.resolveReader());
+  await page.locator('.renovel-inline-illustration img').waitFor();
+  assert.equal(await page.locator('.prose-content').innerText(),'前文\n\n后文');
+  await page.evaluate(()=>window.selectChapter('chapter-1'));
+  await page.waitForFunction(()=>document.querySelector('.chapter-title')?.textContent==='chapter-1');
+  await page.evaluate(()=>window.resolveReader());
+  await page.getByText('正文 chapter-1',{exact:true}).waitFor();
+  assert.equal(await page.locator('.renovel-inline-illustration img').count(),0);
+  await page.evaluate(()=>window.selectChapter('chapter-2'));
+  await page.waitForFunction(()=>document.querySelector('.chapter-title')?.textContent==='chapter-2');
+  await page.evaluate(()=>window.resolveReader());
+  await page.locator('.renovel-inline-illustration img').waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test("legacy chapter navigation fallback keeps illustration order and replaces prior content", {skip:!chromium}, async t => {
+  const bridge = await readFile(new URL('../public/workbench/bridge.js', import.meta.url), 'utf8');
+  const start = bridge.indexOf('function mergeReaderRenderContent(');
+  const end = bridge.indexOf('function mergeReaderLoadChapter(', start);
+  assert.ok(start > 0 && end > start);
+  const browser = await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<div class="stage-main-view"><h2 class="chapter-title"></h2><span class="source-tag"></span><div class="prose-content">旧章</div></div>');
+  await page.addScriptTag({content:`
+    const isMergeOutputView=()=>true,mergeReaderDisplayText=data=>data.content,
+      mergeReaderChapterTitle=chapter=>chapter.title,mergeReaderChapterId=chapter=>chapter.id,
+      mergeReaderContentState={},removeSceneDecorations=()=>{},mergeReaderAfterChapterChange=()=>{},syncMergeReader=()=>{};
+    ${bridge.slice(start,end)}
+    window.renderFallback=mergeReaderRenderContent;
+  `});
+  await page.evaluate(()=>window.renderFallback({content:'纯文本后备',illustratedHtml:'<p>前文</p><figure><img alt="插图" /></figure><p>后文</p>',unresolvedPlacementIds:['stale'],source:'original'},{id:'chapter-2',title:'第三章'}));
+  assert.deepEqual(await page.locator('.renovel-illustrated-reader > *').evaluateAll(nodes=>nodes.map(node=>node.tagName)),['P','FIGURE','P']);
+  assert.equal(await page.locator('.renovel-illustration-warning').count(),1);
+  assert.equal(await page.locator('.chapter-title').innerText(),'第三章');
+  await page.evaluate(()=>window.renderFallback({content:'新章正文',source:'rewrite'},{id:'chapter-3',title:'第四章'}));
+  assert.equal(await page.locator('.prose-content').innerText(),'新章正文');
+  assert.equal(await page.locator('figure,.renovel-illustration-warning').count(),0);
+  assert.equal(await page.locator('.source-tag').innerText(),'AI改写');
+});
+
+test("merged reader removes only a confirmed placement, retries failure, and prevents duplicate deletion", {skip:!chromium}, async t => {
+  const compiled = await build({entryPoints:[new URL('../src/illustration-reader.ts',import.meta.url).pathname.replace(/^\/(\w:)/,'$1')],bundle:true,write:false,format:'esm',platform:'node'});
+  const {illustrationReaderHtml} = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+  const projectId='11111111-1111-4111-8111-111111111111', placementId='22222222-2222-4222-8222-222222222222';
+  const html=await illustrationReaderHtml([{type:'text',text:'前文不变'}, {type:'image',asset:{id:'retained-asset'},placementId}, {type:'text',text:'后文不变'}],async()=> 'blob:local/retained-asset',projectId);
+  const browser=await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent(`<div class="renovel-illustrated-reader">${html}</div>`);
+  await page.addScriptTag({content:`window.requests=[];window.changes=[];window.__TAURI_INTERNALS__={invoke:(command,args)=>{window.requests.push({command,...args});return new Promise(resolve=>{window.finishDelete=resolve;});}};window.addEventListener('renovel:illustrations:changed',e=>window.changes.push(e.detail));`});
+  await page.addScriptTag({content:await readFile(new URL('../public/workbench/illustration-hooks.js',import.meta.url),'utf8')});
+  await page.getByRole('button',{name:'移除插图',exact:true}).click();
+  await page.getByRole('button',{name:'取消',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.requests.length),0);
+  await page.getByRole('button',{name:'移除插图',exact:true}).click();
+  await page.getByRole('button',{name:'确认移除',exact:true}).click();
+  await page.evaluate(()=>document.querySelector('[data-illustration-remove="confirm"]').dispatchEvent(new MouseEvent('click',{bubbles:true})));
+  assert.equal(await page.evaluate(()=>window.requests.length),1);
+  await page.evaluate(()=>window.finishDelete({success:false,error:{message:'临时失败'}}));
+  await page.getByRole('status').filter({hasText:'临时失败'}).waitFor();
+  assert.equal(await page.locator('figure').count(),1);
+  assert.deepEqual(await page.locator('.paragraph').allTextContents(),['前文不变','后文不变']);
+  await page.getByRole('button',{name:'确认移除',exact:true}).click();
+  await page.evaluate(()=>window.finishDelete({success:true,data:{deleted:true}}));
+  await page.waitForFunction(()=>!document.querySelector('figure'));
+  const actual=await page.evaluate(()=>({requests:window.requests,changes:window.changes}));
+  assert.equal(actual.requests.length,2);
+  assert.ok(actual.requests.every(r=>r.command==='illustration_request' && r.method==='DELETE' && r.path===`/api/projects/${projectId}/illustrations/placements/${placementId}`));
+  assert.deepEqual(actual.changes,[{projectId,kind:'placement'}]);
+  assert.deepEqual(await page.locator('.paragraph').allTextContents(),['前文不变','后文不变']);
+});

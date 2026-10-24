@@ -1,0 +1,432 @@
+//! Project-owned illustration records. Image bytes remain in content-addressed storage.
+
+use crate::EntityId;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+mod identity;
+pub use identity::{
+    CharacterIdentity, normalize_character_name, parse_character_identity, split_character_summary,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationCharacter {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub description: String,
+    pub appearance_chapters: usize,
+    pub summarized_chapters: usize,
+    pub appearance_probability: f64,
+    pub first_chapter_order: i64,
+    pub revision: i64,
+    #[serde(default)]
+    pub primary_portrait_asset_id: Option<EntityId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterPage {
+    pub items: Vec<IllustrationCharacter>,
+    pub page: usize,
+    pub page_size: usize,
+    pub total: usize,
+    pub total_pages: usize,
+    pub summarized_chapters: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterUpdate {
+    pub expected_revision: i64,
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub merge_character_ids: Vec<EntityId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CharacterMergeRequest {
+    pub target_character_id: EntityId,
+    pub expected_source_revision: i64,
+    pub expected_target_revision: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationSourceBinding {
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub chapter_id: String,
+    pub chapter_hash: String,
+    pub summary_revision_id: EntityId,
+    pub candidate_id: String,
+    pub start_byte: Option<usize>,
+    pub end_byte: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationScene {
+    pub id: String,
+    pub project_id: EntityId,
+    pub chapter_order: i64,
+    pub source: IllustrationSourceBinding,
+    pub evidence: String,
+    pub review_required: bool,
+    pub rewrite_decision: String,
+    #[serde(default)]
+    pub candidate_character_ids: Vec<EntityId>,
+    #[serde(default)]
+    pub participant_selection_required: bool,
+    pub draft: Option<IllustrationSceneDraft>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneDraftRequest {
+    pub project_id: EntityId,
+    pub scene_id: String,
+    #[serde(default)]
+    pub expected_revision: i64,
+    pub description: String,
+    #[serde(default)]
+    pub character_ids: Vec<EntityId>,
+    pub characters_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationSceneDraft {
+    pub project_id: EntityId,
+    pub scene_id: String,
+    pub source: IllustrationSourceBinding,
+    pub description: String,
+    pub character_ids: Vec<EntityId>,
+    pub characters_confirmed: bool,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAssetFilter {
+    pub purpose: Option<String>,
+    pub target_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAssetRequest {
+    pub project_id: EntityId,
+    pub purpose: String,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub requested_size: Option<String>,
+    #[serde(default)]
+    pub origin_style_group: Option<String>,
+    #[serde(default)]
+    pub prompt_draft_id: Option<EntityId>,
+    #[serde(default)]
+    pub provenance: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAsset {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub purpose: String,
+    pub target_id: Option<String>,
+    pub blob_hash: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub requested_size: Option<String>,
+    pub byte_len: usize,
+    pub origin_style_group: Option<String>,
+    pub prompt_draft_id: Option<EntityId>,
+    pub provenance: Value,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageReferenceBinding {
+    pub ordinal: usize,
+    pub character_id: Option<EntityId>,
+    pub asset_id: EntityId,
+    #[serde(default)]
+    pub blob_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationInput {
+    pub project_id: EntityId,
+    pub purpose: String,
+    pub mode: String,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub style_id: Option<String>,
+    #[serde(default)]
+    pub user_instructions: String,
+    #[serde(default)]
+    pub reference_asset_ids: Vec<EntityId>,
+    #[serde(default)]
+    pub participant_character_ids: Vec<EntityId>,
+    #[serde(default)]
+    pub unknown_style_confirmed: bool,
+    #[serde(default = "default_requested_size")]
+    pub requested_size: String,
+    #[serde(default)]
+    pub context_revision: Option<String>,
+}
+
+fn default_requested_size() -> String {
+    "1024x1536".to_owned()
+}
+pub type PromptContextRequest = IllustrationInput;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptSourceReference {
+    pub ordinal: usize,
+    pub kind: String,
+    pub chapter_id: Option<String>,
+    pub summary_revision_id: Option<EntityId>,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationPromptTemplateSnapshot {
+    pub id: EntityId,
+    pub revision: i64,
+    pub hash: String,
+    pub system_prompt: String,
+    pub system_prompt_after: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCharacterCoverage {
+    pub character_id: EntityId,
+    pub available_aliases: usize,
+    pub included_aliases: usize,
+    pub available_facts: usize,
+    pub included_facts: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptMaterialCoverage {
+    pub available_chapters: usize,
+    pub included_chapters: usize,
+    pub characters: Vec<PromptCharacterCoverage>,
+    pub compacted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationPromptContext {
+    pub project_id: EntityId,
+    pub purpose: String,
+    pub mode: String,
+    pub style_id: Option<String>,
+    pub model_scope: String,
+    pub model_id: Option<EntityId>,
+    pub model_revision: Option<i64>,
+    pub settings_revision: i64,
+    pub source_id: EntityId,
+    pub source_revision: i64,
+    pub split_revision: i64,
+    pub material: String,
+    pub source_references: Vec<PromptSourceReference>,
+    pub references: Vec<ImageReferenceBinding>,
+    pub available_chapters: usize,
+    pub included_chapters: usize,
+    pub context_hash: String,
+    pub template_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_template: Option<IllustrationPromptTemplateSnapshot>,
+    /// Budget of the material's JSON-escaped Unicode scalar values, excluding quotes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_budget: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_coverage: Option<PromptMaterialCoverage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptDraftRequest {
+    #[serde(flatten)]
+    pub input: IllustrationInput,
+    pub draft_key: String,
+    #[serde(default)]
+    pub expected_revision: i64,
+    pub generated_prompt: String,
+    pub effective_prompt: String,
+    pub context: IllustrationPromptContext,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImagePromptDraft {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub target_id: Option<String>,
+    pub draft_key: String,
+    pub revision: i64,
+    pub purpose: String,
+    pub mode: String,
+    pub style_id: Option<String>,
+    pub generated_prompt: String,
+    pub effective_prompt: String,
+    pub effective_prompt_hash: String,
+    pub context: IllustrationPromptContext,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageJobRequest {
+    #[serde(flatten)]
+    pub input: IllustrationInput,
+    pub request_id: String,
+    pub model_id: EntityId,
+    #[serde(default)]
+    pub model_revision: i64,
+    pub effective_prompt: String,
+    #[serde(default)]
+    pub prompt_draft_id: Option<EntityId>,
+    #[serde(default)]
+    pub reference_bindings: Vec<ImageReferenceBinding>,
+    #[serde(default)]
+    pub parameters: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageGenerationJob {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub request_id: String,
+    pub request_hash: String,
+    pub request: ImageJobRequest,
+    pub status: String,
+    pub error: Option<String>,
+    pub asset_id: Option<EntityId>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeneratedImage {
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub provenance: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacementRequest {
+    pub project_id: EntityId,
+    pub scene_id: String,
+    pub asset_id: EntityId,
+    #[serde(default)]
+    pub expected_output_hash: Option<String>,
+    #[serde(default)]
+    pub manual_after_byte: Option<usize>,
+    #[serde(default)]
+    pub caption: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationPlacement {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub scene_id: String,
+    pub asset_id: EntityId,
+    pub source: IllustrationSourceBinding,
+    pub output_hash: String,
+    pub rewrite_revision_id: Option<EntityId>,
+    pub after_byte: usize,
+    pub manual: bool,
+    pub caption: String,
+    pub ordinal: i64,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum IllustratedBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        asset: ImageAsset,
+        caption: String,
+        placement_id: EntityId,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustratedChapter {
+    pub chapter_id: String,
+    pub output_hash: String,
+    pub rewrite_revision_id: Option<EntityId>,
+    pub blocks: Vec<IllustratedBlock>,
+    pub unresolved_placement_ids: Vec<EntityId>,
+}
+
+/// A frozen position in an exported text range. Image bytes are held by the
+/// export snapshot's explicit blob references, independently of live assets.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportImagePlacement {
+    pub after_byte: usize,
+    pub asset: ImageAsset,
+    pub caption: String,
+    pub placement_id: EntityId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IllustrationInput;
+    use serde_json::json;
+
+    #[test]
+    fn illustration_input_defaults_to_portrait_size_without_overriding_explicit_size() {
+        let mut value = json!({
+            "projectId": "00000000-0000-0000-0000-000000000001",
+            "purpose": "cover",
+            "mode": "text_to_image"
+        });
+        let input: IllustrationInput = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(input.requested_size, "1024x1536");
+
+        value["requestedSize"] = json!("1536x1024");
+        let explicit: IllustrationInput = serde_json::from_value(value).unwrap();
+        assert_eq!(explicit.requested_size, "1536x1024");
+    }
+}

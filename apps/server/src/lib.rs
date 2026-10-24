@@ -49,6 +49,10 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 mod auth;
+mod illustration_prompts;
+#[cfg(test)]
+mod illustration_tests;
+mod illustrations;
 use auth::AuthError;
 pub use auth::WebAuth;
 mod sync;
@@ -66,6 +70,7 @@ pub struct AppState {
     destination_policy: DestinationPolicy,
     secrets: Arc<PlatformSecretStore>,
     rewrite_requests: Arc<RewriteRequests>,
+    illustration_requests: Arc<RewriteRequests>,
     sync: Option<Arc<sync::SyncCoordinator>>,
 }
 
@@ -133,6 +138,7 @@ impl AppState {
             destination_policy: DestinationPolicy::new(std::iter::empty::<&str>(), false),
             secrets: Arc::new(PlatformSecretStore::default()),
             rewrite_requests: Arc::new(RewriteRequests::default()),
+            illustration_requests: Arc::new(RewriteRequests::default()),
             sync: None,
         }
     }
@@ -144,6 +150,7 @@ impl AppState {
             destination_policy: configured_destination_policy(),
             secrets: Arc::new(PlatformSecretStore::default()),
             rewrite_requests: Arc::new(RewriteRequests::default()),
+            illustration_requests: Arc::new(RewriteRequests::default()),
             sync: None,
         }
     }
@@ -184,6 +191,7 @@ pub fn secure_router(service: RuntimeService, auth: WebAuth) -> Router {
 
 fn base_router() -> Router<AppState> {
     Router::new()
+        .merge(illustrations::routes())
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/initialize", post(auth_initialize))
         .route(
@@ -510,7 +518,7 @@ fn add_native_cors_headers(response: &mut Response, origin: &str) {
     );
     headers.insert(
         "access-control-allow-methods",
-        HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
+        HeaderValue::from_static("GET,POST,PUT,PATCH,DELETE,OPTIONS"),
     );
     headers.insert(
         "access-control-allow-headers",
@@ -891,7 +899,7 @@ fn cors_preflight(origin: &str) -> Response {
     let headers = response.headers_mut();
     headers.insert(
         "access-control-allow-methods",
-        HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
+        HeaderValue::from_static("GET,POST,PUT,PATCH,DELETE,OPTIONS"),
     );
     headers.insert(
         "access-control-allow-headers",
@@ -2084,11 +2092,15 @@ async fn list_project_catalog(State(state): State<AppState>, headers: HeaderMap)
     let result = tokio::task::spawn_blocking(move || storage.list_project_catalog()).await;
     match result {
         Ok(Ok(records)) => {
+            let illustrations =
+                runtime_core::IllustrationService::new(Arc::clone(wizard.storage()));
             let projects = records
                 .into_iter()
                 .map(|record| {
                     json!({
                         "id": record.project.id,
+                        "cover": illustrations.get_cover(record.project.id).ok().flatten(),
+                        "thumbnailCrop": illustrations.get_cover_crop(record.project.id).ok(),
                         "name": record.project.name,
                         "createdAt": record.project.created_at,
                         "updatedAt": record.project.updated_at,
@@ -2393,6 +2405,16 @@ async fn save_global_config(
             Json(json!({"error": "global config is not configured"})),
         );
     };
+    if let Some(wizard) = state.service.wizard() {
+        if let Err(message) =
+            illustrations::validate_text_defaults(wizard.storage(), &payload.provider_json)
+        {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error":message})),
+            );
+        }
+    }
     match settings.save_global(
         payload.expected_revision,
         &payload.provider_json,
@@ -4650,6 +4672,16 @@ async fn set_default_model(
             Json(json!({"error": "model storage is not configured"})),
         );
     };
+    match wizard.storage().get_model_record(model_id) {
+        Ok(record) if illustrations::is_image_model(&record) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error":"图片模型不能设为总结或改写默认模型；请在生图配置中设置"})),
+            );
+        }
+        Err(error) => return storage_error_response(error),
+        _ => {}
+    }
     match wizard.storage().set_default_model(model_id) {
         Ok(record) => (StatusCode::OK, Json(json!({"model": model_dto(&record)}))),
         Err(error) => storage_error_response(error),
@@ -4692,7 +4724,9 @@ async fn model_info(
     match client.list_models().await {
         Ok(models) => (
             StatusCode::OK,
-            Json(json!({"models": models, "model": model_dto(&record)})),
+            Json(
+                json!({"models": if illustrations::is_image_model(&record) { renovel_providers::filter_image_models(models) } else { models }, "model": model_dto(&record)}),
+            ),
         ),
         Err(error) => provider_error_response(error),
     }
@@ -4753,6 +4787,17 @@ async fn test_model_connection(
                 "model": model_dto(&record),
             })),
         );
+    }
+    if client.config().protocol == Protocol::OpenAiImages {
+        return match image_connection_probe(&client, &record.model.model_id).await {
+            Ok(models) => (
+                StatusCode::OK,
+                Json(
+                    json!({"ok":true,"kind":"ok","message":"连接通过；尚未进行实际生图","generationTested":false,"models":models,"model":model_dto(&record)}),
+                ),
+            ),
+            Err(error) => provider_test_response(error),
+        };
     }
     let result = if requested_mode.eq_ignore_ascii_case("completion") {
         probe_completion(&client, &record.model.model_id, requested_reasoning).await
@@ -4819,7 +4864,14 @@ async fn preview_model_info(
         Ok(preview) => preview,
         Err(response) => return response,
     };
-    let result = preview.client.list_models().await;
+    let is_image = preview.client.config().protocol == Protocol::OpenAiImages;
+    let result = preview.client.list_models().await.map(|models| {
+        if is_image {
+            renovel_providers::filter_image_models(models)
+        } else {
+            models
+        }
+    });
     preview.cleanup().await;
     match result {
         Ok(models) => (StatusCode::OK, Json(json!({"models": models}))).into_response(),
@@ -4835,7 +4887,14 @@ async fn preview_model_test(
         Ok(preview) => preview,
         Err(response) => return response,
     };
-    let result = probe_completion(&preview.client, &preview.model_id, None).await;
+    let is_image = preview.client.config().protocol == Protocol::OpenAiImages;
+    let result = if is_image {
+        image_connection_probe(&preview.client, &preview.model_id)
+            .await
+            .map(|_| ())
+    } else {
+        probe_completion(&preview.client, &preview.model_id, None).await
+    };
     preview.cleanup().await;
     match result {
         Ok(()) => (
@@ -4843,7 +4902,8 @@ async fn preview_model_test(
             Json(json!({
                 "ok": true,
                 "kind": "ok",
-                "message": "provider connection succeeded",
+                "message": if is_image { "连接通过；尚未进行实际生图" } else { "provider connection succeeded" },
+                "generationTested": false,
             })),
         )
             .into_response(),
@@ -4975,6 +5035,16 @@ async fn create_or_update_model(
         Ok(prepared) => prepared,
         Err(error) => return model_input_error(error),
     };
+    if let Some(record) = existing.as_ref() {
+        let next: serde_json::Value =
+            serde_json::from_str(&prepared.config_json).unwrap_or_default();
+        let next_is_image = input.provider == "custom_image"
+            || next["protocol"] == "openai_images"
+            || next["modelKind"] == "image";
+        if illustrations::is_image_model(record) != next_is_image {
+            return (StatusCode::CONFLICT, Json(json!({"error":"文本模型与图片模型不能相互转换，请接入一个独立模型以保留已有项目绑定"}))).into_response();
+        }
+    }
     let credential_ref = prepared
         .credential_ref
         .or_else(|| {
@@ -5072,6 +5142,7 @@ struct PreparedModelConfig {
 
 fn capability_dialect(protocol: Protocol) -> Dialect {
     match protocol {
+        Protocol::OpenAiImages => Dialect::OpenAiChatCompletions,
         Protocol::OpenAiChatCompletions => Dialect::OpenAiChatCompletions,
         Protocol::OpenAiResponses => Dialect::OpenAiResponses,
         Protocol::AnthropicMessages => Dialect::AnthropicMessages,
@@ -5188,6 +5259,14 @@ fn model_capability_dto(
     protocol: Protocol,
     config: &serde_json::Value,
 ) -> serde_json::Value {
+    if protocol == Protocol::OpenAiImages {
+        return json!({
+            "modelKind": "image", "reasoningSupported": false,
+            "reasoningOptions": ["default"], "reasoning": "default",
+            "defaultReasoning": "default", "thinkingMode": "locked_default",
+            "image": renovel_providers::image_capability_for_config(model_id, config).ok(),
+        });
+    }
     let registry = CapabilityRegistry::bundled();
     let resolved = registry.resolve(
         capability_provider_scope(provider).as_deref(),
@@ -5255,8 +5334,34 @@ fn prepare_model_config(
         "protocol".to_owned(),
         serde_json::to_value(protocol).map_err(|error| error.to_string())?,
     );
+    let is_image = protocol == Protocol::OpenAiImages;
+    object.insert(
+        "modelKind".to_owned(),
+        json!(if is_image { "image" } else { "text" }),
+    );
+    if is_image {
+        for key in [
+            "temperature",
+            "maxTokens",
+            "max_tokens",
+            "reasoning",
+            "reasoningEffort",
+            "reasoning_effort",
+            "thinkingLevel",
+            "thinking_level",
+            "retryDelaySeconds",
+            "retry_delay_seconds",
+            "retryDelay",
+        ] {
+            object.remove(key);
+        }
+    }
     let configured_reasoning = configured_reasoning_value(object)?;
-    let reasoning = input.reasoning.or(configured_reasoning);
+    let reasoning = if is_image {
+        None
+    } else {
+        input.reasoning.or(configured_reasoning)
+    };
     let resolved_capability = resolve_model_capability(&input.provider, &input.model_id, protocol);
     if let Some(selection) = reasoning.filter(|selection| !selection.is_default()) {
         if !resolved_capability
@@ -5325,6 +5430,9 @@ fn prepare_model_config(
         "retryDelaySeconds".to_owned(),
         serde_json::Value::from(retry_delay_seconds),
     );
+    if is_image {
+        object.remove("retryDelaySeconds");
+    }
     let inferred_loopback_http = object
         .get("baseUrl")
         .or_else(|| object.get("base_url"))
@@ -5365,6 +5473,13 @@ fn prepare_model_config(
             "credentialRef".to_owned(),
             serde_json::Value::String(reference.to_owned()),
         );
+    }
+    if is_image
+        && renovel_providers::image_capability(&input.model_id, value.get("imageCapability"))
+            .is_some()
+    {
+        renovel_providers::image_capability_for_config(&input.model_id, &value)
+            .map_err(|error| error.to_string())?;
     }
     let config_json = serde_json::to_string(&value)
         .map_err(|error| format!("model config JSON cannot be serialized: {error}"))?;
@@ -5418,6 +5533,7 @@ fn is_loopback_http_url(value: &str) -> bool {
 
 fn protocol_for_provider(provider: &str) -> Protocol {
     match provider.trim().to_ascii_lowercase().as_str() {
+        "custom_image" | "openai_images" | "openai-images" => Protocol::OpenAiImages,
         "openai-responses" | "openai_responses" | "responses" => Protocol::OpenAiResponses,
         "anthropic" | "anthropic-messages" | "anthropic_messages" => Protocol::AnthropicMessages,
         _ => Protocol::OpenAiChatCompletions,
@@ -5492,6 +5608,11 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         protocol_value,
         &config,
     );
+    let image_capability = if protocol_value == Protocol::OpenAiImages {
+        renovel_providers::image_capability_for_config(&record.model.model_id, &config).ok()
+    } else {
+        None
+    };
     let reasoning = capability
         .get("reasoning")
         .cloned()
@@ -5503,6 +5624,10 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "displayName": record.model.display_name,
         "baseUrl": base_url,
         "protocol": protocol,
+        "modelKind": if protocol_value == Protocol::OpenAiImages { "image" } else { "text" },
+        "generationModelId": image_capability.as_ref().and_then(|capability|capability.generation_model_id.clone()),
+        "editModelId": image_capability.as_ref().and_then(|capability|capability.edit_model_id.clone()),
+        "imageCapability": image_capability,
         "temperature": config.get("temperature"),
         "maxTokens": config.get("maxTokens").or_else(|| config.get("max_tokens")),
         "timeoutSeconds": config.get("timeoutSeconds").or_else(|| config.get("timeout_seconds")).and_then(serde_json::Value::as_u64).unwrap_or(300),
@@ -5691,6 +5816,17 @@ fn provider_client_for_record_with_config(
         revision: record.model.revision,
     };
     ProviderClient::new(provider, Arc::clone(secrets))
+}
+
+async fn image_connection_probe(
+    client: &ProviderClient<PlatformSecretStore>,
+    model_id: &str,
+) -> Result<Vec<renovel_providers::ModelInfo>, ProviderError> {
+    let models = client.list_models().await?;
+    if model_id != "dummy" && !models.iter().any(|model| model.id == model_id) {
+        return Err(ProviderError::ModelNotFound);
+    }
+    Ok(renovel_providers::filter_image_models(models))
 }
 
 async fn probe_completion(
@@ -6294,6 +6430,11 @@ fn template_error_response(error: TemplateError) -> (StatusCode, Json<serde_json
 
 fn storage_error_status(error: &renovel_storage::StorageError) -> StatusCode {
     match error {
+        renovel_storage::StorageError::InvalidPipelineConfig(message)
+            if message.starts_with("ILLUSTRATION_PROJECT_BUSY:") =>
+        {
+            StatusCode::CONFLICT
+        }
         renovel_storage::StorageError::NotFound { .. } => StatusCode::NOT_FOUND,
         renovel_storage::StorageError::CasConflict { .. }
         | renovel_storage::StorageError::ModelNameConflict(_) => StatusCode::CONFLICT,
@@ -6476,13 +6617,16 @@ async fn create_wizard(
 fn storage_error_response(
     error: renovel_storage::StorageError,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let status = match error {
-        renovel_storage::StorageError::NotFound { .. } => StatusCode::NOT_FOUND,
-        renovel_storage::StorageError::CasConflict { .. }
-        | renovel_storage::StorageError::ModelNameConflict(_) => StatusCode::CONFLICT,
-        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    let status = storage_error_status(&error);
+    let message = match &error {
+        renovel_storage::StorageError::InvalidPipelineConfig(message)
+            if message.starts_with("ILLUSTRATION_PROJECT_BUSY:") =>
+        {
+            "该项目仍有图片或提示词任务未结束，请等待完成或取消任务；结果未知的图片任务需先核查并放弃追踪，再删除项目。".to_owned()
+        }
+        _ => error.to_string(),
     };
-    (status, Json(json!({"error": error.to_string()})))
+    (status, Json(json!({"error": message})))
 }
 
 fn settings_error_response(

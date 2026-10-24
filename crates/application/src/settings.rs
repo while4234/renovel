@@ -537,6 +537,14 @@ fn canonical_ai_json(storage: &Storage, ai: Value) -> Result<String, SettingsErr
         })?;
     let rewrite_record = storage.get_model_record(rewrite_model_id)?;
     let summary_record = storage.get_model_record(summary_model_id)?;
+    if crate::illustrations::is_image_model(&rewrite_record.model)
+        || crate::illustrations::is_image_model(&summary_record.model)
+    {
+        return Err(SettingsError::InvalidJson {
+            group: "ai".to_owned(),
+            message: "Summary and rewrite roles require text models".to_owned(),
+        });
+    }
     // Connection metadata belongs to the selected catalog records. Taking it
     // from those records prevents a client that changes one role from carrying
     // the other role's endpoint or credential into the next run.
@@ -713,6 +721,12 @@ fn role_model_binding(
             message: format!("{role}ModelId must be a saved model ID"),
         })?;
     let record = storage.get_model_record(model_id)?;
+    if crate::illustrations::is_image_model(&record.model) {
+        return Err(SettingsError::InvalidJson {
+            group: "ai".to_owned(),
+            message: format!("{role} requires a text model"),
+        });
+    }
     let model_config = frozen_model_config(
         &record,
         compatible_saved_model_config(&record, role_model_config_value(ai, role)),

@@ -324,7 +324,7 @@ fn neutral_release_flow_import_summary_review_rewrite_compare_and_export() {
     )
     .expect("restore");
     restored.verify_blob_integrity().expect("blob integrity");
-    assert_eq!(restored.schema_version().expect("schema"), 22);
+    assert_eq!(restored.schema_version().expect("schema"), 27);
     assert_eq!(restored.list_projects().expect("projects").len(), 1);
     println!(
         "PR24 flow: source_sha256={} chapters={} selected_export_delta={} artifacts={}",

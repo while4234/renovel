@@ -12,8 +12,8 @@ use std::{
 };
 
 use renovel_domain::{
-    EntityId, ExportChapterSnapshot, ExportChapterSource, ExportFileManifest, ExportManifest,
-    ExportSnapshot, ExportSnapshotRecord, ExportStatistics,
+    EntityId, ExportChapterSnapshot, ExportChapterSource, ExportFileManifest, ExportImagePlacement,
+    ExportManifest, ExportSnapshot, ExportSnapshotRecord, ExportStatistics, IllustratedBlock,
 };
 use renovel_storage::{Storage, StorageError};
 use renovel_text::{DocumentNode, DocumentNodeKind, SplitDocument};
@@ -197,7 +197,7 @@ impl ExportService {
 
     pub fn preview(&self, request: &ExportRequest) -> Result<ExportPreview, ExportError> {
         let snapshot = self.build_snapshot(request)?;
-        let (manifest, _) = render_manifest(&snapshot, request)?;
+        let (manifest, _) = render_manifest(&snapshot, request, &self.storage)?;
         Ok(ExportPreview {
             snapshot,
             manifest,
@@ -244,7 +244,7 @@ impl ExportService {
         snapshot: ExportSnapshot,
         request: &ExportRequest,
     ) -> Result<ExportResult, ExportError> {
-        let (mut manifest, content) = render_manifest(&snapshot, request)?;
+        let (mut manifest, content) = render_manifest(&snapshot, request, &self.storage)?;
         let artifacts = match &request.destination {
             ExportDestination::BrowserDownload => content
                 .into_iter()
@@ -358,11 +358,12 @@ impl ExportService {
             )?);
         }
         let full_original_text = split.reconstruct();
-        let (scope_original_text, scope_output_text) = if request.mode == ExportMode::Selected {
-            render_selected_scope(&split.nodes, &chapters, &selected)
-        } else {
-            render_full_scope(&split.nodes, &chapters)
-        };
+        let (scope_original_text, scope_output_text, images) =
+            if request.mode == ExportMode::Selected {
+                render_selected_scope(&split.nodes, &chapters, &selected)
+            } else {
+                render_full_scope(&split.nodes, &chapters)
+            };
         if chapters.is_empty() || scope_output_text.is_empty() {
             return Err(ExportError::NoChapters);
         }
@@ -383,6 +384,8 @@ impl ExportService {
             include_short_candidates: request.include_short_candidates,
             created_at,
             snapshot_hash: String::new(),
+            images,
+            cover: self.storage.image_cover(request.project_id)?,
         };
         snapshot.snapshot_hash = hash_snapshot(&snapshot)?;
         Ok(snapshot)
@@ -473,7 +476,50 @@ impl ExportService {
             request.source_revision,
             request.split_revision,
             source_hash,
+            &original_hash,
         )?;
+        let source_binding = renovel_domain::Source {
+            id: request.source_id,
+            project_id: request.project_id,
+            current_revision: request.source_revision,
+            current_split_revision: request.split_revision,
+        };
+        let illustrated = crate::IllustrationService::new(self.storage.clone())
+            .blocks_for_output(
+                request.project_id,
+                chapter_id,
+                &source_binding,
+                &output_text,
+                revision_id,
+            )
+            .map_err(|error| ExportError::InvalidRequest(error.to_string()))?;
+        let mut images = Vec::new();
+        let mut offset = 0;
+        for block in illustrated.blocks {
+            match block {
+                IllustratedBlock::Text { text } => offset += text.len(),
+                IllustratedBlock::Image {
+                    asset,
+                    caption,
+                    placement_id,
+                } => images.push(ExportImagePlacement {
+                    after_byte: offset,
+                    asset,
+                    caption,
+                    placement_id,
+                }),
+            }
+        }
+        if !illustrated.unresolved_placement_ids.is_empty() {
+            let message = format!(
+                "{} 有 {} 张插图需要重新确认插入位置",
+                chapter_id,
+                illustrated.unresolved_placement_ids.len()
+            );
+            warning = Some(
+                warning.map_or_else(|| message.clone(), |prior| format!("{prior}；{message}")),
+            );
+        }
         Ok(ExportChapterSnapshot {
             chapter_id: chapter_id.to_owned(),
             chapter_order,
@@ -491,6 +537,7 @@ impl ExportService {
                 .and_then(|revision| revision.summary_json.clone()),
             identification_json: summary.and_then(|revision| revision.identification_json),
             warning,
+            images,
         })
     }
 
@@ -502,6 +549,7 @@ impl ExportService {
         source_revision: i64,
         split_revision: i64,
         source_hash: &str,
+        chapter_hash: &str,
     ) -> Result<Option<renovel_domain::SummaryRevision>, ExportError> {
         let run = self
             .storage
@@ -522,11 +570,11 @@ impl ExportService {
             .list_summary_chapters(run.id)?
             .into_iter()
             .find(|task| task.chapter_id == chapter_id);
-        task.filter(|task| task.source_hash == source_hash)
+        task.filter(|task| task.source_hash == chapter_hash)
             .map(|task| self.storage.current_summary_revision(task.id))
             .transpose()
             .map(|value| value.flatten())
-            .map(|value| value.filter(|revision| revision.source_hash == source_hash))
+            .map(|value| value.filter(|revision| revision.source_hash == chapter_hash))
             .map_err(ExportError::Storage)
     }
 }
@@ -590,30 +638,36 @@ fn chapter_id(node: &DocumentNode, index: usize) -> String {
 fn render_full_scope(
     nodes: &[DocumentNode],
     chapters: &[ExportChapterSnapshot],
-) -> (String, String) {
+) -> (String, String, Vec<ExportImagePlacement>) {
     let by_id = chapters
         .iter()
         .map(|chapter| (chapter.chapter_id.as_str(), chapter))
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut original = String::new();
     let mut output = String::new();
+    let mut images = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let id = chapter_id(node, index);
         original.push_str(&node.text);
         if let Some(chapter) = by_id.get(id.as_str()) {
+            for image in &chapter.images {
+                let mut image = image.clone();
+                image.after_byte += output.len();
+                images.push(image);
+            }
             output.push_str(&chapter.output_text);
         } else {
             output.push_str(&node.text);
         }
     }
-    (original, output)
+    (original, output, images)
 }
 
 fn render_selected_scope(
     nodes: &[DocumentNode],
     chapters: &[ExportChapterSnapshot],
     selected: &std::collections::BTreeSet<String>,
-) -> (String, String) {
+) -> (String, String, Vec<ExportImagePlacement>) {
     let by_id = chapters
         .iter()
         .map(|chapter| (chapter.chapter_id.as_str(), chapter))
@@ -634,6 +688,7 @@ fn render_selected_scope(
         .collect::<std::collections::BTreeSet<_>>();
     let mut original = String::new();
     let mut output = String::new();
+    let mut images = Vec::new();
     let mut emitted_volumes = std::collections::BTreeSet::new();
     for (index, node) in nodes.iter().enumerate() {
         let include = if node.kind == DocumentNodeKind::Chapter {
@@ -650,6 +705,13 @@ fn render_selected_scope(
         }
         let id = chapter_id(node, index);
         original.push_str(&node.text);
+        if let Some(chapter) = by_id.get(id.as_str()) {
+            for image in &chapter.images {
+                let mut image = image.clone();
+                image.after_byte += output.len();
+                images.push(image);
+            }
+        }
         output.push_str(
             by_id
                 .get(id.as_str())
@@ -657,10 +719,10 @@ fn render_selected_scope(
                 .unwrap_or(node.text.as_str()),
         );
     }
-    (original, output)
+    (original, output, images)
 }
 
-fn is_exportable_quality(status: &str) -> bool {
+pub(crate) fn is_exportable_quality(status: &str) -> bool {
     // `too_short` and `too_long` are quality warnings on a structurally valid
     // published body. They remain exportable; technical or policy outcomes
     // are the cases that fall back to the original text.
@@ -677,6 +739,7 @@ type RenderedManifest = (ExportManifest, Vec<PendingArtifact>);
 fn render_manifest(
     snapshot: &ExportSnapshot,
     request: &ExportRequest,
+    storage: &Storage,
 ) -> Result<RenderedManifest, ExportError> {
     let mut files = Vec::new();
     let mut content = Vec::new();
@@ -696,7 +759,7 @@ fn render_manifest(
             &mut content,
             format!("{stem}.epub"),
             "merged_epub",
-            merged_epub(snapshot),
+            merged_epub(snapshot, storage)?,
         );
     }
     if request.chapters_zip {
@@ -855,10 +918,83 @@ fn chapter_zip(snapshot: &ExportSnapshot) -> Vec<u8> {
     stored_zip(&entries)
 }
 
-fn merged_epub(snapshot: &ExportSnapshot) -> Vec<u8> {
-    // Preserve precisely the same scope as TXT, including prefaces and volume headings.
-    let body = escape_xml(&snapshot.scope_output_text);
-    let entries = vec![
+fn merged_epub(snapshot: &ExportSnapshot, storage: &Storage) -> Result<Vec<u8>, ExportError> {
+    // Split only at frozen byte boundaries. TXT and EPUB therefore preserve
+    // the same prose, prefaces, volume headings, and rewrite selection.
+    let image_path = |asset: &renovel_domain::ImageAsset| {
+        format!(
+            "images/{}.{}",
+            asset.blob_hash,
+            match asset.mime_type.as_str() {
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                _ => "png",
+            }
+        )
+    };
+    let mut assets = std::collections::BTreeMap::new();
+    for asset in snapshot
+        .images
+        .iter()
+        .map(|image| &image.asset)
+        .chain(snapshot.cover.iter())
+    {
+        assets.insert(asset.blob_hash.clone(), asset);
+    }
+    let mut body = String::new();
+    let mut cursor = 0;
+    for image in &snapshot.images {
+        if image.after_byte < cursor
+            || image.after_byte > snapshot.scope_output_text.len()
+            || !snapshot
+                .scope_output_text
+                .is_char_boundary(image.after_byte)
+        {
+            return Err(ExportError::Serialization(
+                "invalid frozen illustration position".into(),
+            ));
+        }
+        body.push_str(&format!(
+            "<pre>{}</pre><figure><img src=\"{}\" alt=\"{}\"/><figcaption>{}</figcaption></figure>",
+            escape_xml(&snapshot.scope_output_text[cursor..image.after_byte]),
+            image_path(&image.asset),
+            escape_xml(&image.caption),
+            escape_xml(&image.caption)
+        ));
+        cursor = image.after_byte;
+    }
+    body.push_str(&format!(
+        "<pre>{}</pre>",
+        escape_xml(&snapshot.scope_output_text[cursor..])
+    ));
+    let mut image_manifest = String::new();
+    for (hash, asset) in &assets {
+        let cover = if snapshot
+            .cover
+            .as_ref()
+            .is_some_and(|cover| cover.blob_hash == *hash)
+        {
+            " properties=\"cover-image\""
+        } else {
+            ""
+        };
+        image_manifest.push_str(&format!(
+            "<item id=\"img-{hash}\" href=\"{}\" media-type=\"{}\"{cover}/>",
+            image_path(asset),
+            asset.mime_type
+        ));
+    }
+    let cover_manifest = if snapshot.cover.is_some() {
+        "<item id=\"cover\" href=\"cover.xhtml\" media-type=\"application/xhtml+xml\"/>"
+    } else {
+        ""
+    };
+    let cover_spine = if snapshot.cover.is_some() {
+        "<itemref idref=\"cover\"/>"
+    } else {
+        ""
+    };
+    let mut entries = vec![
         ("mimetype".to_owned(), b"application/epub+zip".to_vec()),
         (
             "META-INF/container.xml".to_owned(),
@@ -866,7 +1002,7 @@ fn merged_epub(snapshot: &ExportSnapshot) -> Vec<u8> {
         ),
         (
             "OEBPS/package.opf".to_owned(),
-            format!(r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">urn:uuid:{}</dc:identifier><dc:title>RENOVEL</dc:title><dc:language>zh</dc:language><meta property="dcterms:modified">2000-01-01T00:00:00Z</meta></metadata><manifest><item id="content" href="content.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="content"/></spine></package>"#, snapshot.id).into_bytes(),
+            format!(r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">urn:uuid:{}</dc:identifier><dc:title>RENOVEL</dc:title><dc:language>zh</dc:language><meta property="dcterms:modified">2000-01-01T00:00:00Z</meta></metadata><manifest><item id="content" href="content.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>{image_manifest}{cover_manifest}</manifest><spine>{cover_spine}<itemref idref="content"/></spine></package>"#, snapshot.id).into_bytes(),
         ),
         (
             "OEBPS/nav.xhtml".to_owned(),
@@ -874,10 +1010,19 @@ fn merged_epub(snapshot: &ExportSnapshot) -> Vec<u8> {
         ),
         (
             "OEBPS/content.xhtml".to_owned(),
-            format!(r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>RENOVEL</title><style>pre {{ white-space: pre-wrap; font-family: serif; }}</style></head><body><pre>{body}</pre></body></html>"#).into_bytes(),
+            format!(r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>RENOVEL</title><style>pre {{ white-space: pre-wrap; font-family: serif; margin:0; }} figure {{ margin:1em 0; text-align:center; }} img {{ max-width:100%; height:auto; object-fit:contain; }}</style></head><body>{body}</body></html>"#).into_bytes(),
         ),
     ];
-    stored_zip(&entries)
+    if let Some(cover) = &snapshot.cover {
+        entries.push(("OEBPS/cover.xhtml".into(),format!(r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Cover</title></head><body><img src="{}" alt="Cover" style="max-width:100%;height:auto;object-fit:contain"/></body></html>"#,image_path(cover)).into_bytes()));
+    }
+    for asset in assets.values() {
+        entries.push((
+            format!("OEBPS/{}", image_path(asset)),
+            storage.read_blob(&asset.blob_hash)?,
+        ));
+    }
+    Ok(stored_zip(&entries))
 }
 
 fn escape_xml(value: &str) -> String {

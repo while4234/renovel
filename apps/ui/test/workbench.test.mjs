@@ -370,8 +370,12 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(bridge, /rewriteTemplateRevision/);
   assert.match(legacyBridge, /renovel-summary-template/);
   assert.match(legacyBridge, /renovel-rewrite-template/);
-  assert.match(legacyBridge, /新工程默认模板/);
-  assert.match(legacyBridge, /新工程默认模型（供应商独立配置）/);
+  assert.match(legacyBridge, /默认模板/);
+  assert.match(legacyBridge, /生图提示词默认模板/);
+  assert.match(legacyBridge, /renovel-illustration-prompt-template/);
+  assert.match(legacyBridge, /默认模型（供应商独立配置）/);
+  assert.match(legacyBridge, /提示词默认模型 \/ 供应商/);
+  assert.match(legacyBridge, /illustrationPromptModelId/);
   assert.match(legacyBridge, /get_global_defaults/);
   assert.match(legacyBridge, /save_global_defaults/);
   assert.match(legacyBridge, /roleScope/);

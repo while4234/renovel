@@ -1,0 +1,28 @@
+.renovel-illustrations .ri-model-editor{width:100%;max-width:1100px;box-sizing:border-box;padding:16px;margin:0 auto}
+.ri-model-editor :is(input:not([type=checkbox]),select,textarea){font-size:16px;min-height:44px}
+.ri-model-editor button{min-height:44px;min-width:44px;white-space:normal;overflow-wrap:anywhere}
+.ri-model-editor :is(.ri-field,.ri-form-grid,.ri-model-picker,.ri-model-candidates){min-width:0}
+.ri-model-editor .ri-model-kind{margin:6px 0 18px}
+.ri-model-picker{margin-bottom:18px}
+.ri-model-picker>.ri-field{margin-bottom:8px}
+.ri-model-picker-label{font-size:13px;font-weight:600}.ri-model-input-row{position:relative;min-width:0}.renovel-illustrations .ri-model-editor .ri-model-input-row .ri-model-id-input{padding-right:58px}.renovel-illustrations .ri-model-dropdown-trigger{position:absolute;right:4px;top:4px;bottom:4px;width:44px;min-width:44px;padding:0;border-color:transparent;border-radius:7px;background:var(--surface-1)}
+.ri-model-id-input,.ri-model-id-value{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}
+.ri-model-editor .ri-model-id-input{resize:vertical;line-height:1.5;min-height:76px}
+.ri-picker-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ri-model-candidates{border:1px solid var(--border-default);border-radius:10px;background:var(--surface-1);padding:12px;margin-top:10px}
+.ri-model-dropdown{position:fixed;z-index:80;display:flex;flex-direction:column;gap:8px;min-height:0;margin:0;overflow:auto;overscroll-behavior:contain;box-shadow:var(--shadow-modal);color:var(--text-primary)}.ri-picker-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:0 0 auto}.ri-picker-heading strong{min-width:0;overflow-wrap:anywhere;font-size:13px}.ri-model-dropdown .ri-picker-search{flex:0 0 auto;flex-wrap:nowrap;margin:0}.ri-model-dropdown .ri-picker-search>.ri-field{flex:1 1 0;min-width:0}.ri-model-dropdown .ri-picker-search>button{font-size:12px;padding:8px}.ri-model-dropdown .ri-hint{flex:0 0 auto}.ri-model-dropdown .ri-model-options{flex:1 1 auto;min-height:44px;max-height:none;margin-top:0}.renovel-illustrations .ri-model-dropdown button{min-height:44px;min-width:44px}.renovel-illustrations .ri-model-dropdown input{font-size:16px;min-height:44px}.renovel-illustrations .ri-model-dropdown .ri-model-options>button{text-align:left;width:100%;display:flex;flex-direction:column;align-items:stretch;gap:5px;padding:10px;flex-shrink:0;overflow-wrap:anywhere}
+.ri-picker-search{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:8px}
+.ri-picker-search>.ri-field{flex:1 1 200px;margin:0}
+.ri-picker-search>button{flex:0 0 auto}
+.ri-model-options{display:flex;flex-direction:column;gap:6px;max-height:340px;overflow:auto;overscroll-behavior:contain;margin-top:10px}
+.ri-model-editor .ri-model-options>button{text-align:left;width:100%;display:flex;flex-direction:column;gap:5px;padding:10px;flex-shrink:0}
+.ri-model-options>button[aria-selected=true]{border-color:var(--accent-primary);box-shadow:inset 0 0 0 1px var(--accent-primary)}
+.ri-model-options small{color:var(--text-secondary);overflow-wrap:anywhere;white-space:normal}
+.ri-model-id-value{display:block;width:100%;min-width:0;line-height:1.5}
+.ri-selected-model-id{padding:8px 10px;margin-bottom:8px!important;background:var(--surface-1);border-radius:8px;min-width:0}
+.ri-selected-model-id>span{display:block;color:var(--text-secondary);font-size:12px;margin-bottom:4px}
+.ri-model-link-state{padding:12px;margin:0 0 18px;border:1px solid var(--border-default);border-radius:9px;background:var(--surface-1)}
+.ri-model-link-state p{font-size:13px;line-height:1.6;margin-bottom:8px}
+.ri-model-text-settings{border-top:1px solid var(--border-default);padding-top:18px;margin-top:18px}
+.ri-model-text-settings>h3{margin-bottom:14px}
+@media(max-width:900px){.renovel-illustrations .ri-model-editor{padding:4px}.ri-model-editor .ri-form-grid{grid-template-columns:minmax(0,1fr)}.ri-model-candidates{padding:10px}.ri-model-options{max-height:280px}.ri-picker-actions>button{width:100%}}

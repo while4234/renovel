@@ -208,7 +208,13 @@ impl ProjectWizardService {
         for (role, model_id) in [("rewrite", rewrite_model_id), ("summary", summary_model_id)] {
             match model_id {
                 Some(model_id) => match self.storage.get_model(model_id) {
-                    Ok(model) => model_names.push(format!("{role}: {}", model.display_name)),
+                    Ok(model) => {
+                        if crate::illustrations::is_image_model(&model) {
+                            errors.push(format!("{role} requires a text model; image models cannot summarize or rewrite"));
+                        } else {
+                            model_names.push(format!("{role}: {}", model.display_name));
+                        }
+                    }
                     Err(StorageError::NotFound { .. }) => {
                         errors.push(format!("{role} model is missing; add or select a model"));
                     }

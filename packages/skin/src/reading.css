@@ -1,0 +1,104 @@
+/* One reading surface for merged chapters, rewrite prose, and comparison/edit text. */
+html[data-renovel-skin-ready] {
+  --renovel-reading-font-family: "Noto Serif SC", "Source Han Serif SC", STSong, SimSun, "Songti SC", "Songti TC", PMingLiU, MingLiU, Georgia, "Times New Roman", serif;
+  --renovel-reading-font-size: 1.125rem;
+  --renovel-reading-line-height: 1.65;
+  --renovel-reading-paragraph-gap: .75rem;
+  --renovel-reading-inline-space: 24px;
+  --renovel-reading-block-space: 20px;
+  --renovel-reading-max-width: 1100px;
+}
+
+html[data-renovel-skin-ready] :is(.prose-content, .chapter-compare .text-layer) {
+  font-family: var(--renovel-reading-font-family) !important;
+  font-size: var(--renovel-reading-font-size) !important;
+  line-height: var(--renovel-reading-line-height) !important;
+  color: var(--text-primary) !important;
+  letter-spacing: .02em;
+  word-spacing: .1em;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "kern" 1, "liga" 1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+html[data-renovel-skin-ready] :is(.prose-content .paragraph, .prose-content .renovel-illustrated-reader > p, .chapter-compare .text-layer .compare-paragraph) {
+  margin: 0 0 var(--renovel-reading-paragraph-gap) !important;
+  font-family: inherit !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+  color: var(--text-primary) !important;
+  letter-spacing: inherit;
+  word-spacing: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  hyphens: auto;
+}
+
+html[data-renovel-skin-ready] :is(.prose-content .paragraph, .prose-content .renovel-illustrated-reader > p, .chapter-compare .text-layer .compare-paragraph):last-child {
+  margin-bottom: 0 !important;
+}
+
+html[data-renovel-skin-ready] :is(.stage-content-inner:has(> .prose-content), .chapter-compare .text-layer) {
+  width: 100% !important;
+  max-width: var(--renovel-reading-max-width) !important;
+  margin-inline: auto !important;
+  padding: var(--renovel-reading-block-space) var(--renovel-reading-inline-space) !important;
+  box-sizing: border-box;
+}
+
+html[data-renovel-skin-ready] .chapter-compare .compare-container {
+  padding: 0 !important;
+  gap: 0 !important;
+  min-width: 0;
+}
+
+html[data-renovel-skin-ready] .compare-dialog .arco-modal-body {
+  padding: 0 !important;
+}
+
+html[data-renovel-skin-ready] .chapter-compare .compare-container > .compare-panel {
+  min-width: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+html[data-renovel-skin-ready] .chapter-compare .compare-panel .panel-meta {
+  padding-inline: var(--renovel-reading-inline-space) !important;
+}
+
+/* Preserve the existing scroll owner and edit/diff modes; remove only nested framing. */
+html[data-renovel-skin-ready] :is(.compare-dialog .arco-modal-content, .compare-dialog .arco-modal-body, .chapter-compare .panel-content, [data-renovel-reading-view] .stage-content-box) {
+  box-shadow: none !important;
+}
+
+@media (max-width: 900px) {
+  html[data-renovel-skin-ready] {
+    --renovel-reading-font-size: clamp(16px, 4.2vw, 18px);
+    --renovel-reading-inline-space: 12px;
+    --renovel-reading-block-space: 12px;
+    --renovel-reading-max-width: 100%;
+  }
+
+  html[data-renovel-skin-ready] .chapter-compare .compare-container {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+  }
+
+  html[data-renovel-skin-ready] :is(.chapter-compare .compare-panel .panel-content, .chapter-compare .compare-panel .text-layer) {
+    max-width: 100% !important;
+    min-width: 0;
+  }
+
+  html[data-renovel-skin-ready] .chapter-compare .mode-toggles .toggle-item {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

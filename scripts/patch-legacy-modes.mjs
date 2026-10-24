@@ -10,7 +10,10 @@ async function patchAsset(fileName, patches) {
   let source = await readFile(filePath, "utf8");
   let changed = false;
   for (const patch of patches) {
-    if (source.includes(patch.replacement) || (patch.alreadyPatched && source.includes(patch.alreadyPatched))) continue;
+    const completedRevisions = Array.isArray(patch.alreadyPatched)
+      ? patch.alreadyPatched
+      : [patch.alreadyPatched].filter(Boolean);
+    if (source.includes(patch.replacement) || completedRevisions.some(revision => source.includes(revision))) continue;
     if (!source.includes(patch.original)) {
       throw new Error(`legacy asset is not at the expected revision (${fileName}: ${patch.name})`);
     }
@@ -247,7 +250,12 @@ await patchAsset("ModelManagement-CGJkAAxC.js", [
   },
   {
     name: "model retry delay load",
-    alreadyPatched: 't.retryDelaySeconds=a.retryDelaySeconds??5',
+    // The shared editor loads the complete model record itself. Its hook
+    // replaces this legacy form loader after the illustration patch runs.
+    alreadyPatched: [
+      't.retryDelaySeconds=a.retryDelaySeconds??5',
+      'Q=a=>{window.__RENOVEL_REFRESH_MODELS__=q;window.__RENOVEL_OPEN_MODEL_EDITOR__({modelId:a.id,provider:a.provider})}',
+    ],
     original: 't.timeout=a.timeout,h.value=!0',
     replacement: 't.timeout=a.timeout,t.retryDelaySeconds=a.retryDelaySeconds??5,h.value=!0',
   },

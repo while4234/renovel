@@ -1,0 +1,100 @@
+/* Project operations and the recovered wizard share the active skin palette. */
+html[data-renovel-skin-ready] {
+  --renovel-project-busy-mask: color-mix(in srgb, var(--color-surface) 32%, transparent);
+}
+
+html[data-renovel-skin-ready] :is(.creating-overlay, .arco-spin-mask),
+html[data-renovel-skin-ready] .pipeline-workspace > :is(.loading-overlay, .error-overlay) {
+  background: var(--renovel-project-busy-mask) !important;
+  color: var(--text-primary) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+html[data-renovel-skin-ready] .creating-content {
+  padding: 24px 32px;
+  max-width: calc(100vw - 48px);
+  box-sizing: border-box;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg, 16px);
+  background: var(--surface-0);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+html[data-renovel-skin-ready] :is(.creating-content h3, .wizard-page .loading-title, .wizard-page .empty-title) {
+  color: var(--text-primary) !important;
+}
+
+html[data-renovel-skin-ready] :is(.creating-content p, .wizard-page .loading-desc, .wizard-page .empty-desc) {
+  color: var(--text-secondary) !important;
+}
+
+html[data-renovel-skin-ready] :is(.creating-content .spinner, .wizard-page .loading-spinner) {
+  border-radius: 50% !important;
+  border-color: var(--border-default) !important;
+  border-top-color: var(--accent-primary) !important;
+}
+
+html[data-renovel-skin-ready] .arco-spin-mask-icon {
+  color: var(--accent-primary) !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page {
+  color: var(--text-primary) !important;
+  background: var(--color-background) !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page :is(.wizard-container, .wizard-sidebar, .wizard-main, .bottom-dock) {
+  background: var(--surface-0) !important;
+  color: var(--text-primary) !important;
+  border-color: var(--border-default) !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page :is(.wizard-sidebar, .bottom-dock) {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+html[data-renovel-skin-ready] .wizard-page :is(.panel-card, .selected-model-card, .config-section, .preview-section, .info-group, .book-preview-container, .mode-card, .output-selector, .dropzone-container, .confirm-value, .path-box) {
+  background: var(--surface-1) !important;
+  border-color: var(--border-default) !important;
+  color: var(--text-primary) !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page :is(.content-area, .step-content, .content-body, .steps-navigation) {
+  background: transparent !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page .step-circle {
+  background: var(--surface-2) !important;
+  color: var(--text-secondary) !important;
+  border-color: var(--border-default) !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page .step-item.active .step-circle {
+  background: var(--accent-muted) !important;
+  color: var(--accent-primary) !important;
+  border-color: var(--accent-primary) !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page .step-item.completed .step-circle {
+  background: var(--color-success-light) !important;
+  color: var(--color-success) !important;
+  border-color: var(--color-success) !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page :is(.sidebar-title, .step-title, .model-name, .info-value, .group-title, .section-title) {
+  color: var(--text-primary) !important;
+}
+
+html[data-renovel-skin-ready] .wizard-page :is(.step-desc, .hint-text, .step-subtitle, .param-label, .info-label) {
+  color: var(--text-secondary) !important;
+}
+
+/* Avoid stacking multiple opaque parent sheets over a custom background. */
+html[data-renovel-skin-ready][data-renovel-theme-mode="custom"] :is(.wizard-page, .wizard-page .wizard-container) {
+  background: transparent !important;
+}

@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const root = fileURLToPath(new URL('../../..', import.meta.url));
+async function load(file) {
+  const bundle = await build({ absWorkingDir: root, entryPoints: [file], bundle: true, format: 'esm', platform: 'node', write: false });
+  return import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+}
+const notices = await load('apps/ui/src/illustrations/background-job-dismissals.ts');
+const state = await load('apps/ui/src/illustrations/background-job-state.ts');
+const job = (id, status = 'succeeded', extra = {}) => ({ id, status, projectId: 'qa', projectName: '办公室插图验收', purpose: 'cover', targetId: null, assetId: status === 'succeeded' ? 'asset-' + id : null, error: null, createdAt: 1, updatedAt: 2, ...extra });
+const storage = () => { let value = null; return { getItem: () => value, setItem: (_key, next) => { value = next; } }; };
+
+test('notice event identity includes status/revision/result/error but never persists error contents', () => {
+  const original = job('one', 'unknown', { error: 'private provider detail' });
+  const signature = notices.jobEventSignature(original);
+  for (const patch of [{ status: 'succeeded' }, { updatedAt: 3 }, { assetId: 'new-asset' }, { error: 'different detail' }]) {
+    assert.notEqual(notices.jobEventSignature({ ...original, ...patch }), signature);
+  }
+  assert.equal(notices.jobEventSignature({ ...original, projectName: '已重命名', createdAt: 99 }), signature);
+  assert.doesNotMatch(signature, /private provider detail/);
+  const local = storage();
+  notices.saveJobDismissals(local, new Set(), [signature]);
+  assert.doesNotMatch(local.getItem(), /private provider detail/);
+});
+
+test('queued/sent/running are never hidden even if passed a matching dismissal signature', () => {
+  for (const status of ['queued', 'sent', 'running']) {
+    const current = job('active', status), signatures = new Set([notices.jobEventSignature(current)]);
+    assert.equal(notices.canDismissJob(current), false);
+    assert.equal(notices.isDismissedJob(current, signatures), false);
+    assert.deepEqual(notices.matchingDismissalEvents([current], signatures, new Set()), []);
+  }
+  for (const status of ['succeeded', 'failed', 'cancelled', 'unknown', 'abandoned']) assert.equal(notices.canDismissJob(job('ended', status)), true);
+});
+
+test('unsuccessful-event clear includes exactly failed/cancelled/unknown/abandoned', () => {
+  for (const status of ['queued', 'sent', 'running', 'succeeded']) assert.equal(notices.isUnsuccessfulJob(job('keep', status)), false);
+  for (const status of ['failed', 'cancelled', 'unknown', 'abandoned']) assert.equal(notices.isUnsuccessfulJob(job('clear', status)), true);
+});
+
+test('confirmation freezes exact events and excludes later arrivals and same-id new results', () => {
+  const one = job('one'), unknown = job('unknown', 'unknown');
+  const frozen = new Set([one, unknown].map(notices.jobEventSignature));
+  const latest = [one, job('unknown', 'succeeded', { updatedAt: 3 }), job('new-result'), job('active', 'running')];
+  assert.deepEqual(notices.matchingDismissalEvents(latest, frozen, new Set()).map(item => item.id), ['one']);
+  assert.deepEqual(notices.matchingDismissalEvents(latest, frozen, new Set([notices.jobEventSignature(one)])), []);
+});
+
+test('storage commit merges another window and a failed write never changes the caller state', () => {
+  const local = storage(), first = notices.jobEventSignature(job('one')), other = notices.jobEventSignature(job('other'));
+  notices.saveJobDismissals(local, new Set(), [other]);
+  const saved = notices.saveJobDismissals(local, new Set(), [first]);
+  assert.deepEqual(saved, new Set([other, first]));
+  assert.deepEqual(notices.readJobDismissals(local), saved);
+  const previous = new Set([first]);
+  assert.throws(() => notices.saveJobDismissals({ getItem: () => null, setItem: () => { throw Error('quota'); } }, previous, [other]), /quota/);
+  assert.deepEqual(previous, new Set([first]));
+});
+
+test('reloaded cleared history is quiet but a newer result for the same job is unread and visible', () => {
+  const unknown = job('one', 'unknown'), signature = notices.jobEventSignature(unknown), dismissed = new Set([signature]);
+  let snapshot = state.updateBackgroundJobs(state.initialBackgroundJobs(), [unknown, job('old-history')], dismissed);
+  assert.deepEqual(snapshot.unreadIds, []);
+  assert.equal(notices.isDismissedJob(snapshot.jobs.find(item => item.id === 'one'), dismissed), true);
+  const completed = job('one', 'succeeded', { updatedAt: 3 });
+  snapshot = state.updateBackgroundJobs(snapshot, [completed, job('old-history')], dismissed);
+  assert.deepEqual(snapshot.unreadIds, ['one']);
+  assert.equal(notices.isDismissedJob(completed, dismissed), false);
+  const reopenedAfterCompletion = state.updateBackgroundJobs(state.initialBackgroundJobs(), [completed, job('old-history')], dismissed);
+  assert.deepEqual(reopenedAfterCompletion.unreadIds, ['one']);
+  assert.deepEqual(state.updateBackgroundJobs({ ...snapshot, unreadIds: [] }, snapshot.jobs, dismissed).unreadIds, []);
+});
+
+test('same-status result revisions and error changes are new events and clearing removes their unread badge', () => {
+  const old = job('one', 'failed', { error: 'original failure' });
+  const dismissed = new Set([notices.jobEventSignature(old)]);
+  const baseline = state.updateBackgroundJobs(state.initialBackgroundJobs(), [old], dismissed);
+  const current = { ...old, error: 'new failure' };
+  const next = state.updateBackgroundJobs(baseline, [current], dismissed);
+  assert.deepEqual(next.unreadIds, ['one']);
+  dismissed.add(notices.jobEventSignature(current));
+  assert.deepEqual(state.updateBackgroundJobs(next, [current], dismissed).unreadIds, []);
+});
+
+test('corrupt or unsupported local data is rejected rather than silently hiding notifications', () => {
+  for (const raw of ['not-json', 'null', '{"version":2,"events":[]}', '{"version":1,"events":["bad"]}', JSON.stringify({ version: 1, events: [notices.jobEventSignature(job('running', 'running'))] })]) {
+    assert.throws(() => notices.readJobDismissals({ getItem: () => raw, setItem: () => {} }));
+  }
+});

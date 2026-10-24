@@ -8,6 +8,7 @@ use runtime_contracts::{
 };
 
 mod export;
+pub mod illustrations;
 mod pipeline;
 mod remote;
 mod rewrite;
@@ -24,6 +25,7 @@ pub use export::{
     ExportArtifact, ExportConflictPolicy, ExportDestination, ExportError, ExportMode,
     ExportPreview, ExportRequest, ExportResult, ExportService, compute_export_statistics,
 };
+pub use illustrations::*;
 
 pub use pipeline::{
     MockTask, PipelineError, PipelineRunRequest, PipelineRunSummary, PipelineService,
@@ -109,6 +111,8 @@ impl RuntimeService {
     }
 
     pub fn with_storage(host: HostKind, storage: Arc<Storage>) -> Self {
+        let _ = storage.recover_image_jobs();
+        let _ = storage.recover_illustration_prompt_tasks();
         // Fence summary workers before resuming pipeline runs.  A force-stop
         // can persist a running summary alongside an interrupted pipeline;
         // clearing that summary marker first prevents the pipeline restart

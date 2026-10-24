@@ -105,14 +105,16 @@ test("the novel workbench uses protocol-specific custom provider labels", async 
   const index = await read("apps/ui/public/workbench/index.html");
   const labels = await read("apps/ui/public/workbench/provider-labels.js");
   const modelManagement = await read("apps/ui/public/workbench/assets/ModelManagement-CGJkAAxC.js");
+  const modelState = await read("apps/ui/src/illustrations/model-state.ts");
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(index, /provider-labels\.js\?v=/);
   assert.match(labels, /Anthropic Messages/);
   assert.match(labels, /Custom \(Anthropic Compatible\)/);
   assert.match(labels, /Custom \(OpenAI Compatible\)/);
   assert.match(labels, /Custom\b(?!\s*\()/);
-  assert.match(modelManagement, /model:t\.model,protocol:t\.protocol,credentialRef:t\.credentialRef/);
-  assert.match(modelManagement, /t\.protocol=a\.protocol,t\.credentialRef=a\.credentialRef/);
+  assert.match(modelManagement, /__RENOVEL_OPEN_MODEL_EDITOR__\(\{modelId:a\.id,provider:a\.provider\}\)/);
+  assert.match(modelState, /protocol: \(value\.protocol \?\? initial\.protocol\)/);
+  assert.match(modelState, /credentialRef: String\(value\.credentialRef \?\? ""\)/);
   assert.match(bridge, /\/api\/models\/preview\/info/);
   assert.match(bridge, /\/api\/models\/preview\/test/);
   assert.doesNotMatch(bridge, /请先保存当前配置/);
