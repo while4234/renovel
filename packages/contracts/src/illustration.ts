@@ -68,6 +68,11 @@ export interface PromptDraftEditResponse {
   draft: ImagePromptDraft;
 }
 
+export type PromptDraftManualRequest = (IllustrationInput) & ({
+  requestId?: string;
+  effectivePrompt: string;
+});
+
 export type PromptTaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
 export interface IllustrationPromptTask {
@@ -899,6 +904,15 @@ export interface IllustrationHttpContract {
     request: PromptDraftEditRequest;
     response: PromptDraftEditResponse;
   };
+  "DELETE /api/projects/{projectId}/illustration-prompt-drafts/{draftId}": {
+    path: {
+  projectId: string;
+  draftId: string;
+};
+    query: never;
+    request: never;
+    response: DeleteIllustrationResponse;
+  };
   "GET /api/projects/{projectId}/illustration-prompt-drafts/tasks": {
     path: {
   projectId: string;
@@ -971,6 +985,14 @@ export interface IllustrationHttpContract {
 };
     query: never;
     request: PromptDraftCreateRequest;
+    response: PromptDraftResponse;
+  };
+  "POST /api/projects/{projectId}/illustration-prompt-drafts/manual": {
+    path: {
+  projectId: string;
+};
+    query: never;
+    request: PromptDraftManualRequest;
     response: PromptDraftResponse;
   };
   "POST /api/projects/{projectId}/illustration-prompt-drafts/{requestId}/cancel": {

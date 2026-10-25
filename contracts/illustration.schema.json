@@ -202,6 +202,28 @@
       ],
       "additionalProperties": false
     },
+    "PromptDraftManualRequest": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/IllustrationInput"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "effectivePrompt": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "effectivePrompt"
+          ]
+        }
+      ]
+    },
     "PromptTaskStatus": {
       "type": "string",
       "enum": [
@@ -4067,6 +4089,13 @@
         "$ref": "#/$defs/PromptDraftEditResponse"
       }
     },
+    "DELETE /api/projects/{projectId}/illustration-prompt-drafts/{draftId}": {
+      "handler": "delete_prompt_draft",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/DeleteIllustrationResponse"
+      }
+    },
     "GET /api/projects/{projectId}/illustration-prompt-drafts/tasks": {
       "handler": "list_prompt_tasks",
       "request": null,
@@ -4139,6 +4168,15 @@
       "handler": "generate_prompt",
       "request": {
         "$ref": "#/$defs/PromptDraftCreateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/PromptDraftResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustration-prompt-drafts/manual": {
+      "handler": "save_manual_prompt",
+      "request": {
+        "$ref": "#/$defs/PromptDraftManualRequest"
       },
       "response": {
         "$ref": "#/$defs/PromptDraftResponse"

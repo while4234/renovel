@@ -219,6 +219,30 @@ test("prompt action sends one text-draft request and never submits an image job"
   assert.equal(calls[0].args.body.requestId, "request-1"); assert.equal(calls[0].args.body.modelId, undefined);
   assert.equal(calls[0].args.body.imageModelId, "selected-image-model");
 });
+test("manual prompt saving uses its own draft endpoint and history deletion announces the tombstone", async () => {
+  const calls = [];
+  const host = new EventTarget();
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: host });
+  try {
+    let change;
+    host.addEventListener("renovel:illustration-jobs:changed", event => { change = event.detail; });
+    const client = new IllustrationClient(async (_, args) => {
+      calls.push(args);
+      return { success: true, data: args.method === "DELETE" ? { deleted: true } : { draft: { id: "manual-draft" } } };
+    });
+    const input = state.imageInput("p", "cover", null, state.initialDraft());
+    await client.saveManualPrompt(input, "手动保存", "manual-request");
+    await client.deletePromptDraft("p", "manual-draft");
+    assert.equal(calls[0].path, "/api/projects/p/illustration-prompt-drafts/manual");
+    assert.equal(calls[0].body.requestId, "manual-request");
+    assert.equal(calls[0].body.effectivePrompt, "手动保存");
+    assert.equal(calls[1].method, "DELETE");
+    assert.deepEqual(change.deletedPromptDraftIds, ["manual-draft"]);
+  } finally {
+    if (prior) Object.defineProperty(globalThis, "window", prior); else delete globalThis.window;
+  }
+});
 test("scene saving forwards revision and returns new persisted revision", async () => {
   let request;
   const client = new IllustrationClient(async (_, args) => { request = args; return { success: true, data: { draft: { revision: 9 } } }; });
@@ -308,6 +332,15 @@ test("actual text-to-image component renders all four style options", () => {
   const html = renderToStaticMarkup(createElement(GenerationPanel, generationProps));
   for (const text of ["真人", "3D", "日漫", "韩漫", "提示词默认模型", "一键生成提示词"]) assert.ok(html.includes(text));
   assert.match(html, /<legend>画面风格<\/legend>/);
+});
+test("a manually entered prompt enables saving before one-click drafting", () => {
+  const html = renderToStaticMarkup(createElement(GenerationPanel, {
+    ...generationProps,
+    workspace: { ...workspace, models: [{ id: "image", name: "图像模型", generationModelId: "image", editModelId: "image" }] },
+    savedDraft: { modelId: "image", effectivePrompt: "手动输入的提示词" },
+  }));
+  assert.match(html, /保存提示词修订/);
+  assert.doesNotMatch(html, /<button type="button" disabled="">保存提示词修订/);
 });
 test("portrait assets expose one primary marker and explicit set or clear actions", () => {
   const html = renderToStaticMarkup(createElement(AssetLibrary, { assets: [portrait("a1", "a"), portrait("a2", "a")], client: inertClient, primaryPortraitId: "a1", onSetPrimaryPortrait: async () => {}, onRemove: async () => {} }));

@@ -168,6 +168,29 @@ impl Storage {
         decode(&payload.ok_or_else(|| missing("image prompt draft", id))?)
     }
 
+    pub fn delete_image_prompt_draft(
+        &self,
+        project: EntityId,
+        id: EntityId,
+    ) -> Result<(), StorageError> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM image_prompt_drafts WHERE project_id=?1 AND id=?2)",
+            params![project.to_string(), id.to_string()],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(missing("image prompt draft", id));
+        }
+        transaction.execute(
+            "INSERT OR IGNORE INTO illustration_deleted_prompt_drafts(project_id,draft_id,deleted_at) VALUES(?1,?2,?3)",
+            params![project.to_string(), id.to_string(), now()],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Every selection is checked under the same write lock as publication and
     /// cancellation. New/active events are reported, never silently removed.
     pub fn delete_image_history(

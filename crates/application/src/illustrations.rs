@@ -1045,6 +1045,20 @@ impl IllustrationService {
         Ok(self.storage.get_visible_image_prompt_draft(id)?)
     }
 
+    pub fn delete_prompt_draft(
+        &self,
+        project_id: EntityId,
+        draft_id: EntityId,
+    ) -> Result<(), IllustrationError> {
+        let draft = self.storage.get_visible_image_prompt_draft(draft_id)?;
+        if draft.project_id != project_id {
+            return Err(invalid("提示词草稿不属于当前项目"));
+        }
+        self.storage
+            .delete_image_prompt_draft(project_id, draft_id)?;
+        Ok(())
+    }
+
     pub fn list_assets(
         &self,
         project_id: EntityId,

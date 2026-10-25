@@ -101,6 +101,15 @@ export class IllustrationClient {
     const payload = asRecord(await this.request("POST", `/api/projects/${encodeURIComponent(input.projectId)}/illustration-prompt-drafts`, { ...input, requestId, ...(imageModelId ? { imageModelId } : {}) }));
     return (payload.draft ?? payload.promptDraft ?? payload) as unknown as PromptDraft;
   }
+  async saveManualPrompt(input: ImageInput, effectivePrompt: string, requestId = crypto.randomUUID()): Promise<PromptDraft> {
+    const payload = asRecord(await this.request("POST", `/api/projects/${encodeURIComponent(input.projectId)}/illustration-prompt-drafts/manual`, { ...input, requestId, effectivePrompt }));
+    return (payload.draft ?? payload.promptDraft ?? payload) as unknown as PromptDraft;
+  }
+  async deletePromptDraft(projectId: string, draftId: string): Promise<void> {
+    const payload = asRecord(await this.request<{ deleted?: unknown }>("DELETE", `/api/projects/${encodeURIComponent(projectId)}/illustration-prompt-drafts/${encodeURIComponent(draftId)}`));
+    if (payload.deleted !== true) throw new Error("提示词历史删除尚未确认，请刷新后重试。");
+    this.announceHistoryDeletion([projectId], { deletedJobIds: [], deletedPromptDraftIds: [draftId] });
+  }
   async cancelPrompt(projectId: string, requestId: string): Promise<void> { await this.request("POST", `/api/projects/${encodeURIComponent(projectId)}/illustration-prompt-drafts/${encodeURIComponent(requestId)}/cancel`); }
   async generate(input: ImageInput, modelId: string, prompt: string, draftId: string | null, options: GenerateOptions = {}): Promise<ImageJob> {
     const body = JSON.parse(JSON.stringify({ ...input, modelId, effectivePrompt: prompt, promptDraftId: draftId })) as Record<string, unknown>;

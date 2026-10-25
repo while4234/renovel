@@ -41,8 +41,12 @@ pub(super) fn routes() -> Router<AppState> {
             get(list_prompt_drafts).post(generate_prompt),
         )
         .route(
+            "/api/projects/{project_id}/illustration-prompt-drafts/manual",
+            post(save_manual_prompt),
+        )
+        .route(
             "/api/projects/{project_id}/illustration-prompt-drafts/{draft_id}",
-            patch(edit_prompt_draft),
+            patch(edit_prompt_draft).delete(delete_prompt_draft),
         )
         .route(
             "/api/projects/{project_id}/illustration-prompt-drafts/tasks",
@@ -729,6 +733,93 @@ struct EditPromptDraft {
     effective_prompt: String,
     expected_revision: i64,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManualPromptDraft {
+    #[serde(flatten)]
+    input: IllustrationInput,
+    effective_prompt: String,
+    #[serde(default)]
+    request_id: Option<String>,
+}
+
+async fn save_manual_prompt(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(mut payload): Json<Value>,
+) -> ApiResult {
+    payload["projectId"] = json!(project_id);
+    let request: ManualPromptDraft =
+        serde_json::from_value(payload).map_err(|err| invalid(err.to_string()))?;
+    if request.effective_prompt.trim().is_empty() {
+        return Err(invalid("提示词不能为空"));
+    }
+    let service = service(&state)?;
+    let input = service
+        .canonical_prompt_input(request.input)
+        .map_err(error)?;
+    let request_id = request
+        .request_id
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let mut context = service
+        .prepare_prompt_context(input.clone())
+        .map_err(error)?;
+    context.template_version = illustration_prompts::TEMPLATE_VERSION.to_owned();
+    let store = storage(&state)?;
+    let input_hash =
+        sha256_hex(&serde_json::to_vec(&input).map_err(|err| invalid(err.to_string()))?);
+    let task = store
+        .begin_illustration_prompt_task(project_id, &request_id, &input_hash, &input)
+        .map_err(|err| error(err.into()))?;
+    if task.status == "succeeded" {
+        let draft = store
+            .get_visible_image_prompt_draft(
+                task.draft_id.ok_or_else(|| invalid("提示词任务缺少草稿"))?,
+            )
+            .map_err(|err| error(err.into()))?;
+        return Ok(Json(
+            json!({"draft":draft,"requestId":request_id,"visionUsed":false,"task":task}),
+        ));
+    }
+    if task.status != "queued" {
+        return Err(error(IllustrationError::Conflict(format!(
+            "提示词保存任务状态为 {}；请重新保存新的手动提示词",
+            task.status
+        ))));
+    }
+    let task = store
+        .freeze_illustration_prompt_task(task.id, &context, false)
+        .map_err(|err| error(err.into()))?;
+    let draft = match service.save_prompt_draft(PromptDraftRequest {
+        input,
+        draft_key: request_id.clone(),
+        expected_revision: 0,
+        generated_prompt: request.effective_prompt.clone(),
+        effective_prompt: request.effective_prompt,
+        context,
+    }) {
+        Ok(draft) => draft,
+        Err(error_value) => {
+            let _ = store.finish_illustration_prompt_task(
+                task.id,
+                "failed",
+                None,
+                Some("MANUAL_SAVE_FAILED"),
+                Some("手动提示词保存失败，原输入仍保留"),
+            );
+            return Err(error(error_value));
+        }
+    };
+    let task = store
+        .finish_illustration_prompt_task(task.id, "succeeded", Some(draft.id), None, None)
+        .map_err(|err| error(err.into()))?;
+    Ok(Json(
+        json!({"draft":draft,"requestId":request_id,"visionUsed":false,"task":task}),
+    ))
+}
+
 async fn edit_prompt_draft(
     State(state): State<AppState>,
     Path((project_id, draft_id)): Path<(EntityId, EntityId)>,
@@ -751,6 +842,16 @@ async fn edit_prompt_draft(
         })
         .map_err(error)?;
     Ok(Json(json!({"draft":updated})))
+}
+
+async fn delete_prompt_draft(
+    State(state): State<AppState>,
+    Path((project_id, draft_id)): Path<(EntityId, EntityId)>,
+) -> ApiResult {
+    service(&state)?
+        .delete_prompt_draft(project_id, draft_id)
+        .map_err(error)?;
+    Ok(Json(json!({"deleted":true})))
 }
 async fn get_prompt_task(
     State(state): State<AppState>,

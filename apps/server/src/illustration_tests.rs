@@ -459,6 +459,82 @@ async fn history_cleanup_removes_both_public_lists_and_draft_without_replaying_p
 }
 
 #[tokio::test]
+async fn manual_prompt_save_is_listed_and_can_be_deleted_independently() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let endpoint = format!("/api/projects/{project}/illustration-prompt-drafts");
+    let mut input = prompt_input("cover");
+    input["requestId"] = json!("manual-prompt-save");
+    input["effectivePrompt"] = json!("手动输入的角色立绘提示词");
+
+    let (status, saved) = request(&fixture.app, "POST", &format!("{endpoint}/manual"), input).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved["draft"]["effectivePrompt"],
+        "手动输入的角色立绘提示词"
+    );
+    assert_eq!(saved["task"]["status"], "succeeded");
+    assert_eq!(saved["task"]["providerRequestSent"], false);
+
+    let draft_id = saved["draft"]["id"].as_str().unwrap();
+    let (status, history) = request(&fixture.app, "GET", &endpoint, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["drafts"].as_array().unwrap().len(), 1);
+    assert_eq!(history["drafts"][0]["input"]["projectId"], json!(project));
+
+    let mut edited_input = prompt_input("cover");
+    edited_input["projectId"] = json!(project);
+    edited_input["contextRevision"] = saved["draft"]["context"]["contextHash"].clone();
+    let (status, edited) = request(
+        &fixture.app,
+        "PATCH",
+        &format!("{endpoint}/{draft_id}"),
+        json!({
+            "input": edited_input,
+            "effectivePrompt": "手动保存后的第二版提示词",
+            "expectedRevision": 1
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["draft"]["revision"], 2);
+    let edited_id = edited["draft"]["id"].as_str().unwrap();
+    let (status, history) = request(&fixture.app, "GET", &endpoint, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["drafts"].as_array().unwrap().len(), 2);
+
+    let (status, deleted) = request(
+        &fixture.app,
+        "DELETE",
+        &format!("{endpoint}/{edited_id}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], true);
+    assert!(
+        fixture
+            .storage
+            .is_image_prompt_draft_deleted(project, edited_id.parse().unwrap())
+            .unwrap()
+    );
+    let (status, history) = request(&fixture.app, "GET", &endpoint, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["drafts"].as_array().unwrap().len(), 1);
+    let (status, deleted) = request(
+        &fixture.app,
+        "DELETE",
+        &format!("{endpoint}/{draft_id}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    let (status, history) = request(&fixture.app, "GET", &endpoint, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert!(history["drafts"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn global_history_lists_every_terminal_event_and_abandon_hides_its_record() {
     let fixture = Fixture::new();
     let provider = FakeProvider::start().await;

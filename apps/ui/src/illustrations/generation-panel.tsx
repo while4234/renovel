@@ -248,13 +248,25 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     setHistory(null);
   };
   const savePrompt = async () => {
-    if (!draft.promptDraft || participantConfirmationRequired) return;
+    if (participantConfirmationRequired || !draft.effectivePrompt.trim()) return;
     setBusy(true); setError("");
     try {
-      const result = await client.request<{draft: PromptDraft}>("PATCH", `/api/projects/${projectId}/illustration-prompt-drafts/${draft.promptDraft.id}`, {input:imageInput(projectId,purpose,targetId,draft),effectivePrompt:draft.effectivePrompt,expectedRevision:draft.promptDraft.revision});
-      if (!mounted.current || removedDrafts.current.has(draft.promptDraft.id) || removedDrafts.current.has(result.draft.id)) return;
-      setDraft(value => ({...value,promptDraft:result.draft})); setNotice("提示词已保存为新修订，上一版仍可从历史中载入。");
+      const input = imageInput(projectId, purpose, targetId, draft);
+      const result = draft.promptDraft
+        ? await client.request<{draft: PromptDraft}>("PATCH", `/api/projects/${projectId}/illustration-prompt-drafts/${draft.promptDraft.id}`, {input, effectivePrompt:draft.effectivePrompt, expectedRevision:draft.promptDraft.revision})
+        : { draft: await client.saveManualPrompt(input, draft.effectivePrompt) };
+      if (!mounted.current || removedDrafts.current.has(result.draft.id)) return;
+      sourcePromptId.current = result.draft.id; sourceJobId.current = undefined;
+      setDraft(value => ({...value,promptDraft:result.draft}));
+      setNotice(draft.promptDraft ? "提示词已保存为新修订，上一版仍可从历史中载入。" : "手动提示词已保存到历史记录，后续可直接载入。");
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(false); }
+  };
+  const deleteHistoryPrompt = async (row: { draft: PromptDraft }) => {
+    if (busy || promptBusy || !window.confirm("确定删除这条历史提示词吗？删除后将无法载入此版本。")) return;
+    setBusy(true); setError("");
+    try { await client.deletePromptDraft(projectId, row.draft.id); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
   };
   const invalidModel = !model || (draft.mode === "image_to_image" ? !model.editModelId : !model.generationModelId) || (caps.modes.length > 0 && !caps.modes.includes(draft.mode));
@@ -300,8 +312,8 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     <label className="ri-field"><span className="ri-sr-only">可编辑的生成提示词</span><textarea rows={7} value={draft.effectivePrompt} onChange={event => update({ effectivePrompt: event.target.value })} placeholder="点击一键生成提示词，或在此输入你希望使用的提示词" /></label>
     {draft.promptDraft ? <p className="ri-hint" role="status">已从 {draft.promptDraft.context.materialCoverage?.availableChapters ?? draft.promptDraft.context.availableChapters ?? draft.promptDraft.context.includedChapters ?? 0} 章资料中选取 {draft.promptDraft.context.materialCoverage?.includedChapters ?? draft.promptDraft.context.includedChapters ?? 0} 章起草 · 草稿修订 {draft.promptDraft.revision}{draft.promptDraft.context.materialCoverage?.compacted ? "。已按本次用途精简资料，原始资料仍保留。" : ""}</p> : null}
     {legacyPrompt ? <Notice>这份历史提示词使用旧版模板。原稿仍可查看和编辑，请重新起草以纳入当前比例和尺寸后再生成。</Notice> : null}
-    <div className="ri-actions"><button type="button" disabled={busy || promptBusy} onClick={() => void loadHistory()}>历史提示词</button><button type="button" disabled={busy || promptBusy || participantConfirmationRequired || !draft.promptDraft || !draft.effectivePrompt.trim()} onClick={() => void savePrompt()}>保存提示词修订</button></div>
-    {history ? <section className="ri-prompt-history" aria-label="历史提示词"><div className="ri-section-heading"><h3>历史提示词</h3><button type="button" onClick={() => setHistory(null)}>收起</button></div>{history.length ? history.slice((historyPage-1)*5,historyPage*5).map(row => <article key={row.draft.id}><p>修订 {row.draft.revision} · {row.input?.requestedSize} · {row.input?.mode === "image_to_image" ? "沿用原图风格" : IMAGE_STYLES.find(style=>style.id===row.input?.styleId)?.label}</p><p className="ri-hint">{row.draft.effectivePrompt.slice(0,120)}…</p><button type="button" disabled={!row.input || promptBusy || busy} onClick={() => useHistory(row)}>载入此版</button></article>) : <p className="ri-hint">尚无已保存的提示词。</p>}<Pager page={historyPage} totalPages={Math.max(1,Math.ceil(history.length/5))} total={history.length} onChange={setHistoryPage} /></section> : null}
+    <div className="ri-actions"><button type="button" disabled={busy || promptBusy} onClick={() => void loadHistory()}>历史提示词</button><button type="button" disabled={busy || promptBusy || participantConfirmationRequired || !draft.effectivePrompt.trim()} onClick={() => void savePrompt()}>保存提示词修订</button></div>
+    {history ? <section className="ri-prompt-history" aria-label="历史提示词"><div className="ri-section-heading"><h3>历史提示词</h3><button type="button" onClick={() => setHistory(null)}>收起</button></div>{history.length ? history.slice((historyPage-1)*5,historyPage*5).map(row => <article key={row.draft.id}><p>修订 {row.draft.revision} · {row.input?.requestedSize} · {row.input?.mode === "image_to_image" ? "沿用原图风格" : IMAGE_STYLES.find(style=>style.id===row.input?.styleId)?.label}</p><p className="ri-hint">{row.draft.effectivePrompt.slice(0,120)}…</p><div className="ri-actions"><button type="button" disabled={!row.input || promptBusy || busy} onClick={() => useHistory(row)}>载入此版</button><button type="button" disabled={promptBusy || busy} onClick={() => void deleteHistoryPrompt(row)}>删除</button></div></article>) : <p className="ri-hint">尚无已保存的提示词。</p>}<Pager page={historyPage} totalPages={Math.max(1,Math.ceil(history.length/5))} total={history.length} onChange={setHistoryPage} /></section> : null}
     <Notice error>{error}</Notice><Notice>{notice}</Notice>
     <GenerationProgress jobs={targetJobs} submitting={busy && submitting.current} title={title} />
     <div className="ri-generate-footer"><p className="ri-hint">可继续阅读或切换项目。当前任务完成后，可以再次生成其他版本。</p><button type="button" className="ri-primary" disabled={!canGenerate} onClick={() => void generate()}>{busy && submitting.current ? "正在提交…" : activeJobs.length ? `正在生成（${activeJobs.length}）` : `生成${PURPOSE_LABELS[purpose]}`}</button></div>
