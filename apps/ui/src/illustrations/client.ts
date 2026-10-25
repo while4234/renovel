@@ -92,7 +92,10 @@ export class IllustrationClient {
     const rawMaximum = editLimits.maxReferenceImages ?? value.maxReferenceImages ?? value.maxReferences;
     const maxReferenceImages = typeof rawMaximum === "number" && Number.isInteger(rawMaximum) && rawMaximum >= 0 ? rawMaximum : null;
     const referenceLimitSource = value.referenceLimitSource === "conservative" ? "conservative" : value.referenceLimitSource === "reviewed" ? "reviewed" : undefined;
-    return { sizes, modes: array(value.modes ?? ["text_to_image", "image_to_image"]) as Capabilities["modes"], maxReferenceImages, ...(referenceLimitSource ? { referenceLimitSource } : {}) };
+    const resolution = asRecord(value.resolution);
+    const resolutionCapability = ["resolution", "image_size", "size"].includes(String(resolution.parameter)) && Array.isArray(resolution.options)
+      ? { parameter: resolution.parameter as NonNullable<Capabilities["resolution"]>["parameter"], options: resolution.options.map(item => ({ value: String(asRecord(item).value ?? ""), ...(Array.isArray(asRecord(item).sizes) ? { sizes: asRecord(item).sizes as string[] } : {}) })).filter(option => option.value) } : undefined;
+    return { sizes, modes: array(value.modes ?? ["text_to_image", "image_to_image"]) as Capabilities["modes"], maxReferenceImages, ...(resolutionCapability ? { resolution: resolutionCapability } : {}), ...(referenceLimitSource ? { referenceLimitSource } : {}) };
   }
   async prompt(input: ImageInput, requestId = crypto.randomUUID(), imageModelId?: string): Promise<PromptDraft> {
     const payload = asRecord(await this.request("POST", `/api/projects/${encodeURIComponent(input.projectId)}/illustration-prompt-drafts`, { ...input, requestId, ...(imageModelId ? { imageModelId } : {}) }));

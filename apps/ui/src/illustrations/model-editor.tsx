@@ -34,7 +34,8 @@ export function ModelEditor({ modelId, provider = "custom_image", client, onChan
   const inferred = inferModelCapability(form.provider, form.model, form.protocol);
   const capability = savedRecord && savedRecord.model === form.model && savedRecord.provider === form.provider && savedRecord.protocol === form.protocol
     ? normalizeServerCapability(savedRecord, inferred) : inferred;
-  const config = modelConfig(form, savedId, matchingImageCapability(form, models, imageCapability));
+  const selectedImageCapability = matchingImageCapability(form, models, imageCapability);
+  const config = modelConfig(form, savedId, selectedImageCapability);
   const choices = MODEL_PROVIDERS.filter(item => !savedId || (item.id === "custom_image") === image);
   if (!choices.some(item => item.id === form.provider)) choices.push({ id: form.provider, label: form.provider });
   const update = (patch: Partial<ModelForm>) => {
@@ -61,7 +62,7 @@ export function ModelEditor({ modelId, provider = "custom_image", client, onChan
     if (image && isDefault) { await client.command("save_global_defaults", { defaults: { imageModelId: result.model.id } }); setDefaultModelId(result.model.id); }
     onChanged(); setNotice(`${image ? "图像" : "文本"}模型配置已保存。`);
   });
-  const chooseGeneration = (id: string) => { setForm(value => changeGenerationBinding(value, id)); setError(""); setNotice(""); };
+  const chooseGeneration = (id: string) => { setForm(value => changeGenerationBinding(value, id, matchingImageCapability({ ...value, generationModelId: id }, models, imageCapability))); setError(""); setNotice(""); };
   const chooseEdit = (id: string) => { setForm(value => changeEditBinding(value, id)); setError(""); setNotice(""); };
   const canConnect = Boolean(form.baseUrl.trim() || form.provider === "ollama");
   const numbersValid = Number.isFinite(form.timeout) && form.timeout >= 1 && form.timeout <= 3600 && (image || (
@@ -80,7 +81,7 @@ export function ModelEditor({ modelId, provider = "custom_image", client, onChan
       <div className="ri-actions"><button type="button" disabled={Boolean(busy) || !canConnect} onClick={() => void loadModels()}>{busy === "catalog" ? "正在获取…" : image ? "获取图像模型列表" : "获取模型列表"}</button><span className="ri-hint">仅刷新候选，不替换已填写的模型 ID</span></div>
       {image ? <><div className="ri-form-grid"><ModelPicker label="文生图模型 ID" required value={form.generationModelId} models={models} onChange={chooseGeneration} placeholder="选择或填写实际文生图模型 ID" />
         <ModelPicker label="图生图模型 ID" value={form.editModelId} models={models} onChange={chooseEdit} placeholder="默认使用相同 ID；也可独立修改" /></div>
-        <div className="ri-model-link-state" role="status"><p>{form.editModelFollowsGeneration ? "图生图 ID 正在跟随文生图：选择或修改文生图时，两者使用完全相同的 ID。" : "图生图 ID 已独立设置：刷新列表或修改文生图不会覆盖它。"}</p>{!form.editModelFollowsGeneration ? <button type="button" onClick={() => { setForm(value => followGenerationBinding(value)); setNotice(""); }}>恢复跟随文生图 ID</button> : <p className="ri-hint">直接修改图生图 ID 即可独立设置；不会自动添加任何后缀。</p>}</div>
+        <div className="ri-model-link-state" role="status"><p>{form.editModelFollowsGeneration ? (form.generationModelId && !form.editModelId ? "当前模型仅支持文生图，图生图 ID 保持为空；切换模型后继续自动跟随。" : "图生图 ID 正在跟随文生图：选择或修改文生图时，两者使用完全相同的 ID。") : "图生图 ID 已独立设置：刷新列表或修改文生图不会覆盖它。"}</p>{!form.editModelFollowsGeneration ? <button type="button" onClick={() => { setForm(value => followGenerationBinding(value, selectedImageCapability)); setNotice(""); }}>恢复跟随文生图 ID</button> : <p className="ri-hint">直接修改图生图 ID 即可独立设置；不会自动添加任何后缀。</p>}</div>
         <p className="ri-hint">分别绑定服务商的文生图和图生图模型。连接测试不会生成图片。</p>
       </> : <><ModelPicker label="模型 ID" required value={form.model} models={models} onChange={id => {
         const next = inferModelCapability(form.provider, id, form.protocol);

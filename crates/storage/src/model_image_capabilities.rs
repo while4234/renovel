@@ -49,6 +49,95 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn previous_official_profiles_gain_durable_resolution_tiers_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("model.db");
+        let blobs = directory.path().join("blobs");
+        let id;
+        {
+            let storage = Storage::open(&db, &blobs).unwrap();
+            let mut old =
+                renovel_capabilities::images::official_image_capability("nano-banana-2-1").unwrap();
+            old.profile.as_mut().unwrap().revision = 2;
+            old.resolution = None;
+            let raw = json!({"imageCapability":old}).to_string();
+            id = storage
+                .create_model("custom_image", "nano-banana-2-1", "Nano", "{}")
+                .unwrap()
+                .id;
+            storage
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE models SET config_json=?1, config_hash=?2 WHERE id=?3",
+                    params![raw, digest(raw.as_bytes()), id.to_string()],
+                )
+                .unwrap();
+        }
+        for _ in 0..2 {
+            let storage = Storage::open(&db, &blobs).unwrap();
+            let record = storage.get_model_record(id).unwrap();
+            let config: Value = serde_json::from_str(&record.model.config_json).unwrap();
+            assert_eq!(record.model.revision, 2);
+            assert_eq!(config["imageCapability"]["profile"]["revision"], 3);
+            assert_eq!(
+                config["imageCapability"]["resolution"]["parameter"],
+                "image_size"
+            );
+            assert_eq!(
+                config["imageCapability"]["resolution"]["options"],
+                json!([{"value":"1K"},{"value":"2K"},{"value":"4K"}])
+            );
+            assert_eq!(
+                record.config_hash,
+                digest(record.model.config_json.as_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn new_models_persist_official_ratios_and_aliases_without_revision_churn() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("model.db");
+        let blobs = directory.path().join("blobs");
+        let mut saved = Vec::new();
+        {
+            let storage = Storage::open(&db, &blobs).unwrap();
+            for (model_id, count) in [
+                ("z-image-turbo", 8),
+                ("a2e:zimage", 8),
+                ("nano-banana", 10),
+                ("nano-banana-pro", 10),
+                ("nano-banana-2", 10),
+                ("other/nano-banana-2-1", 14),
+                ("a2e:nano-banana-2-lite-i2i", 10),
+                ("a2e-i2i", 8),
+            ] {
+                let model = storage
+                    .create_model("custom_image", model_id, model_id, "{}")
+                    .unwrap();
+                let config: Value = serde_json::from_str(&model.config_json).unwrap();
+                assert_eq!(
+                    config["imageCapability"]["sizes"].as_array().unwrap().len(),
+                    count
+                );
+                assert_eq!(config["imageCapability"]["modelId"], model_id);
+                assert!(config["imageCapability"]["profile"].is_object());
+                saved.push(model);
+            }
+        }
+        for _ in 0..2 {
+            let storage = Storage::open(&db, &blobs).unwrap();
+            for expected in &saved {
+                let actual = storage.get_model_record(expected.id).unwrap();
+                assert_eq!(actual.model.config_json, expected.config_json);
+                assert_eq!(actual.model.revision, expected.revision);
+                assert_eq!(actual.config_hash, digest(expected.config_json.as_bytes()));
+            }
+        }
+    }
+
+    #[test]
     fn image_profiles_persist_across_gateways_edits_and_reopening() {
         let directory = tempfile::tempdir().unwrap();
         let db = directory.path().join("model.db");

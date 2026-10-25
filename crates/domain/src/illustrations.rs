@@ -190,6 +190,8 @@ pub struct IllustrationInput {
     pub unknown_style_confirmed: bool,
     #[serde(default = "default_requested_size")]
     pub requested_size: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
     #[serde(default)]
     pub context_revision: Option<String>,
 }

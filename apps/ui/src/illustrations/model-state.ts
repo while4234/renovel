@@ -37,18 +37,23 @@ export function modelFormFromRecord(value: Record<string, unknown>): ModelForm {
   return { ...initial, name: String(value.name ?? value.displayName ?? ""), apiKey: "", baseUrl: String(value.baseUrl ?? initial.baseUrl),
     protocol: (value.protocol ?? initial.protocol) as ModelProtocol, credentialRef: String(value.credentialRef ?? ""),
     model: String(value.model ?? ""), generationModelId, editModelId,
-    editModelFollowsGeneration: generationModelId !== "" && generationModelId === editModelId && explicitFollow !== false,
+    editModelFollowsGeneration: generationModelId !== "" && explicitFollow !== false && (generationModelId === editModelId || (explicitFollow === true && followingEditId(generationModelId, storedImageCapability(value)) === editModelId)),
     temperature: Number(value.temperature ?? initial.temperature), maxTokens: Number(value.maxTokens ?? initial.maxTokens), timeout: Number(value.timeout ?? initial.timeout),
     retryDelaySeconds: Number(value.retryDelaySeconds ?? initial.retryDelaySeconds), reasoning: normalizeReasoningSelection(value.reasoning) };
 }
-export function changeGenerationBinding(form: ModelForm, id: string): ModelForm {
-  return { ...form, generationModelId: id, ...(form.editModelFollowsGeneration ? { editModelId: id } : {}) };
+function followingEditId(id: string, capability?: ImageCapabilityMetadata | null): string {
+  // Reviewed generation-only models have no edit endpoint to auto-fill. Keep
+  // generic gateway metadata and explicitly independent IDs user-controlled.
+  return capabilityMatchesModel(capability, id) && asRecord(capability?.profile).model && capability?.editModelId === null && capability.maxReferences === 0 ? "" : id;
+}
+export function changeGenerationBinding(form: ModelForm, id: string, capability?: ImageCapabilityMetadata | null): ModelForm {
+  return { ...form, generationModelId: id, ...(form.editModelFollowsGeneration ? { editModelId: followingEditId(id, capability) } : {}) };
 }
 export function changeEditBinding(form: ModelForm, id: string): ModelForm {
   return { ...form, editModelId: id, editModelFollowsGeneration: false };
 }
-export function followGenerationBinding(form: ModelForm): ModelForm {
-  return { ...form, editModelId: form.generationModelId, editModelFollowsGeneration: true };
+export function followGenerationBinding(form: ModelForm, capability?: ImageCapabilityMetadata | null): ModelForm {
+  return { ...form, editModelId: followingEditId(form.generationModelId, capability), editModelFollowsGeneration: true };
 }
 export function matchingImageCapability(form: ImageModelForm, candidates: RemoteImageModel[], saved: ImageCapabilityMetadata | null): ImageCapabilityMetadata | null {
   const capabilities = [...candidates.filter(item => item.id === form.generationModelId).map(item => item.imageCapability), saved];
@@ -78,7 +83,7 @@ export function imageModelConfig(form: ImageModelForm, savedId: string, imageCap
 }
 export function remoteGenerationChoice(id: string, models: RemoteImageModel[]): { imageCapability: ImageCapabilityMetadata | null; editModelId?: string } {
   const capability = models.find(model => model.id === id)?.imageCapability ?? null;
-  return { imageCapability: capabilityMatchesModel(capability, id) ? capability : null, editModelId: id };
+  return { imageCapability: capabilityMatchesModel(capability, id) ? capability : null, editModelId: followingEditId(id, capability) };
 }
 export function modelConfig(form: ModelForm, savedId: string, imageCapability: ImageCapabilityMetadata | null): Record<string, unknown> {
   if (form.provider === "custom_image") return imageModelConfig(form, savedId, imageCapability);

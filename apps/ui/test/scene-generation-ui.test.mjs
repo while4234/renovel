@@ -26,7 +26,7 @@ assets.unshift(asset('alternate-0','actor-0'));
 const calls=[];window.calls=calls;
 const client={
  command:async()=>({defaults:{}}),
- capabilities:async modelId=>({sizes:settings.sizes?.[modelId]??[{size:'1024x1536',ratio:'2:3'},{size:'1536x1024',ratio:'3:2'}],modes:['text_to_image','image_to_image'],maxReferenceImages:modelId==='one'?1:8,referenceLimitSource:settings.conservative&&modelId==='one'?'conservative':'reviewed'}),
+ capabilities:async modelId=>({sizes:settings.sizes?.[modelId]??[{size:'1024x1536',ratio:'2:3'},{size:'1536x1024',ratio:'3:2'}],resolution:settings.resolutions?.[modelId],modes:['text_to_image','image_to_image'],maxReferenceImages:modelId==='one'?1:8,referenceLimitSource:settings.conservative&&modelId==='one'?'conservative':'reviewed'}),
  acquirePreview:()=>({url:Promise.resolve('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),release(){}}),
  sceneDraft:async(projectId,scene,description,characterIds,expectedRevision)=>{calls.push({kind:'scene',characterIds,expectedRevision});window.updateScene({participantSelectionRequired:false,draft:{description,characterIds,charactersConfirmed:true,revision:expectedRevision+1}});return expectedRevision+1;},
  prompt:async(input,requestId,imageModelId)=>{calls.push({kind:'prompt',input,imageModelId});return{id:'new-prompt',revision:1,effectivePrompt:'新提示词 '+input.requestedSize,generatedPrompt:'新提示词',context:{templateVersion:'illustration-draft-v5',modelScope:'illustration_prompt_default',includedChapters:1,...settings.promptContext}};},
@@ -40,7 +40,7 @@ function App(){
  const[primary,setPrimary]=useState('portrait-0');
  window.updateScene=patch=>setScene(value=>({...value,...patch}));
  window.updatePrimary=(id,assetId)=>setRows(value=>value.map(row=>row.id===id?{...row,primaryPortraitAssetId:assetId}:row));
- const workspace={characterIndex:rows,characterRedirects:settings.characterRedirects??{},characters:{items:rows.slice(0,5)},assets,models:[{id:'one',name:'单参考模型',editModelId:'one'},{id:'many',name:'多参考模型',editModelId:'many'}],jobs:[]};
+ const workspace={characterIndex:rows,characterRedirects:settings.characterRedirects??{},characters:{items:rows.slice(0,5)},assets,models:[{id:'one',name:'单参考模型',generationModelId:'one',editModelId:'one'},{id:'many',name:'多参考模型',generationModelId:'many',editModelId:'many'}],jobs:[]};
  return <main className="renovel-illustrations" style={{inset:0}}><div className="ri-overlay-content"><div className="ri-main"><GenerationPanel projectId="qa" purpose="scene" targetId="scene" title="办公室" scene={scene} workspace={workspace} client={client} onRefresh={async()=>{}} onJob={()=>{}} onOpenCharacter={()=>{}} savedDraft={{modelId:'many',mode:'image_to_image',...settings.savedDraft}} initialJob={settings.initialJob} onDraftChange={value=>{window.latestDraft=value;}} />
  {settings.library?<AssetLibrary assets={assets.filter(item=>item.targetId==='actor-0')} client={client} primaryPortraitId={primary} onSetPrimaryPortrait={async id=>{calls.push({kind:'primary',assetId:id});setPrimary(id);}} onRemove={async()=>{}}/>:null}</div></div></main>;
 }
@@ -93,6 +93,55 @@ test("switching image models selects their native portrait size and clears size-
   await page.waitForFunction(() => window.latestDraft.requestedSize === "1024x1536");
   assert.equal(await size.inputValue(), "1024x1536");
   assert.deepEqual(await page.evaluate(() => window.calls), []);
+});
+
+test("resolution defaults to the lowest tier, resets on model switches and reaches prompt and generation requests", { skip: !chromium }, async t => {
+  const page = await render(t, { resolutions: {
+    many: { parameter: 'image_size', options: [{value:'4K'}, {value:'1K'}, {value:'2K'}] },
+    one: { parameter: 'resolution', options: [{value:'4K'}, {value:'2K'}] },
+  }, savedDraft: {mode:'text_to_image'} });
+  const resolution = page.getByLabel('分辨率', {exact:true});
+  await page.waitForFunction(() => window.latestDraft.resolution === '1K');
+  assert.deepEqual(await resolution.locator('option').allTextContents(), ['1K','2K','4K']);
+  await page.getByLabel('可编辑的生成提示词').fill('Old draft');
+  await resolution.selectOption('4K');
+  assert.equal(await page.getByLabel('可编辑的生成提示词').inputValue(), '');
+  await page.getByRole('button', {name:'一键生成提示词',exact:true}).click();
+  await page.waitForFunction(() => window.latestDraft.promptDraft?.id === 'new-prompt');
+  assert.equal(await page.evaluate(() => window.calls.find(c => c.kind === 'prompt').input.resolution), '4K');
+  await page.getByRole('button', {name:'生成场景插图',exact:true}).click();
+  await page.waitForFunction(() => window.calls.some(c => c.kind === 'generate'));
+  assert.equal(await page.evaluate(() => window.calls.find(c => c.kind === 'generate').input.resolution), '4K');
+  await page.getByLabel(/^图像模型/).selectOption('one');
+  await page.waitForFunction(() => window.latestDraft.resolution === '2K');
+  await page.getByLabel(/^图像模型/).selectOption('many');
+  await page.waitForFunction(() => window.latestDraft.resolution === '1K');
+  await page.evaluate(() => { window.fixtureSettings.resolutions.one = undefined; });
+  await page.getByLabel(/^图像模型/).selectOption('one');
+  await page.waitForFunction(() => !window.latestDraft.resolution);
+  assert.equal(await resolution.isDisabled(), true);
+  assert.equal(await resolution.locator('option:checked').textContent(), '默认');
+});
+
+test("Qwen resolution tiers select native pixels, preserve ratio and exclude unsupported 2K ultrawide", { skip: !chromium }, async t => {
+  const page = await render(t, { sizes: { one: [
+    {size:'1024x1024',ratio:'1:1'}, {size:'880x1328',ratio:'2:3'}, {size:'1512x648',ratio:'21:9'},
+    {size:'2048x2048',ratio:'1:1'}, {size:'1365x2048',ratio:'2:3'},
+  ] }, resolutions: {one: {parameter:'size', options:[
+    {value:'1K',sizes:['1024x1024','880x1328','1512x648']},
+    {value:'2K',sizes:['2048x2048','1365x2048']},
+  ]}} });
+  await page.getByLabel(/^图像模型/).selectOption('one');
+  await page.waitForFunction(() => window.latestDraft.requestedSize === '880x1328');
+  const size = page.getByLabel(/^画面比例/), resolution = page.getByLabel('分辨率', {exact:true});
+  assert.equal(await size.locator('option').count(), 3);
+  await resolution.selectOption('2K');
+  assert.equal(await size.inputValue(), '1365x2048');
+  assert.equal(await size.locator('option').count(), 2);
+  assert.doesNotMatch(await size.innerText(), /21:9|不支持/);
+  await resolution.selectOption('1K'); await size.selectOption('1512x648');
+  await resolution.selectOption('2K');
+  assert.equal(await size.inputValue(), '1365x2048');
 });
 
 test("prompt coverage explains bounded material for long novels without changing participant or reference selection", { skip: !chromium }, async t => {

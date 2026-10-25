@@ -6,7 +6,7 @@ import { changeMode, changeSceneParticipants, imageInput, IMAGE_STYLES, initialD
 import { AssetImage, Notice, Pager } from "./components";
 import { GenerationProgress } from "./generation-progress";
 import { cacheSceneInstructions, loadSceneInstructions, savedSceneInstructions } from "./scene-instructions";
-import { preferredImageSize } from "./state";
+import { preferredImageSize, resolutionOptions, sizesForResolution, sizeForNewResolution } from "./state";
 
 function loadPreferences(projectId: string): Partial<GeneratorDraft> {
   try {
@@ -135,14 +135,17 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
       if (!active || currentDraft.current.modelId !== draft.modelId) return;
       setCaps(value);
       const current = currentDraft.current;
-      const chooseDefault = preferPortraitForModel.current || !supportedSize(current.requestedSize, value.sizes);
+      const options = resolutionOptions(value);
+      const resolution = !preferPortraitForModel.current && options.some(option => option.value === current.resolution) ? current.resolution : options[0]?.value;
+      const sizes = sizesForResolution(value, resolution);
+      const chooseDefault = preferPortraitForModel.current || !supportedSize(current.requestedSize, sizes);
       preferPortraitForModel.current = false;
-      const preferred = preferredImageSize(value.sizes);
-      if (chooseDefault && preferred && preferred !== current.requestedSize) {
+      const preferred = chooseDefault ? preferredImageSize(sizes) : current.requestedSize;
+      if (preferred && (preferred !== current.requestedSize || resolution !== current.resolution)) {
         stopPrompt();
         sourcePromptId.current = undefined; sourceJobId.current = undefined;
         sizeEdited.current = true;
-        setDraft(draft => ({ ...draft, requestedSize: preferred, effectivePrompt: "", promptDraft: null }));
+        setDraft(draft => ({ ...draft, requestedSize: preferred, resolution, effectivePrompt: "", promptDraft: null }));
       }
     }).catch(reason => { if (active) setCapError(reason.message ?? String(reason)); });
     return () => { active = false; };
@@ -228,7 +231,11 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     guard.current.edit();
     const input = resolveInputCharacters(row.input, workspace.characterRedirects);
     const charactersChanged = inputCharactersChanged(row.input, input);
-    const next = { ...draft, ...input, effectivePrompt: charactersChanged ? "" : row.draft.effectivePrompt, promptDraft: charactersChanged ? null : row.draft };
+    const options = resolutionOptions(caps);
+    const resolution = options.find(option => option.value === input.resolution)?.value
+      ?? options.find(option => !option.sizes || option.sizes.includes(input.requestedSize))?.value;
+    const resolutionChanged = resolution !== input.resolution;
+    const next = { ...draft, ...input, resolution, effectivePrompt: charactersChanged || resolutionChanged ? "" : row.draft.effectivePrompt, promptDraft: charactersChanged || resolutionChanged ? null : row.draft };
     const nextSelection = scene ? sceneParticipantSelection(scene, next.participantCharacterIds) : null;
     if (nextSelection && input.participantCharacterIds.length < row.input.participantCharacterIds.length) nextSelection.requiresConfirmation = true;
     if (nextSelection?.requiresConfirmation || participantConfirmationRequired) {
@@ -236,7 +243,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
       setExcludedParticipants(previous => [...new Set([...previous, ...(nextSelection?.excludedIds ?? [])])]); setParticipantConfirmationRequired(true);
       setNotice("这版提示词的角色选择已不适用于当前场景。请确认有效角色后重新起草。");
     } else {
-      setDraft(next); setNotice(charactersChanged ? "这版记录中的角色已合并；已载入对应角色、比例及参考图，请重新起草提示词。历史记录保持不变。" : "已载入保存的提示词、比例及参考图绑定；请确认后再生成。");
+      setDraft(next); setNotice(resolutionChanged ? "已按当前模型补充分辨率，请重新起草提示词。历史记录保持不变。" : charactersChanged ? "这版记录中的角色已合并；已载入对应角色、比例及参考图，请重新起草提示词。历史记录保持不变。" : "已载入保存的提示词、比例及参考图绑定；请确认后再生成。");
     }
     setHistory(null);
   };
@@ -251,7 +258,9 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     finally { setBusy(false); }
   };
   const invalidModel = !model || (draft.mode === "image_to_image" ? !model.editModelId : !model.generationModelId) || (caps.modes.length > 0 && !caps.modes.includes(draft.mode));
-  const sizeValid = supportedSize(draft.requestedSize, caps.sizes);
+  const resolutions = resolutionOptions(caps);
+  const sizes = sizesForResolution(caps, draft.resolution);
+  const sizeValid = supportedSize(draft.requestedSize, sizes) && (!resolutions.length || resolutions.some(option => option.value === draft.resolution));
   const sceneReady = purpose !== "scene" || Boolean(scene && !scene.reviewRequired);
   const legacyPrompt = isLegacyPromptTemplate(draft.promptDraft?.context.templateVersion);
   const canPrompt = !busy && !promptBusy && !issues.length && !capacity.blocked && !participantConfirmationRequired && sceneReady;
@@ -262,7 +271,9 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     {!sceneReady ? <Notice>当前场景的原文位置需要确认。请先在“识别待处理”阶段完成定位，再回来生成插图。</Notice> : null}
     <div className="ri-segment" aria-label="生成方式">{(["text_to_image", "image_to_image"] as const).map(mode => <button type="button" key={mode} aria-pressed={draft.mode === mode} className={draft.mode === mode ? "ri-active" : ""} onClick={() => { if (mode === draft.mode) return; stopPrompt(); guard.current.edit(); setDraft(value => { const next = changeMode(value, mode); return purpose === "scene" ? withPrimaryPortraits(next, characters, assets) : next; }); }}>{mode === "text_to_image" ? "文生图" : "图生图"}</button>)}</div>
     <div className="ri-form-grid"><label className="ri-field"><span>图像模型</span><select value={draft.modelId} onChange={event => update({ modelId: event.target.value })}><option value="">选择已接入的图像模型</option>{workspace.models.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
-      <label className="ri-field"><span>画面比例</span><select value={draft.requestedSize} onChange={event => update({ requestedSize: event.target.value }, true)}>{!sizeValid ? <option value={draft.requestedSize}>{draft.requestedSize} {caps.sizes.length ? "（当前模型不支持）" : "（读取能力中）"}</option> : null}{caps.sizes.map(option => <option key={option.size} value={option.size}>{option.ratio} · {option.size.replace("x", " × ")}</option>)}</select></label></div>
+      <label className="ri-field"><span>画面比例</span><select value={draft.requestedSize} onChange={event => update({ requestedSize: event.target.value }, true)}>{!sizeValid ? <option value={draft.requestedSize}>{draft.requestedSize} {caps.sizes.length ? "（当前模型不支持）" : "（读取能力中）"}</option> : null}{sizes.map(option => <option key={option.size} value={option.size}>{option.ratio} · {option.size.replace("x", " × ")}</option>)}</select></label>
+      <label className="ri-field"><span>分辨率</span><select aria-label="分辨率" disabled={!resolutions.length} value={resolutions.length ? draft.resolution ?? "" : ""} onChange={event => { stopPrompt(); update({ resolution: event.target.value, requestedSize: sizeForNewResolution(caps, draft.requestedSize, event.target.value) }, true); }}>{resolutions.length ? resolutions.map(option => <option key={option.value} value={option.value}>{option.value}</option>) : <option value="">默认</option>}</select></label></div>
+    <p className="ri-hint">支持选择分辨率的模型默认使用最低档位；切换模型后会重新选择最低档位。</p>
     <p className="ri-hint">切换模型时优先选择竖屏 2:3，不支持时自动选择其他可用比例。所选比例和尺寸将一并带入提示词与生图请求；修改尺寸后请重新起草提示词。</p>
     <Notice error>{capError || (invalidModel && draft.modelId ? "此配置尚未绑定当前生成方式所需的图像模型，请到模型管理补充。" : "")}</Notice>
     {draft.mode === "text_to_image" ? <fieldset className="ri-style-field"><legend>画面风格</legend><div className="ri-style-grid">{IMAGE_STYLES.map(style => <button type="button" key={style.id} className={draft.styleId === style.id ? "ri-active" : ""} aria-pressed={draft.styleId === style.id} onClick={() => update({ styleId: style.id }, true)}><strong>{style.label}</strong><small>{style.description}</small></button>)}</div></fieldset> : <p className="ri-hint">沿用参考图片的风格。图生图不设置额外风格。</p>}

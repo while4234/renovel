@@ -644,6 +644,9 @@ fn validate_prompt_image_selection(
     {
         return Err(invalid("该模型不支持所选尺寸，请重新选择"));
     }
+    capability
+        .selected_resolution(Some(&input.requested_size), input.resolution.as_deref())
+        .map_err(invalid)?;
     Ok(())
 }
 async fn cancel_prompt(
@@ -796,6 +799,12 @@ fn image_connection(
     if request.input.reference_asset_ids.len() > capability.max_references {
         return Err(invalid("参考图数量超过该模型上限"));
     }
+    capability
+        .selected_resolution(
+            Some(&request.input.requested_size),
+            request.input.resolution.as_deref(),
+        )
+        .map_err(invalid)?;
     let remote_id = if request.input.mode == "image_to_image" {
         capability.edit_model_id.clone()
     } else {
@@ -902,6 +911,7 @@ async fn run_image_job(
                     model: remote_id.to_owned(),
                     prompt: job.request.effective_prompt.clone(),
                     size: Some(job.request.input.requested_size.clone()),
+                    resolution: job.request.input.resolution.clone(),
                     references,
                 },
                 token,
@@ -914,6 +924,7 @@ async fn run_image_job(
                     model: remote_id.to_owned(),
                     prompt: job.request.effective_prompt.clone(),
                     size: Some(job.request.input.requested_size.clone()),
+                    resolution: job.request.input.resolution.clone(),
                 },
                 token,
             )

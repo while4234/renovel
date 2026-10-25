@@ -4,7 +4,7 @@ import type { RemoteImageModel } from "./model-state";
 
 type PickerPosition = { left: number; top: number; width: number; maxHeight: number; transform?: string };
 type ViewportBounds = { left: number; top: number; right: number; bottom: number };
-type InitialFocus = "search" | "first" | "last";
+type InitialFocus = "none" | "first" | "last";
 type PickerBackdrop = { bounds: CSSProperties; wallpaper: CSSProperties };
 
 function frameContentTransform(frame: HTMLElement) {
@@ -121,7 +121,7 @@ export function ModelPicker({ label, value, models, onChange, required = false, 
   const [backdrop, setBackdrop] = useState<PickerBackdrop | null>(null);
   const root = useRef<HTMLElement>(null), anchor = useRef<HTMLDivElement>(null), popup = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null), listTrigger = useRef<HTMLButtonElement>(null);
-  const search = useRef<HTMLInputElement>(null), initialFocus = useRef<InitialFocus>("search");
+  const search = useRef<HTMLInputElement>(null), initialFocus = useRef<InitialFocus>("none");
   const matches = models.filter(model => `${model.id} ${model.group ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const portalHost = root.current?.closest<HTMLElement>(".renovel-illustrations") ?? (typeof document === "undefined" ? null : document.body);
   const close = (restoreFocus = false) => { setOpen(false); if (restoreFocus) trigger.current?.focus({ preventScroll: true }); };
@@ -129,7 +129,8 @@ export function ModelPicker({ label, value, models, onChange, required = false, 
     const options = popup.current?.querySelectorAll<HTMLButtonElement>('[role="option"]');
     if (options?.length) options[edge === "first" ? 0 : options.length - 1].focus();
   };
-  const show = (focus: InitialFocus = "search") => {
+  const show = (focus: InitialFocus = "none") => {
+    if (focus === "none") trigger.current?.focus({ preventScroll: true });
     initialFocus.current = focus; setQuery(""); setPosition(null); setOpen(true);
     anchor.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
@@ -197,7 +198,7 @@ export function ModelPicker({ label, value, models, onChange, required = false, 
   const positioned = Boolean(position);
   useEffect(() => {
     if (!open || !positioned) return;
-    if (initialFocus.current === "search") search.current?.focus({ preventScroll: true }); else focusOption(initialFocus.current);
+    if (initialFocus.current !== "none") focusOption(initialFocus.current);
     const outside = (event: Event) => {
       if (event.target instanceof Node && !trigger.current?.contains(event.target) && !listTrigger.current?.contains(event.target) && !popup.current?.contains(event.target)) close();
     };
@@ -226,7 +227,7 @@ export function ModelPicker({ label, value, models, onChange, required = false, 
   const compact = position !== null && position.maxHeight < 240;
   const dropdown = open ? <div ref={popup} id={`${id}-choices`} className="ri-model-candidates ri-model-dropdown" style={{ ...position, visibility: position ? "visible" : "hidden" }}>
     {!compact ? <div className="ri-picker-heading"><strong>{label}候选</strong><button type="button" onClick={() => close(true)} aria-label={`关闭${label}候选列表`}>关闭</button></div> : null}
-    <div className="ri-picker-search"><label className="ri-field"><span className="ri-sr-only">搜索{label}候选</span><input ref={search} type="search" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={openWithArrow} placeholder="按模型 ID 或分组搜索" /></label>{compact ? <button type="button" onClick={() => close(true)} aria-label={`关闭${label}候选列表`}>关闭</button> : <button type="button" onClick={() => { setQuery(""); search.current?.focus(); }}>查看全部（{models.length}）</button>}</div>
+    <div className="ri-picker-search"><label className="ri-field"><span className="ri-sr-only">搜索{label}候选</span><input ref={search} type="search" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={openWithArrow} placeholder="按模型 ID 或分组搜索" /></label>{compact ? <button type="button" onClick={() => close(true)} aria-label={`关闭${label}候选列表`}>关闭</button> : <button type="button" onClick={() => { setQuery(""); }}>查看全部（{models.length}）</button>}</div>
     <p className={compact ? "ri-sr-only" : "ri-hint"} role="status">显示 {matches.length} / {models.length} 个候选；当前选择不随列表刷新改变。</p>
     <div id={`${id}-listbox`} className="ri-model-options" role="listbox" aria-label={`${label}候选列表`}>{matches.map(model => <button type="button" role="option" key={model.id} tabIndex={model.id === value ? 0 : -1} aria-selected={model.id === value} onKeyDown={moveFocus} onClick={() => { onChange(model.id); close(true); }}><span className="ri-model-id-value">{model.id}</span>{model.group ? <small>{model.group}</small> : null}{model.id === value ? <small>已选</small> : null}</button>)}</div>
     {!models.length ? <p className="ri-hint">尚无候选，请先获取模型列表，也可以直接填写模型 ID。</p> : !matches.length ? <p className="ri-hint">没有匹配项；清空搜索即可查看完整清单。</p> : null}

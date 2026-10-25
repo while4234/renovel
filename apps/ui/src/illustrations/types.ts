@@ -37,6 +37,7 @@ export interface ImageModel {
 export interface ImageInput {
   projectId: string; purpose: IllustrationPurpose; targetId: string | null; mode: GenerationMode;
   styleId: StyleId | null; userInstructions: string; requestedSize: string;
+  resolution?: string;
   referenceAssetIds: string[]; participantCharacterIds: string[]; unknownStyleConfirmed: boolean;
   contextRevision: string | null;
 }
@@ -60,12 +61,15 @@ export interface Workspace {
   cover: { assetId?: string | null; thumbnailCrop?: { x: number; y: number; scale: number } } | null; models: ImageModel[];
 }
 export interface SizeOption { size: string; ratio: string }
+export interface ResolutionOption { value: string; sizes?: string[] }
 export interface Capabilities {
   sizes: SizeOption[]; modes: GenerationMode[]; maxReferenceImages?: number | null;
+  resolution?: { parameter: "resolution" | "image_size" | "size"; options: ResolutionOption[] };
   referenceLimitSource?: "reviewed" | "conservative";
 }
 export interface GeneratorDraft {
   mode: GenerationMode; styleId: StyleId | null; requestedSize: string; modelId: string;
+  resolution?: string;
   userInstructions: string; effectivePrompt: string; promptDraft: PromptDraft | null;
   referenceAssetIds: string[]; participantCharacterIds: string[]; unknownStyleConfirmed: boolean;
   participantSelectionRequired?: boolean; excludedParticipantIds?: string[];

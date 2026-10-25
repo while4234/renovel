@@ -1,3 +1,14 @@
+# 2026-10-25 — A2E resolution controls and final native alignment
+
+- Release q (20261025q/schema28) covers19 bare-name A2E generation models plus old prefixes. Official profile revision3 persists ratios, resolution parameter/options and native tier sizes; manual limits remain authoritative across relays.
+- Selectable models explicitly use the lowest effective tier; Seedream4.5/5.0 starts2K. JSON/multipart requests share resolution validation; A2E/Z presets cannot silently raise the billed short-edge tier. Legacy requests without resolution retain old serialization/hashes.
+- Model switches prefer supported2:3. Pointer dropdown opening keeps focus off editable fields. Windows32px/Android44px template names share centered inner/outer boxes. Z-Image keeps an automatic empty edit binding, and model DTOs preserve follow intent across reopen.
+- Final UI370pass/0skip, skin25pass; full Rust452pass/1existingignored plus final provider3 and model HTTP3 targeted passes. Contracts96definitions/35HTTP/5bridge, types/fmt/diff passed.
+- Both final packages installed and opened:22 configurations/195 default-tier options per platform, all resolution tiers, live44-model catalog including37 A2E profiles, keyboard behavior, native screenshots and restart hashes passed.401 pure AI2API mappings passed; no paid image requests or AI2API source edits.
+- Each platform's22 temporary models removed; Windows8 models/30 jobs and Android11 models/16 jobs preserved. Runtime evidence, packages and private data stay ignored. Source details/checksums: docs/a2e-image-ratios.md.
+- User explicitly authorizes commit and push after acceptance. The concurrent disk-maintenance commits below remain intact. Implementation commit will be recorded after creation.
+- Rollback: revert this scoped release; schema remains28. Retain backups when testing an older client against persisted revision3 capability metadata.
+
 # 2026-10-25 — C/D disk audit and safe cleanup
 
 - Starting baseline: `ac43b95`; the working tree was clean. Deleted 87 reviewed ignored/generated/cache targets across C/D, including 35.11 GiB logical of reNovel artifacts. Actual available space increased about 49.42 GiB overall (C: 8.80 to 12.93 GiB; D: 21.54 to 66.82 GiB).

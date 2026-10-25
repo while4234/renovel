@@ -5627,6 +5627,7 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "modelKind": if protocol_value == Protocol::OpenAiImages { "image" } else { "text" },
         "generationModelId": image_capability.as_ref().and_then(|capability|capability.generation_model_id.clone()),
         "editModelId": image_capability.as_ref().and_then(|capability|capability.edit_model_id.clone()),
+        "editModelFollowsGeneration": config.get("editModelFollowsGeneration").and_then(serde_json::Value::as_bool),
         "imageCapability": image_capability,
         "temperature": config.get("temperature"),
         "maxTokens": config.get("maxTokens").or_else(|| config.get("max_tokens")),

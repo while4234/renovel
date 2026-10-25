@@ -125,9 +125,12 @@ fn context_revision(
     input: &IllustrationInput,
     context: &IllustrationPromptContext,
 ) -> Result<String, IllustrationError> {
-    hash_json(
-        &json!({"contextVersion":PROMPT_CONTEXT_VERSION,"projectId":input.project_id,"purpose":input.purpose,"targetId":input.target_id,"mode":input.mode,"styleId":input.style_id,"size":input.requested_size,"participants":input.participant_character_ids,"userInstructions":input.user_instructions,"sourceId":context.source_id,"sourceRevision":context.source_revision,"splitRevision":context.split_revision,"material":context.material,"sources":context.source_references,"references":context.references}),
-    )
+    let mut value = json!({"contextVersion":PROMPT_CONTEXT_VERSION,"projectId":input.project_id,"purpose":input.purpose,"targetId":input.target_id,"mode":input.mode,"styleId":input.style_id,"size":input.requested_size,"participants":input.participant_character_ids,"userInstructions":input.user_instructions,"sourceId":context.source_id,"sourceRevision":context.source_revision,"splitRevision":context.split_revision,"material":context.material,"sources":context.source_references,"references":context.references});
+    // Omit absent tiers to retain hashes of existing prompt and job receipts.
+    if let Some(resolution) = &input.resolution {
+        value["resolution"] = json!(resolution);
+    }
+    hash_json(&value)
 }
 fn require_current_prompt_template(
     context: &IllustrationPromptContext,
@@ -1241,6 +1244,9 @@ impl IllustrationService {
         };
         request.model_revision = model.revision;
         request.parameters = json!({"size":request.input.requested_size,"remoteModelId":remote_model_id,"configHash":record.config_hash});
+        if let Some(resolution) = &request.input.resolution {
+            request.parameters["resolution"] = json!(resolution);
+        }
         if let Some(id) = request.prompt_draft_id {
             let draft = self.storage.get_visible_image_prompt_draft(id)?;
             require_current_prompt_template(&draft.context)?;
@@ -2074,6 +2080,7 @@ mod tests {
             mode: "text_to_image".into(),
             style_id: Some("japanese_anime".into()),
             requested_size: "1536x1024".into(),
+            resolution: None,
             reference_asset_ids: Vec::new(),
             participant_character_ids: Vec::new(),
             unknown_style_confirmed: false,
@@ -3001,6 +3008,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn resolution_is_frozen_in_jobs_and_changes_prompt_and_request_identity() {
+        let (_dir, _storage, service, project, _, model) = fixture();
+        let mut input = input(project);
+        let legacy = serde_json::to_value(&input).unwrap();
+        assert!(legacy.get("resolution").is_none());
+        assert_eq!(
+            serde_json::to_value(
+                serde_json::from_value::<IllustrationInput>(legacy.clone()).unwrap()
+            )
+            .unwrap(),
+            legacy
+        );
+        let context = service.prepare_prompt_context(input.clone()).unwrap();
+        let request = job_request(input.clone(), model);
+        let legacy_hash = image_job_request_hash(&request).unwrap();
+        input.resolution = Some("1K".into());
+        assert_ne!(
+            context_revision(&input, &context).unwrap(),
+            context.context_hash
+        );
+        let low = job_request(input.clone(), model);
+        assert_ne!(image_job_request_hash(&low).unwrap(), legacy_hash);
+        let job = service.create_job(low.clone()).unwrap();
+        assert_eq!(job.request.input.resolution.as_deref(), Some("1K"));
+        assert_eq!(job.request.parameters["resolution"], "1K");
+        let mut changed = low.clone();
+        changed.input.resolution = Some("2K".into());
+        assert_ne!(
+            image_job_request_hash(&changed).unwrap(),
+            image_job_request_hash(&low).unwrap()
+        );
+        assert_eq!(service.create_job(changed).unwrap_err().status_code(), 409);
     }
 
     #[test]

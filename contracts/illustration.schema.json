@@ -1129,6 +1129,16 @@
                   "type": "null"
                 }
               ]
+            },
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1203,6 +1213,16 @@
               "anyOf": [
                 {
                   "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
                 },
                 {
                   "type": "null"
@@ -1297,6 +1317,16 @@
             "imageModelId": {
               "type": "string",
               "format": "uuid"
+            },
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1375,6 +1405,16 @@
             "imageModelId": {
               "type": "string",
               "format": "uuid"
+            },
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1672,6 +1712,16 @@
             },
             "context": {
               "$ref": "#/$defs/IllustrationPromptContext"
+            },
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1770,6 +1820,16 @@
             },
             "context": {
               "$ref": "#/$defs/IllustrationPromptContext"
+            },
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1965,7 +2025,17 @@
                 "$ref": "#/$defs/ImageReferenceBinding"
               }
             },
-            "parameters": {}
+            "parameters": {},
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           },
           "required": [
             "projectId",
@@ -2079,7 +2149,17 @@
                 "$ref": "#/$defs/ImageReferenceBinding"
               }
             },
-            "parameters": {}
+            "parameters": {},
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           },
           "required": [
             "projectId",
@@ -2196,7 +2276,17 @@
                 "$ref": "#/$defs/ImageReferenceBinding"
               }
             },
-            "parameters": {}
+            "parameters": {},
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           },
           "required": [
             "purpose",
@@ -2302,7 +2392,17 @@
                 "$ref": "#/$defs/ImageReferenceBinding"
               }
             },
-            "parameters": {}
+            "parameters": {},
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageResolution"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           },
           "required": [
             "purpose",
@@ -2731,6 +2831,12 @@
         },
         "evidence": {
           "type": "string"
+        },
+        "resolution": {
+          "$ref": "#/$defs/ImageResolutionCapability"
+        },
+        "profile": {
+          "$ref": "#/$defs/ImageProfileSource"
         }
       },
       "required": [
@@ -3851,13 +3957,92 @@
         "modeLimits"
       ],
       "additionalProperties": false
+    },
+    "ImageResolution": {
+      "enum": [
+        "1K",
+        "1080P",
+        "2K",
+        "3K",
+        "4K"
+      ]
+    },
+    "ImageResolutionOption": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/ImageResolution"
+        },
+        "sizes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageSize"
+          }
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "ImageResolutionCapability": {
+      "type": "object",
+      "properties": {
+        "parameter": {
+          "enum": [
+            "resolution",
+            "image_size",
+            "size"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageResolutionOption"
+          }
+        }
+      },
+      "required": [
+        "parameter",
+        "options"
+      ],
+      "additionalProperties": false
+    },
+    "ImageProfileSource": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "checkedAt": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "revision",
+        "checkedAt",
+        "url"
+      ],
+      "additionalProperties": false
     }
   },
   "x-http-operations": {
     "POST /api/illustration-jobs/delete": {
       "handler": "delete_job_history",
-      "request": { "$ref": "#/$defs/ImageHistoryDeleteRequest" },
-      "response": { "$ref": "#/$defs/ImageHistoryDeleteResult" }
+      "request": {
+        "$ref": "#/$defs/ImageHistoryDeleteRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImageHistoryDeleteResult"
+      }
     },
     "GET /api/illustration-jobs": {
       "handler": "global_jobs",
@@ -3934,8 +4119,12 @@
     },
     "POST /api/projects/{projectId}/illustrations/characters/{characterId}/merge": {
       "handler": "merge_character",
-      "request": { "$ref": "#/$defs/CharacterMergeRequest" },
-      "response": { "$ref": "#/$defs/CharacterResponse" }
+      "request": {
+        "$ref": "#/$defs/CharacterMergeRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/CharacterResponse"
+      }
     },
     "PUT /api/projects/{projectId}/illustrations/scenes/{sceneId}/draft": {
       "handler": "save_scene",

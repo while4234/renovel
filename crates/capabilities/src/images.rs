@@ -4,6 +4,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod resolution;
+pub use resolution::{
+    ImageResolutionCapability, ImageResolutionOption, ImageResolutionParameter, resolution_rank,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageSizePreset {
@@ -34,6 +39,8 @@ pub struct ImageCapability {
     pub evidence: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ImageProfileSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<ImageResolutionCapability>,
 }
 
 pub fn image_sizes(values: &[(&str, u32, u32)]) -> Vec<ImageSizePreset> {
@@ -57,6 +64,15 @@ const COMMON_SIZES: &[(&str, u32, u32)] = &[
     ("16:9", 1536, 864),
     ("9:16", 864, 1536),
     ("21:9", 2016, 864),
+];
+// Pixel presets carry the documented ratio through OpenAI's `size` field;
+// they do not select Nano Banana's independent image_size resolution tier.
+const NANO_EXTRA_SIZES: &[(&str, u32, u32)] = &[("4:5", 1024, 1280), ("5:4", 1280, 1024)];
+const NANO_21_EXTRA_SIZES: &[(&str, u32, u32)] = &[
+    ("1:4", 512, 2048),
+    ("4:1", 2048, 512),
+    ("1:8", 256, 2048),
+    ("8:1", 2048, 256),
 ];
 const QWEN_1K: &[(&str, u32, u32)] = &[
     ("1:1", 1024, 1024),
@@ -85,57 +101,106 @@ pub fn official_image_capability(model_id: &str) -> Option<ImageCapability> {
         .rsplit_once([':', '/'])
         .map_or(("", model_id), |(p, n)| (&model_id[..p.len() + 1], n));
     let (generation, edit, references, guide) = match name {
-        "a2e" if prefix.is_empty() => ("a2e", "a2e:i2i", 2, "text-to-image-api"),
-        "i2i" if prefix == "a2e:" => ("a2e", "a2e:i2i", 2, "text-to-image-api"),
-        "seedream-4.5" | "seedream-4.5-i2i" => {
-            ("seedream-4.5", "seedream-4.5-i2i", 2, "text-to-image-api")
-        }
-        "seedream-5.0" | "seedream-5.0-i2i" => {
-            ("seedream-5.0", "seedream-5.0-i2i", 2, "text-to-image-api")
-        }
+        "a2e" | "a2e-i2i" if prefix.is_empty() => ("a2e", Some("a2e-i2i"), 2, "text-to-image-api"),
+        "i2i" if prefix == "a2e:" => ("a2e", Some("a2e:i2i"), 2, "text-to-image-api"),
+        "i2i" if prefix.is_empty() => ("a2e", Some("i2i"), 2, "text-to-image-api"),
+        "seedream-4.5" | "seedream-4.5-i2i" => (
+            "seedream-4.5",
+            Some("seedream-4.5-i2i"),
+            2,
+            "text-to-image-api",
+        ),
+        "seedream-5.0" | "seedream-5.0-i2i" => (
+            "seedream-5.0",
+            Some("seedream-5.0-i2i"),
+            2,
+            "text-to-image-api",
+        ),
         "seedream-5.0-pro" | "seedream-5.0-pro-i2i" => (
             "seedream-5.0-pro",
-            "seedream-5.0-pro-i2i",
+            Some("seedream-5.0-pro-i2i"),
             10,
             "text-to-image-api",
         ),
-        "wan2.6-image" | "wan2.6-image-i2i" => {
-            ("wan2.6-image", "wan2.6-image-i2i", 4, "wan-2-6-image-api")
-        }
-        "wan2.7-image" | "wan2.7-image-i2i" => {
-            ("wan2.7-image", "wan2.7-image-i2i", 9, "wan-2-7-image-api")
-        }
-        "wan2.7-image-pro" | "wan2.7-image-pro-i2i" => (
-            "wan2.7-image-pro",
-            "wan2.7-image-pro-i2i",
+        "wan2.6-image" | "wan2.6-image-i2i" => (
+            "wan2.6-image",
+            Some("wan2.6-image-i2i"),
+            4,
+            "wan-2-6-image-api",
+        ),
+        "wan2.7-image" | "wan2.7-image-i2i" => (
+            "wan2.7-image",
+            Some("wan2.7-image-i2i"),
             9,
             "wan-2-7-image-api",
         ),
-        "qwen-image-2.0" | "qwen-image-2.0-i2i" => {
-            ("qwen-image-2.0", "qwen-image-2.0-i2i", 3, "qwen-image-api")
-        }
-        "qwen-image-2.0-pro" | "qwen-image-2.0-pro-i2i" => (
-            "qwen-image-2.0-pro",
-            "qwen-image-2.0-pro-i2i",
+        "wan2.7-image-pro" | "wan2.7-image-pro-i2i" => (
+            "wan2.7-image-pro",
+            Some("wan2.7-image-pro-i2i"),
+            9,
+            "wan-2-7-image-api",
+        ),
+        "qwen-image-2.0" | "qwen-image-2.0-i2i" => (
+            "qwen-image-2.0",
+            Some("qwen-image-2.0-i2i"),
             3,
             "qwen-image-api",
         ),
-        "qwen-image-3.0" | "qwen-image-3.0-i2i" => {
-            ("qwen-image-3.0", "qwen-image-3.0-i2i", 3, "qwen-image-api")
-        }
+        "qwen-image-2.0-pro" | "qwen-image-2.0-pro-i2i" => (
+            "qwen-image-2.0-pro",
+            Some("qwen-image-2.0-pro-i2i"),
+            3,
+            "qwen-image-api",
+        ),
+        "qwen-image-3.0" | "qwen-image-3.0-i2i" => (
+            "qwen-image-3.0",
+            Some("qwen-image-3.0-i2i"),
+            3,
+            "qwen-image-api",
+        ),
         "qwen-image-3.0-pro" | "qwen-image-3.0-pro-i2i" => (
             "qwen-image-3.0-pro",
-            "qwen-image-3.0-pro-i2i",
+            Some("qwen-image-3.0-pro-i2i"),
             3,
             "qwen-image-api",
         ),
         "kling-image-3.0" | "kling-image-3.0-i2i" => (
             "kling-image-3.0",
-            "kling-image-3.0-i2i",
+            Some("kling-image-3.0-i2i"),
             1,
             "kling-image-api",
         ),
-        "flux-2-pro" | "flux-2-pro-i2i" => ("flux-2-pro", "flux-2-pro-i2i", 8, "flux-2-api"),
+        "flux-2-pro" | "flux-2-pro-i2i" => ("flux-2-pro", Some("flux-2-pro-i2i"), 8, "flux-2-api"),
+        "z-image-turbo" | "zimage" | "zimage-turbo" | "z-image" => {
+            (name, None, 0, "text-to-image-api")
+        }
+        "nano-banana" | "nano-banana-i2i" => {
+            ("nano-banana", Some("nano-banana-i2i"), 4, "nano-banana-api")
+        }
+        "nano-banana-pro" | "nano-banana-pro-i2i" => (
+            "nano-banana-pro",
+            Some("nano-banana-pro-i2i"),
+            4,
+            "nano-banana-api",
+        ),
+        "nano-banana-2" | "nano-banana-2-i2i" => (
+            "nano-banana-2",
+            Some("nano-banana-2-i2i"),
+            4,
+            "nano-banana-api",
+        ),
+        "nano-banana-2-1" | "nano-banana-2-1-i2i" => (
+            "nano-banana-2-1",
+            Some("nano-banana-2-1-i2i"),
+            10,
+            "nano-banana-api",
+        ),
+        "nano-banana-2-lite" | "nano-banana-2-lite-i2i" => (
+            "nano-banana-2-lite",
+            Some("nano-banana-2-lite-i2i"),
+            4,
+            "nano-banana-api",
+        ),
         _ => return None,
     };
     let prefix = if generation == "a2e" { "" } else { prefix };
@@ -150,6 +215,12 @@ pub fn official_image_capability(model_id: &str) -> Option<ImageCapability> {
     if generation == "flux-2-pro" {
         sizes.retain(|s| s.ratio != "21:9");
     }
+    if guide == "nano-banana-api" {
+        sizes.extend(image_sizes(NANO_EXTRA_SIZES));
+        if generation == "nano-banana-2-1" {
+            sizes.extend(image_sizes(NANO_21_EXTRA_SIZES));
+        }
+    }
     let mut media = vec!["image/png".into(), "image/jpeg".into()];
     if guide != "kling-image-api" {
         media.push("image/webp".into());
@@ -157,14 +228,20 @@ pub fn official_image_capability(model_id: &str) -> Option<ImageCapability> {
     Some(ImageCapability {
         model_id: model_id.to_owned(),
         generation_model_id: Some(format!("{prefix}{generation}")),
-        edit_model_id: Some(format!("{prefix}{edit}")),
+        edit_model_id: edit.map(|edit| format!("{prefix}{edit}")),
         max_references: references,
         sizes,
+        resolution: resolution::official_resolution(generation),
         accepted_media_types: media,
         evidence: "official-image-profile-2026-10-25".into(),
         profile: Some(ImageProfileSource {
-            model: generation.into(),
-            revision: 1,
+            model: if references == 0 {
+                "z-image-turbo"
+            } else {
+                generation
+            }
+            .into(),
+            revision: 3,
             checked_at: "2026-10-25".into(),
             url: format!("https://video.a2e.ai/dev/{guide}"),
         }),
@@ -190,9 +267,20 @@ pub fn refreshed_image_capability(
         return Some(current);
     }
     let old: ImageCapability = serde_json::from_value(metadata.clone()).ok()?;
+    let legacy_square = old.evidence.starts_with("ai2api-reviewed-2026-10-24")
+        && old.sizes == image_sizes(&COMMON_SIZES[..1]);
+    let previous_official_profile = old.evidence.starts_with("official-image-profile-")
+        && old.profile.as_ref().is_some_and(|source| {
+            current.profile.as_ref().is_some_and(|latest| {
+                source.model == latest.model
+                    && source.revision < latest.revision
+                    && source.url == latest.url
+            })
+        })
+        && old.sizes == current.sizes
+        && old.resolution.is_none();
     if old.model_id != model_id
-        || !old.evidence.starts_with("ai2api-reviewed-2026-10-24")
-        || old.sizes != image_sizes(&COMMON_SIZES[..1])
+        || !(legacy_square || previous_official_profile)
         || old.max_references != current.max_references
         || old.accepted_media_types != current.accepted_media_types
     {
@@ -204,6 +292,7 @@ pub fn refreshed_image_capability(
         sizes: current.sizes,
         profile: current.profile,
         evidence: current.evidence,
+        resolution: current.resolution,
         ..old
     })
 }

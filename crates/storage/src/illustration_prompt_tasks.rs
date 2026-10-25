@@ -344,6 +344,7 @@ mod tests {
             participant_character_ids: vec![],
             unknown_style_confirmed: false,
             requested_size: "1536x1024".into(),
+            resolution: None,
             context_revision: None,
         };
         (directory, storage, input)

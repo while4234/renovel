@@ -590,10 +590,25 @@ async fn official_image_ratios_persist_and_reach_openai_compatible_gateways() {
     let fixture = Fixture::new();
     let provider = FakeProvider::start().await;
     let project = fixture.project();
-    for (index, (remote, size, count)) in [
-        ("a2e:seedream-5.0", "2016x864", 8),
-        ("another/qwen-image-3.0-pro", "1365x2048", 15),
-        ("flux-2-pro", "1536x864", 7),
+    for (index, (remote, size, count, resolution, wire_field, wire_value)) in [
+        ("a2e:seedream-5.0", "2016x864", 8, None, "resolution", "2K"),
+        (
+            "another/qwen-image-3.0-pro",
+            "1365x2048",
+            15,
+            Some("2K"),
+            "size",
+            "1365x2048",
+        ),
+        ("flux-2-pro", "1536x864", 7, Some("2K"), "resolution", "2K"),
+        (
+            "nano-banana-2-1",
+            "512x2048",
+            14,
+            Some("4K"),
+            "image_size",
+            "4K",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -620,7 +635,7 @@ async fn official_image_ratios_persist_and_reach_openai_compatible_gateways() {
             config["imageCapability"]["sizes"].as_array().unwrap().len(),
             count
         );
-        assert_eq!(config["imageCapability"]["profile"]["revision"], 1);
+        assert_eq!(config["imageCapability"]["profile"]["revision"], 3);
         let (status, caps) = request(
             &fixture.app,
             "GET",
@@ -632,6 +647,9 @@ async fn official_image_ratios_persist_and_reach_openai_compatible_gateways() {
         assert_eq!(caps["capability"]["sizes"].as_array().unwrap().len(), count);
         let mut job = image_job_input(project, model, &format!("official-{index}"));
         job["requestedSize"] = json!(size);
+        if let Some(resolution) = resolution {
+            job["resolution"] = json!(resolution);
+        }
         let (status, accepted) = request(
             &fixture.app,
             "POST",
@@ -645,6 +663,7 @@ async fn official_image_ratios_persist_and_reach_openai_compatible_gateways() {
             let sent = provider.image_requests.lock().unwrap();
             assert_eq!(sent[index]["size"], size);
             assert_eq!(sent[index]["model"], remote);
+            assert_eq!(sent[index][wire_field], wire_value);
         }
         provider.image_release.notify_one();
         let job_id = accepted["job"]["id"].as_str().unwrap().parse().unwrap();
@@ -655,6 +674,23 @@ async fn official_image_ratios_persist_and_reach_openai_compatible_gateways() {
         })
         .await
         .unwrap();
+        let saved_job = fixture.storage.get_image_job(job_id).unwrap();
+        assert_eq!(saved_job.request.input.resolution.as_deref(), resolution);
+        if let Some(resolution) = resolution {
+            assert_eq!(saved_job.request.parameters["resolution"], resolution);
+        }
+        let mut invalid_tier = image_job_input(project, model, &format!("invalid-tier-{index}"));
+        invalid_tier["requestedSize"] = json!(size);
+        invalid_tier["resolution"] = json!("8K");
+        let (status, _) = request(
+            &fixture.app,
+            "POST",
+            &format!("/api/projects/{project}/illustrations/jobs"),
+            invalid_tier,
+        )
+        .await;
+        assert!(status.is_client_error());
+        assert_eq!(provider.image_requests.lock().unwrap().len(), index + 1);
         if remote == "flux-2-pro" {
             let mut invalid = image_job_input(project, model, "flux-invalid-wide");
             invalid["requestedSize"] = json!("2016x864");
@@ -794,6 +830,38 @@ async fn image_model_crud_removes_text_parameters_and_preserves_operation_ids() 
     assert_eq!(status, StatusCode::OK, "{updated}");
     assert_eq!(updated["model"]["editModelId"], created["editModelId"]);
     assert_eq!(provider.gets.load(Ordering::SeqCst), 0);
+    assert_eq!(provider.posts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn image_model_catalog_preserves_automatic_and_manual_empty_edit_bindings() {
+    let fixture = Fixture::new();
+    let provider = FakeProvider::start().await;
+    for follows in [true, false] {
+        let mut input = image_model_input(&provider);
+        input["modelId"] = json!("z-image-turbo");
+        input["displayName"] = json!(format!("Z-Image follow {follows}"));
+        input["configJson"] = json!(
+            json!({
+                "generationModelId":"z-image-turbo", "editModelId":"",
+                "editModelFollowsGeneration":follows
+            })
+            .to_string()
+        );
+        let (status, created) = request(&fixture.app, "POST", "/api/models", input).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["model"]["editModelFollowsGeneration"], follows);
+        assert!(created["model"]["editModelId"].is_null());
+        let (_, catalog) = request(&fixture.app, "GET", "/api/models", Value::Null).await;
+        let model = catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["id"] == created["model"]["id"])
+            .unwrap();
+        assert_eq!(model["editModelFollowsGeneration"], follows);
+        assert!(model["editModelId"].is_null());
+    }
     assert_eq!(provider.posts.load(Ordering::SeqCst), 0);
 }
 

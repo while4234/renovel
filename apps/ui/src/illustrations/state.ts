@@ -1,4 +1,4 @@
-import type { CharacterIndexEntry, GeneratorDraft, GenerationMode, ImageAsset, ImageInput, IllustrationPurpose, Scene, SizeOption, StyleId } from "./types";
+import type { Capabilities, CharacterIndexEntry, GeneratorDraft, GenerationMode, ImageAsset, ImageInput, IllustrationPurpose, Scene, SizeOption, StyleId } from "./types";
 
 export const IMAGE_STYLES: { id: StyleId; label: string; description: string }[] = [
   { id: "photorealistic", label: "真人", description: "自然摄影光影与真实材质" },
@@ -121,6 +121,19 @@ export function ratioFromSize(size: string): string {
 export function supportedSize(current: string, options: SizeOption[]): boolean {
   return options.some(option => option.size === current);
 }
+export function resolutionOptions(caps: Capabilities) {
+  const rank: Record<string, number> = { "1K": 1024, "1080P": 1080, "2K": 2048, "3K": 3072, "4K": 4096 };
+  return [...(caps.resolution?.options ?? [])].sort((a, b) => (rank[a.value] ?? Infinity) - (rank[b.value] ?? Infinity));
+}
+export function sizesForResolution(caps: Capabilities, resolution?: string): SizeOption[] {
+  const option = caps.resolution?.options.find(option => option.value === resolution);
+  return option?.sizes ? caps.sizes.filter(size => option.sizes!.includes(size.size)) : caps.sizes;
+}
+export function sizeForNewResolution(caps: Capabilities, size: string, resolution?: string): string {
+  const sizes = sizesForResolution(caps, resolution);
+  const ratio = caps.sizes.find(option => option.size === size)?.ratio;
+  return sizes.find(option => option.size === size)?.size ?? sizes.find(option => option.ratio === ratio)?.size ?? preferredImageSize(sizes) ?? size;
+}
 export function preferredImageSize(options: SizeOption[]): string | undefined {
   const portrait = options.find(option => option.ratio === "2:3");
   if (portrait) return portrait.size;
@@ -137,7 +150,7 @@ export function isLegacyPromptTemplate(version?: string): boolean {
 }
 export function imageInput(projectId: string, purpose: IllustrationPurpose, targetId: string | null, draft: GeneratorDraft): ImageInput {
   return { projectId, purpose, targetId, mode: draft.mode, styleId: draft.mode === "image_to_image" ? null : draft.styleId,
-    requestedSize: draft.requestedSize, userInstructions: draft.userInstructions,
+    requestedSize: draft.requestedSize, ...(draft.resolution ? { resolution: draft.resolution } : {}), userInstructions: draft.userInstructions,
     referenceAssetIds: draft.mode === "image_to_image" ? draft.referenceAssetIds : [],
     participantCharacterIds: purpose === "scene" ? draft.participantCharacterIds : [],
     unknownStyleConfirmed: draft.mode === "image_to_image" && draft.unknownStyleConfirmed,

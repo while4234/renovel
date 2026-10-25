@@ -573,6 +573,7 @@ mod tests {
                 participant_character_ids: vec![],
                 unknown_style_confirmed: false,
                 requested_size: "1024x1536".into(),
+                resolution: None,
                 context_revision: None,
             }
         }

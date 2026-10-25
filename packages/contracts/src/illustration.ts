@@ -265,6 +265,7 @@ export type IllustrationInput = {
   unknownStyleConfirmed: boolean;
   requestedSize: ImageSize;
   contextRevision: string | null;
+  resolution?: ImageResolution | null;
 } | {
   projectId: string;
   purpose: IllustrationPurpose;
@@ -277,6 +278,7 @@ export type IllustrationInput = {
   unknownStyleConfirmed: boolean;
   requestedSize: ImageSize;
   contextRevision: string | null;
+  resolution?: ImageResolution | null;
 };
 
 export type PromptDraftCreateRequest = {
@@ -293,6 +295,7 @@ export type PromptDraftCreateRequest = {
   contextRevision?: string | null;
   requestId?: string;
   imageModelId?: string;
+  resolution?: ImageResolution | null;
 } | {
   projectId?: string;
   purpose: IllustrationPurpose;
@@ -307,6 +310,7 @@ export type PromptDraftCreateRequest = {
   contextRevision?: string | null;
   requestId?: string;
   imageModelId: string;
+  resolution?: ImageResolution | null;
 };
 
 export interface PromptSourceReference {
@@ -381,6 +385,7 @@ export type PromptDraftRequest = {
   generatedPrompt: string;
   effectivePrompt: string;
   context: IllustrationPromptContext;
+  resolution?: ImageResolution | null;
 } | {
   projectId: string;
   purpose: IllustrationPurpose;
@@ -398,6 +403,7 @@ export type PromptDraftRequest = {
   generatedPrompt: string;
   effectivePrompt: string;
   context: IllustrationPromptContext;
+  resolution?: ImageResolution | null;
 };
 
 export interface ImagePromptDraft {
@@ -435,6 +441,7 @@ export type ImageJobRequest = {
   promptDraftId?: string | null;
   referenceBindings?: Array<ImageReferenceBinding>;
   parameters?: JsonValue;
+  resolution?: ImageResolution | null;
 } | {
   projectId: string;
   purpose: IllustrationPurpose;
@@ -454,6 +461,7 @@ export type ImageJobRequest = {
   promptDraftId?: string | null;
   referenceBindings?: Array<ImageReferenceBinding>;
   parameters?: JsonValue;
+  resolution?: ImageResolution | null;
 };
 
 export type ImageJobCreateRequest = {
@@ -475,6 +483,7 @@ export type ImageJobCreateRequest = {
   promptDraftId?: string | null;
   referenceBindings?: Array<ImageReferenceBinding>;
   parameters?: JsonValue;
+  resolution?: ImageResolution | null;
 } | {
   projectId?: string;
   purpose: IllustrationPurpose;
@@ -494,6 +503,7 @@ export type ImageJobCreateRequest = {
   promptDraftId?: string | null;
   referenceBindings?: Array<ImageReferenceBinding>;
   parameters?: JsonValue;
+  resolution?: ImageResolution | null;
 };
 
 export interface ImageGenerationJob {
@@ -582,6 +592,8 @@ export interface ImageCapability {
   sizes: Array<ImageSizePreset>;
   acceptedMediaTypes: Array<ImageMimeType>;
   evidence: string;
+  resolution?: ImageResolutionCapability;
+  profile?: ImageProfileSource;
 }
 
 export interface ImageModelConfiguration {
@@ -836,6 +848,25 @@ export interface ResolvedImageCapability {
   maxReferenceImages: number;
 };
 };
+}
+
+export type ImageResolution = "1K" | "1080P" | "2K" | "3K" | "4K";
+
+export interface ImageResolutionOption {
+  value: ImageResolution;
+  sizes?: Array<ImageSize>;
+}
+
+export interface ImageResolutionCapability {
+  parameter: "resolution" | "image_size" | "size";
+  options: Array<ImageResolutionOption>;
+}
+
+export interface ImageProfileSource {
+  model: string;
+  revision: number;
+  checkedAt: string;
+  url: string;
 }
 
 export interface IllustrationHttpContract {

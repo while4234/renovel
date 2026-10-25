@@ -57,6 +57,22 @@ test("generation-only output evidence survives same-ID defaults and independent 
   assert.equal(changedGeneration.editModelId, "vendor:independent-edit");
 });
 
+test("reviewed generation-only profiles leave following edits empty and resume following on another model", () => {
+  const cap = { modelId: 'z-image-turbo', generationModelId: 'z-image-turbo', editModelId: null, maxReferences: 0, profile: { model: 'z-image-turbo' } };
+  let form = state.changeGenerationBinding(state.newModelForm(), cap.modelId, cap);
+  assert.equal(form.editModelId, '');
+  assert.equal(form.editModelFollowsGeneration, true);
+  form = state.modelFormFromRecord(state.modelConfig(form, 'saved', cap));
+  assert.equal(form.editModelFollowsGeneration, true, 'empty automatic edit remains automatic after reload');
+  assert.equal(state.changeGenerationBinding(form, 'nano-banana-2', cap).editModelId, 'nano-banana-2', 'stale profile cannot suppress another model');
+  const manual = state.changeEditBinding(form, 'independent-edit');
+  assert.equal(state.changeGenerationBinding(manual, cap.modelId, cap).editModelId, 'independent-edit');
+  assert.equal(state.followGenerationBinding(manual, cap).editModelId, '');
+  assert.equal(state.remoteGenerationChoice(cap.modelId, [{ id: cap.modelId, imageCapability: cap }]).editModelId, '');
+  const manualEmpty = state.changeEditBinding(form, '');
+  assert.equal(state.modelFormFromRecord(state.modelConfig(manualEmpty, 'saved', cap)).editModelFollowsGeneration, false);
+});
+
 test("reviewed GPT 2.5 metadata remains evidence without choosing its companion edit ID", () => {
   const generation = "openai-codex-oauth:gpt-image-2.5-flare", edit = "openai-codex-oauth:gpt-image-2.5-flare-i2i";
   const metadata = { modelId: generation, generationModelId: generation, editModelId: edit, maxReferences: 16, evidence: "ai2api-reviewed-2026-10-24" };
@@ -298,6 +314,29 @@ test("rendered unknown image model keeps generation evidence through follow, sav
   assert.equal(await page.evaluate(() => window.calls.some(call => call.command === 'illustration_request')), false);
 });
 
+test("rendered Z-Image selection saves without an unsupported automatic edit binding", { skip: !chromium }, async t => {
+  const page = await renderEditor(t);
+  const cap = { modelId: 'z-image-turbo', generationModelId: 'z-image-turbo', editModelId: null, maxReferences: 0, profile: { model: 'z-image-turbo' } };
+  await page.evaluate(capability => { window.remote = [{ id: capability.modelId, imageCapability: capability }]; }, cap);
+  await page.getByRole('button', { name: '恢复跟随文生图 ID' }).click();
+  await page.getByRole('button', { name: '获取图像模型列表', exact: true }).click();
+  await page.getByText('当前模型 ID 保持不变。', { exact: false }).waitFor();
+  await page.getByRole('button', { name: '选择文生图模型 ID', exact: true }).click();
+  await page.getByRole('option').filter({ hasText: cap.modelId }).click();
+  const edit = page.locator('.ri-model-picker').nth(1).locator('textarea');
+  assert.equal(await edit.inputValue(), '');
+  await page.getByText('当前模型仅支持文生图，', { exact: false }).waitFor();
+  await page.getByRole('button', { name: '保存模型', exact: true }).click();
+  await page.getByText('图像模型配置已保存。', { exact: true }).waitFor();
+  const saved = await page.evaluate(() => window.calls.findLast(call => call.command === 'update_ai_model').args.data);
+  assert.equal(saved.editModelId, '');
+  assert.equal(saved.editModelFollowsGeneration, true);
+  await page.evaluate(() => window.mountModel({ modelId: 'image' }));
+  await page.getByText('当前模型仅支持文生图，', { exact: false }).waitFor();
+  await page.locator('.ri-model-picker').first().locator('textarea').fill('nano-banana-2');
+  assert.equal(await edit.inputValue(), 'nano-banana-2');
+});
+
 test("rendered model IDs wrap fully with 16px inputs and 44px controls across desktop and Android sizes", { skip: !chromium }, async t => {
   const page = await renderEditor(t);
   await page.getByRole('button', { name: '获取图像模型列表', exact: true }).click();
@@ -336,6 +375,8 @@ test("inline model arrows support search, keyboard selection, Escape and outside
   assert.equal(await page.locator('.ri-model-dropdown').count(), 0);
   assert.equal(await arrow.evaluate(element => document.activeElement === element), true);
   await arrow.click();
+  assert.equal(await arrow.evaluate(element => document.activeElement === element), true, 'opening by pointer keeps focus off editable fields');
+  assert.equal(await page.getByRole('searchbox').evaluate(element => document.activeElement === element), false);
   await page.getByRole('searchbox').fill('no-matching-model');
   assert.equal(await page.locator('.ri-model-dropdown').getByRole('option').count(), 0);
   await page.getByText('没有匹配项；清空搜索即可查看完整清单。').waitFor();
@@ -366,6 +407,7 @@ test("the same inline dropdown is available for text and both image IDs in new a
     for (const label of labels) {
       await page.getByRole('button', { name: `选择${label}`, exact: true }).click();
       assert.equal(await page.getByRole('listbox', { name: `${label}候选列表`, exact: true }).count(), 1);
+      assert.equal(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)), false);
       await page.getByRole('searchbox').fill('other');
       await page.locator('.ri-model-dropdown').getByRole('option').click();
       assert.equal(await page.getByRole('region', { name: `${label}选择器`, exact: true }).locator('textarea').inputValue(), 'other-model');

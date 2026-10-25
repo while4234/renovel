@@ -77,7 +77,18 @@ pub fn image_capability_for_config(
         )
     })?;
     let generation = configured_operation(config, "generationModelId", Some(model_id))?;
-    let edit = configured_operation(config, "editModelId", generation.as_deref())?;
+    let edit = configured_operation(
+        config,
+        "editModelId",
+        capability.edit_model_id.as_ref().and(generation.as_deref()),
+    )?;
+    if edit.as_deref().is_some_and(|id| {
+        official_image_capability(id).is_some_and(|profile| profile.edit_model_id.is_none())
+    }) {
+        return Err(ProviderError::InvalidRequest(
+            "selected image model supports text-to-image generation only".to_owned(),
+        ));
+    }
     if generation.is_none() && edit.is_none() {
         return Err(ProviderError::InvalidRequest(
             "at least one image operation must remain enabled".to_owned(),
@@ -128,6 +139,43 @@ pub fn image_capability_for_config(
         })
         .cloned()
         .collect();
+    capability.resolution = first.resolution.clone().and_then(|mut resolution| {
+        resolution.options.retain_mut(|option| {
+            let mut sizes: Vec<_> = capability
+                .sizes
+                .iter()
+                .filter(|size| {
+                    option
+                        .sizes
+                        .as_ref()
+                        .is_none_or(|values| values.contains(&size.size))
+                })
+                .map(|size| size.size.clone())
+                .collect();
+            for limits in &selected_limits {
+                let Some(other) = limits
+                    .resolution
+                    .as_ref()
+                    .filter(|r| r.parameter == resolution.parameter)
+                    .and_then(|r| r.options.iter().find(|o| o.value == option.value))
+                else {
+                    return false;
+                };
+                sizes.retain(|size| {
+                    other
+                        .sizes
+                        .as_ref()
+                        .is_none_or(|values| values.contains(size))
+                });
+            }
+            if sizes.is_empty() {
+                return false;
+            }
+            option.sizes = (sizes.len() != capability.sizes.len()).then_some(sizes);
+            true
+        });
+        (!resolution.options.is_empty()).then_some(resolution)
+    });
     let conservative_reference_limit = edit.is_some()
         && (selected_limits.last().unwrap().max_references == 0
             || selected_limits
@@ -317,6 +365,7 @@ fn metadata_capability(model_id: &str, metadata: &Value) -> Option<ImageCapabili
                 .flatten()
                 .all(|id| !id.trim().is_empty())
             && !capability.sizes.is_empty()
+            && capability.valid_resolution_capability()
             && capability.sizes.iter().all(|size| {
                 (256..=4096).contains(&size.width)
                     && (256..=4096).contains(&size.height)
@@ -385,6 +434,17 @@ fn metadata_capability(model_id: &str, metadata: &Value) -> Option<ImageCapabili
     {
         result.sizes = profile.sizes;
         result.profile = profile.profile;
+        result.resolution = profile.resolution;
+    }
+    if let Some(resolution) = metadata.get("resolution") {
+        result.resolution = if resolution.is_null() {
+            None
+        } else {
+            Some(serde_json::from_value(resolution.clone()).ok()?)
+        };
+    }
+    if !result.valid_resolution_capability() {
+        return None;
     }
     Some(result)
 }
@@ -407,6 +467,7 @@ fn capability(
             .to_vec(),
         evidence: evidence.to_owned(),
         profile: None,
+        resolution: None,
     }
 }
 
@@ -414,6 +475,80 @@ fn capability(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn providerless_a2e_catalog_keeps_all_new_models_and_real_operation_ids() {
+        let ids = [
+            "a2e",
+            "a2e-i2i",
+            "z-image-turbo",
+            "nano-banana",
+            "nano-banana-i2i",
+            "nano-banana-pro",
+            "nano-banana-pro-i2i",
+            "nano-banana-2",
+            "nano-banana-2-i2i",
+            "nano-banana-2-1",
+            "nano-banana-2-1-i2i",
+            "nano-banana-2-lite",
+            "nano-banana-2-lite-i2i",
+        ];
+        let catalog = filter_image_models(
+            ids.iter()
+                .map(|id| ModelInfo {
+                    id: (*id).into(),
+                    display_name: None,
+                    owned_by: Some("a2e".into()),
+                    capabilities: None,
+                })
+                .collect(),
+        );
+        assert_eq!(catalog.len(), ids.len());
+        for model in catalog {
+            let capability = image_capability(&model.id, model.capabilities.as_ref()).unwrap();
+            assert!(capability.sizes.iter().any(|s| s.ratio == "2:3"));
+            assert!(
+                capability
+                    .generation_model_id
+                    .as_ref()
+                    .is_some_and(|id| ids.contains(&id.as_str()))
+            );
+            if model.id == "z-image-turbo" {
+                assert!(capability.edit_model_id.is_none());
+            } else {
+                assert!(
+                    capability
+                        .edit_model_id
+                        .as_ref()
+                        .is_some_and(|id| ids.contains(&id.as_str()))
+                );
+            }
+        }
+        let saved = image_capability_for_config(
+            "nano-banana-2-1",
+            &json!({"generationModelId":"nano-banana-2-1", "editModelId":"nano-banana-2-1-i2i"}),
+        )
+        .unwrap();
+        assert_eq!(saved.max_references, 10);
+        assert_eq!(saved.sizes.len(), 14);
+        let old = image_capability_for_config("a2e:nano-banana-2-1", &json!({"generationModelId":"a2e:nano-banana-2-1", "editModelId":"a2e:nano-banana-2-1-i2i"})).unwrap();
+        assert_eq!(old.sizes, saved.sizes);
+        assert_eq!(
+            old.edit_model_id.as_deref(),
+            Some("a2e:nano-banana-2-1-i2i")
+        );
+    }
+
+    #[test]
+    fn zimage_cannot_default_or_explicitly_bind_to_unsupported_editing() {
+        for id in ["z-image-turbo", "a2e:zimage", "relay/z-image"] {
+            let saved = image_capability_for_config(id, &json!({})).unwrap();
+            assert_eq!(saved.sizes.len(), 8);
+            assert!(saved.edit_model_id.is_none());
+            assert_eq!(saved.max_references, 0);
+            assert!(image_capability_for_config(id, &json!({"editModelId":id})).is_err());
+        }
+    }
 
     #[test]
     fn official_profiles_survive_saved_metadata_and_respect_gateway_limits() {
@@ -429,6 +564,7 @@ mod tests {
         let mut explicit = full;
         explicit.sizes.truncate(1);
         explicit.profile = None;
+        explicit.resolution = None;
         explicit.evidence = "gateway-limits".into();
         assert_eq!(
             image_capability(name, Some(&json!(explicit)))

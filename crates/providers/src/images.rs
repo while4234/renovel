@@ -62,6 +62,8 @@ pub struct ImageGenerationRequest {
     pub prompt: String,
     #[serde(default)]
     pub size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
 }
 
 #[derive(Clone)]
@@ -84,6 +86,7 @@ pub struct ImageEditRequest {
     pub model: String,
     pub prompt: String,
     pub size: Option<String>,
+    pub resolution: Option<String>,
     pub references: Vec<ImageReference>,
 }
 
@@ -290,6 +293,11 @@ impl<S: SecretStore + 'static> ImageClient<S> {
             &capability,
             false,
         )?;
+        let fields = image_output_fields(
+            &capability,
+            request.size.as_deref(),
+            request.resolution.as_deref(),
+        )?;
         let secret = self.secret(cancellation).await?;
         let url = resolve_url_with_default(
             &self.config.base_url,
@@ -298,8 +306,8 @@ impl<S: SecretStore + 'static> ImageClient<S> {
             self.config.allow_insecure_http,
         )?;
         let mut body = json!({"model":request.model,"prompt":request.prompt,"n":1,"response_format":"b64_json"});
-        if let Some(size) = request.size {
-            body["size"] = Value::String(size);
+        for (field, value) in fields {
+            body[field] = Value::String(value);
         }
         let builder = self.http.post(url).bearer_auth(secret.as_str()).json(&body);
         self.submit(builder, cancellation).await
@@ -341,8 +349,12 @@ impl<S: SecretStore + 'static> ImageClient<S> {
             .text("prompt", request.prompt)
             .text("n", "1")
             .text("response_format", "b64_json");
-        if let Some(size) = request.size {
-            form = form.text("size", size);
+        for (field, value) in image_output_fields(
+            &capability,
+            request.size.as_deref(),
+            request.resolution.as_deref(),
+        )? {
+            form = form.text(field, value);
         }
         for (index, reference) in request.references.into_iter().enumerate() {
             let metadata = inspect_image(&reference.bytes)?;
@@ -505,6 +517,67 @@ impl<S: SecretStore + 'static> ImageClient<S> {
         }
         Err(output_error("image download did not finish"))
     }
+}
+
+/// Resolve both JSON and multipart fields before submitting. Native-pixel tiers
+/// also select an explicit preset when callers omit size, so upstream defaults
+/// cannot silently override the selected tier.
+fn image_output_fields(
+    capability: &ImageCapability,
+    size: Option<&str>,
+    resolution: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, ProviderError> {
+    let option = capability
+        .selected_resolution(size, resolution)
+        .map_err(ProviderError::InvalidRequest)?;
+    let mut fields = Vec::new();
+    if let Some(option) = option
+        && let Some(parameter) = capability
+            .resolution
+            .as_ref()
+            .and_then(|r| r.parameter.wire_name())
+    {
+        fields.push((parameter, option.value.clone()));
+    }
+    if let Some(size) =
+        size.or_else(|| option.and_then(|o| o.sizes.as_ref()?.first().map(String::as_str)))
+    {
+        fields.push((
+            "size",
+            size_within_resolution_tier(capability, size, option.map(|o| o.value.as_str())),
+        ));
+    }
+    Ok(fields)
+}
+
+fn size_within_resolution_tier(
+    capability: &ImageCapability,
+    size: &str,
+    resolution: Option<&str>,
+) -> String {
+    // A2E bills the higher of the requested tier and that inferred from the
+    // short edge. A ratio preset must not silently raise the selected tier.
+    let capped = capability
+        .profile
+        .as_ref()
+        .is_some_and(|profile| matches!(profile.model.as_str(), "a2e" | "z-image-turbo"));
+    let dimensions = size
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
+    if capped
+        && let Some(limit) = resolution.and_then(renovel_capabilities::images::resolution_rank)
+        && let Some((width, height)) = dimensions
+    {
+        let short = width.min(height);
+        if short > limit {
+            return format!(
+                "{}x{}",
+                u64::from(width) * u64::from(limit) / u64::from(short),
+                u64::from(height) * u64::from(limit) / u64::from(short)
+            );
+        }
+    }
+    size.to_owned()
 }
 
 fn validate_prompt_and_size(
@@ -724,7 +797,119 @@ mod tests {
             model: "gpt-image-2".to_owned(),
             prompt: "a blue circle".to_owned(),
             size: Some("1536x1024".to_owned()),
+            resolution: None,
         }
+    }
+
+    #[tokio::test]
+    async fn resolution_json_uses_explicit_minima_and_model_specific_fields() {
+        let encoded = STANDARD.encode(png());
+        let (base, task) = serve(Router::new().route(
+            "/v1/images/generations",
+            post(move |axum::Json(body): axum::Json<Value>| async move {
+                match body["model"].as_str().unwrap() {
+                    "a2e" | "z-image-turbo" => {
+                        assert_eq!(body["resolution"], "1K");
+                        assert_eq!(body["size"], "1024x1365");
+                    }
+                    "seedream-4.5" => assert_eq!(body["resolution"], "2K"),
+                    "nano-banana-2-1" => {
+                        assert_eq!(body["image_size"], "4K");
+                        assert!(body.get("resolution").is_none());
+                    }
+                    "qwen-image-3.0-pro" => {
+                        assert_eq!(body["size"], "2048x2048");
+                        assert!(body.get("resolution").is_none());
+                        assert!(body.get("image_size").is_none());
+                    }
+                    "nano-banana-2-lite" => {
+                        assert!(body.get("resolution").is_none());
+                        assert!(body.get("image_size").is_none());
+                    }
+                    _ => panic!("unexpected model"),
+                }
+                axum::Json(json!({"data":[{"b64_json":encoded}]}))
+            }),
+        ))
+        .await;
+        let client = client(base).await;
+        for (model, size, resolution) in [
+            ("a2e", Some("1152x1536"), None),
+            ("z-image-turbo", Some("1152x1536"), Some("1K")),
+            ("seedream-4.5", Some("1024x1536"), None),
+            ("nano-banana-2-1", Some("1024x1536"), Some("4K")),
+            ("qwen-image-3.0-pro", None, Some("2K")),
+            ("nano-banana-2-lite", Some("1024x1536"), None),
+        ] {
+            client
+                .generate(
+                    ImageGenerationRequest {
+                        model: model.into(),
+                        size: size.map(str::to_owned),
+                        resolution: resolution.map(str::to_owned),
+                        ..request()
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn resolution_edit_fields_and_invalid_tiers_are_checked_before_submission() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = count.clone();
+        let encoded = STANDARD.encode(png());
+        let (base, task) = serve(Router::new().route(
+            "/v1/images/edits",
+            post(move |body: axum::body::Bytes| async move {
+                observed.fetch_add(1, Ordering::SeqCst);
+                let body = String::from_utf8_lossy(&body);
+                assert!(body.contains("name=\"image_size\"\r\n\r\n2K"));
+                assert!(body.contains("name=\"size\"\r\n\r\n1024x1536"));
+                axum::Json(json!({"data":[{"b64_json":encoded}]}))
+            }),
+        ))
+        .await;
+        let client = client(base).await;
+        let edit = ImageEditRequest {
+            model: "nano-banana-2-i2i".into(),
+            prompt: "a blue circle".into(),
+            size: Some("1024x1536".into()),
+            resolution: Some("2K".into()),
+            references: vec![ImageReference {
+                filename: "circle.png".into(),
+                bytes: png(),
+            }],
+        };
+        client
+            .edit(edit.clone(), &CancellationToken::new())
+            .await
+            .unwrap();
+        for (model, resolution) in [
+            ("nano-banana-2-i2i", "8K"),
+            ("nano-banana-2-lite-i2i", "2K"),
+        ] {
+            let error = client
+                .edit(
+                    ImageEditRequest {
+                        model: model.into(),
+                        resolution: Some(resolution.into()),
+                        ..edit.clone()
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ImageError::Provider(ProviderError::InvalidRequest(_))
+            ));
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        task.abort();
     }
 
     #[tokio::test]
@@ -785,6 +970,7 @@ mod tests {
                     model: "gpt-image-2-i2i".to_owned(),
                     prompt: "preserve both characters".to_owned(),
                     size: Some("1024x1536".to_owned()),
+                    resolution: None,
                     references: vec![
                         ImageReference {
                             filename: "one.png".to_owned(),
@@ -857,6 +1043,7 @@ mod tests {
                     model: "gpt-image-2".to_owned(),
                     prompt: "keep the supplied subject".to_owned(),
                     size: Some("1024x1536".to_owned()),
+                    resolution: None,
                     references: vec![ImageReference {
                         filename: "one.png".to_owned(),
                         bytes: png(),
@@ -1016,6 +1203,7 @@ mod tests {
                         model: "gpt-image-2-i2i".to_owned(),
                         prompt: "preserve the references".to_owned(),
                         size: None,
+                        resolution: None,
                         references,
                     },
                     &cancellation
