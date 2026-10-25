@@ -3,7 +3,7 @@
 Last updated: 2026-10-25 11:14 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: committed_pending_push
+Status: done
 
 ## Current Goal
 让资产库的每张图片显示生图模型，并兼容旧资产；保留手动提示词保存、载入和删除能力。
@@ -46,8 +46,7 @@ Status: committed_pending_push
 None known. Runtime databases, screenshots, credentials and build outputs remain ignored; source changes do not persistently rewrite old asset rows.
 
 ## Next Steps
-1. Amend the commit with the final commit reference in `GIT_NOTES.md`.
-2. Push `main` to `origin` and verify the remote head.
+1. No follow-up is required for this scoped delivery.
 
 ## Notes For Next Session
 Keep the asset model resolver provenance-first. When changing illustration UI or logic, rebuild both desktop and Android, install and exercise the affected native flows before delivery.
