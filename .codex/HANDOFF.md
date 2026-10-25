@@ -3,7 +3,7 @@
 Last updated: 2026-10-26 02:04 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: implementation complete; final commit and push pending
+Status: implementation committed; push pending
 
 ## Current Goal
 交付插图一键生成、角色合并等频率修复、插画工作台提示词模板选择，以及合并输出阅读进度持久化；完成目标项目的桌面与 Android 安装验收。
@@ -51,3 +51,4 @@ Status: implementation complete; final commit and push pending
 
 ## Next Steps
 - Review staged diff, commit all intended source/tests/docs, and push the accepted commit to `origin/main`.
+

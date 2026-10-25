@@ -1531,3 +1531,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: `cargo fmt --all -- --check`; server illustration tests 27/27; UI unit suite 283 passed, 95 skipped, 0 failed; contracts 102 definitions/42 HTTP operations/5 bridge commands; UI typecheck; serial desktop installer build, Android arm64 release build, and strict release check all passed.
 - Final artifacts: Windows EXE `0A4858BFDC6840DE6514C603815263EAFDFE44F6D332D8B83D93F16A3DDFA5E5`; MSI `E28D3BEFFE88CF38F5451DBF8BA9645405F8FC812343763742C2E8E5840B6B33`; NSIS `43AD4A5A31DB9DB9F88BF609345961D2AEC75C11F2CB5A9DF6EF4B51C01376DF`; Android APK `9DB6971556A1305A2ACFC596C7B7B6CB5ACA75E3B79ED4252BC402B33B866644`.
 - Native evidence and dimensions/safe-area data: `.codex/acceptance-image/20261025/illustration-batch/acceptance-receipt-final.json`; generated packages and screenshots remain ignored.
+
+- Implementation commit: 178a358 (eat: add illustration batches and reader resume).
