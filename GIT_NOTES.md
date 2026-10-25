@@ -6,7 +6,7 @@
 - Final UI370pass/0skip, skin25pass; full Rust452pass/1existingignored plus final provider3 and model HTTP3 targeted passes. Contracts96definitions/35HTTP/5bridge, types/fmt/diff passed.
 - Both final packages installed and opened:22 configurations/195 default-tier options per platform, all resolution tiers, live44-model catalog including37 A2E profiles, keyboard behavior, native screenshots and restart hashes passed.401 pure AI2API mappings passed; no paid image requests or AI2API source edits.
 - Each platform's22 temporary models removed; Windows8 models/30 jobs and Android11 models/16 jobs preserved. Runtime evidence, packages and private data stay ignored. Source details/checksums: docs/a2e-image-ratios.md.
-- User explicitly authorizes commit and push after acceptance. The concurrent disk-maintenance commits below remain intact. Implementation commit will be recorded after creation.
+- User explicitly authorizes commit and push after acceptance. The concurrent disk-maintenance commits below remain intact. Implementation commit `85d48aa` was pushed to origin/main after native acceptance; this follow-up documentation commit records delivery.
 - Rollback: revert this scoped release; schema remains28. Retain backups when testing an older client against persisted revision3 capability metadata.
 
 # 2026-10-25 — C/D disk audit and safe cleanup

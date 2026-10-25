@@ -1,15 +1,15 @@
 # Project Handoff
 
-Last updated: 2026-10-25 09:46 Asia/Shanghai
+Last updated: 2026-10-25 09:48 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 Deliver A2E official ratio/resolution support, lowest-tier defaults, model picker focus and Windows/Android template-name centering; build/install/inspect both, then commit and push as authorized.
 
 ## Current Position
-Release q (20261025q, schema28) is built, installed and fully accepted on both native platforms. Product changes are ready for commit/push over4bcc3bf. Concurrent maintenance commits and notes are preserved.
+Release q (20261025q, schema28) is built, installed and fully accepted on both native platforms. Implementation commit85d48aa has been pushed to origin/main; delivery notes follow in a documentation commit. Concurrent maintenance commits and notes are preserved.
 
 ## Recent Actions
 - Shared profiles cover19 bare A2E generation models and old names; revision3 capabilities persist through create/update/startup/sync.
@@ -33,13 +33,13 @@ Release q (20261025q, schema28) is built, installed and fully accepted on both n
 - Restart22 model hashes unchanged each; cleanup preserves Windows8models30jobs, Android11models16jobs. No edits to manuscripts/templates/images.
 
 ## Blockers / Risks
-- No implementation blocker; commit/push verification remains.
+- None. Implementation and native acceptance are complete; final documentation push is the only remaining delivery action.
 - Unknown model names keep conservative or explicit metadata. Actual paid A2E generation was not run; HTTP transport and local relay conversion are tested.
 - Unrelated disk cleanup blocked supplementary deletions remain untouched; see docs/maintenance/disk-cleanup-2026-10-25.md.
 
 ## Next Steps
-1. Commit only intentional source/contracts/generated frontend/docs, then push origin/main without force under user authorization.
-2. Record implementation commit and successful push; verify remote HEAD equals local and working tree is clean.
+1. No remaining product changes. Final delivery notes are committed and pushed immediately after this update; verify origin/main matches HEAD.
+2. Future model additions should update reviewed profiles with official evidence and increment source revision.
 
 ## Notes For Next Session
 - Final artifacts: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk and target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe.
