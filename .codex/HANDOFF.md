@@ -1,52 +1,44 @@
 # Project Handoff
 
-Last updated: 2026-10-25 11:14 Asia/Shanghai
+Last updated: 2026-10-25 13:58 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-让资产库的每张图片显示生图模型，并兼容旧资产；保留手动提示词保存、载入和删除能力。
+将插图预设一键生成生图提示词中的 3D 预设调整为参考图所示的中国玄幻国漫 3D 方向，并先用 GPT Image 2.5 Sunburst 做真实成图验证。风格描述保持通用，不引用具体作品名称。
 
 ## Current Position
-实现、编译、安装、双端真实验收、提交和推送均已完成。资产模型信息优先读取资产 provenance，再从任务参数和当前模型目录补全名称；服务端会为旧资产补充已删除模型的名称与远程模型 ID，未改写历史资产记录。
+通用风格锚点已在 RENovel 当前场景任务中使用 AI2API GPT Image 2.5 Sunburst 真实生成环境图和人物立绘；原图检查显示二者都保持参考图方向。模板实现已更新，保留 `japanese_game_cg` ID 兼容历史输入。
 
 ## Recent Actions
-- UI 资产卡片和预览弹窗显示模型名称与远程模型 ID；上传图片和未记录来源有明确回退文案。
-- 服务端工作区响应按资产 provenance 查找模型记录，即使模型已软删除也补充历史名称和 capability 远程 ID。
-- 增加旧资产模型展示、已删除模型补全的回归测试。
-- 保留原有手动提示词保存、载入和历史删除实现（已在 `542ada7` 提交）。
-- 重新构建 Windows EXE/MSI/NSIS 与 Android arm64 APK，并安装到 Windows WebView2 和 `renovel-test` 模拟器。
+- 用竖屏 2:3 的成年幻想女性角色、成年男性人物立绘和玄幻山城环境测试同一风格锚点，验证面部体块、分束发丝、PBR 材质、轮廓光、体积雾、接触阴影、景深和三维空间层次。
+- 更新 `apps/server/src/illustration_prompts.rs` 的 3D 风格指令，加入通用于人物、群像、动作、环境、建筑、道具和封面的中国玄幻国漫 3D 描述；移除具体作品名，只保留可迁移的视觉特征和反摄影/二维/塑料感约束。
+- 更新 3D UI 卡片说明、生成后的公共 bundle、提示词来源文档与 Rust/UI 回归断言。
+- 真实生成资产保留在当前本地运行时数据中；未写入 Git 或 handoff 的凭据、原始认证信息。
 
 ## Changed / Relevant Files
-- `apps/ui/src/illustrations/components.tsx`: 资产模型 provenance 解析、卡片/预览展示。
-- `apps/ui/src/illustrations/workspace.tsx`: 向资产库传递任务和模型目录。
-- `apps/ui/src/illustrations/types.ts`: 保留任务请求参数以解析远程模型。
-- `apps/ui/src/illustrations/styles.css`: 模型标签布局。
-- `apps/server/src/illustrations.rs`: 旧资产模型 provenance 响应补全。
-- `apps/server/src/illustration_tests.rs`: 已删除模型历史 provenance 回归测试。
-- `apps/ui/test/illustrations.test.mjs`: 旧资产、当前模型和上传来源展示回归测试。
-- `apps/ui/public/workbench/illustrations.js`, `illustrations.css`: 构建后的工作台资源。
+- `apps/server/src/illustration_prompts.rs`: 3D 预设的系统风格指令及回归断言。
+- `apps/ui/src/illustrations/state.ts`: 3D 卡片说明。
+- `apps/ui/public/workbench/illustrations.js`: 由源码重新生成的公共 bundle。
+- `apps/ui/test/illustrations.test.mjs`: 3D 卡片文案断言。
+- `docs/illustration-prompt-sources.md`: 当前 v5 3D 风格规则说明。
 
 ## Validation
-- UI typecheck、lint、`git diff --check` 通过；单元测试 373 个：279 passed、94 environment-skipped、0 failed。
-- `renovel-server` targeted test `workspace_enriches_deleted_image_model_provenance` 通过；仅保留既有 Rust warning。
-- Windows 构建：`target/release/renovel-native.exe`、MSI、NSIS 均成功。
-- Android 构建：arm64 APK 成功，`apksigner` v2 验证通过。
-- 资产库真实验收：Windows 3 张、Android 1 张旧资产均显示历史模型信息；截图在 `.codex/acceptance-image/20261025/asset-model/`。
-- 手动提示词真实验收：Windows/Android 均完成输入、保存、载入、删除；截图在 `.codex/acceptance-image/20261025/manual-prompt/`。
-
-## Release Artifacts
-- Windows EXE: 30,035,456 bytes, SHA-256 `787C0B432C438A98BF3392620F4A1998FA8ADA8A9BAAEC5DDEA919B52B005344`。
-- Windows MSI: 12,390,400 bytes, SHA-256 `85BAC47FEEC19AE02FED056DF588ABB2FFE22B8905A5061F0A8F6279B0132629`。
-- Windows NSIS: 8,047,086 bytes, SHA-256 `F3040119AC5428409F760D0CD9DF2B359637B8DE86C7DDDA14B4FD9EC6ABEAC2`。
-- Android APK: 36,954,702 bytes, SHA-256 `35B17CC919ECC56B96B13FF78743571B71A95993763312531433A083B673BF4A`。
+- `cargo fmt --all -- --check` -> passed.
+- `cargo test -p renovel-server illustration_prompts` -> 14 passed, 0 failed.
+- `npm.cmd --prefix apps/ui run typecheck` -> passed.
+- `node --test test/illustrations.test.mjs` -> 46 passed, 0 failed.
+- `npm.cmd --prefix apps/ui run test:unit` -> 373 total, 279 passed, 94 environment-skipped, 0 failed.
+- `git diff --check` -> passed.
+- Real Sunburst generation -> completed and visually checked against the attached reference for environment and character variants, including a final run without any work-specific reference phrase.
 
 ## Blockers / Risks
-None known. Runtime databases, screenshots, credentials and build outputs remain ignored; source changes do not persistently rewrite old asset rows.
+- `japanese_game_cg` remains the persisted style ID for backward compatibility; only its wording and UI description changed.
+- The real generated image is runtime test data and is intentionally not committed.
 
 ## Next Steps
-1. No follow-up is required for this scoped delivery.
+No required follow-up. Implementation commit `c2d2e13` and the earlier alignment commit `02da9d6` are local; runtime-generated test assets remain outside Git.
 
 ## Notes For Next Session
-Keep the asset model resolver provenance-first. When changing illustration UI or logic, rebuild both desktop and Android, install and exercise the affected native flows before delivery.
+The tested visual target is polished Chinese fantasy donghua 3D: stylized-realistic East Asian facial forms, modeled hair, PBR materials, soft subsurface scattering, rim light, contact shadows, cinematic depth and soft glow; avoid photo, flat 2D linework, cel shading and plastic surfaces.
