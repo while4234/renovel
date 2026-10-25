@@ -3,13 +3,13 @@
 Last updated: 2026-10-25 08:15 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 Deliver official A2E image ratios persisted across gateways, automatic portrait defaults on model switch, ratio-only output notices, and Android template-name alignment. User requires both packages installed and screenshot-verified before commit/push.
 
 ## Current Position
-Release m (20261025m/schema28) complete and installed on Windows and Android emulator. All scoped acceptance passed. Commit/push authorized and next.
+Release m (20261025m/schema28) complete and installed on Windows and Android emulator. All scoped acceptance passed. Implementation75bd06e committed and pushed to origin/main; final delivery notes follow.
 
 ## Recent Actions
 - Shared reviewed profiles cover13 A2E models, exact names with gateway prefixes, official pixel presets for Qwen; Flux excludes21:9.
@@ -41,8 +41,8 @@ Release m (20261025m/schema28) complete and installed on Windows and Android emu
 - A Windows test firewall permission dialog appeared; no permission was granted or security setting changed. Native WebView screenshots verified actual installed content.
 
 ## Next Steps
-1. Commit reviewed sources/docs, push to origin/main as explicitly requested.
-2. Update this handoff with implementation commit and completed push.
+1. No remaining work for this scoped request; use installed release m or the documented packages.
+2. Future model additions should update the reviewed shared profiles and increment source revision with official evidence.
 
 ## Notes For Next Session
 - APK: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk; Windows installer: target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe.

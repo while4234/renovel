@@ -4,7 +4,7 @@
 - Model switching prefers native2:3, then another portrait/available size; changed dimensions clear stale prompts. Output notices compare ratios with2% tolerance. Android template name wrapper/input now align vertically at44px.
 - Rust441pass/1existingignored, UI366pass/0skip, skin25pass; typecheck/contracts/fmt/diff passed. Android then Windows built, installed, opened, screenshot-checked, restarted and verified. Both platforms display110 choices across13 models. Real AI2API catalog64 includes50 correctly profiled A2E aliases/operations.
 - Temporary model fixtures cleaned; existing model/job records unchanged.70 Windows business tables unchanged; only model tombstones and sync metadata reflect testing. No paid generation, manuscript/prompt/image data or secrets enter Git.
-- Evidence, source links, package hashes and limits: docs/a2e-image-ratios.md. User explicitly authorized commit and push after installed acceptance. Implementation commit pending.
+- Evidence, source links, package hashes and limits: docs/a2e-image-ratios.md. User explicitly authorized commit and push after installed acceptance. Implementation commit75bd06e pushed to origin/main after acceptance; delivery handoff updated in the following documentation commit.
 - Rollback: revert this scoped commit; schema remains28. Persisted official profiles may remain in model config, so keep the pre-upgrade local backup when testing older clients.
 
 # 2026-10-25 — Shared model picker and persistent image-history cleanup
