@@ -48,7 +48,7 @@ export interface PromptDraft {
 }
 export interface ImageJob {
   id: string; status: string; error?: string | null; assetId?: string | null; createdAt: number;
-  request: ImageInput & { effectivePrompt: string; modelId: string; promptDraftId?: string | null };
+  request: ImageInput & { effectivePrompt: string; modelId: string; promptDraftId?: string | null; parameters?: Record<string, unknown> };
 }
 export interface Placement {
   id: string; sceneId: string; assetId: string; status: string; caption: string; afterByte?: number;

@@ -1,3 +1,12 @@
+# 2026-10-25 — Asset-library model provenance and old-asset compatibility
+
+- User requested that every illustration asset show the image-generation model, including old asset rows whose model configuration may already be soft-deleted. The resolver is provenance-first, then supplements task parameters and the current model catalog; imported images and missing provenance have explicit fallback labels.
+- Server workspace responses enrich legacy asset provenance from retained model records without rewriting the stored asset row. Deleted model records can still provide the historical display name and capability remote model ID.
+- Validation: UI typecheck/lint/contracts/diff passed; UI unit suite 373 total with 279 passed, 94 environment-skipped, 0 failed; targeted server legacy-provenance test passed. Windows and Android installed acceptance passed for model labels and the existing manual prompt save/load/delete flow.
+- Release artifacts: Windows EXE `787C0B432C438A98BF3392620F4A1998FA8ADA8A9BAAEC5DDEA919B52B005344`, MSI `85BAC47FEEC19AE02FED056DF588ABB2FFE22B8905A5061F0A8F6279B0132629`, NSIS `F3040119AC5428409F760D0CD9DF2B359637B8DE86C7DDDA14B4FD9EC6ABEAC2`, Android APK `35B17CC919ECC56B96B13FF78743571B71A95993763312531433A083B673BF4A`.
+- Acceptance screenshots and receipts remain ignored under `.codex/acceptance-image/20261025/`; no credentials or runtime databases were added. User explicitly authorized commit and push to `origin/main`.
+- Implementation commit: `19c3d96` (`feat: show image generation models in asset library`); push is the next delivery step.
+
 # 2026-10-25 — A2E resolution controls and final native alignment
 
 - Release q (20261025q/schema28) covers19 bare-name A2E generation models plus old prefixes. Official profile revision3 persists ratios, resolution parameter/options and native tier sizes; manual limits remain authoritative across relays.

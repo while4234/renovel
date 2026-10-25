@@ -153,6 +153,39 @@ fn image_models(state: &AppState) -> Result<Vec<Value>, Response> {
         .collect())
 }
 
+pub(super) fn enrich_asset_model_provenance(
+    storage: &renovel_storage::Storage,
+    assets: &mut [ImageAsset],
+) {
+    for asset in assets {
+        let Some(provenance) = asset.provenance.as_object_mut() else {
+            continue;
+        };
+        let Some(model_id) = provenance
+            .get("modelId")
+            .and_then(Value::as_str)
+            .and_then(|value| value.parse::<EntityId>().ok())
+        else {
+            continue;
+        };
+        let Ok(record) = storage.get_model_record(model_id) else {
+            continue;
+        };
+        provenance
+            .entry("modelName".to_owned())
+            .or_insert_with(|| json!(record.model.display_name));
+        if provenance.get("remoteModelId").is_none() {
+            let config =
+                serde_json::from_str::<Value>(&record.model.config_json).unwrap_or_default();
+            if let Ok(capability) = image_capability_for_config(&record.model.model_id, &config) {
+                if let Some(remote_model_id) = capability.generation_model_id {
+                    provenance.insert("remoteModelId".to_owned(), json!(remote_model_id));
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn validate_text_defaults(storage: &Storage, provider_json: &str) -> Result<(), String> {
     let provider: Value =
         serde_json::from_str(provider_json).map_err(|_| "模型默认配置格式无效".to_owned())?;
@@ -226,6 +259,7 @@ async fn workspace(
 }
 fn build_workspace(state: AppState, project_id: EntityId, query: WorkspaceQuery) -> ApiResult {
     let service = service(&state)?;
+    let store = storage(&state)?;
     service.refresh_characters(project_id).map_err(error)?;
     let mut characters = service
         .list_characters(project_id, query.character_page.unwrap_or(1))
@@ -257,13 +291,17 @@ fn build_workspace(state: AppState, project_id: EntityId, query: WorkspaceQuery)
             .take(5)
             .collect();
     }
+    let mut assets = service
+        .list_assets(project_id, ImageAssetFilter::default())
+        .map_err(error)?;
+    enrich_asset_model_provenance(&store, &mut assets);
     Ok(Json(json!({
         "projectName": storage(&state)?.get_project(project_id).map_err(|err| storage_error_response(err).into_response())?.name,
         "characters":characters, "characterIndex":index,
         "characterRedirects":service.character_redirects(project_id).map_err(error)?,
         "identityRecovery":storage(&state)?.illustration_identity_recovery_status(project_id).map_err(|err| storage_error_response(err).into_response())?,
         "scenes":service.list_scenes(project_id, query.chapter_id.as_deref()).map_err(error)?,
-        "assets":service.list_assets(project_id, ImageAssetFilter::default()).map_err(error)?,
+        "assets":assets,
         "jobs":service.list_jobs(project_id).map_err(error)?,
         "placements":service.list_placements(project_id, query.chapter_id.as_deref()).map_err(error)?,
         "cover":service.get_cover(project_id).map_err(error)?,

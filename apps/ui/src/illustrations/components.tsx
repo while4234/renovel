@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { IllustrationClient } from "./client";
-import type { ImageAsset } from "./types";
+import type { ImageAsset, ImageJob, ImageModel } from "./types";
 import { imageAspectRatioMismatch, styleLabel } from "./state";
 
 export function Notice({ children, error = false }: { children?: ReactNode; error?: boolean }) {
@@ -47,8 +47,38 @@ export function assetDeletionError(reason: unknown): string {
   }
   return message;
 }
-export function AssetLibrary({ assets, client, selectedIds = [], onSelect, onApplyCover, onInsert, onRemove, onSaved, coverId, primaryPortraitId, onSetPrimaryPortrait }: {
-  assets: ImageAsset[]; client: IllustrationClient; selectedIds?: string[]; coverId?: string | null;
+type JsonRecord = Record<string, unknown>;
+function asRecord(value: unknown): JsonRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as JsonRecord : {};
+}
+function firstText(...values: unknown[]): string | null {
+  for (const value of values) if (typeof value === "string" && value.trim()) return value.trim();
+  return null;
+}
+export interface AssetModelInfo { label: string; title: string; }
+export function assetModelInfo(asset: ImageAsset, jobs: ImageJob[] = [], models: ImageModel[] = []): AssetModelInfo {
+  const provenance = asRecord(asset.provenance);
+  const provider = asRecord(provenance.provider);
+  const recordedJobId = firstText(provenance.jobId);
+  const job = jobs.find(item => item.assetId === asset.id || item.id === recordedJobId);
+  const parameters = asRecord(job?.request.parameters);
+  const localModelId = firstText(provenance.modelId, job?.request.modelId);
+  const remoteModelId = firstText(provenance.remoteModelId, provider.remoteModelId, parameters.remoteModelId, provider.modelId);
+  const model = models.find(item => item.id === localModelId || item.generationModelId === remoteModelId || item.editModelId === remoteModelId);
+  const modelName = firstText(provenance.modelName, provider.modelName, model?.name);
+  const resolvedModelId = remoteModelId ?? firstText(model?.generationModelId, localModelId);
+  if (modelName && resolvedModelId && modelName !== resolvedModelId) {
+    const value = `${modelName} · ${resolvedModelId}`;
+    return { label: `生图模型：${value}`, title: `生图模型：${value}` };
+  }
+  if (modelName) return { label: `生图模型：${modelName}`, title: `生图模型：${modelName}` };
+  if (resolvedModelId) return { label: `生图模型：${resolvedModelId}`, title: `生图模型：${resolvedModelId}` };
+  const origin = firstText(provenance.origin, provider.origin);
+  if (origin === "import" || provenance.imported === true) return { label: "来源：上传图片", title: "来源：上传图片" };
+  return { label: "生图模型：未记录", title: "生图模型：未记录" };
+}
+export function AssetLibrary({ assets, client, jobs = [], models = [], selectedIds = [], onSelect, onApplyCover, onInsert, onRemove, onSaved, coverId, primaryPortraitId, onSetPrimaryPortrait }: {
+  assets: ImageAsset[]; client: IllustrationClient; jobs?: ImageJob[]; models?: ImageModel[]; selectedIds?: string[]; coverId?: string | null;
   onSelect?: (asset: ImageAsset) => void; onApplyCover?: (asset: ImageAsset) => Promise<void>;
   onInsert?: (asset: ImageAsset) => void; onRemove: (asset: ImageAsset) => Promise<void>; onSaved?: () => void;
   primaryPortraitId?: string | null; onSetPrimaryPortrait?: (assetId: string | null) => Promise<void>;
@@ -74,9 +104,9 @@ export function AssetLibrary({ assets, client, selectedIds = [], onSelect, onApp
   });
   return <section className="ri-library" aria-label="图片资产库"><div className="ri-section-heading"><h3>资产库 <span>{assets.length}</span></h3><p>原图按实际比例完整显示</p></div>
     {!deleting ? <Notice error>{error}</Notice> : null}
-    {!assets.length ? <Empty title="还没有图片资产">生成或上传后，图片会保存在当前项目中。</Empty> : <div className="ri-asset-grid">{assets.slice((current - 1) * 6, current * 6).map(asset => <article className={`ri-asset${selectedIds.includes(asset.id) ? " ri-selected" : ""}`} key={asset.id}>
+    {!assets.length ? <Empty title="还没有图片资产">生成或上传后，图片会保存在当前项目中。</Empty> : <div className="ri-asset-grid">{assets.slice((current - 1) * 6, current * 6).map(asset => { const modelInfo = assetModelInfo(asset, jobs, models); return <article className={`ri-asset${selectedIds.includes(asset.id) ? " ri-selected" : ""}`} key={asset.id}>
       <div className="ri-asset-preview"><AssetImage asset={asset} client={client} thumbnail label={`${styleLabel(asset.originStyleGroup)}生成图片`} /></div>
-      <div className="ri-asset-meta"><strong>{styleLabel(asset.originStyleGroup)}</strong><span>{asset.width} × {asset.height}</span>{coverId === asset.id ? <span className="ri-badge">当前封面</span> : null}{primaryPortraitId === asset.id ? <span className="ri-badge ri-primary-portrait-badge">主立绘</span> : null}</div>
+      <div className="ri-asset-meta"><strong>{styleLabel(asset.originStyleGroup)}</strong><span>{asset.width} × {asset.height}</span>{coverId === asset.id ? <span className="ri-badge">当前封面</span> : null}{primaryPortraitId === asset.id ? <span className="ri-badge ri-primary-portrait-badge">主立绘</span> : null}<span className="ri-asset-model" title={modelInfo.title}>{modelInfo.label}</span></div>
       <ImageSizeNotice asset={asset} />
       <div className="ri-actions"><button type="button" onClick={() => setPreview(asset)}>预览原图</button>{onSelect ? <button type="button" aria-pressed={selectedIds.includes(asset.id)} onClick={() => onSelect(asset)}>{selectedIds.includes(asset.id) ? "已选参考图" : "用作参考"}</button> : null}
         {onApplyCover ? <button type="button" disabled={Boolean(busy) || coverId === asset.id} onClick={() => void perform(asset.id, () => onApplyCover(asset))}>应用封面</button> : null}
@@ -85,8 +115,8 @@ export function AssetLibrary({ assets, client, selectedIds = [], onSelect, onApp
         <button type="button" disabled={Boolean(busy)} onClick={() => void perform(asset.id, async () => { if (await client.save(asset.projectId, asset.id)) onSaved?.(); })}>保存图片</button>
         <button className="ri-danger-text" type="button" disabled={Boolean(busy)} onClick={() => { setError(""); setDeleting(asset.id); }}>删除</button></div>
       {deleting === asset.id ? <div className="ri-delete-confirm" role="alert"><p>确认删除这张图片？正文中引用它的插图会同步移除，封面和主立绘绑定也会一并解除。图片删除后无法撤销。</p><p className="ri-hint">如仍有进行中或结果未确认的任务使用这张参考图，需要先等待任务结束，或核查后明确放弃追踪。</p><Notice error>{error}</Notice><div className="ri-actions"><button type="button" disabled={Boolean(busy)} onClick={() => { setDeleting(null); setError(""); }}>保留</button><button className="ri-danger" type="button" disabled={Boolean(busy)} onClick={() => void remove(asset)}>{busy === asset.id ? "正在删除…" : "确认删除"}</button></div></div> : null}
-    </article>)}</div>}
+    </article>; })}</div>}
     {pages > 1 ? <Pager page={current} totalPages={pages} total={assets.length} onChange={setPage} /> : null}
-    {preview ? <div className="ri-modal-mask" onClick={event => { if (event.target === event.currentTarget) setPreview(null); }}><section className="ri-modal ri-image-modal" role="dialog" aria-modal="true" aria-label="图片原图预览"><header><h3>原图预览</h3><button type="button" onClick={() => setPreview(null)} aria-label="关闭图片预览">关闭</button></header><AssetImage asset={preview} client={client} label="图片完整预览" /><p>{preview.width} × {preview.height} · {styleLabel(preview.originStyleGroup)}</p><ImageSizeNotice asset={preview} /></section></div> : null}
+    {preview ? <div className="ri-modal-mask" onClick={event => { if (event.target === event.currentTarget) setPreview(null); }}><section className="ri-modal ri-image-modal" role="dialog" aria-modal="true" aria-label="图片原图预览"><header><h3>原图预览</h3><button type="button" onClick={() => setPreview(null)} aria-label="关闭图片预览">关闭</button></header><AssetImage asset={preview} client={client} label="图片完整预览" /><p>{preview.width} × {preview.height} · {styleLabel(preview.originStyleGroup)} · {assetModelInfo(preview, jobs, models).label}</p><ImageSizeNotice asset={preview} /></section></div> : null}
   </section>;
 }

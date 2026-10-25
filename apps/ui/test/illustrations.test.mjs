@@ -24,7 +24,7 @@ const { paragraphPositions } = await load("apps/ui/src/illustrations/reader.tsx"
 const { GenerationPanel } = await load("apps/ui/src/illustrations/generation-panel.tsx");
 const { ModelEditor } = await load("apps/ui/src/illustrations/model-editor.tsx");
 const { JobHistory } = await load("apps/ui/src/illustrations/job-history.tsx");
-const { AssetLibrary } = await load("apps/ui/src/illustrations/components.tsx");
+const { AssetLibrary, assetModelInfo } = await load("apps/ui/src/illustrations/components.tsx");
 const { imageModelConfig, remoteGenerationChoice, storedImageCapability } = await load("apps/ui/src/illustrations/model-state.ts");
 const background = await load("apps/ui/src/illustrations/background-job-state.ts");
 const portrait = (id, targetId, style = "japanese_anime") => ({ id, projectId: "p", targetId, purpose: "character", originStyleGroup: style, width: 1024, height: 1536, mimeType: "image/png" });
@@ -346,6 +346,17 @@ test("portrait assets expose one primary marker and explicit set or clear action
   const html = renderToStaticMarkup(createElement(AssetLibrary, { assets: [portrait("a1", "a"), portrait("a2", "a")], client: inertClient, primaryPortraitId: "a1", onSetPrimaryPortrait: async () => {}, onRemove: async () => {} }));
   assert.equal((html.match(/ri-primary-portrait-badge/g) ?? []).length, 1);
   assert.ok(html.includes("取消主立绘")); assert.ok(html.includes("设为主立绘"));
+});
+test("asset cards retain recorded generation models for old images and enrich current names", () => {
+  const legacy = { ...portrait("legacy", "a"), provenance: { origin: "generation", modelId: "legacy-local-model" } };
+  const generated = { ...portrait("generated", "a"), provenance: { origin: "generation", modelId: "current-local-model", provider: { remoteModelId: "provider/image-v2" } } };
+  const uploaded = { ...portrait("uploaded", "a"), provenance: { origin: "import", imported: true } };
+  const models = [{ id: "current-local-model", name: "当前生图模型", generationModelId: "provider/image-v2", editModelId: "provider/image-v2-edit" }];
+  const html = renderToStaticMarkup(createElement(AssetLibrary, { assets: [legacy, generated, uploaded], client: inertClient, models, onRemove: async () => {} }));
+  assert.match(html, /生图模型：legacy-local-model/);
+  assert.match(html, /生图模型：当前生图模型 · provider\/image-v2/);
+  assert.match(html, /来源：上传图片/);
+  assert.equal(assetModelInfo(legacy).label, "生图模型：legacy-local-model");
 });
 test("the current character exposes its active jobs beside a disabled generation button", () => {
   const jobs = [

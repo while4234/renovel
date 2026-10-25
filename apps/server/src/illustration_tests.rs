@@ -293,6 +293,46 @@ async fn create_image(fixture: &Fixture, provider: &FakeProvider) -> Value {
     response["model"].clone()
 }
 
+#[tokio::test]
+async fn workspace_enriches_deleted_image_model_provenance() {
+    let fixture = Fixture::new();
+    let provider = FakeProvider::start().await;
+    let model = create_image(&fixture, &provider).await;
+    let model_id: EntityId = model["id"].as_str().unwrap().parse().unwrap();
+    let record = fixture.storage.get_model_record(model_id).unwrap();
+    fixture
+        .storage
+        .delete_model(model_id, record.model.revision)
+        .unwrap();
+    let project = fixture.project();
+    let mut assets = vec![renovel_domain::ImageAsset {
+        id: EntityId::new_v4(),
+        project_id: project,
+        purpose: "cover".to_owned(),
+        target_id: None,
+        blob_hash: "fixture".to_owned(),
+        mime_type: "image/png".to_owned(),
+        width: 1,
+        height: 1,
+        requested_size: None,
+        byte_len: 1,
+        origin_style_group: None,
+        prompt_draft_id: None,
+        provenance: json!({"origin":"generation","modelId":model_id}),
+        created_at: 0,
+    }];
+    crate::illustrations::enrich_asset_model_provenance(&fixture.storage, &mut assets);
+    assert!(
+        assets[0].provenance["modelName"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("Fixture image model"))
+    );
+    assert_eq!(
+        assets[0].provenance["remoteModelId"],
+        json!("openai-codex-oauth:gpt-image-2")
+    );
+}
+
 async fn create_text(fixture: &Fixture, provider: &FakeProvider, name: &str) -> EntityId {
     let (status, response) = request(
         &fixture.app,
