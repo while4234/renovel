@@ -17,15 +17,17 @@ the upstream model returns a different size; such differences are informational
 under the latest user acceptance criteria and never trigger automatic regeneration.
 
 Template v5 retains the strengthened 3D rules introduced after real output review
-and now targets the tested Chinese fantasy donghua 3D direction. It requests
-visibly modeled characters in a polished Chinese 3D animation render inspired by
-the early *Douluo Continent* 3D aesthetic: stylized-realistic East Asian facial
-forms, modeled hair strands, PBR materials, soft subsurface scattering,
-rim-light, contact shadows and consistent rendered character, prop and
-environment materials. It preserves the novel character's build, clothing and
-identity rather than substituting a thin idealized character, and rejects
-photography, flat 2D linework, cel shading and plastic-toy surfaces. The other
-three style presets are unchanged.
+and now targets the tested Chinese fantasy donghua 3D direction. The style is a
+general anchor for character portraits, pairs/groups, action scenes, environments,
+architecture, props and covers. It uses stylized-realistic East Asian facial
+forms and modeled hair when characters appear; PBR cloth, metal, leather, gem,
+stone, wood and energy materials apply to whatever the scene contains.
+Foreground, subject, background and lighting share one 3D scene space with soft
+subsurface scattering, rim light, environment reflections, contact shadows,
+moderate volumetric fog, cinematic depth of field and soft glow. It preserves the
+user's subject, identity, action, setting and composition while changing only the
+shared render language, and rejects photography, flat 2D linework, cel shading
+and plastic-toy surfaces. The other three style presets are unchanged.
 
 All drafting modes explicitly preserve the user's current clothing, body type,
 person count, props and actions in the final prompt. Current visual requirements

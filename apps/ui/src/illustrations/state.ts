@@ -2,7 +2,7 @@ import type { Capabilities, CharacterIndexEntry, GeneratorDraft, GenerationMode,
 
 export const IMAGE_STYLES: { id: StyleId; label: string; description: string }[] = [
   { id: "photorealistic", label: "真人", description: "自然摄影光影与真实材质" },
-  { id: "japanese_game_cg", label: "3D", description: "中国国漫 3D、玄幻角色渲染" },
+  { id: "japanese_game_cg", label: "3D", description: "中国国漫 3D、人物与场景统一渲染" },
   { id: "japanese_anime", label: "日漫", description: "二维动漫线条与赛璐璐上色" },
   { id: "korean_manhwa", label: "韩漫", description: "彩色条漫线条与细腻渐变" },
 ];

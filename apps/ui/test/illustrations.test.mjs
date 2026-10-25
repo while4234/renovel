@@ -330,7 +330,7 @@ const inertClient = new IllustrationClient(async () => { throw new Error("render
 const generationProps = { projectId: "p", purpose: "cover", targetId: null, title: "封面", workspace, client: inertClient, onRefresh: async () => {}, onJob: () => {}, onCharacterQuery: () => {}, onOpenCharacter: () => {} };
 test("actual text-to-image component renders all four style options", () => {
   const html = renderToStaticMarkup(createElement(GenerationPanel, generationProps));
-  for (const text of ["真人", "3D", "中国国漫 3D", "日漫", "韩漫", "提示词默认模型", "一键生成提示词"]) assert.ok(html.includes(text));
+  for (const text of ["真人", "3D", "中国国漫 3D、人物与场景统一渲染", "日漫", "韩漫", "提示词默认模型", "一键生成提示词"]) assert.ok(html.includes(text));
   assert.match(html, /<legend>画面风格<\/legend>/);
 });
 test("a manually entered prompt enables saving before one-click drafting", () => {
