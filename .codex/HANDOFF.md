@@ -3,7 +3,7 @@
 Last updated: 2026-10-26 02:04 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: implementation committed; push pending
+Status: delivered; pushed to origin/main
 
 ## Current Goal
 交付插图一键生成、角色合并等频率修复、插画工作台提示词模板选择，以及合并输出阅读进度持久化；完成目标项目的桌面与 Android 安装验收。
@@ -50,4 +50,4 @@ Status: implementation committed; push pending
 - Android native functional acceptance beyond layout and checkbox interaction is intentionally left for the user's own device test.
 
 ## Delivery
-- Implementation commit `178a358` (`feat: add illustration batches and reader resume`) contains the source, tests, and release documentation recorded above. Push this commit to `origin/main` without force-push.
+- Implementation commit `178a358` (`feat: add illustration batches and reader resume`) and follow-up handoff commits `3713717` and `b0e2f89` are pushed to `origin/main` without force-push.
