@@ -1,6 +1,6 @@
 # Project Handoff
 
-Last updated: 2026-10-25 13:12 Asia/Shanghai
+Last updated: 2026-10-25 13:14 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
@@ -46,7 +46,7 @@ Status: done
 - The real generated image is runtime test data and is intentionally not committed.
 
 ## Next Steps
-The rule and acceptance documentation commit is ready to push to `origin/main`; runtime-generated test assets remain outside Git.
+The rule and acceptance documentation commits `892df20` and `f652cb5` were pushed to `origin/main`; runtime-generated test assets remain outside Git.
 
 ## Notes For Next Session
 The tested visual target is polished Chinese fantasy donghua 3D: stylized-realistic East Asian facial forms, modeled hair, PBR materials, soft subsurface scattering, rim light, contact shadows, cinematic depth and soft glow; avoid photo, flat 2D linework, cel shading and plastic surfaces.

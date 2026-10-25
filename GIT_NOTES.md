@@ -5,6 +5,7 @@
 - Installed acceptance for this 3D style delivery: Windows NSIS installer `02DD98BD42165F97CD4A9B201E3888511CAF3613C865648D20322190E7D12F1A` (8,049,831 bytes), installed executable `21925E83FE88F9D64A2449C63717829655E8263C9A41A1D2A32FBFC3612956FA`; Android arm64 APK `6D5B4ADA26B269A544D53BBC3D370FBC5B2820088AF937EAF425C2946844EA03` (36,954,502 bytes), `adb install -r` successful on API 37 `renovel-test` with native 390x844 UI screenshot reviewed.
 - Windows installed app opened the project and illustration workbench; Android installed app opened the same affected workbench and confirmed the reusable 3D card text. User confirmed final acceptance. Local evidence and receipt: `.codex/acceptance-image/20261025/3d-style-final/dual-platform-acceptance-receipt.json`; generated images, packages, screenshots and runtime data remain ignored.
 - Validation: desktop installer build, Android release build and clean post-commit `release:check` passed with `sourceWorktreeDirty: false`; existing Rust/UI/typecheck/illustration tests and the real GPT Image 2.5 Sunburst visual check remain recorded below. The accepted commits are ready to push to `origin/main`.
+- Delivery: `892df20` and `f652cb5` were pushed to `origin/main` without force-push after the user confirmed final acceptance.
 
 # 2026-10-25 — General 3D illustration style anchor
 
