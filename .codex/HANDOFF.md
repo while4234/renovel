@@ -49,6 +49,5 @@ Status: implementation committed; push pending
 - Existing unrelated Rust dead-code/compiler warnings remain.
 - Android native functional acceptance beyond layout and checkbox interaction is intentionally left for the user's own device test.
 
-## Next Steps
-- Review staged diff, commit all intended source/tests/docs, and push the accepted commit to `origin/main`.
-
+## Delivery
+- Implementation commit `178a358` (`feat: add illustration batches and reader resume`) contains the source, tests, and release documentation recorded above. Push this commit to `origin/main` without force-push.
