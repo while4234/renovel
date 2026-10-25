@@ -1,3 +1,11 @@
+# 2026-10-25 — C/D disk audit and safe cleanup
+
+- Starting baseline: `ac43b95`; the working tree was clean. Deleted 87 reviewed ignored/generated/cache targets across C/D, including 35.11 GiB logical of reNovel artifacts. Actual available space increased about 49.42 GiB overall (C: 8.80 to 12.93 GiB; D: 21.54 to 66.82 GiB).
+- Before these documentation edits, all 388 tracked files and both current release installers retained identical SHA-256 hashes. Source, database/media originals, current packages, active emulator and toolchains remain intact. Rebuild deleted targets when needed; deleted dumps and redundant old build outputs have no filesystem undo.
+- Five supplementary targets totaling 18.32 GiB were rejected before execution with `blocked by policy` and remain untouched. User-selectable literal commands and complete local receipts are in `D:\DiskCleanupReports\20261025`.
+- Scope and limits: `docs/maintenance/disk-cleanup-2026-10-25.md`. No product tests/build were needed; metadata, absence checks and hashes were verified. Only maintenance notes/handoff are committed; no remote push is authorized by this task.
+- Maintenance commit is the latest commit touching the dated maintenance record; inspect with `git log -1 --format="%h %s" -- docs/maintenance/disk-cleanup-2026-10-25.md`.
+
 # 2026-10-25 — Official A2E image ratios and native portrait defaults
 
 - Release m (20261025m/schema28) adds shared official profiles for13 A2E models; capability snapshots and source/version persist in models.config_json on create/update/open/sync. Exact names work across gateways while explicit limits remain authoritative.
