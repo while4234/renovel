@@ -36,6 +36,10 @@ use uuid::Uuid;
 const SCHEMA_VERSION: i64 = 28;
 const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 28;
 mod chapter_index;
+mod model_image_capabilities;
+use model_image_capabilities::{
+    model_config_with_image_capability, refresh_image_model_capabilities,
+};
 pub mod illustration_prompt_tasks;
 mod illustrations;
 mod sync_package;
@@ -1270,6 +1274,7 @@ impl Storage {
         configure_connection(&connection)?;
         migrate(&connection)?;
         recover_legacy_rewrite_pointers(&connection)?;
+        refresh_image_model_capabilities(&connection)?;
         let mut readers = Vec::new();
         for _ in 0..4 {
             let reader =
@@ -2142,6 +2147,8 @@ impl Storage {
             .unwrap_or(false);
         validate_model_fields(provider, model_id, display_name)?;
         validate_model_config(config_json)?;
+        let normalized = model_config_with_image_capability(provider, model_id, config_json)?;
+        let config_json = normalized.as_ref();
         let config_hash = digest(config_json.as_bytes());
         let connection = self.lock()?;
         let transaction = connection.unchecked_transaction()?;
@@ -6499,6 +6506,8 @@ impl Storage {
     ) -> Result<ModelRecord, StorageError> {
         validate_model_fields(provider, model_id, display_name)?;
         validate_model_config(config_json)?;
+        let normalized = model_config_with_image_capability(provider, model_id, config_json)?;
+        let config_json = normalized.as_ref();
         let id = Uuid::new_v4();
         let config_hash = digest(config_json.as_bytes());
         let credential_ref = credential_ref.unwrap_or_default();
@@ -6538,6 +6547,8 @@ impl Storage {
     ) -> Result<ModelRecord, StorageError> {
         validate_model_fields(provider, model_name, display_name)?;
         validate_model_config(config_json)?;
+        let normalized = model_config_with_image_capability(provider, model_name, config_json)?;
+        let config_json = normalized.as_ref();
         let connection = self.lock()?;
         let transaction = connection.unchecked_transaction()?;
         let current = transaction

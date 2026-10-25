@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { IllustrationClient } from "./client";
 import type { ImageAsset } from "./types";
-import { styleLabel } from "./state";
+import { imageAspectRatioMismatch, styleLabel } from "./state";
 
 export function Notice({ children, error = false }: { children?: ReactNode; error?: boolean }) {
   return children ? <div className={`ri-notice${error ? " ri-notice-error" : ""}`} role={error ? "alert" : "status"}>{children}</div> : null;
@@ -10,9 +10,8 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   return <div className="ri-empty"><span className="ri-empty-mark" aria-hidden="true">◇</span><strong>{title}</strong>{children ? <p>{children}</p> : null}</div>;
 }
 function ImageSizeNotice({ asset }: { asset: ImageAsset }) {
-  const actualSize = `${asset.width}x${asset.height}`;
-  if (!asset.requestedSize || asset.requestedSize === actualSize) return null;
-  return <p className="ri-size-warning" role="status">模型返回尺寸与所选尺寸不同：请求 {asset.requestedSize.replace("x", " × ")}，实际 {asset.width} × {asset.height}。已完整保留原图。</p>;
+  if (!asset.requestedSize || !imageAspectRatioMismatch(asset.requestedSize, asset.width, asset.height)) return null;
+  return <p className="ri-size-warning" role="status">模型返回的画面比例与所选比例不同：请求 {asset.requestedSize.replace("x", " × ")}，实际 {asset.width} × {asset.height}。已完整保留原图。</p>;
 }
 export function AssetImage({ asset, client, label, className = "", thumbnail = false }: { asset: ImageAsset; client: IllustrationClient; label: string; className?: string; thumbnail?: boolean }) {
   const container = useRef<HTMLDivElement>(null);

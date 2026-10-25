@@ -1,3 +1,12 @@
+# 2026-10-25 — Official A2E image ratios and native portrait defaults
+
+- Release m (20261025m/schema28) adds shared official profiles for13 A2E models; capability snapshots and source/version persist in models.config_json on create/update/open/sync. Exact names work across gateways while explicit limits remain authoritative.
+- Model switching prefers native2:3, then another portrait/available size; changed dimensions clear stale prompts. Output notices compare ratios with2% tolerance. Android template name wrapper/input now align vertically at44px.
+- Rust441pass/1existingignored, UI366pass/0skip, skin25pass; typecheck/contracts/fmt/diff passed. Android then Windows built, installed, opened, screenshot-checked, restarted and verified. Both platforms display110 choices across13 models. Real AI2API catalog64 includes50 correctly profiled A2E aliases/operations.
+- Temporary model fixtures cleaned; existing model/job records unchanged.70 Windows business tables unchanged; only model tombstones and sync metadata reflect testing. No paid generation, manuscript/prompt/image data or secrets enter Git.
+- Evidence, source links, package hashes and limits: docs/a2e-image-ratios.md. User explicitly authorized commit and push after installed acceptance. Implementation commit pending.
+- Rollback: revert this scoped commit; schema remains28. Persisted official profiles may remain in model config, so keep the pre-upgrade local backup when testing older clients.
+
 # 2026-10-25 — Shared model picker and persistent image-history cleanup
 
 - User explicitly requested final Android/Windows packaging, real installed testing, commit and push. This authorization includes the existing local illustration implementation commit; push target is origin/main, no force push.

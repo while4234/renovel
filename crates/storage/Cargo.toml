@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+renovel-capabilities = { path = "../capabilities" }
 base64 = "0.22.1"
 renovel-domain = { path = "../domain" }
 renovel-sync = { path = "../sync" }

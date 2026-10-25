@@ -3513,6 +3513,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "image",
+ "renovel-capabilities",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -3562,6 +3563,7 @@ name = "renovel-storage"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "renovel-capabilities",
  "renovel-domain",
  "renovel-sync",
  "rusqlite",

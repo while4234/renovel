@@ -7,6 +7,17 @@ export const IMAGE_STYLES: { id: StyleId; label: string; description: string }[]
   { id: "korean_manhwa", label: "韩漫", description: "彩色条漫线条与细腻渐变" },
 ];
 export const PURPOSE_LABELS = { cover: "封面", character: "角色立绘", scene: "场景插图" };
+
+/** Providers may resize or round their native output. Only a material change
+ * in shape needs attention; actual pixels remain recorded on the asset. */
+export function imageAspectRatioMismatch(requestedSize: string | null | undefined, width: number, height: number): boolean {
+  const match = requestedSize?.match(/^(\d+)x(\d+)$/);
+  if (!match || width <= 0 || height <= 0) return false;
+  const requestedWidth = Number(match[1]), requestedHeight = Number(match[2]);
+  if (!requestedWidth || !requestedHeight) return false;
+  const actual = width * requestedHeight, requested = height * requestedWidth;
+  return Math.abs(actual - requested) / Math.max(actual, requested) > 0.02;
+}
 export const RUNNING_STATUSES = new Set(["queued", "running", "sending", "sent", "generating", "processing", "pending"]);
 
 /** Resolve only at the UI boundary; stored task and prompt provenance stays untouched. */
@@ -103,12 +114,23 @@ export function styleLabel(id?: string | null): string {
 export function ratioFromSize(size: string): string {
   const [width, height] = size.split("x").map(Number);
   if (!width || !height) return size;
-  const known: [number, number][] = [[1, 1], [3, 2], [2, 3], [4, 3], [3, 4], [16, 9], [9, 16]];
+  const known: [number, number][] = [[1, 1], [3, 2], [2, 3], [4, 3], [3, 4], [16, 9], [9, 16], [21, 9]];
   const ratio = known.find(([w, h]) => Math.abs(width / height - w / h) < 0.025);
   return ratio ? ratio.join(":") : `${width}:${height}`;
 }
 export function supportedSize(current: string, options: SizeOption[]): boolean {
   return options.some(option => option.size === current);
+}
+export function preferredImageSize(options: SizeOption[]): string | undefined {
+  const portrait = options.find(option => option.ratio === "2:3");
+  if (portrait) return portrait.size;
+  const ratio = (option: SizeOption) => {
+    const [width, height] = option.size.split("x").map(Number);
+    return width / height;
+  };
+  const alternatives = options.filter(option => ratio(option) > 0 && ratio(option) < 1);
+  alternatives.sort((a, b) => Math.abs(ratio(a) - 2 / 3) - Math.abs(ratio(b) - 2 / 3));
+  return alternatives[0]?.size ?? options.find(option => option.ratio === "1:1")?.size ?? options[0]?.size;
 }
 export function isLegacyPromptTemplate(version?: string): boolean {
   return Boolean(version && /^illustration-(?:draft|prompt)-v[123]$/.test(version));

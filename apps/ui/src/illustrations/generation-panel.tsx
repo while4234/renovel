@@ -6,6 +6,7 @@ import { changeMode, changeSceneParticipants, imageInput, IMAGE_STYLES, initialD
 import { AssetImage, Notice, Pager } from "./components";
 import { GenerationProgress } from "./generation-progress";
 import { cacheSceneInstructions, loadSceneInstructions, savedSceneInstructions } from "./scene-instructions";
+import { preferredImageSize } from "./state";
 
 function loadPreferences(projectId: string): Partial<GeneratorDraft> {
   try {
@@ -61,6 +62,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   const savedSceneKey = useRef(scene?.draft?.charactersConfirmed ? JSON.stringify([savedSceneInstructions(scene), scene.draft.characterIds]) : "");
   const promptRequestId = useRef("");
   const modelEdited = useRef(false);
+  const preferPortraitForModel = useRef(false);
   const sizeEdited = useRef(Boolean(loadPreferences(projectId).requestedSize || savedDraft?.requestedSize || initialJob?.request.requestedSize));
   const submitting = useRef(false);
   const removedDrafts = useRef(new Set<string>());
@@ -129,13 +131,29 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   }, [client, projectId]);
   useEffect(() => {
     let active = true; setCapError(""); setCaps({ sizes: [], modes: [] });
-    void client.capabilities(draft.modelId).then(value => { if (active) setCaps(value); }).catch(reason => { if (active) setCapError(reason.message ?? String(reason)); });
+    void client.capabilities(draft.modelId).then(value => {
+      if (!active || currentDraft.current.modelId !== draft.modelId) return;
+      setCaps(value);
+      const current = currentDraft.current;
+      const chooseDefault = preferPortraitForModel.current || !supportedSize(current.requestedSize, value.sizes);
+      preferPortraitForModel.current = false;
+      const preferred = preferredImageSize(value.sizes);
+      if (chooseDefault && preferred && preferred !== current.requestedSize) {
+        stopPrompt();
+        sourcePromptId.current = undefined; sourceJobId.current = undefined;
+        sizeEdited.current = true;
+        setDraft(draft => ({ ...draft, requestedSize: preferred, effectivePrompt: "", promptDraft: null }));
+      }
+    }).catch(reason => { if (active) setCapError(reason.message ?? String(reason)); });
     return () => { active = false; };
   }, [client, draft.modelId]);
   useEffect(() => { savePreferences(projectId, draft, sizeEdited.current); }, [projectId, draft.requestedSize, draft.modelId]);
   const update = (patch: Partial<GeneratorDraft>, resetPrompt = false) => {
     if (resetPrompt || (patch.effectivePrompt !== undefined && !draft.promptDraft)) { sourcePromptId.current = undefined; sourceJobId.current = undefined; }
-    if (patch.modelId !== undefined) modelEdited.current = true;
+    if (patch.modelId !== undefined) {
+      modelEdited.current = true;
+      preferPortraitForModel.current = patch.modelId !== draft.modelId;
+    }
     if (patch.requestedSize !== undefined) sizeEdited.current = true;
     guard.current.edit(); setError("");
     setDraft(value => ({ ...value, ...patch, ...(resetPrompt ? { effectivePrompt: "", promptDraft: null } : {}) }));
@@ -245,7 +263,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     <div className="ri-segment" aria-label="生成方式">{(["text_to_image", "image_to_image"] as const).map(mode => <button type="button" key={mode} aria-pressed={draft.mode === mode} className={draft.mode === mode ? "ri-active" : ""} onClick={() => { if (mode === draft.mode) return; stopPrompt(); guard.current.edit(); setDraft(value => { const next = changeMode(value, mode); return purpose === "scene" ? withPrimaryPortraits(next, characters, assets) : next; }); }}>{mode === "text_to_image" ? "文生图" : "图生图"}</button>)}</div>
     <div className="ri-form-grid"><label className="ri-field"><span>图像模型</span><select value={draft.modelId} onChange={event => update({ modelId: event.target.value })}><option value="">选择已接入的图像模型</option>{workspace.models.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
       <label className="ri-field"><span>画面比例</span><select value={draft.requestedSize} onChange={event => update({ requestedSize: event.target.value }, true)}>{!sizeValid ? <option value={draft.requestedSize}>{draft.requestedSize} {caps.sizes.length ? "（当前模型不支持）" : "（读取能力中）"}</option> : null}{caps.sizes.map(option => <option key={option.size} value={option.size}>{option.ratio} · {option.size.replace("x", " × ")}</option>)}</select></label></div>
-    <p className="ri-hint">默认竖屏 2:3。所选比例和尺寸将一并带入提示词与生图请求；修改尺寸后请重新起草提示词。</p>
+    <p className="ri-hint">切换模型时优先选择竖屏 2:3，不支持时自动选择其他可用比例。所选比例和尺寸将一并带入提示词与生图请求；修改尺寸后请重新起草提示词。</p>
     <Notice error>{capError || (invalidModel && draft.modelId ? "此配置尚未绑定当前生成方式所需的图像模型，请到模型管理补充。" : "")}</Notice>
     {draft.mode === "text_to_image" ? <fieldset className="ri-style-field"><legend>画面风格</legend><div className="ri-style-grid">{IMAGE_STYLES.map(style => <button type="button" key={style.id} className={draft.styleId === style.id ? "ri-active" : ""} aria-pressed={draft.styleId === style.id} onClick={() => update({ styleId: style.id }, true)}><strong>{style.label}</strong><small>{style.description}</small></button>)}</div></fieldset> : <p className="ri-hint">沿用参考图片的风格。图生图不设置额外风格。</p>}
     {purpose === "scene" ? <section className="ri-participants"><h3>场景中的角色</h3><p className="ri-hint">仅列出当前场景中已识别的角色，每页 5 位。图生图默认使用其主立绘，也可以独立更换版本。</p>

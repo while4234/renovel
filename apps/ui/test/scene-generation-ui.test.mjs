@@ -26,7 +26,7 @@ assets.unshift(asset('alternate-0','actor-0'));
 const calls=[];window.calls=calls;
 const client={
  command:async()=>({defaults:{}}),
- capabilities:async modelId=>({sizes:[{size:'1024x1536',ratio:'2:3'},{size:'1536x1024',ratio:'3:2'}],modes:['text_to_image','image_to_image'],maxReferenceImages:modelId==='one'?1:8,referenceLimitSource:settings.conservative&&modelId==='one'?'conservative':'reviewed'}),
+ capabilities:async modelId=>({sizes:settings.sizes?.[modelId]??[{size:'1024x1536',ratio:'2:3'},{size:'1536x1024',ratio:'3:2'}],modes:['text_to_image','image_to_image'],maxReferenceImages:modelId==='one'?1:8,referenceLimitSource:settings.conservative&&modelId==='one'?'conservative':'reviewed'}),
  acquirePreview:()=>({url:Promise.resolve('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),release(){}}),
  sceneDraft:async(projectId,scene,description,characterIds,expectedRevision)=>{calls.push({kind:'scene',characterIds,expectedRevision});window.updateScene({participantSelectionRequired:false,draft:{description,characterIds,charactersConfirmed:true,revision:expectedRevision+1}});return expectedRevision+1;},
  prompt:async(input,requestId,imageModelId)=>{calls.push({kind:'prompt',input,imageModelId});return{id:'new-prompt',revision:1,effectivePrompt:'新提示词 '+input.requestedSize,generatedPrompt:'新提示词',context:{templateVersion:'illustration-draft-v5',modelScope:'illustration_prompt_default',includedChapters:1,...settings.promptContext}};},
@@ -67,6 +67,33 @@ async function render(t, settings = {}) {
   await page.getByLabel(/画面比例/).locator('option[value="1536x1024"]').waitFor({ state: "attached" });
   return page;
 }
+
+test("switching image models selects their native portrait size and clears size-bound prompts", { skip: !chromium }, async t => {
+  const page = await render(t, { sizes: { one: [
+    {size:"1024x1024",ratio:"1:1"}, {size:"880x1328",ratio:"2:3"}, {size:"1328x880",ratio:"3:2"},
+  ] } });
+  const model = page.getByLabel(/^图像模型/);
+  const size = page.getByLabel(/^画面比例/);
+  await size.selectOption("1536x1024");
+  await page.getByLabel("可编辑的生成提示词").fill("Landscape 3:2 draft");
+  await model.selectOption("one");
+  await page.waitForFunction(() => window.latestDraft.requestedSize === "880x1328");
+  assert.equal(await size.inputValue(), "880x1328");
+  assert.equal(await page.getByLabel("可编辑的生成提示词").inputValue(), "");
+  assert.doesNotMatch(await size.innerText(), /不支持/);
+  await size.selectOption("1328x880");
+  await model.selectOption("many");
+  await page.waitForFunction(() => window.latestDraft.requestedSize === "1024x1536");
+  // A supported landscape choice also resets to portrait after switching models.
+  await page.evaluate(() => { window.fixtureSettings.sizes.one = [
+    {size:"1536x1024",ratio:"3:2"}, {size:"1024x1536",ratio:"2:3"},
+  ]; });
+  await size.selectOption("1536x1024");
+  await model.selectOption("one");
+  await page.waitForFunction(() => window.latestDraft.requestedSize === "1024x1536");
+  assert.equal(await size.inputValue(), "1024x1536");
+  assert.deepEqual(await page.evaluate(() => window.calls), []);
+});
 
 test("prompt coverage explains bounded material for long novels without changing participant or reference selection", { skip: !chromium }, async t => {
   const page = await render(t, { promptContext: { availableChapters: 3000, includedChapters: 12, materialBudget: 6000, materialCoverage: { availableChapters: 3000, includedChapters: 12, characters: [], compacted: true } } });

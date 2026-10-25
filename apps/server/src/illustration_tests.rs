@@ -586,6 +586,92 @@ async fn image_job_http_replays_the_frozen_job_after_model_deletion_without_disp
 }
 
 #[tokio::test]
+async fn official_image_ratios_persist_and_reach_openai_compatible_gateways() {
+    let fixture = Fixture::new();
+    let provider = FakeProvider::start().await;
+    let project = fixture.project();
+    for (index, (remote, size, count)) in [
+        ("a2e:seedream-5.0", "2016x864", 8),
+        ("another/qwen-image-3.0-pro", "1365x2048", 15),
+        ("flux-2-pro", "1536x864", 7),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut input = image_model_input(&provider);
+        input["modelId"] = json!(remote);
+        input["displayName"] = json!(remote);
+        input["configJson"] = json!(
+            json!({
+                "protocol":"openai_images", "generationModelId":remote, "editModelId":null
+            })
+            .to_string()
+        );
+        let (status, created) = request(&fixture.app, "POST", "/api/models", input).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let model = &created["model"];
+        let id = model["id"].as_str().unwrap();
+        let stored = fixture
+            .storage
+            .get_model_record(id.parse().unwrap())
+            .unwrap();
+        let config: Value = serde_json::from_str(&stored.model.config_json).unwrap();
+        assert_eq!(
+            config["imageCapability"]["sizes"].as_array().unwrap().len(),
+            count
+        );
+        assert_eq!(config["imageCapability"]["profile"]["revision"], 1);
+        let (status, caps) = request(
+            &fixture.app,
+            "GET",
+            &format!("/api/illustration-capabilities?modelId={id}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{caps}");
+        assert_eq!(caps["capability"]["sizes"].as_array().unwrap().len(), count);
+        let mut job = image_job_input(project, model, &format!("official-{index}"));
+        job["requestedSize"] = json!(size);
+        let (status, accepted) = request(
+            &fixture.app,
+            "POST",
+            &format!("/api/projects/{project}/illustrations/jobs"),
+            job,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        wait_for_image_request(&provider, index + 1).await;
+        {
+            let sent = provider.image_requests.lock().unwrap();
+            assert_eq!(sent[index]["size"], size);
+            assert_eq!(sent[index]["model"], remote);
+        }
+        provider.image_release.notify_one();
+        let job_id = accepted["job"]["id"].as_str().unwrap().parse().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while fixture.storage.get_image_job(job_id).unwrap().status != "succeeded" {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if remote == "flux-2-pro" {
+            let mut invalid = image_job_input(project, model, "flux-invalid-wide");
+            invalid["requestedSize"] = json!("2016x864");
+            let (status, _) = request(
+                &fixture.app,
+                "POST",
+                &format!("/api/projects/{project}/illustrations/jobs"),
+                invalid,
+            )
+            .await;
+            assert!(status.is_client_error());
+            assert_eq!(provider.image_requests.lock().unwrap().len(), index + 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn image_jobs_continue_after_submission_returns_and_preserve_project_ownership() {
     let fixture = Fixture::new();
     let provider = FakeProvider::start().await;

@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub mod images;
+
 pub const REGISTRY_VERSION: &str = "capabilities.v1";
 pub const REGISTRY_REVISION: u64 = 2;
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 300;

@@ -697,14 +697,8 @@ impl IllustrationService {
         else {
             return Err(invalid("Image size must use WIDTHxHEIGHT"));
         };
-        if !(256..=4096).contains(&width)
-            || !(256..=4096).contains(&height)
-            || width % 8 != 0
-            || height % 8 != 0
-        {
-            return Err(invalid(
-                "Image dimensions must be multiples of 8 from 256 to 4096",
-            ));
+        if !(256..=4096).contains(&width) || !(256..=4096).contains(&height) {
+            return Err(invalid("Image dimensions must be from 256 to 4096"));
         }
         self.validate_character_ids(input.project_id, &input.participant_character_ids)?;
         let mut participant_ids = Vec::new();

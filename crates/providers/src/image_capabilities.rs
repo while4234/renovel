@@ -2,31 +2,11 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+pub use renovel_capabilities::images::{ImageCapability, ImageSizePreset};
+use renovel_capabilities::images::{official_image_capability, refreshed_image_capability};
 use serde_json::Value;
 
 use crate::{ModelInfo, ProviderError};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageSizePreset {
-    pub ratio: String,
-    pub size: String,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageCapability {
-    pub model_id: String,
-    pub generation_model_id: Option<String>,
-    pub edit_model_id: Option<String>,
-    pub max_references: usize,
-    pub sizes: Vec<ImageSizePreset>,
-    pub accepted_media_types: Vec<String>,
-    pub evidence: String,
-}
 
 pub fn supported_image_sizes() -> Vec<ImageSizePreset> {
     [
@@ -51,6 +31,9 @@ pub fn supported_image_sizes() -> Vec<ImageSizePreset> {
 /// Resolve only explicit image-output metadata or the reviewed gateway registry.
 /// Unknown IDs are intentionally absent; their names are never substring-matched.
 pub fn image_capability(model_id: &str, metadata: Option<&Value>) -> Option<ImageCapability> {
+    if let Some(capability) = refreshed_image_capability(model_id, metadata) {
+        return Some(capability);
+    }
     if let Some(metadata) = metadata {
         if let Some(capability) = metadata_capability(model_id, metadata) {
             return Some(capability);
@@ -246,6 +229,9 @@ pub fn filter_image_models(models: Vec<ModelInfo>) -> Vec<ModelInfo> {
 }
 
 fn registered_capability(model_id: &str) -> Option<ImageCapability> {
+    if let Some(capability) = official_image_capability(model_id) {
+        return Some(capability);
+    }
     // These are independent bindings, not a suffix inference rule. New model
     // IDs require metadata or another reviewed registry entry.
     const PAIRS: &[(&str, &str, &str, usize)] = &[
@@ -274,19 +260,6 @@ fn registered_capability(model_id: &str) -> Option<ImageCapability> {
             "grok-imagine-image-quality-i2i",
             3,
         ),
-        ("a2e", "", "i2i", 2),
-        ("a2e", "seedream-4.5", "seedream-4.5-i2i", 2),
-        ("a2e", "seedream-5.0", "seedream-5.0-i2i", 2),
-        ("a2e", "seedream-5.0-pro", "seedream-5.0-pro-i2i", 10),
-        ("a2e", "wan2.6-image", "wan2.6-image-i2i", 4),
-        ("a2e", "wan2.7-image", "wan2.7-image-i2i", 9),
-        ("a2e", "wan2.7-image-pro", "wan2.7-image-pro-i2i", 9),
-        ("a2e", "qwen-image-2.0", "qwen-image-2.0-i2i", 3),
-        ("a2e", "qwen-image-2.0-pro", "qwen-image-2.0-pro-i2i", 3),
-        ("a2e", "qwen-image-3.0", "qwen-image-3.0-i2i", 3),
-        ("a2e", "qwen-image-3.0-pro", "qwen-image-3.0-pro-i2i", 3),
-        ("a2e", "kling-image-3.0", "kling-image-3.0-i2i", 1),
-        ("a2e", "flux-2-pro", "flux-2-pro-i2i", 8),
     ];
     for &(provider, generation, edit, max_references) in PAIRS {
         let generation_full = if generation.is_empty() {
@@ -311,15 +284,8 @@ fn registered_capability(model_id: &str) -> Option<ImageCapability> {
             max_references,
             "ai2api-reviewed-2026-10-24",
         );
-        // Only GPT's seven dimensions have been verified against both local
-        // endpoints. Other families retain the conservative square preset.
         if provider == "openai-codex-oauth" {
             result.sizes = supported_image_sizes();
-        }
-        if generation == "kling-image-3.0" {
-            result
-                .accepted_media_types
-                .retain(|value| value != "image/webp");
         }
         return Some(result);
     }
@@ -354,8 +320,9 @@ fn metadata_capability(model_id: &str, metadata: &Value) -> Option<ImageCapabili
             && capability.sizes.iter().all(|size| {
                 (256..=4096).contains(&size.width)
                     && (256..=4096).contains(&size.height)
-                    && size.width % 8 == 0
-                    && size.height % 8 == 0
+                    && ((size.width % 8 == 0 && size.height % 8 == 0)
+                        || official_image_capability(model_id)
+                            .is_some_and(|profile| profile.sizes.contains(size)))
                     && size.size == format!("{}x{}", size.width, size.height)
             })
             && !capability.accepted_media_types.is_empty()
@@ -364,12 +331,15 @@ fn metadata_capability(model_id: &str, metadata: &Value) -> Option<ImageCapabili
                 .iter()
                 .all(|media| matches!(media.as_str(), "image/png" | "image/jpeg" | "image/webp"))
         {
-            capability.evidence = if capability.evidence.contains("conservative") {
-                "explicit-provider-metadata;reference-limit-conservative"
-            } else {
-                "explicit-provider-metadata"
+            if capability.profile.is_none() && !capability.evidence.starts_with("ai2api-reviewed-")
+            {
+                capability.evidence = if capability.evidence.contains("conservative") {
+                    "explicit-provider-metadata;reference-limit-conservative"
+                } else {
+                    "explicit-provider-metadata"
+                }
+                .to_owned();
             }
-            .to_owned();
             return Some(capability);
         }
     }
@@ -398,7 +368,7 @@ fn metadata_capability(model_id: &str, metadata: &Value) -> Option<ImageCapabili
         .or_else(|| metadata.get("max_references"))
         .and_then(Value::as_u64);
     let max_references = supplied_reference_limit.unwrap_or(1).clamp(1, 16) as usize;
-    Some(capability(
+    let mut result = capability(
         model_id,
         has_image_output
             .then(|| string("generationModelId").unwrap_or_else(|| model_id.to_owned())),
@@ -409,7 +379,14 @@ fn metadata_capability(model_id: &str, metadata: &Value) -> Option<ImageCapabili
         } else {
             "explicit-provider-metadata"
         },
-    ))
+    );
+    if metadata.get("sizes").is_none()
+        && let Some(profile) = official_image_capability(model_id)
+    {
+        result.sizes = profile.sizes;
+        result.profile = profile.profile;
+    }
+    Some(result)
 }
 
 fn capability(
@@ -429,6 +406,7 @@ fn capability(
             .map(str::to_owned)
             .to_vec(),
         evidence: evidence.to_owned(),
+        profile: None,
     }
 }
 
@@ -436,6 +414,38 @@ fn capability(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn official_profiles_survive_saved_metadata_and_respect_gateway_limits() {
+        let name = "another:qwen-image-3.0-pro";
+        let full = image_capability(name, None).unwrap();
+        let config = json!({"imageCapability":full,"generationModelId":name,"editModelId":null});
+        let effective = image_capability_for_config(name, &config).unwrap();
+        assert_eq!(effective.sizes.len(), 15);
+        assert!(effective.sizes.iter().any(|s| s.size == "1365x2048"));
+        assert_eq!(effective.generation_model_id.as_deref(), Some(name));
+        assert_eq!(effective.max_references, 0);
+
+        let mut explicit = full;
+        explicit.sizes.truncate(1);
+        explicit.profile = None;
+        explicit.evidence = "gateway-limits".into();
+        assert_eq!(
+            image_capability(name, Some(&json!(explicit)))
+                .unwrap()
+                .sizes
+                .len(),
+            1
+        );
+        assert!(image_capability(name, Some(&json!({"output_modalities":["text"]}))).is_none());
+        assert_eq!(
+            image_capability(name, Some(&json!({"image_generation":true})))
+                .unwrap()
+                .sizes
+                .len(),
+            15
+        );
+    }
 
     #[test]
     fn seven_gpt_sizes_are_exact_and_legal_for_both_operations() {

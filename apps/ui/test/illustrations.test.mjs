@@ -30,6 +30,35 @@ const background = await load("apps/ui/src/illustrations/background-job-state.ts
 const portrait = (id, targetId, style = "japanese_anime") => ({ id, projectId: "p", targetId, purpose: "character", originStyleGroup: style, width: 1024, height: 1536, mimeType: "image/png" });
 const names = new Map([["a", "角色甲"], ["b", "角色乙"]]);
 
+test("model defaults prefer native 2:3, then portrait, square and available sizes", () => {
+  const presets = [
+    {ratio:"1:1",size:"1024x1024"}, {ratio:"9:16",size:"720x1280"},
+    {ratio:"3:4",size:"864x1152"}, {ratio:"2:3",size:"880x1328"},
+  ];
+  assert.equal(state.preferredImageSize(presets), "880x1328");
+  assert.equal(state.preferredImageSize(presets.slice(0, 3)), "864x1152");
+  assert.equal(state.preferredImageSize(presets.slice(0, 1)), "1024x1024");
+  assert.equal(state.preferredImageSize([{ratio:"16:9",size:"1280x720"}]), "1280x720");
+  assert.equal(state.preferredImageSize([]), undefined);
+});
+
+test("image notices compare aspect ratio, accepting resizing and native rounding", () => {
+  assert.equal(state.imageAspectRatioMismatch("1024x1024", 1080, 1080), false);
+  assert.equal(state.imageAspectRatioMismatch("1536x864", 1920, 1080), false);
+  assert.equal(state.imageAspectRatioMismatch("1536x1024", 1328, 880), false);
+  assert.equal(state.imageAspectRatioMismatch("1024x1536", 1365, 2048), false);
+  assert.equal(state.imageAspectRatioMismatch("1024x1024", 1024, 1536), true);
+  assert.equal(state.imageAspectRatioMismatch("1536x864", 1080, 1920), true);
+  assert.equal(state.imageAspectRatioMismatch(null, 1080, 1080), false);
+  const client = { acquirePreview: () => ({ url: Promise.resolve(""), release() {} }) };
+  const render = (width, height) => renderToStaticMarkup(createElement(AssetLibrary, {
+    assets: [{ ...portrait("test", "a"), width, height, requestedSize: "1024x1024" }],
+    client, onRemove: async () => {},
+  }));
+  assert.doesNotMatch(render(1080, 1080), /ri-size-warning|所选比例不同/);
+  assert.match(render(1024, 1536), /所选比例不同/);
+});
+
 test("character redirects resolve only UI copies and handle malformed cycles defensively", () => {
   const redirects = { old: "middle", middle: "canonical", cycleA: "cycleB", cycleB: "cycleA" };
   assert.equal(state.resolveCharacterId("old", redirects), "canonical");
