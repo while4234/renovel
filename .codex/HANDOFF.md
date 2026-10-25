@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-25 17:40 Asia/Shanghai
+Last updated: 2026-10-25 17:52 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: accepted; ready to commit and push
+Status: delivered; implementation pushed to origin/main
 
 ## Current Goal
 完成插图工作台的场景识别、自动定位、移除和场景标签优化，并用已安装的 Windows 与 Android 构建验收新增界面。
@@ -49,5 +49,5 @@ Status: accepted; ready to commit and push
 - A configured category rule with no human-readable name keeps the category suffix absent; source chapter/title and scene number still render.
 - Existing unrelated compiler warnings remain unchanged.
 
-## Next Steps
-Commit the accepted source, tests, docs, handoff and Git notes, push to `origin/main` without force-push, then run the final clean `release:check` against the committed tree.
+## Delivery
+Implementation commit `11e2a0a` was pushed to `origin/main` without force-push. Post-commit `npm.cmd run release:check -- --strict` passed with a clean worktree. The follow-up handoff/Git-note commit records this delivery state.

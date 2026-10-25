@@ -6,7 +6,7 @@
 - Validation: `cargo fmt --all -- --check`, `git diff --check`, UI typecheck, targeted scene-label/evidence UI tests (2/2 plus evidence test), `cargo test -p runtime-core` (126 unit tests plus integration pass), serial desktop installer build, serial Android arm64 release build, and `release:check` all passed.
 - Installed acceptance: Windows NSIS and Android arm64 APK were installed. Windows scene labels were checked at 768×1024, 960×640, 1024×768, 1280×800 and 1440×900. Android scene labels were checked on `emulator-5554` at 320×740, 390×844, 402×874, 440×956 and 844×390 landscape. Native screenshots and the full receipt are under `.codex/acceptance-image/20261025/scene-labels/dual-platform-scene-label-receipt.json`. The earlier multi-scene insertion/removal functional receipt remains `.codex/acceptance-image/desktop-illustration-receipt.json`; those flows were not repeated in this pass.
 - Release artifacts: EXE `298673af50ad448c994210eee45f568d8a0f7e1403467afd7875128a4d6835cd`; MSI `8bfa44dbcfd1fd61004df044d1afa457f431d51c87d71f4eb6c72bfb77d1ca65`; NSIS `6ce8788f26c5ad1f8b8252d277d38093135c33edc9570b818cc1ed39466201f8`; Android APK `b4a486d19dbb880cb06a5971b2e7068f15d6eb339a781f98497ff31a08a0d1dc`.
-- Runtime databases, screenshots, installers, APKs and private data remain ignored. The accepted source and documentation are ready for commit and push to `origin/main`.
+- Runtime databases, screenshots, installers, APKs and private data remain ignored. Implementation commit `11e2a0a` was pushed to `origin/main` without force-push; post-commit `release:check` reported `sourceWorktreeDirty: false` and the recorded source commit `11e2a0a07577afc69634b13cf2faec8342187ba5`.
 
 # 2026-10-25 — Scene role evidence candidate recovery
 
