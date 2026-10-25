@@ -8,21 +8,24 @@ The four text-to-image styles are `photorealistic`, `japanese_game_cg`,
 preserves the supplied references' style. Mixed known reference styles are
 rejected by the illustration application boundary.
 
-Both platforms default to portrait 2:3 (1024x1536). Template v4 includes the user's
+Both platforms default to portrait 2:3 (1024x1536). Template v5 includes the user's
 selected dimensions and reduced numeric aspect ratio in the text-model request and
 requires the resulting prompt to retain both. The same size is also sent as the
 image API parameter. Changing size requires drafting again; it is included in the
-v4 context hash. Actual decoded dimensions remain recorded and displayed even when
+v5 context hash. Actual decoded dimensions remain recorded and displayed even when
 the upstream model returns a different size; such differences are informational
 under the latest user acceptance criteria and never trigger automatic regeneration.
 
-Template v4 retains the strengthened game-CG rules introduced in v3. They strengthen the game-CG
-preset after real output review found that v2 could resemble photography. It
-requests visibly modeled characters in a Japanese realistic-RPG cinematic/offline
-3D render, slightly stylized facial contours and eyes, modeled hair strands, and
-consistent rendered character, prop and environment materials. It preserves the
-novel character's build, clothing and identity rather than substituting a thin
-idealized character. The other three style presets are unchanged.
+Template v5 retains the strengthened 3D rules introduced after real output review
+and now targets the tested Chinese fantasy donghua 3D direction. It requests
+visibly modeled characters in a polished Chinese 3D animation render inspired by
+the early *Douluo Continent* 3D aesthetic: stylized-realistic East Asian facial
+forms, modeled hair strands, PBR materials, soft subsurface scattering,
+rim-light, contact shadows and consistent rendered character, prop and
+environment materials. It preserves the novel character's build, clothing and
+identity rather than substituting a thin idealized character, and rejects
+photography, flat 2D linework, cel shading and plastic-toy surfaces. The other
+three style presets are unchanged.
 
 All drafting modes explicitly preserve the user's current clothing, body type,
 person count, props and actions in the final prompt. Current visual requirements
