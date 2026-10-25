@@ -1,3 +1,11 @@
+# 2026-10-25 — General 3D illustration style anchor
+
+- User clarified that the 3D preset must be a reusable style description for character portraits, pairs/groups, action scenes, environments, architecture, props and covers, without naming a specific work. The server prompt now describes a subject-agnostic Chinese fantasy donghua 3D render: unified modeling and PBR materials, stylized-realistic East Asian forms, conditional character/prop detail, shared scene space, subsurface scattering, rim and contact light, volumetric fog, cinematic depth and soft glow, while preserving the user's subject and composition.
+- The UI card now says `中国国漫 3D、人物与场景统一渲染`, and the prompt source documentation and generated bundle are synchronized. The persisted `japanese_game_cg` ID remains unchanged for history compatibility.
+- Sunburst checks covered a 1024×1536 environment illustration and multiple 1024×1536 character portraits. After removing the work-specific phrase, the nameless style description still produced the same modeled Chinese fantasy 3D direction; runtime images remain ignored/local.
+- Validation: `cargo fmt --all -- --check`; `cargo test -p renovel-server illustration_prompts` (14 passed); UI typecheck; illustration tests (46 passed); desktop bundle tests (14 passed); full UI unit suite previously passed (373 total, 279 passed, 94 skipped, 0 failed); `git diff --check`.
+- Follow-up implementation commit: `c2d2e13` (`refactor: generalize 3d illustration style anchor`), after the initial style alignment commit `02da9d6`. No remote push was requested or performed.
+
 # 2026-10-25 — Asset-library model provenance and old-asset compatibility
 
 - User requested that every illustration asset show the image-generation model, including old asset rows whose model configuration may already be soft-deleted. The resolver is provenance-first, then supplements task parameters and the current model catalog; imported images and missing provenance have explicit fallback labels.
