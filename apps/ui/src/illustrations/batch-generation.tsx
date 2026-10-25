@@ -1,0 +1,207 @@
+import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
+import type { IllustrationClient, CreateIllustrationBatchInput } from "./client";
+import { IMAGE_STYLES, preferredImageSize, resolutionOptions, sizesForResolution } from "./state";
+import type { Capabilities, IllustrationBatch, IllustrationBatchOptions, ImageModel, GenerationMode, Scene, StyleId } from "./types";
+
+type CatalogOption = { id: string; name: string };
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(item => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[] : [];
+}
+function text(value: unknown, fallback = ""): string { return typeof value === "string" ? value : fallback; }
+function number(value: unknown, fallback: number): number { return typeof value === "number" && Number.isFinite(value) ? value : fallback; }
+function sceneNumberMap(options: IllustrationBatchOptions): Map<string, number> {
+  const counts = new Map<string, number>();
+  return new Map(options.scenes.map(row => {
+    const next = (counts.get(row.scene.source.chapterId) ?? 0) + 1;
+    counts.set(row.scene.source.chapterId, next);
+    return [row.scene.id, next] as const;
+  }));
+}
+function sceneChapterLabel(scene: Pick<Scene, "chapterOrder" | "chapterTitle">): string {
+  return scene.chapterTitle?.trim() || `第${scene.chapterOrder + 1}章`;
+}
+function sceneDisplayLabel(scene: Pick<Scene, "chapterOrder" | "chapterTitle" | "categoryName">, sceneNumber: number): string {
+  return `${sceneChapterLabel(scene)} 场景${sceneNumber}${scene.categoryName?.trim() ? ` ${scene.categoryName.trim()}` : ""}`;
+}
+function statusLabel(status: string): string {
+  return ({ queued: "等待中", prompting: "生成提示词", generating: "生成插图", placing: "插入正文", succeeded: "已完成", failed: "失败", cancelled: "已取消", unknown: "待核查", placement_pending: "插入待处理" } as Record<string, string>)[status] ?? status;
+}
+
+export function BatchGenerationDialog({ projectId, client, workspace, initialBatch, onClose, onStarted }: {
+  projectId: string; client: IllustrationClient; workspace: { scenes: Scene[]; models: ImageModel[] };
+  initialBatch?: IllustrationBatch | null;
+  onClose: () => void; onStarted: (batch: IllustrationBatch) => void;
+}) {
+  const [options, setOptions] = useState<IllustrationBatchOptions | null>(null);
+  const [templates, setTemplates] = useState<CatalogOption[]>([]);
+  const [promptModels, setPromptModels] = useState<CatalogOption[]>([]);
+  const [mode, setMode] = useState<GenerationMode>("text_to_image");
+  const [styleId, setStyleId] = useState<StyleId>("photorealistic");
+  const [promptModelId, setPromptModelId] = useState("");
+  const [promptTemplateId, setPromptTemplateId] = useState("");
+  const [imageModelId, setImageModelId] = useState("");
+  const [requestedSize, setRequestedSize] = useState("1024x1536");
+  const [resolution, setResolution] = useState("");
+  const [capabilities, setCapabilities] = useState<Capabilities>({ sizes: [], modes: [] });
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [participants, setParticipants] = useState<Record<string, string[]>>({});
+  const [concurrency, setConcurrency] = useState(2);
+  const [promptAttempts, setPromptAttempts] = useState(2);
+  const [imageAttempts, setImageAttempts] = useState(2);
+  const [batch, setBatch] = useState<IllustrationBatch | null>(initialBatch ?? null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const availableImageModels = useMemo(() => workspace.models.filter(model => mode === "image_to_image" ? Boolean(model.editModelId) : Boolean(model.generationModelId)), [mode, workspace.models]);
+  const numberByScene = useMemo(() => options ? sceneNumberMap(options) : new Map<string, number>(), [options]);
+  const host = typeof document === "undefined" ? null : document.querySelector<HTMLElement>(".renovel-illustrations");
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      client.batchOptions(projectId),
+      client.command<{ models?: unknown[] }>("list_ai_models"),
+      client.command<{ templates?: unknown[] }>("list_prompt_templates"),
+    ]).then(([nextOptions, modelPayload, templatePayload]) => {
+      if (!active) return;
+      const defaults = nextOptions.defaults;
+      setOptions(nextOptions);
+      setMode(defaults.mode ?? "text_to_image");
+      setStyleId(defaults.styleId ?? "photorealistic");
+      setPromptModelId(defaults.promptModelId ?? "");
+      setPromptTemplateId(defaults.promptTemplateId ?? "");
+      setImageModelId(defaults.imageModelId ?? nextOptions.models[0]?.id ?? "");
+      setConcurrency(defaults.concurrency ?? 2);
+      setPromptAttempts(defaults.promptMaxAttempts ?? 2);
+      setImageAttempts(defaults.imageMaxAttempts ?? 2);
+      const running = nextOptions.batches.find(item => ["queued", "running", "cancelling"].includes(item.status));
+      if (running) { setBatch(running); onStarted(running); }
+      setPromptModels(records(modelPayload.models).filter(model => {
+        const kind = text(model.modelKind ?? model.model_kind).toLowerCase();
+        const protocol = text(model.protocol).toLowerCase();
+        const provider = text(model.provider).toLowerCase();
+        return kind !== "image" && protocol !== "openai_images" && provider !== "custom_image";
+      }).map(model => ({ id: text(model.id), name: text(model.name ?? model.displayName, "提示词模型") })).filter(model => model.id));
+      setTemplates(records(templatePayload.templates).map(template => ({ id: text(template.id), name: text(template.name, "未命名模板") })).filter(template => template.id));
+      const initial = new Set(nextOptions.scenes.filter(row => row.textToImageSelectable).map(row => row.scene.id));
+      setSelected(initial);
+      setLoading(false);
+    }).catch(reason => { if (active) { setError(reason instanceof Error ? reason.message : String(reason)); setLoading(false); } });
+    return () => { active = false; };
+  }, [client, onStarted, projectId]);
+
+  useEffect(() => {
+    if (!availableImageModels.some(model => model.id === imageModelId)) setImageModelId(availableImageModels[0]?.id ?? "");
+  }, [availableImageModels, imageModelId]);
+
+  useEffect(() => {
+    if (!imageModelId) return;
+    let active = true;
+    void client.capabilities(imageModelId).then(value => {
+      if (!active) return;
+      setCapabilities(value);
+      const nextResolution = resolutionOptions(value)[0]?.value ?? "";
+      const sizes = sizesForResolution(value, nextResolution);
+      setResolution(previous => previous && resolutionOptions(value).some(option => option.value === previous) ? previous : nextResolution);
+      setRequestedSize(previous => sizes.some(option => option.size === previous) ? previous : preferredImageSize(sizes) ?? previous);
+    }).catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { active = false; };
+  }, [client, imageModelId]);
+
+  useEffect(() => {
+    const content = host?.querySelector<HTMLElement>(".ri-overlay-content");
+    if (!content) return;
+    content.setAttribute("aria-hidden", "true");
+    content.setAttribute("inert", "");
+    host?.setAttribute("data-ri-batch-modal-open", "true");
+    return () => { content.removeAttribute("aria-hidden"); content.removeAttribute("inert"); host?.removeAttribute("data-ri-batch-modal-open"); };
+  }, [host, batch]);
+
+  useEffect(() => {
+    if (!batch || ["completed", "completed_with_failures", "cancelled"].includes(batch.status)) return;
+    let active = true;
+    const timer = window.setInterval(() => { void client.getBatch(projectId, batch.id).then(next => { if (active) { setBatch(next); onStarted(next); } }).catch(() => undefined); }, 2000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [batch, client, onStarted, projectId]);
+
+  const selectable = useMemo(() => options?.scenes.filter(row => mode === "image_to_image" ? row.imageToImageSelectable : row.textToImageSelectable) ?? [], [mode, options]);
+  const chapters = useMemo(() => {
+    const rows = options?.scenes ?? [];
+    return [...new Map(rows.map(row => [row.scene.source.chapterId, row.scene])).values()].sort((left, right) => left.chapterOrder - right.chapterOrder);
+  }, [options]);
+  const selectedCount = selected.size;
+  const toggleScene = (rowId: string, checked: boolean) => setSelected(previous => { const next = new Set(previous); if (checked) next.add(rowId); else next.delete(rowId); return next; });
+  const selectAll = () => setSelected(new Set(selectable.map(row => row.scene.id)));
+  const invert = () => setSelected(previous => new Set(selectable.filter(row => !previous.has(row.scene.id)).map(row => row.scene.id)));
+  const selectChapter = (chapterId: string, checked: boolean) => {
+    const chapterRows = selectable.filter(row => row.scene.source.chapterId === chapterId);
+    setSelected(previous => { const next = new Set(previous); chapterRows.forEach(row => checked ? next.add(row.scene.id) : next.delete(row.scene.id)); return next; });
+  };
+  const changeMode = (nextMode: GenerationMode) => {
+    setMode(nextMode);
+    if (nextMode === "text_to_image") {
+      setStyleId("photorealistic");
+      setSelected(new Set(options?.scenes.filter(row => row.textToImageSelectable).map(row => row.scene.id) ?? []));
+      return;
+    }
+    const rows = options?.scenes.filter(row => row.imageToImageSelectable) ?? [];
+    setSelected(new Set(rows.map(row => row.scene.id)));
+    setParticipants(previous => {
+      const next = { ...previous };
+      rows.forEach(row => { next[row.scene.id] = [...row.eligibleCharacterIds]; });
+      return next;
+    });
+  };
+  const submit = async () => {
+    if (!selectedCount || busy) return;
+    setBusy(true); setError("");
+    const input: CreateIllustrationBatchInput = {
+      sceneIds: [...selected], mode, styleId: mode === "text_to_image" ? styleId : null,
+      promptModelId: promptModelId || null, promptTemplateId: promptTemplateId || null,
+      imageModelId: imageModelId || null, requestedSize, resolution: resolution || null,
+      concurrency, promptMaxAttempts: promptAttempts, imageMaxAttempts: imageAttempts,
+      ...(mode === "image_to_image" ? { participantsByScene: Object.fromEntries([...selected].map(id => [id, participants[id] ?? []])) } : {}),
+    };
+    try { const created = await client.createBatch(projectId, input); setBatch(created); onStarted(created); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(false); }
+  };
+  const cancel = async () => {
+    if (!batch || busy) return;
+    setBusy(true); setError("");
+    try { const cancelled = await client.cancelBatch(projectId, batch.id); setBatch(cancelled); onStarted(cancelled); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(false); }
+  };
+  if (!host) return null;
+  const body = <div className="ri-modal-mask ri-batch-modal-mask" role="dialog" aria-modal="true" aria-labelledby="ri-batch-title">
+    <section className="ri-modal ri-batch-modal">
+      <header><div><p className="ri-eyebrow">场景插图</p><h2 id="ri-batch-title">{batch ? "一键生成进度" : "一键生成插图"}</h2></div><button type="button" onClick={onClose} disabled={busy && !batch}>关闭</button></header>
+      {batch ? <div className="ri-modal-content ri-batch-progress" aria-live="polite">
+        <div className="ri-batch-summary"><strong>{batch.succeeded} / {batch.total} 个场景已完成</strong><span>{statusLabel(batch.status)}</span></div>
+        <p className="ri-hint">成功场景会立即自动定位插入正文；关闭此窗口不会停止后台任务。</p>
+        <div className="ri-batch-scene-status">{batch.scenes.map(scene => <article key={scene.id}><div><strong>{scene.sceneId}</strong><span data-status={scene.status}>{statusLabel(scene.status)}</span></div><small>提示词 {scene.promptAttempts} 次 · 生图 {scene.imageAttempts} 次</small>{scene.error ? <p className="ri-notice-error">{scene.error}</p> : null}</article>)}</div>
+        {batch.status === "running" || batch.status === "cancelling" || batch.status === "queued" ? <footer><button type="button" className="ri-danger" disabled={busy || batch.cancelRequested} onClick={() => void cancel()}>{batch.cancelRequested ? "正在取消…" : "取消批次"}</button></footer> : null}
+      </div> : <div className="ri-modal-content ri-batch-content">
+        {loading ? <p role="status">正在读取可生成场景…</p> : <>
+          <section className="ri-batch-selection"><div className="ri-section-heading"><div><h3>选择章节和场景</h3><p className="ri-hint">已选 {selectedCount} 个，可选 {selectable.length} 个；已有插图的场景无法勾选。</p><p className="ri-hint">文生图不要求确认场景角色；图生图只需场景中至少一名角色有主立绘，默认勾选所有可用主立绘角色。</p></div><div className="ri-actions"><button type="button" onClick={selectAll}>一键全选</button><button type="button" onClick={invert}>一键反选</button></div></div>
+             <div className="ri-batch-tree">{chapters.map(chapter => { const rows = options?.scenes.filter(row => row.scene.source.chapterId === chapter.source.chapterId) ?? []; const available = rows.filter(row => mode === "image_to_image" ? row.imageToImageSelectable : row.textToImageSelectable); const checked = available.length > 0 && available.every(row => selected.has(row.scene.id)); return <section key={chapter.source.chapterId}><label className="ri-batch-chapter"><input type="checkbox" checked={checked} disabled={!available.length} onChange={event => selectChapter(chapter.source.chapterId, event.target.checked)} /><strong>{sceneChapterLabel(chapter)}</strong><small>{available.length} 个可选</small></label>{rows.map(row => <label className={`ri-batch-scene-row${selected.has(row.scene.id) ? " ri-selected" : ""}${row.locked || (mode === "image_to_image" && !row.imageToImageSelectable) ? " ri-batch-locked" : ""}`} key={row.scene.id}><input type="checkbox" checked={selected.has(row.scene.id)} disabled={row.locked || !(mode === "image_to_image" ? row.imageToImageSelectable : row.textToImageSelectable)} onChange={event => toggleScene(row.scene.id, event.target.checked)} /><span><strong>{sceneDisplayLabel(row.scene, numberByScene.get(row.scene.id) ?? 1)}</strong><small>{row.lockReason ?? (mode === "image_to_image" && !row.imageToImageSelectable ? "没有可用的主立绘角色" : "可生成")}</small></span></label>)}</section>; })}</div>
+          </section>
+          <section className="ri-batch-settings"><h3>生成设置</h3><div className="ri-form-grid"><label className="ri-field"><span>提示词模板</span><select value={promptTemplateId} onChange={event => setPromptTemplateId(event.target.value)}><option value="">使用默认生图提示词模板</option>{templates.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select></label><label className="ri-field"><span>提示词模型</span><select value={promptModelId} onChange={event => setPromptModelId(event.target.value)}><option value="">使用默认提示词模型</option>{promptModels.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select></label></div>
+            <div className="ri-segment" aria-label="批量生成方式"><button type="button" aria-pressed={mode === "text_to_image"} className={mode === "text_to_image" ? "ri-active" : ""} onClick={() => changeMode("text_to_image")}>文生图</button><button type="button" aria-pressed={mode === "image_to_image"} className={mode === "image_to_image" ? "ri-active" : ""} onClick={() => changeMode("image_to_image")}>图生图</button></div>
+            {mode === "text_to_image" ? <fieldset className="ri-style-field"><legend>画面风格</legend><div className="ri-style-grid">{IMAGE_STYLES.map(style => <button type="button" key={style.id} aria-pressed={styleId === style.id} className={styleId === style.id ? "ri-active" : ""} onClick={() => setStyleId(style.id)}><strong>{style.label}</strong><small>{style.description}</small></button>)}</div></fieldset> : <p className="ri-notice">图生图沿用角色主立绘的原图风格。每个场景默认选择全部有主立绘的角色，可在下方取消部分角色。</p>}
+             {mode === "image_to_image" ? <div className="ri-batch-participants">{(options?.scenes.filter(row => selected.has(row.scene.id)) ?? []).map(row => <fieldset key={row.scene.id}><legend>{sceneDisplayLabel(row.scene, numberByScene.get(row.scene.id) ?? 1)}</legend>{row.eligibleCharacterIds.map(id => { const selectedIds = participants[row.scene.id] ?? row.eligibleCharacterIds; const checked = selectedIds.includes(id); const character = options?.characters.find(item => item.id === id); return <label key={id}><input type="checkbox" checked={checked} disabled={checked && selectedIds.length <= 1} onChange={event => setParticipants(previous => ({ ...previous, [row.scene.id]: event.target.checked ? [...new Set([...(previous[row.scene.id] ?? row.eligibleCharacterIds), id])] : (previous[row.scene.id] ?? row.eligibleCharacterIds).filter(value => value !== id) }))} /><span>{character?.name ?? id}</span><small>{checked && selectedIds.length <= 1 ? "至少保留一个主立绘角色" : "已有主立绘"}</small></label>; })}</fieldset>)}</div> : null}
+            <div className="ri-form-grid"><label className="ri-field"><span>生图模型</span><select value={imageModelId} disabled={!availableImageModels.length} onChange={event => setImageModelId(event.target.value)}>{availableImageModels.map(model => <option value={model.id} key={model.id}>{model.name}</option>)}</select>{!availableImageModels.length ? <small className="ri-hint">当前模式没有可用的生图模型。</small> : null}</label><label className="ri-field"><span>画面尺寸</span><select value={requestedSize} onChange={event => setRequestedSize(event.target.value)}>{sizesForResolution(capabilities, resolution).map(option => <option value={option.size} key={option.size}>{option.ratio} · {option.size.replace("x", " × ")}</option>)}</select></label></div>
+            <div className="ri-form-grid"><label className="ri-field"><span>并发场景数（1–8）</span><input type="number" min={1} max={8} value={concurrency} onChange={event => setConcurrency(Math.min(8, Math.max(1, number(event.target.value, 2))))} /></label><label className="ri-field"><span>提示词最多尝试（含首次）</span><input type="number" min={1} max={5} value={promptAttempts} onChange={event => setPromptAttempts(Math.min(5, Math.max(1, number(event.target.value, 2))))} /></label><label className="ri-field"><span>生图最多尝试（含首次）</span><input type="number" min={1} max={5} value={imageAttempts} onChange={event => setImageAttempts(Math.min(5, Math.max(1, number(event.target.value, 2))))} /></label></div>
+            <p className="ri-hint">一键生成不支持额外提示词补充；通用要求请写入提示词模板。</p>
+          </section>
+        </>}
+        {error ? <p className="ri-notice ri-notice-error" role="alert">{error}</p> : null}
+      </div>}
+      {!batch ? <footer><button type="button" onClick={onClose}>取消</button><button type="button" className="ri-primary" disabled={busy || loading || !selectedCount} onClick={() => void submit()}>{busy ? "正在创建…" : `开始一键生成（${selectedCount}）`}</button></footer> : null}
+    </section>
+  </div>;
+  return createPortal(body, host);
+}

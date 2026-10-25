@@ -17,6 +17,22 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/illustration-jobs/delete", post(delete_job_history))
         .route("/api/projects/{project_id}/illustrations", get(workspace))
         .route(
+            "/api/projects/{project_id}/illustration-batches/options",
+            get(batch_options),
+        )
+        .route(
+            "/api/projects/{project_id}/illustration-batches",
+            get(list_batches).post(create_batch),
+        )
+        .route(
+            "/api/projects/{project_id}/illustration-batches/{batch_id}",
+            get(get_batch),
+        )
+        .route(
+            "/api/projects/{project_id}/illustration-batches/{batch_id}/cancel",
+            post(cancel_batch),
+        )
+        .route(
             "/api/projects/{project_id}/illustrations/characters/refresh",
             post(refresh_characters),
         )
@@ -113,6 +129,21 @@ fn invalid(message: impl Into<String>) -> Response {
         Json(json!({"error":message.into()})),
     )
         .into_response()
+}
+
+fn optional_entity_id(payload: &Value, key: &str) -> Result<Option<EntityId>, String> {
+    let Some(value) = payload.get(key).filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("{key} 必须是有效的 ID"))?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    text.parse::<EntityId>()
+        .map(Some)
+        .map_err(|_| format!("{key} 不是有效的 ID"))
 }
 fn error(error: IllustrationError) -> Response {
     // Domain errors are safe, contextual descriptions; provider bodies never pass here.
@@ -309,6 +340,1134 @@ fn build_workspace(state: AppState, project_id: EntityId, query: WorkspaceQuery)
         "models":image_models(&state)?,
     })))
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IllustrationBatchCreateRequest {
+    #[serde(default)]
+    scene_ids: Vec<String>,
+    mode: String,
+    #[serde(default)]
+    style_id: Option<String>,
+    #[serde(default)]
+    prompt_model_id: Option<EntityId>,
+    #[serde(default)]
+    prompt_template_id: Option<EntityId>,
+    #[serde(default)]
+    image_model_id: Option<EntityId>,
+    #[serde(default)]
+    requested_size: Option<String>,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    concurrency: Option<u8>,
+    #[serde(default)]
+    prompt_max_attempts: Option<u8>,
+    #[serde(default)]
+    image_max_attempts: Option<u8>,
+    #[serde(default)]
+    participants_by_scene: HashMap<String, Vec<EntityId>>,
+}
+
+fn global_default_id(storage: &Storage, key: &str) -> Result<Option<EntityId>, Response> {
+    let config: Value = serde_json::from_str(
+        &storage
+            .get_global_config()
+            .map_err(|err| storage_error_response(err).into_response())?
+            .provider_json,
+    )
+    .map_err(|_| invalid("全局模型配置 JSON 无效"))?;
+    let defaults = config
+        .get("defaults")
+        .or_else(|| config.get("defaultConfig"))
+        .or_else(|| config.get("default_config"))
+        .and_then(Value::as_object);
+    defaults
+        .and_then(|value| value.get(key))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value
+                .parse::<EntityId>()
+                .map_err(|_| invalid(format!("默认配置 {key} 不是有效的模型 ID")))
+        })
+        .transpose()
+}
+
+fn preferred_batch_size(capability: &renovel_providers::ImageCapability) -> Option<String> {
+    capability
+        .sizes
+        .iter()
+        .find(|size| size.size == "1024x1536")
+        .or_else(|| {
+            capability.sizes.iter().find(|size| {
+                size.size.contains("x") && {
+                    let mut parts = size.size.split('x');
+                    let width = parts.next().and_then(|value| value.parse::<f64>().ok());
+                    let height = parts.next().and_then(|value| value.parse::<f64>().ok());
+                    width
+                        .zip(height)
+                        .is_some_and(|(width, height)| width < height)
+                }
+            })
+        })
+        .or_else(|| capability.sizes.first())
+        .map(|size| size.size.clone())
+}
+
+fn image_model_capability(
+    storage: &Storage,
+    model_id: EntityId,
+) -> Result<
+    (
+        renovel_storage::ModelRecord,
+        renovel_providers::ImageCapability,
+    ),
+    Response,
+> {
+    let record = storage
+        .get_model_record(model_id)
+        .map_err(|err| storage_error_response(err).into_response())?;
+    if !is_image_model(&record) {
+        return Err(invalid("请选择已配置的图片模型"));
+    }
+    let config: Value = serde_json::from_str(&record.model.config_json)
+        .map_err(|_| invalid("图片模型配置 JSON 无效"))?;
+    let capability = image_capability_for_config(&record.model.model_id, &config)
+        .map_err(|err| provider_error_response(err).into_response())?;
+    Ok((record, capability))
+}
+
+fn primary_portrait_ids(
+    characters: &[IllustrationCharacter],
+    assets: &[ImageAsset],
+) -> HashMap<EntityId, EntityId> {
+    characters
+        .iter()
+        .filter_map(|character| {
+            let asset_id = character.primary_portrait_asset_id?;
+            let character_id = character.id.to_string();
+            assets
+                .iter()
+                .any(|asset| {
+                    asset.id == asset_id
+                        && asset.purpose == "character"
+                        && asset.target_id.as_deref() == Some(character_id.as_str())
+                })
+                .then_some((character.id, asset_id))
+        })
+        .collect()
+}
+
+async fn batch_options(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> ApiResult {
+    resume_project_batches(&state, project_id)?;
+    tokio::task::spawn_blocking(move || build_batch_options(state, project_id))
+        .await
+        .map_err(|_| invalid("一键生成选项读取失败"))?
+}
+
+fn build_batch_options(state: AppState, project_id: EntityId) -> ApiResult {
+    let service = service(&state)?;
+    let store = storage(&state)?;
+    let scenes = service.list_scenes(project_id, None).map_err(error)?;
+    let assets = service
+        .list_assets(project_id, ImageAssetFilter::default())
+        .map_err(error)?;
+    let characters = service.character_index(project_id).map_err(error)?;
+    let placements = service.list_placements(project_id, None).map_err(error)?;
+    let active_scene_ids = scenes
+        .iter()
+        .filter_map(|scene| {
+            store
+                .illustration_batch_for_scene(project_id, &scene.id)
+                .ok()
+                .flatten()
+        })
+        .map(|scene| scene.scene_id)
+        .collect::<HashSet<_>>();
+    let portraits = primary_portrait_ids(&characters, &assets);
+    let rows = scenes
+        .into_iter()
+        .map(|scene| {
+            let has_asset = assets.iter().any(|asset| {
+                asset.purpose == "scene" && asset.target_id.as_deref() == Some(scene.id.as_str())
+            });
+            let placement_count = placements.iter().filter(|placement| placement.scene_id == scene.id).count();
+            let lock_reason = if has_asset {
+                Some("已有插图，请使用当前场景生成重新生成".to_owned())
+            } else if active_scene_ids.contains(&scene.id) {
+                Some("一键生成正在处理此场景".to_owned())
+            } else if scene.review_required {
+                Some("未完成场景定位".to_owned())
+            } else {
+                None
+            };
+            let eligible_character_ids = scene
+                .draft
+                .as_ref()
+                .map(|draft| draft.character_ids.iter().filter(|id| portraits.contains_key(id)).copied().collect::<Vec<_>>())
+                .unwrap_or_default();
+            json!({
+                "scene": scene,
+                "hasAsset": has_asset,
+                "placementCount": placement_count,
+                "locked": lock_reason.is_some(),
+                "lockReason": lock_reason,
+                "eligibleCharacterIds": eligible_character_ids,
+                // Text-to-image can generate directly from the scene evidence. Role
+                // confirmation and primary portraits are only required by the
+                // image-to-image mode below.
+                "textToImageSelectable": !has_asset && !active_scene_ids.contains(&scene.id) && !scene.review_required,
+                "imageToImageSelectable": !has_asset && !active_scene_ids.contains(&scene.id) && !scene.review_required && !eligible_character_ids.is_empty(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let image_model_id = global_default_id(&store, "imageModelId")?;
+    let prompt_model_id = global_default_id(&store, "illustrationPromptModelId")?;
+    let prompt_template_id = global_default_id(&store, "illustrationPromptTemplateId")?;
+    Ok(Json(json!({
+        "scenes": rows,
+        "characters": characters,
+        "models": image_models(&state)?,
+        "defaults": {
+            "imageModelId": image_model_id,
+            "promptModelId": prompt_model_id,
+            "promptTemplateId": prompt_template_id,
+            "mode": "text_to_image",
+            "styleId": "photorealistic",
+            "concurrency": 2,
+            "promptMaxAttempts": 2,
+            "imageMaxAttempts": 2,
+        },
+        "batches": store.list_illustration_batches(project_id).map_err(|err| error(err.into()))?,
+    })))
+}
+
+async fn list_batches(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+) -> ApiResult {
+    resume_project_batches(&state, project_id)?;
+    let store = storage(&state)?;
+    Ok(Json(
+        json!({"batches":store.list_illustration_batches(project_id).map_err(|err| error(err.into()))?}),
+    ))
+}
+
+async fn create_batch(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(mut request): Json<IllustrationBatchCreateRequest>,
+) -> ApiResult {
+    request.scene_ids = request
+        .scene_ids
+        .into_iter()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if request.scene_ids.is_empty() {
+        return Err(invalid("请至少选择一个可生成场景"));
+    }
+    if !matches!(request.mode.as_str(), "text_to_image" | "image_to_image") {
+        return Err(invalid("生成模式必须是文生图或图生图"));
+    }
+    let concurrency = request.concurrency.unwrap_or(2);
+    let prompt_max_attempts = request.prompt_max_attempts.unwrap_or(2);
+    let image_max_attempts = request.image_max_attempts.unwrap_or(2);
+    if !(1..=8).contains(&concurrency) {
+        return Err(invalid("并发数必须在 1 到 8 之间"));
+    }
+    if !(1..=5).contains(&prompt_max_attempts) || !(1..=5).contains(&image_max_attempts) {
+        return Err(invalid("每个阶段最多尝试次数必须在 1 到 5 之间"));
+    }
+    let store = storage(&state)?;
+    let service = service(&state)?;
+    let image_model_id = request
+        .image_model_id
+        .or(Some(
+            global_default_id(&store, "imageModelId")?
+                .ok_or_else(|| invalid("请先设置默认生图模型"))?,
+        ))
+        .ok_or_else(|| invalid("请先设置默认生图模型"))?;
+    let (image_record, capability) = image_model_capability(&store, image_model_id)?;
+    let supported_mode = match request.mode.as_str() {
+        "text_to_image" => capability.generation_model_id.is_some(),
+        "image_to_image" => capability.edit_model_id.is_some(),
+        _ => false,
+    };
+    if !supported_mode {
+        return Err(invalid("所选生图模型不支持当前生成模式"));
+    }
+    let style_id = if request.mode == "text_to_image" {
+        let style = request
+            .style_id
+            .unwrap_or_else(|| "photorealistic".to_owned());
+        if !matches!(
+            style.as_str(),
+            "photorealistic" | "japanese_game_cg" | "japanese_anime" | "korean_manhwa"
+        ) {
+            return Err(invalid("请选择真人、3D、日漫或韩漫风格"));
+        }
+        Some(style)
+    } else {
+        if request.style_id.is_some() {
+            return Err(invalid("图生图沿用参考图风格，不需要选择风格"));
+        }
+        None
+    };
+    let requested_size = request
+        .requested_size
+        .or_else(|| preferred_batch_size(&capability))
+        .ok_or_else(|| invalid("所选生图模型没有可用图片尺寸"))?;
+    if !capability
+        .sizes
+        .iter()
+        .any(|size| size.size == requested_size)
+    {
+        return Err(invalid("所选图片尺寸不受当前生图模型支持"));
+    }
+    let resolution = request.resolution.or_else(|| {
+        capability
+            .resolution
+            .as_ref()
+            .and_then(|value| value.options.first().map(|option| option.value.clone()))
+    });
+    capability
+        .selected_resolution(Some(&requested_size), resolution.as_deref())
+        .map_err(invalid)?;
+    let prompt_model_id = request
+        .prompt_model_id
+        .or(global_default_id(&store, "illustrationPromptModelId")?);
+    let prompt_model_id = prompt_model_id.ok_or_else(|| invalid("请先设置默认生图提示词模型"))?;
+    let prompt_record = store
+        .get_model_record(prompt_model_id)
+        .map_err(|err| storage_error_response(err).into_response())?;
+    if is_image_model(&prompt_record) {
+        return Err(invalid("提示词模型必须是文本模型"));
+    }
+    let prompt_template_id = request
+        .prompt_template_id
+        .or(global_default_id(&store, "illustrationPromptTemplateId")?);
+    let resolved_prompt = illustration_prompts::resolve_prompt_model_with_overrides(
+        &store,
+        project_id,
+        "scene",
+        Some(prompt_model_id),
+        prompt_template_id,
+    )
+    .map_err(invalid)?;
+    let scenes = service.list_scenes(project_id, None).map_err(error)?;
+    let assets = service
+        .list_assets(project_id, ImageAssetFilter::default())
+        .map_err(error)?;
+    let characters = service.character_index(project_id).map_err(error)?;
+    let portraits = primary_portrait_ids(&characters, &assets);
+    let mut seen = HashSet::new();
+    let mut batch_scenes = Vec::with_capacity(request.scene_ids.len());
+    let batch_id = EntityId::new_v4();
+    for scene_id in &request.scene_ids {
+        if !seen.insert(scene_id.clone()) {
+            return Err(invalid("同一场景不能重复选择"));
+        }
+        let scene = scenes
+            .iter()
+            .find(|scene| scene.id == *scene_id)
+            .ok_or_else(|| invalid("所选场景不存在或已刷新"))?;
+        if assets.iter().any(|asset| {
+            asset.purpose == "scene" && asset.target_id.as_deref() == Some(scene.id.as_str())
+        }) {
+            return Err(invalid(format!(
+                "场景 {} 已有插图，请使用当前场景生成重新生成",
+                scene.id
+            )));
+        }
+        if store
+            .illustration_batch_for_scene(project_id, &scene.id)
+            .map_err(|value| error(value.into()))?
+            .is_some()
+        {
+            return Err(invalid("所选场景已经在其他一键生成批次中"));
+        }
+        if scene.review_required {
+            return Err(invalid("所选场景尚未完成定位"));
+        }
+        let participant_ids = if request.mode == "image_to_image" {
+            let draft = scene.draft.as_ref().ok_or_else(|| {
+                invalid(format!("场景 {} 没有可用主立绘，无法使用图生图", scene.id))
+            })?;
+            let selected = request
+                .participants_by_scene
+                .get(&scene.id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    draft
+                        .character_ids
+                        .iter()
+                        .filter(|id| portraits.contains_key(id))
+                        .copied()
+                        .collect()
+                });
+            let mut participant_seen = HashSet::new();
+            if selected.is_empty() {
+                return Err(invalid(format!(
+                    "场景 {} 没有可用主立绘，无法使用图生图",
+                    scene.id
+                )));
+            }
+            for id in &selected {
+                if !participant_seen.insert(*id)
+                    || !draft.character_ids.contains(id)
+                    || !portraits.contains_key(id)
+                {
+                    return Err(invalid(format!("场景 {} 的图生图角色选择无效", scene.id)));
+                }
+            }
+            selected
+        } else {
+            // Text-to-image does not depend on scene-role confirmation. If a
+            // confirmed draft exists, keep its participants in the frozen
+            // prompt context; otherwise generate from the scene evidence alone.
+            scene
+                .draft
+                .as_ref()
+                .filter(|draft| draft.characters_confirmed)
+                .map(|draft| draft.character_ids.clone())
+                .unwrap_or_default()
+        };
+        // Text-to-image keeps the scene participants in the frozen prompt
+        // input, but it must not bind their portrait files as image
+        // references. The generation model's text mode commonly has a zero
+        // reference-image limit; only image-to-image batches consume the
+        // selected primary portraits.
+        let reference_asset_ids = if request.mode == "image_to_image" {
+            participant_ids
+                .iter()
+                .filter_map(|id| portraits.get(id).copied())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if request.mode == "image_to_image" && reference_asset_ids.len() > capability.max_references
+        {
+            return Err(invalid(format!(
+                "场景 {} 需要 {} 张参考图，超过模型上限 {}",
+                scene.id,
+                reference_asset_ids.len(),
+                capability.max_references
+            )));
+        }
+        batch_scenes.push(IllustrationBatchScene {
+            id: EntityId::new_v4(),
+            batch_id,
+            project_id,
+            scene_id: scene.id.clone(),
+            chapter_id: scene.source.chapter_id.clone(),
+            chapter_order: scene.chapter_order,
+            participant_character_ids: participant_ids,
+            reference_asset_ids,
+            status: "queued".to_owned(),
+            prompt_attempts: 0,
+            image_attempts: 0,
+            prompt_task_id: None,
+            image_job_id: None,
+            prompt_draft_id: None,
+            asset_id: None,
+            placement_id: None,
+            error: None,
+            created_at: batch_now(),
+            updated_at: batch_now(),
+        });
+    }
+    let batch = IllustrationBatch {
+        id: batch_id,
+        project_id,
+        config: IllustrationBatchConfig {
+            mode: request.mode,
+            style_id,
+            prompt_model_id: Some(prompt_model_id),
+            prompt_model_revision: Some(resolved_prompt.model_revision),
+            prompt_template_id,
+            prompt_template_snapshot: resolved_prompt.prompt_template.clone(),
+            prompt_template_frozen: true,
+            image_model_id: image_record.model.id,
+            image_model_revision: image_record.model.revision,
+            image_model_config_hash: image_record.config_hash.clone(),
+            requested_size,
+            resolution,
+            concurrency,
+            prompt_max_attempts,
+            image_max_attempts,
+        },
+        status: "queued".to_owned(),
+        total: batch_scenes.len(),
+        succeeded: 0,
+        failed: 0,
+        cancelled: 0,
+        created_at: batch_now(),
+        updated_at: batch_now(),
+        cancel_requested: false,
+        scenes: batch_scenes.clone(),
+    };
+    store
+        .create_illustration_batch(&batch, &batch_scenes)
+        .map_err(|value| {
+            if value
+                .to_string()
+                .contains("illustration_batch_active_scene")
+            {
+                invalid("所选场景已经在其他一键生成批次中")
+            } else {
+                error(value.into())
+            }
+        })?;
+    spawn_batch_worker(state, batch_id);
+    Ok(Json(
+        json!({"batch":store.get_illustration_batch(batch_id).map_err(|value| error(value.into()))?}),
+    ))
+}
+
+async fn get_batch(
+    State(state): State<AppState>,
+    Path((project_id, batch_id)): Path<(EntityId, EntityId)>,
+) -> ApiResult {
+    let batch = storage(&state)?
+        .get_illustration_batch(batch_id)
+        .map_err(|err| error(err.into()))?;
+    if batch.project_id != project_id {
+        return Err(invalid("批次不属于当前项目"));
+    }
+    if matches!(batch.status.as_str(), "queued" | "running" | "cancelling") {
+        spawn_batch_worker(state.clone(), batch.id);
+    }
+    Ok(Json(json!({"batch":batch})))
+}
+
+async fn cancel_batch(
+    State(state): State<AppState>,
+    Path((project_id, batch_id)): Path<(EntityId, EntityId)>,
+) -> ApiResult {
+    let store = storage(&state)?;
+    let mut batch = store
+        .get_illustration_batch(batch_id)
+        .map_err(|err| error(err.into()))?;
+    if batch.project_id != project_id {
+        return Err(invalid("批次不属于当前项目"));
+    }
+    if matches!(
+        batch.status.as_str(),
+        "completed" | "completed_with_failures" | "cancelled"
+    ) {
+        return Ok(Json(json!({"batch":batch})));
+    }
+    batch.cancel_requested = true;
+    batch.status = "cancelling".to_owned();
+    batch.updated_at = batch_now();
+    store
+        .update_illustration_batch(&batch)
+        .map_err(|err| error(err.into()))?;
+    state
+        .illustration_requests
+        .cancel(&format!("batch/{batch_id}"))
+        .map_err(invalid)?;
+    Ok(Json(
+        json!({"batch":store.get_illustration_batch(batch_id).map_err(|err| error(err.into()))?}),
+    ))
+}
+
+fn resume_project_batches(state: &AppState, project_id: EntityId) -> Result<(), Response> {
+    let batches = storage(state)?
+        .list_illustration_batches(project_id)
+        .map_err(|err| storage_error_response(err).into_response())?;
+    for batch in batches {
+        if matches!(batch.status.as_str(), "queued" | "running" | "cancelling") {
+            spawn_batch_worker(state.clone(), batch.id);
+        }
+    }
+    Ok(())
+}
+
+fn batch_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs().min(i64::MAX as u64) as i64)
+        .unwrap_or_default()
+}
+
+fn batch_storage(state: &AppState) -> Result<Arc<Storage>, String> {
+    storage(state).map_err(|_| "插图批次存储不可用".to_owned())
+}
+
+fn batch_service(state: &AppState) -> Result<IllustrationService, String> {
+    service(state).map_err(|_| "插图批次服务不可用".to_owned())
+}
+
+fn batch_scene_update(
+    store: &Storage,
+    scene: &mut IllustrationBatchScene,
+    status: &str,
+    error: Option<String>,
+) -> Result<(), String> {
+    scene.status = status.to_owned();
+    scene.error = error;
+    scene.updated_at = batch_now();
+    store
+        .update_illustration_batch_scene(scene)
+        .map_err(|value| value.to_string())?;
+    store
+        .refresh_illustration_batch_summary(scene.batch_id)
+        .map_err(|value| value.to_string())?;
+    Ok(())
+}
+
+fn batch_input(
+    batch: &IllustrationBatch,
+    scene: &IllustrationBatchScene,
+    prompt_context_hash: Option<String>,
+) -> IllustrationInput {
+    IllustrationInput {
+        project_id: batch.project_id,
+        purpose: "scene".to_owned(),
+        mode: batch.config.mode.clone(),
+        target_id: Some(scene.scene_id.clone()),
+        style_id: batch.config.style_id.clone(),
+        user_instructions: String::new(),
+        reference_asset_ids: scene.reference_asset_ids.clone(),
+        participant_character_ids: scene.participant_character_ids.clone(),
+        unknown_style_confirmed: batch.config.mode == "image_to_image",
+        requested_size: batch.config.requested_size.clone(),
+        resolution: batch.config.resolution.clone(),
+        context_revision: prompt_context_hash,
+    }
+}
+
+fn batch_error_response(response: Response, phase: &str) -> String {
+    format!("{phase}失败（HTTP {}）", response.status().as_u16())
+}
+
+fn is_unknown_image_error(error: &ImageError) -> bool {
+    matches!(
+        error,
+        ImageError::UnknownOutcome { .. } | ImageError::OutputUnavailable(_)
+    )
+}
+
+fn batch_prompt_input_model(config: &IllustrationBatchConfig) -> Value {
+    json!(config.image_model_id.to_string())
+}
+
+fn batch_scene_cancelled(state: &AppState, batch_id: EntityId, token: &CancellationToken) -> bool {
+    if token.is_cancelled() {
+        return true;
+    }
+    storage(state)
+        .ok()
+        .and_then(|store| store.get_illustration_batch(batch_id).ok())
+        .is_some_and(|batch| batch.cancel_requested || batch.status == "cancelling")
+}
+
+fn spawn_batch_worker(state: AppState, batch_id: EntityId) {
+    let key = format!("batch/{batch_id}");
+    let guard = match state.illustration_requests.begin(&key) {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    let token = guard.token.clone();
+    tokio::spawn(async move {
+        let _guard = guard;
+        if let Err(message) = run_batch(&state, batch_id, &token).await {
+            if let Ok(store) = batch_storage(&state) {
+                if let Ok(mut batch) = store.get_illustration_batch(batch_id) {
+                    batch.status = "completed_with_failures".to_owned();
+                    batch.updated_at = batch_now();
+                    let _ = store.update_illustration_batch(&batch);
+                    let _ = store.refresh_illustration_batch_summary(batch_id);
+                }
+            }
+            eprintln!("illustration batch {batch_id} failed: {message}");
+        }
+    });
+}
+
+async fn run_batch(
+    state: &AppState,
+    batch_id: EntityId,
+    token: &CancellationToken,
+) -> Result<(), String> {
+    let store = batch_storage(state)?;
+    let mut batch = store
+        .get_illustration_batch(batch_id)
+        .map_err(|value| value.to_string())?;
+    if matches!(
+        batch.status.as_str(),
+        "completed" | "completed_with_failures" | "cancelled"
+    ) {
+        return Ok(());
+    }
+    batch.status = if batch.cancel_requested {
+        "cancelling".to_owned()
+    } else {
+        "running".to_owned()
+    };
+    batch.updated_at = batch_now();
+    store
+        .update_illustration_batch(&batch)
+        .map_err(|value| value.to_string())?;
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(
+        batch.config.concurrency as usize,
+    ));
+    let mut handles = Vec::new();
+    for scene in batch.scenes.iter().filter(|scene| {
+        matches!(
+            scene.status.as_str(),
+            "queued" | "prompting" | "generating" | "placing"
+        )
+    }) {
+        let state = state.clone();
+        let semaphore = Arc::clone(&semaphore);
+        let token = token.clone();
+        let scene = scene.clone();
+        handles.push(tokio::spawn(async move {
+            let permit = semaphore
+                .acquire_owned()
+                .await
+                .map_err(|_| "批次并发调度已关闭".to_owned())?;
+            let result = run_batch_scene(&state, &scene, &token).await;
+            drop(permit);
+            result
+        }));
+    }
+    for handle in handles {
+        if let Err(error) = handle
+            .await
+            .map_err(|value| format!("场景任务线程失败：{value}"))?
+        {
+            eprintln!("illustration batch {batch_id} scene failed: {error}");
+        }
+    }
+    let mut final_batch = store
+        .refresh_illustration_batch_summary(batch_id)
+        .map_err(|value| value.to_string())?;
+    if !final_batch.cancel_requested && !token.is_cancelled() {
+        for mut scene in final_batch.scenes.clone() {
+            if matches!(
+                scene.status.as_str(),
+                "queued" | "prompting" | "generating" | "placing"
+            ) {
+                batch_scene_update(
+                    store.as_ref(),
+                    &mut scene,
+                    "failed",
+                    Some("批次场景执行器未完成该场景".to_owned()),
+                )?;
+            }
+        }
+        final_batch = store
+            .refresh_illustration_batch_summary(batch_id)
+            .map_err(|value| value.to_string())?;
+    }
+    if final_batch.cancel_requested || token.is_cancelled() {
+        for mut scene in final_batch.scenes.clone() {
+            if scene.status == "queued" {
+                batch_scene_update(
+                    store.as_ref(),
+                    &mut scene,
+                    "cancelled",
+                    Some("批次已取消".to_owned()),
+                )?;
+            }
+        }
+        final_batch = store
+            .refresh_illustration_batch_summary(batch_id)
+            .map_err(|value| value.to_string())?;
+        final_batch.status = "cancelled".to_owned();
+    } else if final_batch.failed > 0 {
+        final_batch.status = "completed_with_failures".to_owned();
+    } else {
+        final_batch.status = "completed".to_owned();
+    }
+    final_batch.updated_at = batch_now();
+    store
+        .update_illustration_batch(&final_batch)
+        .map_err(|value| value.to_string())?;
+    Ok(())
+}
+
+async fn run_batch_scene(
+    state: &AppState,
+    original_scene: &IllustrationBatchScene,
+    token: &CancellationToken,
+) -> Result<(), String> {
+    let store = batch_storage(state)?;
+    let batch = store
+        .get_illustration_batch(original_scene.batch_id)
+        .map_err(|value| value.to_string())?;
+    let mut scene = store
+        .get_illustration_batch(original_scene.batch_id)
+        .map_err(|value| value.to_string())?
+        .scenes
+        .into_iter()
+        .find(|value| value.id == original_scene.id)
+        .ok_or_else(|| "批次场景不存在".to_owned())?;
+    if batch_scene_cancelled(state, batch.id, token) {
+        batch_scene_update(
+            store.as_ref(),
+            &mut scene,
+            "cancelled",
+            Some("批次已取消".to_owned()),
+        )?;
+        return Ok(());
+    }
+    let prompt = if let Some(prompt_id) = scene.prompt_draft_id {
+        store
+            .get_visible_image_prompt_draft(prompt_id)
+            .map_err(|value| value.to_string())?
+    } else {
+        batch_scene_update(store.as_ref(), &mut scene, "prompting", None)?;
+        let Some(prompt) = run_batch_prompt(state, &batch, &mut scene, token).await? else {
+            return Ok(());
+        };
+        prompt
+    };
+    if batch_scene_cancelled(state, batch.id, token) {
+        batch_scene_update(
+            store.as_ref(),
+            &mut scene,
+            "cancelled",
+            Some("批次已取消".to_owned()),
+        )?;
+        return Ok(());
+    }
+    let asset_id = if let Some(existing_asset_id) = scene.asset_id {
+        existing_asset_id
+    } else if let Some(existing_job_id) = scene.image_job_id {
+        let job = batch_service(state)?
+            .get_job(existing_job_id)
+            .map_err(|value| value.to_string())?;
+        match job.status.as_str() {
+            "succeeded" => job
+                .asset_id
+                .ok_or_else(|| "已完成的生图任务缺少图片资产".to_owned())?,
+            "queued" | "sent" | "running" | "unknown" => {
+                batch_scene_update(
+                    store.as_ref(),
+                    &mut scene,
+                    "unknown",
+                    Some("应用重启后生图任务结果待核查；未自动重复提交".to_owned()),
+                )?;
+                return Ok(());
+            }
+            _ => {
+                batch_scene_update(store.as_ref(), &mut scene, "generating", None)?;
+                let Some(asset_id) =
+                    run_batch_image(state, &batch, &mut scene, &prompt, token).await?
+                else {
+                    return Ok(());
+                };
+                asset_id
+            }
+        }
+    } else {
+        batch_scene_update(store.as_ref(), &mut scene, "generating", None)?;
+        let Some(asset_id) = run_batch_image(state, &batch, &mut scene, &prompt, token).await?
+        else {
+            return Ok(());
+        };
+        asset_id
+    };
+    scene.asset_id = Some(asset_id);
+    batch_scene_update(store.as_ref(), &mut scene, "placing", None)?;
+    let placement = batch_service(state)?.insert_illustration(PlacementRequest {
+        project_id: batch.project_id,
+        scene_id: scene.scene_id.clone(),
+        asset_id,
+        expected_output_hash: None,
+        manual_after_byte: None,
+        caption: "场景插图".to_owned(),
+    });
+    match placement {
+        Ok(placement) => {
+            scene.placement_id = Some(placement.id);
+            batch_scene_update(store.as_ref(), &mut scene, "succeeded", None)?;
+        }
+        Err(error) => {
+            batch_scene_update(
+                store.as_ref(),
+                &mut scene,
+                "placement_pending",
+                Some(error.to_string()),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_batch_prompt(
+    state: &AppState,
+    batch: &IllustrationBatch,
+    scene: &mut IllustrationBatchScene,
+    token: &CancellationToken,
+) -> Result<Option<ImagePromptDraft>, String> {
+    let store = batch_storage(state)?;
+    let first_attempt = scene.prompt_attempts.saturating_add(1);
+    if first_attempt > batch.config.prompt_max_attempts {
+        batch_scene_update(
+            store.as_ref(),
+            scene,
+            "failed",
+            Some(format!(
+                "提示词生成失败，已耗尽 {} 次尝试",
+                batch.config.prompt_max_attempts
+            )),
+        )?;
+        return Ok(None);
+    }
+    for attempt in first_attempt..=batch.config.prompt_max_attempts {
+        if batch_scene_cancelled(state, batch.id, token) {
+            batch_scene_update(
+                store.as_ref(),
+                scene,
+                "cancelled",
+                Some("批次已取消".to_owned()),
+            )?;
+            return Ok(None);
+        }
+        scene.prompt_attempts = attempt;
+        scene.error = None;
+        scene.status = "prompting".to_owned();
+        scene.updated_at = batch_now();
+        store
+            .update_illustration_batch_scene(scene)
+            .map_err(|value| value.to_string())?;
+        let input = batch_input(batch, scene, None);
+        let request_id = format!(
+            "batch/{}/{}/prompt/{attempt}/{}",
+            batch.id,
+            scene.id,
+            uuid::Uuid::new_v4()
+        );
+        let input_hash =
+            sha256_hex(&serde_json::to_vec(&input).map_err(|value| value.to_string())?);
+        let task = store
+            .begin_illustration_prompt_task(batch.project_id, &request_id, &input_hash, &input)
+            .map_err(|value| value.to_string())?;
+        scene.prompt_task_id = Some(task.id);
+        scene.updated_at = batch_now();
+        store
+            .update_illustration_batch_scene(scene)
+            .map_err(|value| value.to_string())?;
+        let guard = state
+            .illustration_requests
+            .begin(&format!("prompt/{}/{request_id}", batch.project_id))
+            .map_err(|value| value.to_owned())?;
+        let image_model = batch_prompt_input_model(&batch.config);
+        let result = run_prompt_attempt(
+            state,
+            &input,
+            Some(&image_model),
+            batch.config.prompt_model_id,
+            None,
+            true,
+            batch.config.prompt_template_snapshot.clone(),
+            &request_id,
+            task.id,
+            &guard.token,
+        )
+        .await;
+        drop(guard);
+        match result {
+            Ok(draft) => {
+                store
+                    .finish_illustration_prompt_task(
+                        task.id,
+                        "succeeded",
+                        Some(draft.id),
+                        None,
+                        None,
+                    )
+                    .map_err(|value| value.to_string())?;
+                scene.prompt_draft_id = Some(draft.id);
+                scene.error = None;
+                scene.updated_at = batch_now();
+                store
+                    .update_illustration_batch_scene(scene)
+                    .map_err(|value| value.to_string())?;
+                return Ok(Some(draft));
+            }
+            Err(response) => {
+                let cancelled =
+                    token.is_cancelled() || batch_scene_cancelled(state, batch.id, token);
+                store
+                    .finish_illustration_prompt_task(
+                        task.id,
+                        if cancelled { "cancelled" } else { "failed" },
+                        None,
+                        Some(if cancelled {
+                            "CANCELLED"
+                        } else {
+                            "PROMPT_FAILED"
+                        }),
+                        Some(&batch_error_response(response, "提示词生成")),
+                    )
+                    .map_err(|value| value.to_string())?;
+                if cancelled {
+                    batch_scene_update(
+                        store.as_ref(),
+                        scene,
+                        "cancelled",
+                        Some("批次已取消".to_owned()),
+                    )?;
+                    return Ok(None);
+                }
+                scene.error = Some(format!("提示词第 {attempt} 次失败"));
+                scene.updated_at = batch_now();
+                store
+                    .update_illustration_batch_scene(scene)
+                    .map_err(|value| value.to_string())?;
+            }
+        }
+    }
+    batch_scene_update(
+        store.as_ref(),
+        scene,
+        "failed",
+        Some(format!(
+            "提示词生成失败，已耗尽 {} 次尝试",
+            batch.config.prompt_max_attempts
+        )),
+    )?;
+    Ok(None)
+}
+
+async fn run_batch_image(
+    state: &AppState,
+    batch: &IllustrationBatch,
+    scene: &mut IllustrationBatchScene,
+    prompt: &ImagePromptDraft,
+    token: &CancellationToken,
+) -> Result<Option<EntityId>, String> {
+    let store = batch_storage(state)?;
+    let service = batch_service(state)?;
+    let first_attempt = scene.image_attempts.saturating_add(1);
+    if first_attempt > batch.config.image_max_attempts {
+        batch_scene_update(
+            store.as_ref(),
+            scene,
+            "failed",
+            Some(format!(
+                "生图失败，已耗尽 {} 次尝试",
+                batch.config.image_max_attempts
+            )),
+        )?;
+        return Ok(None);
+    }
+    for attempt in first_attempt..=batch.config.image_max_attempts {
+        if batch_scene_cancelled(state, batch.id, token) {
+            batch_scene_update(
+                store.as_ref(),
+                scene,
+                "cancelled",
+                Some("批次已取消".to_owned()),
+            )?;
+            return Ok(None);
+        }
+        scene.image_attempts = attempt;
+        scene.status = "generating".to_owned();
+        scene.error = None;
+        scene.updated_at = batch_now();
+        store
+            .update_illustration_batch_scene(scene)
+            .map_err(|value| value.to_string())?;
+        let input = batch_input(batch, scene, Some(prompt.context.context_hash.clone()));
+        let request_id = format!(
+            "batch/{}/{}/image/{attempt}/{}",
+            batch.id,
+            scene.id,
+            uuid::Uuid::new_v4()
+        );
+        let mut request = ImageJobRequest {
+            input,
+            request_id,
+            model_id: batch.config.image_model_id,
+            model_revision: 0,
+            effective_prompt: prompt.effective_prompt.clone(),
+            prompt_draft_id: Some(prompt.id),
+            reference_bindings: Vec::new(),
+            parameters: Value::Null,
+        };
+        let record = store
+            .get_model_record(batch.config.image_model_id)
+            .map_err(|value| value.to_string())?;
+        let (client, remote_id) = image_connection(state, &record, &mut request)
+            .map_err(|response| batch_error_response(response, "生图配置"))?;
+        let job = service
+            .create_job_with_remote_model(request, &remote_id, &record.config_hash)
+            .map_err(|value| value.to_string())?;
+        scene.image_job_id = Some(job.id);
+        scene.updated_at = batch_now();
+        store
+            .update_illustration_batch_scene(scene)
+            .map_err(|value| value.to_string())?;
+        if batch_scene_cancelled(state, batch.id, token) && job.status == "queued" {
+            let _ = service.cancel_job(job.id);
+            batch_scene_update(
+                store.as_ref(),
+                scene,
+                "cancelled",
+                Some("批次已取消".to_owned()),
+            )?;
+            return Ok(None);
+        }
+        let guard = state
+            .illustration_requests
+            .begin(&format!("image/{}", job.id))
+            .map_err(|value| value.to_owned())?;
+        let result = run_image_job(&service, &client, &job, &remote_id, &guard.token).await;
+        drop(guard);
+        match result {
+            Ok(()) => {
+                let completed = service.get_job(job.id).map_err(|value| value.to_string())?;
+                if let Some(asset_id) = completed.asset_id {
+                    return Ok(Some(asset_id));
+                }
+                scene.error = Some("生图完成但未返回图片资产".to_owned());
+            }
+            Err(image_error) => {
+                let unknown = is_unknown_image_error(&image_error) || token.is_cancelled();
+                let message = match &image_error {
+                    ImageError::UnknownOutcome { reason } => format!("请求结果未知：{reason}"),
+                    ImageError::OutputUnavailable(reason) => format!("图片结果不可读取：{reason}"),
+                    ImageError::Provider(error) => {
+                        format!("图片请求失败：{}", provider_error_kind(error))
+                    }
+                    ImageError::InvalidImage(message) => format!("图片不可用：{message}"),
+                };
+                let _ = service.fail_job(job.id, &message, unknown);
+                if unknown {
+                    batch_scene_update(store.as_ref(), scene, "unknown", Some(message))?;
+                    return Ok(None);
+                }
+                scene.error = Some(format!("生图第 {attempt} 次失败：{message}"));
+            }
+        }
+        scene.updated_at = batch_now();
+        store
+            .update_illustration_batch_scene(scene)
+            .map_err(|value| value.to_string())?;
+    }
+    batch_scene_update(
+        store.as_ref(),
+        scene,
+        "failed",
+        Some(format!(
+            "生图失败，已耗尽 {} 次尝试",
+            batch.config.image_max_attempts
+        )),
+    )?;
+    Ok(None)
+}
 async fn refresh_characters(
     State(state): State<AppState>,
     Path(project_id): Path<EntityId>,
@@ -389,7 +1548,26 @@ async fn global_jobs(State(state): State<AppState>) -> ApiResult {
         jobs.sort_by_key(|(job,_)|std::cmp::Reverse((matches!(job.status.as_str(),"queued"|"running"|"sent"),job.updated_at,job.id)));
         let rows:Vec<_>=jobs.into_iter()
             .map(|(job,name)|json!({"id":job.id,"projectId":job.project_id,"projectName":name,"status":job.status,"purpose":job.request.input.purpose,"targetId":job.request.input.target_id,"assetId":job.asset_id,"error":job.error,"createdAt":job.created_at,"updatedAt":job.updated_at})).collect();
-        Ok(Json(json!({"jobs":rows})))
+        let mut batches = Vec::new();
+        for project in store.list_projects().map_err(|err|error(err.into()))? {
+            for batch in store.list_illustration_batches(project.id).map_err(|err|error(err.into()))? {
+                batches.push(json!({
+                    "id": batch.id,
+                    "projectId": batch.project_id,
+                    "projectName": project.name.clone(),
+                    "status": batch.status,
+                    "total": batch.total,
+                    "succeeded": batch.succeeded,
+                    "failed": batch.failed,
+                    "cancelled": batch.cancelled,
+                    "cancelRequested": batch.cancel_requested,
+                    "createdAt": batch.created_at,
+                    "updatedAt": batch.updated_at,
+                }));
+            }
+        }
+        batches.sort_by_key(|batch| std::cmp::Reverse(batch.get("updatedAt").and_then(Value::as_i64).unwrap_or_default()));
+        Ok(Json(json!({"jobs":rows,"batches":batches})))
     }).await.map_err(|_|invalid("后台图片任务读取失败"))?
 }
 async fn delete_job_history(
@@ -510,6 +1688,10 @@ async fn generate_prompt(
         &state,
         &input,
         payload.get("imageModelId"),
+        optional_entity_id(&payload, "promptModelId").map_err(invalid)?,
+        optional_entity_id(&payload, "promptTemplateId").map_err(invalid)?,
+        false,
+        None,
         &request_id,
         task.id,
         &guard.token,
@@ -552,6 +1734,10 @@ async fn run_prompt_attempt(
     state: &AppState,
     input: &IllustrationInput,
     image_model_id: Option<&Value>,
+    prompt_model_id: Option<EntityId>,
+    prompt_template_id: Option<EntityId>,
+    prompt_template_frozen: bool,
+    prompt_template_snapshot: Option<IllustrationPromptTemplateSnapshot>,
     request_id: &str,
     task_id: EntityId,
     token: &CancellationToken,
@@ -561,11 +1747,23 @@ async fn run_prompt_attempt(
     let prompt_input = service
         .canonical_prompt_input(input.clone())
         .map_err(error)?;
-    let resolved = illustration_prompts::resolve_prompt_model(
-        storage(state)?.as_ref(),
-        input.project_id,
-        &input.purpose,
-    )
+    let resolved = if prompt_template_frozen {
+        illustration_prompts::resolve_prompt_model_with_template_snapshot(
+            storage(state)?.as_ref(),
+            input.project_id,
+            &input.purpose,
+            prompt_model_id,
+            prompt_template_snapshot,
+        )
+    } else {
+        illustration_prompts::resolve_prompt_model_with_overrides(
+            storage(state)?.as_ref(),
+            input.project_id,
+            &input.purpose,
+            prompt_model_id,
+            prompt_template_id,
+        )
+    }
     .map_err(invalid)?;
     let material_budget =
         illustration_prompts::material_budget(&prompt_input, resolved.prompt_template.as_ref())

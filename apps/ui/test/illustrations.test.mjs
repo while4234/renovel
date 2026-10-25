@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { createElement } from "react";
@@ -220,10 +221,18 @@ test("prompt action sends one text-draft request and never submits an image job"
   const calls = [];
   const client = new IllustrationClient(async (command, args) => { calls.push({ command, args }); return { success: true, data: { draft: { id: "draft", generatedPrompt: "画面", effectivePrompt: "画面" } } }; });
   const input = state.imageInput("p", "cover", null, state.initialDraft());
-  await client.prompt(input, "request-1", "selected-image-model");
+  await client.prompt(input, "request-1", "selected-image-model", "selected-prompt-template");
   assert.equal(calls.length, 1); assert.equal(calls[0].args.path, "/api/projects/p/illustration-prompt-drafts");
   assert.equal(calls[0].args.body.requestId, "request-1"); assert.equal(calls[0].args.body.modelId, undefined);
   assert.equal(calls[0].args.body.imageModelId, "selected-image-model");
+  assert.equal(calls[0].args.body.promptTemplateId, "selected-prompt-template");
+});
+test("single character, scene and cover generation exposes the global prompt template fallback", async () => {
+  const panel = await readFile(new URL("../src/illustrations/generation-panel.tsx", import.meta.url), "utf8");
+  assert.match(panel, /生图提示词模板/);
+  assert.match(panel, /使用默认生图提示词模板/);
+  assert.match(panel, /list_prompt_templates/);
+  assert.match(panel, /promptTemplateId/);
 });
 test("manual prompt saving uses its own draft endpoint and history deletion announces the tombstone", async () => {
   const calls = [];

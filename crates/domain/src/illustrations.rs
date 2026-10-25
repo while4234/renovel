@@ -411,6 +411,80 @@ pub struct IllustratedChapter {
     pub unresolved_placement_ids: Vec<EntityId>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationBatchConfig {
+    pub mode: String,
+    pub style_id: Option<String>,
+    pub prompt_model_id: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_model_revision: Option<i64>,
+    pub prompt_template_id: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_template_snapshot: Option<IllustrationPromptTemplateSnapshot>,
+    #[serde(default)]
+    pub prompt_template_frozen: bool,
+    pub image_model_id: EntityId,
+    #[serde(default)]
+    pub image_model_revision: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_model_config_hash: String,
+    pub requested_size: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    pub concurrency: u8,
+    pub prompt_max_attempts: u8,
+    pub image_max_attempts: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationBatchScene {
+    pub id: EntityId,
+    pub batch_id: EntityId,
+    pub project_id: EntityId,
+    pub scene_id: String,
+    pub chapter_id: String,
+    pub chapter_order: i64,
+    pub participant_character_ids: Vec<EntityId>,
+    pub reference_asset_ids: Vec<EntityId>,
+    pub status: String,
+    pub prompt_attempts: u8,
+    pub image_attempts: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_task_id: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_job_id: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_draft_id: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_id: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationBatch {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub config: IllustrationBatchConfig,
+    pub status: String,
+    pub total: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub cancel_requested: bool,
+    #[serde(default)]
+    pub scenes: Vec<IllustrationBatchScene>,
+}
+
 /// A frozen position in an exported text range. Image bytes are held by the
 /// export snapshot's explicit blob references, independently of live assets.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

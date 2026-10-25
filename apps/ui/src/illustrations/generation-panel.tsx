@@ -18,6 +18,7 @@ function savePreferences(projectId: string, draft: GeneratorDraft, sizeWasSelect
   try { localStorage.setItem(`renovel.illustrations.preferences.v2.${projectId}`, JSON.stringify({ ...(sizeWasSelected ? { requestedSize: draft.requestedSize } : {}), modelId: draft.modelId })); } catch { /* In restricted storage the current session retains the explicit choice. */ }
 }
 export interface DraftHistorySource { sourceJobId?: string; sourcePromptDraftId?: string | null }
+type PromptTemplateOption = { id: string; name: string };
 
 export function GenerationPanel({ projectId, purpose, targetId, title, scene: suppliedScene, workspace, client, onRefresh, onJob, onOpenCharacter, initialJob, savedDraft, sourceHistory, onDraftChange }: {
   projectId: string; purpose: IllustrationPurpose; targetId: string | null; title: string; scene?: Scene;
@@ -47,6 +48,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
       : withPrimaryPortraits({ ...value, participantCharacterIds: selection.selectedIds }, characters, workspace.assets);
   });
   const [caps, setCaps] = useState<Capabilities>({ sizes: [], modes: [] });
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplateOption[]>([]);
   const [capError, setCapError] = useState("");
   const [promptBusy, setPromptBusy] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -130,6 +132,18 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     return () => { active = false; };
   }, [client, projectId]);
   useEffect(() => {
+    let active = true;
+    void client.command<{ templates?: unknown[] }>("list_prompt_templates").then(payload => {
+      if (!active) return;
+      const rows = Array.isArray(payload.templates) ? payload.templates : [];
+      setPromptTemplates(rows.filter(item => item && typeof item === "object").map(item => {
+        const record = item as Record<string, unknown>;
+        return { id: typeof record.id === "string" ? record.id : "", name: typeof record.name === "string" && record.name.trim() ? record.name : "未命名模板" };
+      }).filter(item => item.id));
+    }).catch(() => { if (active) setPromptTemplates([]); });
+    return () => { active = false; };
+  }, [client, projectId]);
+  useEffect(() => {
     let active = true; setCapError(""); setCaps({ sizes: [], modes: [] });
     void client.capabilities(draft.modelId).then(value => {
       if (!active || currentDraft.current.modelId !== draft.modelId) return;
@@ -190,7 +204,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     try {
       await saveScene();
       if (!guard.current.accepts(ticket)) return;
-      const result = await client.prompt({ ...imageInput(projectId, purpose, targetId, draft), contextRevision: null }, requestId, draft.modelId);
+      const result = await client.prompt({ ...imageInput(projectId, purpose, targetId, draft), contextRevision: null }, requestId, draft.modelId, draft.promptTemplateId ?? undefined);
       if (!mounted.current) return;
       if (guard.current.accepts(ticket) && !removedDrafts.current.has(result.id)) {
         sourcePromptId.current = result.id; sourceJobId.current = undefined;
@@ -285,6 +299,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     <div className="ri-form-grid"><label className="ri-field"><span>图像模型</span><select value={draft.modelId} onChange={event => update({ modelId: event.target.value })}><option value="">选择已接入的图像模型</option>{workspace.models.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
       <label className="ri-field"><span>画面比例</span><select value={draft.requestedSize} onChange={event => update({ requestedSize: event.target.value }, true)}>{!sizeValid ? <option value={draft.requestedSize}>{draft.requestedSize} {caps.sizes.length ? "（当前模型不支持）" : "（读取能力中）"}</option> : null}{sizes.map(option => <option key={option.size} value={option.size}>{option.ratio} · {option.size.replace("x", " × ")}</option>)}</select></label>
       <label className="ri-field"><span>分辨率</span><select aria-label="分辨率" disabled={!resolutions.length} value={resolutions.length ? draft.resolution ?? "" : ""} onChange={event => { stopPrompt(); update({ resolution: event.target.value, requestedSize: sizeForNewResolution(caps, draft.requestedSize, event.target.value) }, true); }}>{resolutions.length ? resolutions.map(option => <option key={option.value} value={option.value}>{option.value}</option>) : <option value="">默认</option>}</select></label></div>
+    <label className="ri-field"><span>生图提示词模板</span><select value={draft.promptTemplateId ?? ""} onChange={event => update({ promptTemplateId: event.target.value || null }, true)}><option value="">使用默认生图提示词模板</option>{promptTemplates.map(template => <option value={template.id} key={template.id}>{template.name}</option>)}</select><small className="ri-hint">不选择时使用全局默认生图提示词模板。</small></label>
     <p className="ri-hint">支持选择分辨率的模型默认使用最低档位；切换模型后会重新选择最低档位。</p>
     <p className="ri-hint">切换模型时优先选择竖屏 2:3，不支持时自动选择其他可用比例。所选比例和尺寸将一并带入提示词与生图请求；修改尺寸后请重新起草提示词。</p>
     <Notice error>{capError || (invalidModel && draft.modelId ? "此配置尚未绑定当前生成方式所需的图像模型，请到模型管理补充。" : "")}</Notice>

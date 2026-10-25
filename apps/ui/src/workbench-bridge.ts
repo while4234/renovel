@@ -3205,6 +3205,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           return result({ projects: await projectCatalogLoading });
         }
+        case "get_current_project_id": {
+          // The legacy workbench is rendered inside a same-origin iframe and
+          // its URL does not carry the selected project id. Reader features
+          // that persist state therefore ask the host bridge for the current
+          // project instead of guessing from the iframe route.
+          return result({ projectId: currentProjectId || null });
+        }
         case "get_project": {
           const projectId = stringValue(value.id);
           currentProjectId = projectId;

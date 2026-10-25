@@ -46,6 +46,55 @@ export interface ImageJobOverviewEntry {
 
 export interface ImageJobOverviewResponse {
   jobs: Array<ImageJobOverviewEntry>;
+  batches?: Array<IllustrationBatchOverviewEntry>;
+}
+
+/** A lightweight global progress entry for one-click illustration batches. */
+export interface IllustrationBatchOverviewEntry {
+  id: string;
+  projectId: string;
+  projectName: string;
+  status: "queued" | "running" | "cancelling" | "completed" | "completed_with_failures" | "cancelled";
+  total: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  cancelRequested: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface IllustrationBatchCreateRequest {
+  sceneIds: Array<string>;
+  mode: "text_to_image" | "image_to_image";
+  styleId?: "photorealistic" | "japanese_game_cg" | "japanese_anime" | "korean_manhwa" | null;
+  promptModelId?: string | null;
+  promptTemplateId?: string | null;
+  imageModelId?: string | null;
+  requestedSize?: string;
+  resolution?: string | null;
+  concurrency?: number;
+  promptMaxAttempts?: number;
+  imageMaxAttempts?: number;
+  participantsByScene?: {
+  [key: string]: Array<string>;
+};
+}
+
+export interface IllustrationBatchEnvelope {
+  batch: JsonValue;
+}
+
+export interface IllustrationBatchListResponse {
+  batches: Array<JsonValue>;
+}
+
+export interface IllustrationBatchOptionsResponse {
+  scenes: Array<JsonValue>;
+  characters: Array<JsonValue>;
+  models: Array<JsonValue>;
+  defaults: JsonValue;
+  batches: Array<JsonValue>;
 }
 
 export interface PromptDraftHistoryEntry {
@@ -193,7 +242,9 @@ export interface IllustrationScene {
   id: string;
   projectId: string;
   chapterOrder: number;
+  chapterTitle?: string | null;
   source: IllustrationSourceBinding;
+  categoryName?: string | null;
   evidence: string;
   reviewRequired: boolean;
   rewriteDecision: string;
@@ -886,6 +937,48 @@ export interface IllustrationHttpContract {
     query: never;
     request: never;
     response: ImageJobOverviewResponse;
+  };
+  "GET /api/projects/{projectId}/illustration-batches/options": {
+    path: {
+  projectId: string;
+};
+    query: never;
+    request: never;
+    response: IllustrationBatchOptionsResponse;
+  };
+  "GET /api/projects/{projectId}/illustration-batches": {
+    path: {
+  projectId: string;
+};
+    query: never;
+    request: never;
+    response: IllustrationBatchListResponse;
+  };
+  "POST /api/projects/{projectId}/illustration-batches": {
+    path: {
+  projectId: string;
+};
+    query: never;
+    request: IllustrationBatchCreateRequest;
+    response: IllustrationBatchEnvelope;
+  };
+  "GET /api/projects/{projectId}/illustration-batches/{batchId}": {
+    path: {
+  projectId: string;
+  batchId: string;
+};
+    query: never;
+    request: never;
+    response: IllustrationBatchEnvelope;
+  };
+  "POST /api/projects/{projectId}/illustration-batches/{batchId}/cancel": {
+    path: {
+  projectId: string;
+  batchId: string;
+};
+    query: never;
+    request: never;
+    response: IllustrationBatchEnvelope;
   };
   "GET /api/projects/{projectId}/illustration-prompt-drafts": {
     path: {

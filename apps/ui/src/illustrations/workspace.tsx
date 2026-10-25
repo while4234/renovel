@@ -6,8 +6,9 @@ import { GenerationPanel, type DraftHistorySource } from "./generation-panel";
 import { InsertReader } from "./reader";
 import { JobHistory } from "./job-history";
 import { CharacterMergeDialog } from "./character-merge";
+import { BatchGenerationDialog } from "./batch-generation";
 import { resolveCharacterId, RUNNING_STATUSES } from "./state";
-import type { Character, GeneratorDraft, ImageAsset, ImageJob, IllustrationPurpose, Scene, Workspace } from "./types";
+import type { Character, GeneratorDraft, ImageAsset, ImageJob, IllustrationBatch, IllustrationPurpose, Scene, Workspace } from "./types";
 
 export function announceIllustrationChange(projectId: string, kind: "cover" | "model" | "placement"): void {
   window.dispatchEvent(new CustomEvent("renovel:illustrations:changed", { detail: { projectId, kind } }));
@@ -66,6 +67,8 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [initialJob, setInitialJob] = useState<ImageJob | null>(null);
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false);
+  const [activeBatch, setActiveBatch] = useState<IllustrationBatch | null>(null);
   const drafts = useRef(new Map<string, { draft: GeneratorDraft; sourceJobId?: string; sourcePromptDraftId?: string | null }>());
   const removedJobs = useRef(new Set<string>());
   const removedPromptDrafts = useRef(new Set<string>());
@@ -90,6 +93,13 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     } catch (reason) { if (revision === loadRevision.current) setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { if (revision === loadRevision.current) { refreshing.current = false; setLoading(false); } }
   }, [client, projectId, page, search]);
+  const handleBatchStarted = useCallback((batch: IllustrationBatch) => {
+    setActiveBatch(batch);
+    if (["completed", "completed_with_failures", "cancelled"].includes(batch.status)) {
+      setNotice(batch.status === "completed" ? "一键生成已完成，成功插图已自动插入正文。" : "一键生成已结束，请查看各场景状态。");
+      void refresh();
+    }
+  }, [refresh]);
   useEffect(() => { setLoading(true); void refresh(); return () => { loadRevision.current += 1; }; }, [refresh]);
   useEffect(() => {
     if (!data) return;
@@ -244,7 +254,7 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     drafts.current.set(draftKey, removed ? { draft: { ...draft, promptDraft: null, effectivePrompt: "" } }
       : { draft, sourceJobId: sourceJobId && !removedJobs.current.has(sourceJobId) ? sourceJobId : undefined, sourcePromptDraftId });
   };
-  return <div className="ri-workspace"><div className="ri-workspace-heading"><div><p className="ri-eyebrow">{data.projectName}</p><h1>{coverOnly ? "封面编辑与生成" : "插图工作台"}</h1></div><div className="ri-actions"><button type="button" disabled={loading || busy} onClick={() => void refresh()}>{loading ? "正在刷新…" : "刷新资料"}</button>{coverOnly ? <button type="button" disabled={busy} onClick={() => void perform(async () => { const asset = await client.importImage(projectId, "cover", null); if (asset) { await setCover(asset.id); setNotice("封面已上传并应用。"); } })}>上传封面</button> : null}</div></div>
+  return <div className="ri-workspace"><div className="ri-workspace-heading"><div><p className="ri-eyebrow">{data.projectName}</p><h1>{coverOnly ? "封面编辑与生成" : "插图工作台"}</h1></div><div className="ri-actions"><button type="button" disabled={loading || busy} onClick={() => void refresh()}>{loading ? "正在刷新…" : "刷新资料"}</button>{!coverOnly && tab === "scene" ? <button type="button" className="ri-primary" disabled={loading || busy} onClick={() => setBatchDialogOpen(true)}>{activeBatch && ["queued", "running", "cancelling"].includes(activeBatch.status) ? "查看一键生成" : "一键生成"}</button> : null}{coverOnly ? <button type="button" disabled={busy} onClick={() => void perform(async () => { const asset = await client.importImage(projectId, "cover", null); if (asset) { await setCover(asset.id); setNotice("封面已上传并应用。"); } })}>上传封面</button> : null}</div></div>
     <Notice error>{error}</Notice><Notice>{notice}</Notice>
     {uncertainAssets.length ? <Notice><p>历史图片归属无法确认，已保留当前资产库。</p><details className="ri-recovery-notice"><summary>查看相关角色或图片（{uncertainAssets.length} 张）</summary><p>{uncertainCharacterNames.join("、")}</p></details></Notice> : null}
     {!coverOnly ? <nav className="ri-tabs" aria-label="插图工作台分类">{([{ id: "character", label: "角色立绘" }, { id: "scene", label: "场景插图" }, { id: "jobs", label: "生成记录" }] as const).map(item => <button type="button" key={item.id} className={tab === item.id ? "ri-active" : ""} aria-current={tab === item.id ? "page" : undefined} onClick={() => { setTab(item.id); setInitialJob(null); }}>{item.label}{item.id === "jobs" && pending ? <span className="ri-badge">进行中</span> : null}</button>)}</nav> : null}
@@ -263,5 +273,6 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     {mergingCharacter ? <CharacterMergeDialog source={mergingCharacter} characters={data.characterIndex} projectId={projectId} client={client} onMerged={mergedCharacter} onClose={() => setMergingCharacter(null)} /> : null}
     {cropping && currentCover ? <CoverCrop asset={currentCover} initial={data.cover?.thumbnailCrop} client={client} onClose={() => setCropping(false)} onSave={async crop => { await setCover(currentCover.id, crop); await refresh(); }} /> : null}
     {insertAsset && activeScene ? <InsertReader projectId={projectId} scene={activeScene} asset={insertAsset} client={client} onClose={() => setInsertAsset(null)} onInserted={async () => { announceIllustrationChange(projectId, "placement"); setNotice("插图已插入，合并输出可查看正文与插画。"); await refresh(); }} onRemoved={async () => { announceIllustrationChange(projectId, "placement"); setNotice("插图已从正文移除，原图仍保存在资产库。"); await refresh(); }} /> : null}
+    {batchDialogOpen && !coverOnly && tab === "scene" ? <BatchGenerationDialog projectId={projectId} client={client} workspace={data} initialBatch={activeBatch && ["queued", "running", "cancelling"].includes(activeBatch.status) ? activeBatch : null} onClose={() => setBatchDialogOpen(false)} onStarted={handleBatchStarted} /> : null}
   </div>;
 }

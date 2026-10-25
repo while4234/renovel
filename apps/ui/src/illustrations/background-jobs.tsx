@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import type { ImageJobOverviewEntry, ImageJobOverviewResponse } from "@renovel/contracts/illustration";
+import type { IllustrationBatchOverviewEntry, ImageJobOverviewEntry, ImageJobOverviewResponse } from "@renovel/contracts/illustration";
 import type { IllustrationClient, ImageJobsChange } from "./client";
 import { BackgroundJobPoller, IMAGE_JOBS_CHANGED_EVENT, initialBackgroundJobs, updateBackgroundJobs } from "./background-job-state";
 import { PURPOSE_LABELS, RUNNING_STATUSES } from "./state";
@@ -12,6 +12,9 @@ import "./background-jobs.css";
 const STATUS_LABELS: Record<ImageJobOverviewEntry["status"], string> = {
   queued: "等待生成", sent: "等待模型", running: "正在生成", succeeded: "已完成",
   failed: "生成失败", cancelled: "已取消", unknown: "结果未知", abandoned: "已放弃追踪",
+};
+const BATCH_STATUS_LABELS: Record<IllustrationBatchOverviewEntry["status"], string> = {
+  queued: "等待调度", running: "批量生成中", cancelling: "正在取消", completed: "已完成", completed_with_failures: "部分失败", cancelled: "已取消",
 };
 
 interface LocalNotices { events: Set<string>; error: string }
@@ -34,6 +37,7 @@ function trapPanelFocus(event: KeyboardEvent<HTMLElement>) {
 
 export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient; onOpen: (view: OpenView) => void }) {
   const [snapshot, setSnapshot] = useState(initialBackgroundJobs);
+  const [batchRows, setBatchRows] = useState<IllustrationBatchOverviewEntry[]>([]);
   const [opened, setOpened] = useState(false);
   const [error, setError] = useState("");
   const [clearError, setClearError] = useState("");
@@ -94,7 +98,11 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
       } finally { migrationRunning.current = false; }
     };
     const reader = new BackgroundJobPoller(
-      async () => (await client.request<ImageJobOverviewResponse>("GET", "/api/illustration-jobs")).jobs,
+      async () => {
+        const payload = await client.request<ImageJobOverviewResponse>("GET", "/api/illustration-jobs");
+        if (active) setBatchRows(payload.batches ?? []);
+        return payload.jobs;
+      },
       jobs => {
         const visible = jobs.filter(job => !deletedIds.current.has(job.id));
         setError("");
@@ -140,6 +148,7 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
     else if (opened) setSnapshot(previous => ({ ...previous, unreadIds: [] }));
   }, [confirmation, opened, clearing]);
   const activeCount = snapshot.jobs.filter(job => RUNNING_STATUSES.has(job.status)).length;
+  const activeBatchCount = batchRows.filter(batch => ["queued", "running", "cancelling"].includes(batch.status)).length;
   const visibleJobs = snapshot.jobs;
   const clearableJobs = visibleJobs.filter(canDismissJob);
   const unsuccessfulJobs = clearableJobs.filter(isUnsuccessfulJob);
@@ -160,6 +169,11 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
     openRef.current = false; setOpened(false); resetSelection();
     trigger.current?.focus({ preventScroll: true });
     onOpen({ projectId: job.projectId, view: job.purpose === "cover" ? "cover" : "workspace", purpose: job.purpose, targetId: job.targetId });
+  };
+  const openBatch = (batch: IllustrationBatchOverviewEntry) => {
+    openRef.current = false; setOpened(false); resetSelection();
+    trigger.current?.focus({ preventScroll: true });
+    onOpen({ projectId: batch.projectId, view: "workspace", purpose: "scene", targetId: null });
   };
   const restoreConfirmationFocus = () => requestAnimationFrame(() => {
     if (confirmationOrigin.current?.isConnected) confirmationOrigin.current.focus();
@@ -192,13 +206,13 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
     migrationAttempted.current = false; poller.current?.invalidate();
   };
   const confirmationTitle = confirmation ? confirmation.kind === "single" ? "删除这条图片任务通知？" : confirmation.kind === "unsuccessful" ? `清空 ${confirmation.jobs.length} 条失败事件通知？` : `${confirmation.kind === "all" ? "清空" : "删除所选"} ${confirmation.jobs.length} 条图片任务通知？` : "图片任务";
-  const triggerLabel = `图片任务${activeCount ? `，${activeCount} 项进行中` : ""}${snapshot.unreadIds.length ? `，${snapshot.unreadIds.length} 项新结果` : ""}`;
+  const triggerLabel = `图片任务${activeCount + activeBatchCount ? `，${activeCount + activeBatchCount} 项进行中` : ""}${snapshot.unreadIds.length ? `，${snapshot.unreadIds.length} 项新结果` : ""}`;
   return <div className="renovel-image-tasks">
     {opened ? <div className="ri-background-mask" style={viewport ? { left: viewport.left, top: viewport.top, width: viewport.width, height: viewport.height } : undefined} onMouseDown={event => { if (event.target === event.currentTarget) { if (confirmation) cancelClear(); else closePanel(); } }}><section ref={panel} tabIndex={-1} id="renovel-image-task-panel" className="ri-background-panel" role={confirmation ? "alertdialog" : "dialog"} aria-modal="true" aria-label={confirmation ? "清理图片任务通知确认" : "后台图片任务"} onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (confirmation) cancelClear(); else closePanel(); }
       trapPanelFocus(event);
     }}>
-      <header><div><h2>{confirmationTitle}</h2>{!confirmation ? <p>{activeCount ? `${activeCount} 项正在后台生成` : "查看各项目的生成结果"}</p> : null}</div><button type="button" disabled={clearing} onClick={confirmation ? cancelClear : closePanel} aria-label={confirmation ? "取消通知清理" : "关闭图片任务面板"}>关闭</button></header>
+      <header><div><h2>{confirmationTitle}</h2>{!confirmation ? <p>{activeCount + activeBatchCount ? `${activeCount + activeBatchCount} 项正在后台生成` : "查看各项目的生成结果"}</p> : null}</div><button type="button" disabled={clearing} onClick={confirmation ? cancelClear : closePanel} aria-label={confirmation ? "取消通知清理" : "关闭图片任务面板"}>关闭</button></header>
       {confirmation ? <>
         <div className="ri-background-confirm">
           <p>将同时清理图片任务通知、项目生成记录及不再被其他任务使用的提示词草稿。成功图片、封面和正文插图会保留。</p>
@@ -210,7 +224,7 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
         </div>
         <footer className="ri-background-confirm-actions"><button type="button" data-notice-cancel disabled={clearing} onClick={cancelClear}>取消</button><button type="button" className="ri-background-delete" disabled={clearing} onClick={() => void confirmClear()}>{clearing ? "正在清理…" : "确认清理通知"}</button></footer>
       </> : <>
-      <p className="ri-background-hint">可关闭插图工作台、阅读正文或切换项目，图片会继续生成并保存。</p>
+       <p className="ri-background-hint">可关闭插图工作台、阅读正文或切换项目，图片会继续生成并保存。</p>
       <div ref={list} className="ri-background-list">
         {snapshot.initialized && visibleJobs.length ? <div className="ri-background-cleanup" aria-label="图片任务通知清理">
           <p>清理通知会同步移除项目生成记录及不再使用的提示词草稿，保留成功图片。进行中的任务不可清理。</p>
@@ -225,8 +239,9 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
         {localNotices.error ? <div className="ri-background-error" role="alert"><p>{localNotices.error}</p><button type="button" onClick={retryMigration}>重试迁移</button></div> : null}
         {noticeMessage ? <p className="ri-background-feedback" role="status">{noticeMessage}</p> : null}
         {error ? <div className="ri-background-error" role="status"><p>{error}</p><button type="button" onClick={() => void poller.current?.refresh()}>重新读取</button></div> : null}
-        {!snapshot.initialized && !error ? <p className="ri-background-empty" role="status">正在读取图片任务…</p> : null}
-        {snapshot.initialized && !visibleJobs.length ? <p className="ri-background-empty">当前没有图片任务记录。已保存的图片仍可在所属项目资产库中查看。</p> : null}
+         {!snapshot.initialized && !error ? <p className="ri-background-empty" role="status">正在读取图片任务…</p> : null}
+         {batchRows.map(batch => <article key={`batch-${batch.id}`} data-batch-id={batch.id} className="ri-background-batch"><div className="ri-background-job-title"><strong>{batch.projectName || "未命名项目"} · 一键生成</strong><span data-status={batch.status}>{BATCH_STATUS_LABELS[batch.status] ?? batch.status}</span></div><p>已完成 {batch.succeeded} / {batch.total} 个场景 · 失败 {batch.failed} · 取消 {batch.cancelled}</p><div className="ri-background-job-actions"><button type="button" onClick={() => openBatch(batch)}>查看批次场景</button></div></article>)}
+         {snapshot.initialized && !visibleJobs.length && !batchRows.length ? <p className="ri-background-empty">当前没有图片任务记录。已保存的图片仍可在所属项目资产库中查看。</p> : null}
         {pageJobs.map(job => <article key={job.id} data-job-id={job.id}>
           <div className="ri-background-job-row"><label className="ri-background-checkbox" title={canDismissJob(job) ? "选择此通知" : "进行中的任务不可清理"}><input type="checkbox" disabled={!canDismissJob(job)} checked={selected.has(jobEventSignature(job))} aria-label={`选择${job.projectName || "未命名项目"}的${PURPOSE_LABELS[job.purpose]}通知`} onChange={event => setSelected(previous => {
             const next = new Set(previous), signature = jobEventSignature(job);
@@ -243,8 +258,8 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
       </>}
     </section></div> : null}
     {navigation ? createPortal(<button ref={trigger} type="button" className="ri-background-trigger" aria-label={triggerLabel} title={triggerLabel} aria-expanded={opened} aria-controls="renovel-image-task-panel" onClick={togglePanel}>
-      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m3 17 5-5 4 4 3-3 6 6" /></svg><span className="ri-background-trigger-label">图片任务</span>{activeCount || snapshot.unreadIds.length ? <span aria-hidden="true" className={snapshot.unreadIds.length ? "ri-background-new" : "ri-background-count"}>{Math.min(99, snapshot.unreadIds.length || activeCount)}{(snapshot.unreadIds.length || activeCount) > 99 ? "+" : ""}</span> : null}
-    </button>, navigation) : null}
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m3 17 5-5 4 4 3-3 6 6" /></svg><span className="ri-background-trigger-label">图片任务</span>{activeCount + activeBatchCount || snapshot.unreadIds.length ? <span aria-hidden="true" className={snapshot.unreadIds.length ? "ri-background-new" : "ri-background-count"}>{Math.min(99, snapshot.unreadIds.length || activeCount + activeBatchCount)}{(snapshot.unreadIds.length || activeCount + activeBatchCount) > 99 ? "+" : ""}</span> : null}
+     </button>, navigation) : null}
     <span className="ri-background-sr" role="status" aria-live="polite">{snapshot.unreadIds.length ? `图片任务有 ${snapshot.unreadIds.length} 项新结果` : ""}</span>
   </div>;
 }

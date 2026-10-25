@@ -59,7 +59,10 @@
     var uuid = route.match(/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i);
     if (uuid) return decodeURIComponent(uuid[0]);
     var match = hash.match(/#\/(?:progress|manual)\/([^/?]+)/);
-    return match ? decodeURIComponent(match[1]) : "";
+    if (match) return decodeURIComponent(match[1]);
+    return typeof mergeReaderProjectIdState !== "undefined" && mergeReaderProjectIdState
+      ? String(mergeReaderProjectIdState.id || "")
+      : "";
   }
 
   function roleProjectName() {
@@ -1052,8 +1055,107 @@
 
   var mergeReaderChapterOrderState = { projectId: "", chapters: null, loading: null };
   var mergeReaderContentState = { projectId: "", chapterId: "", loading: null };
+  var mergeReaderProjectIdState = { id: "", loading: null };
+  var mergeReaderRestoreState = { projectId: "", attempted: false, inFlight: false };
+  var mergeReaderRestoreTimer = 0;
   var mergeReaderLoadSequence = 0;
   var mergeReaderBodyInflight = new Map();
+
+  function mergeReaderProgressKey(projectId) {
+    return "renovel.merge-reader.last-chapter.v1." + String(projectId || "");
+  }
+
+  function mergeReaderStorage() {
+    try {
+      if (window.localStorage) return window.localStorage;
+    } catch (_) {}
+    // The iframe and host normally share storage, but Android WebView builds
+    // have shipped with iframe storage disabled. Use the same-origin host as
+    // a durable fallback when the iframe store is unavailable.
+    try {
+      if (parentWindow && parentWindow.localStorage) return parentWindow.localStorage;
+    } catch (_) {}
+    return null;
+  }
+
+  function mergeReaderResolveProjectId(attempt) {
+    var direct = currentProjectId();
+    if (direct) {
+      mergeReaderProjectIdState.id = direct;
+      return Promise.resolve(direct);
+    }
+    if (mergeReaderProjectIdState.id) return Promise.resolve(mergeReaderProjectIdState.id);
+    if (mergeReaderProjectIdState.loading) return mergeReaderProjectIdState.loading;
+    var retry = Number.isFinite(Number(attempt)) ? Number(attempt) : 0;
+    mergeReaderProjectIdState.loading = Promise.resolve().then(function () {
+      return bridge().invoke("get_current_project_id", {});
+    }).then(function (response) {
+      var data = response && response.success ? response.data || {} : response || {};
+      var id = String(data.projectId || data.project_id || "").trim();
+      if (id) {
+        mergeReaderProjectIdState.id = id;
+        return id;
+      }
+      if (retry < 8) {
+        return new Promise(function (resolve) {
+          window.setTimeout(function () {
+            mergeReaderProjectIdState.loading = null;
+            resolve(mergeReaderResolveProjectId(retry + 1));
+          }, 100);
+        });
+      }
+      return "";
+    }).catch(function () { return ""; }).finally(function () {
+      mergeReaderProjectIdState.loading = null;
+    });
+    return mergeReaderProjectIdState.loading;
+  }
+
+  function mergeReaderScheduleRestore() {
+    if (mergeReaderRestoreTimer) return;
+    mergeReaderRestoreTimer = window.setTimeout(function () {
+      mergeReaderRestoreTimer = 0;
+      if (isMergeOutputView()) {
+        syncMergeReader();
+        if (!mergeReaderRestoreState.attempted) mergeReaderScheduleRestore();
+      }
+    }, 250);
+  }
+
+  function mergeReaderReadProgress(projectId) {
+    var storage = mergeReaderStorage();
+    if (!projectId || !storage) return null;
+    try {
+      var raw = storage.getItem(mergeReaderProgressKey(projectId));
+      if (!raw) return null;
+      var value = JSON.parse(raw);
+      if (!value || typeof value !== "object") return null;
+      var chapterId = String(value.chapterId || "").trim();
+      var index = Number(value.index);
+      return { chapterId: chapterId, index: Number.isFinite(index) && index >= 0 ? Math.floor(index) : null };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function mergeReaderSaveProgress(projectId, chapterId, index) {
+    if (!chapterId) return;
+    if (!projectId) {
+      void mergeReaderResolveProjectId().then(function (resolved) {
+        if (resolved) mergeReaderSaveProgress(resolved, chapterId, index);
+      });
+      return;
+    }
+    var storage = mergeReaderStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(mergeReaderProgressKey(projectId), JSON.stringify({
+        chapterId: String(chapterId),
+        index: Number.isFinite(Number(index)) && Number(index) >= 0 ? Math.floor(Number(index)) : null,
+        updatedAt: Date.now(),
+      }));
+    } catch (_) {}
+  }
 
   function mergeReaderChapterTitle(chapter) {
     if (!chapter || typeof chapter !== "object") return "";
@@ -1123,6 +1225,51 @@
       if (numberedIndex >= 0) return numberedIndex;
     }
     return -1;
+  }
+
+  function mergeReaderRestoreLastChapter() {
+    var projectId = currentProjectId();
+    if (!projectId) {
+      if (mergeReaderRestoreState.inFlight) return;
+      mergeReaderRestoreState.inFlight = true;
+      void mergeReaderResolveProjectId().then(function (resolved) {
+        mergeReaderRestoreState.inFlight = false;
+        if (resolved && isMergeOutputView()) mergeReaderRestoreLastChapter();
+        else if (isMergeOutputView()) mergeReaderScheduleRestore();
+      });
+      return;
+    }
+    if (mergeReaderRestoreState.projectId !== projectId) {
+      mergeReaderRestoreState = { projectId: projectId, attempted: false, inFlight: false };
+    }
+    if (mergeReaderRestoreState.attempted) return;
+    var progress = mergeReaderReadProgress(projectId);
+    if (!progress) {
+      mergeReaderRestoreState.attempted = true;
+      return;
+    }
+    mergeReaderChapterOrder(projectId).then(function (chapters) {
+      if (!isMergeOutputView()) return;
+      if (!Array.isArray(chapters) || chapters.length === 0) {
+        // A fresh merge stage can ask for its chapter list before the host has
+        // finished hydrating the project. Allow a later poll to refetch it.
+        if (mergeReaderChapterOrderState.projectId === projectId) {
+          mergeReaderChapterOrderState = { projectId: projectId, chapters: null, loading: null };
+        }
+        mergeReaderScheduleRestore();
+        return;
+      }
+      mergeReaderRestoreState.attempted = true;
+      var index = progress.chapterId
+        ? chapters.findIndex(function (chapter) { return mergeReaderChapterId(chapter) === progress.chapterId; })
+        : -1;
+      if (index < 0 && progress.index !== null && progress.index < chapters.length) index = progress.index;
+      if (index < 0) return;
+      var current = document.querySelector(".stage-main-view");
+      var currentId = current && current.getAttribute("data-renovel-reader-chapter-id");
+      if (currentId && currentId === mergeReaderChapterId(chapters[index])) return;
+      mergeReaderSelectChapter(index);
+    });
   }
 
   function mergeReaderChapterItems() {
@@ -1350,9 +1497,16 @@
       sourceTag.classList.toggle("is-origin", data.source !== "rewrite");
       sourceTag.textContent = data.source === "rewrite" ? "AI改写" : "原文";
     }
-    stageMain.setAttribute("data-renovel-reader-chapter-id", String(data.chapterId || data.id || mergeReaderChapterId(chapter)));
-    mergeReaderContentState.chapterId = String(data.chapterId || data.id || mergeReaderChapterId(chapter));
+    var renderedChapterId = String(data.chapterId || data.id || mergeReaderChapterId(chapter));
+    stageMain.setAttribute("data-renovel-reader-chapter-id", renderedChapterId);
+    mergeReaderContentState.chapterId = renderedChapterId;
     mergeReaderContentState.loading = null;
+    var renderedIndex = mergeReaderChapterOrderIndex(
+      mergeReaderChapterOrderState.projectId === currentProjectId() ? mergeReaderChapterOrderState.chapters : null,
+      title,
+      renderedChapterId,
+    );
+    mergeReaderSaveProgress(currentProjectId(), renderedChapterId, renderedIndex);
     removeSceneDecorations(prose);
     mergeReaderAfterChapterChange();
     syncMergeReader();
@@ -1412,6 +1566,7 @@
     // The direct reader request below is the reliable fallback for Android
     // WebView instances where the recycled item is not present in the DOM.
     var chapterId = mergeReaderChapterId(chapter);
+    mergeReaderSaveProgress(projectId, chapterId, index);
     if (!mergeReaderClickChapter(title, chapterId)) mergeReaderRevealAndClick(index, title, chapterId);
     void mergeReaderLoadChapter(index, title, 0);
   }
@@ -1493,12 +1648,39 @@
   function syncMergeReader() {
     var stageMain = document.querySelector(".stage-main-view");
     var prose = stageMain && stageMain.querySelector(".prose-content");
-    if (!stageMain || !prose || !isMergeOutputView()) {
+    var mergeView = isMergeOutputView();
+    if (!mergeView) {
+      if (mergeReaderRestoreTimer) {
+        window.clearTimeout(mergeReaderRestoreTimer);
+        mergeReaderRestoreTimer = 0;
+      }
+      mergeReaderRestoreState = { projectId: "", attempted: false, inFlight: false };
+      mergeReaderProjectIdState = { id: "", loading: null };
       Array.prototype.slice.call(document.querySelectorAll("[data-renovel-reading-view=merge]")).forEach(function (root) {
         root.removeAttribute("data-renovel-reading-view");
         var navigation = root.querySelector(".chapter-reader-nav");
         if (navigation && navigation.parentNode) navigation.parentNode.removeChild(navigation);
       });
+      return;
+    }
+    if (!stageMain) {
+      // StageDetailMerge renders the chapter navigation and an empty
+      // "select a chapter" shell before Vue has a selected chapter. Restore
+      // the saved selection at that point so a fresh launch does not wait for
+      // a prose mutation that can never arrive until a chapter is selected.
+      if (document.querySelector(".stage-container")) {
+        mergeReaderRestoreLastChapter();
+        mergeReaderScheduleRestore();
+      }
+      return;
+    }
+    // The merge stage initially renders only the empty "select a chapter"
+    // shell. Restore must run before a prose node exists; otherwise a clean
+    // reopen has no MutationObserver event that could ever trigger the saved
+    // chapter load.
+    if (!prose) {
+      mergeReaderRestoreLastChapter();
+      mergeReaderScheduleRestore();
       return;
     }
     var contentRoot = prose.parentNode;
@@ -1509,6 +1691,7 @@
     contentRoot.setAttribute("data-renovel-reading-view", "merge");
     var title = roleText(stageMain.querySelector(".chapter-title"));
     mergeReaderNavigation(contentRoot, title);
+    mergeReaderRestoreLastChapter();
   }
 
   var sceneAnnotationRequestSequence = 0;
@@ -1774,20 +1957,31 @@
       if (!target || !isMergeOutputView()) return;
       var title = roleText(target.querySelector(".chapter-title"));
       var chapterId = target.getAttribute("data-chapter-id");
+      if (!title) return;
+      var loadForProject = function (projectId) {
+        if (!projectId || !isMergeOutputView()) return;
+        var chapters = mergeReaderChapterOrderState.projectId === projectId ? mergeReaderChapterOrderState.chapters : null;
+        if (chapters === null) {
+          mergeReaderChapterOrder(projectId).then(function () {
+            if (isMergeOutputView()) {
+              var resolved = mergeReaderChapterOrderIndex(mergeReaderChapterOrderState.chapters, title, chapterId);
+              if (resolved >= 0) {
+                mergeReaderSaveProgress(projectId, chapterId || mergeReaderChapterId(mergeReaderChapterOrderState.chapters[resolved]), resolved);
+                void mergeReaderLoadChapter(resolved, title, 0);
+              }
+            }
+          });
+          return;
+        }
+        var index = mergeReaderChapterOrderIndex(chapters, title, chapterId);
+        if (index >= 0) {
+          mergeReaderSaveProgress(projectId, chapterId || mergeReaderChapterId(chapters[index]), index);
+          window.setTimeout(function () { void mergeReaderLoadChapter(index, title, 0); }, 0);
+        }
+      };
       var projectId = currentProjectId();
-      if (!title || !projectId) return;
-      var chapters = mergeReaderChapterOrderState.projectId === projectId ? mergeReaderChapterOrderState.chapters : null;
-      if (chapters === null) {
-        mergeReaderChapterOrder(projectId).then(function () {
-          if (isMergeOutputView()) {
-            var resolved = mergeReaderChapterOrderIndex(mergeReaderChapterOrderState.chapters, title, chapterId);
-            if (resolved >= 0) void mergeReaderLoadChapter(resolved, title, 0);
-          }
-        });
-        return;
-      }
-      var index = mergeReaderChapterOrderIndex(chapters, title, chapterId);
-      if (index >= 0) window.setTimeout(function () { void mergeReaderLoadChapter(index, title, 0); }, 0);
+      if (projectId) loadForProject(projectId);
+      else void mergeReaderResolveProjectId().then(loadForProject);
     }, true);
   }
   function scheduleSceneAnnotations() {
@@ -1806,6 +2000,15 @@
       installMergeReaderChapterClicks();
       window.addEventListener("hashchange", scheduleSceneAnnotations);
       scheduleSceneAnnotations();
+      // The legacy Vue stage can replace the workbench root without emitting
+      // a mutation in this isolated iframe. A small lifecycle poll makes the
+      // reopen restore reliable when the merge stage appears after the first
+      // observer pass (and is harmless once the reader is mounted).
+      window.setInterval(function () {
+        if (!isMergeOutputView()) return;
+        var stageMain = document.querySelector(".stage-main-view");
+        if (!stageMain || !stageMain.hasAttribute("data-renovel-reading-view")) syncMergeReader();
+      }, 300);
     } catch (_) {}
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startSceneAnnotations, { once: true });

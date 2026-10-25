@@ -61,6 +61,34 @@ export interface Workspace {
   scenes: Scene[]; assets: ImageAsset[]; jobs: ImageJob[]; placements: Placement[];
   cover: { assetId?: string | null; thumbnailCrop?: { x: number; y: number; scale: number } } | null; models: ImageModel[];
 }
+export type BatchSceneStatus = "queued" | "prompting" | "generating" | "placing" | "succeeded" | "failed" | "cancelled" | "unknown" | "placement_pending";
+export interface IllustrationBatchConfig {
+  mode: GenerationMode; styleId: StyleId | null; promptModelId?: string | null; promptTemplateId?: string | null;
+  promptModelRevision?: number | null; promptTemplateSnapshot?: Record<string, unknown> | null; promptTemplateFrozen?: boolean;
+  imageModelId: string; imageModelRevision?: number; imageModelConfigHash?: string; requestedSize: string; resolution?: string | null; concurrency: number;
+  promptMaxAttempts: number; imageMaxAttempts: number;
+}
+export interface IllustrationBatchScene {
+  id: string; batchId: string; projectId: string; sceneId: string; chapterId: string; chapterOrder: number;
+  participantCharacterIds: string[]; referenceAssetIds: string[]; status: BatchSceneStatus;
+  promptAttempts: number; imageAttempts: number; promptTaskId?: string | null; imageJobId?: string | null;
+  promptDraftId?: string | null; assetId?: string | null; placementId?: string | null; error?: string | null;
+  createdAt: number; updatedAt: number;
+}
+export interface IllustrationBatch {
+  id: string; projectId: string; config: IllustrationBatchConfig; status: string; total: number;
+  succeeded: number; failed: number; cancelled: number; createdAt: number; updatedAt: number;
+  cancelRequested: boolean; scenes: IllustrationBatchScene[];
+}
+export interface BatchSceneOption {
+  scene: Scene; hasAsset: boolean; placementCount: number; locked: boolean; lockReason?: string | null;
+  eligibleCharacterIds: string[]; textToImageSelectable: boolean; imageToImageSelectable: boolean;
+}
+export interface IllustrationBatchOptions {
+  scenes: BatchSceneOption[]; characters: CharacterIndexEntry[]; models: ImageModel[];
+  defaults: { imageModelId?: string | null; promptModelId?: string | null; promptTemplateId?: string | null; mode: GenerationMode; styleId: StyleId; concurrency: number; promptMaxAttempts: number; imageMaxAttempts: number };
+  batches: IllustrationBatch[];
+}
 export interface SizeOption { size: string; ratio: string }
 export interface ResolutionOption { value: string; sizes?: string[] }
 export interface Capabilities {
@@ -70,6 +98,7 @@ export interface Capabilities {
 }
 export interface GeneratorDraft {
   mode: GenerationMode; styleId: StyleId | null; requestedSize: string; modelId: string;
+  promptTemplateId?: string | null;
   resolution?: string;
   userInstructions: string; effectivePrompt: string; promptDraft: PromptDraft | null;
   referenceAssetIds: string[]; participantCharacterIds: string[]; unknownStyleConfirmed: boolean;

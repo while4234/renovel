@@ -1778,14 +1778,83 @@ async fn primary_portrait_http_requires_an_explicit_asset_or_null_and_preserves_
 }
 
 #[tokio::test]
-async fn character_merge_http_requires_a_higher_frequency_target_and_current_revisions() {
+async fn batch_options_allow_text_and_image_when_a_scene_has_any_primary_portrait() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let (character, scene_id) = fixture.prepared_scene(project);
+    let service = runtime_core::IllustrationService::new(Arc::clone(&fixture.storage));
+    let scene = service
+        .list_scenes(project, None)
+        .unwrap()
+        .into_iter()
+        .find(|scene| scene.id == scene_id)
+        .unwrap();
+    let draft = scene.draft.clone().unwrap();
+    // Identity merges can invalidate the confirmation revision while retaining
+    // the selected scene characters. That must not block either batch mode when
+    // at least one selected character still has a primary portrait.
+    service
+        .save_scene_draft(renovel_domain::SceneDraftRequest {
+            project_id: project,
+            scene_id: scene_id.clone(),
+            expected_revision: draft.revision,
+            description: draft.description,
+            character_ids: draft.character_ids,
+            characters_confirmed: false,
+        })
+        .unwrap();
+    let (status, imported) = request(
+        &fixture.app,
+        "POST",
+        &format!("/api/projects/{project}/illustrations/assets"),
+        json!({
+            "purpose":"character",
+            "targetId":character,
+            "contentBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQCGgAAAGEAPEM84MXAAAAAElFTkSuQmCC"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, set) = request(
+        &fixture.app,
+        "PUT",
+        &format!("/api/projects/{project}/illustrations/characters/{character}/primary-portrait"),
+        json!({"assetId":imported["asset"]["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{set}");
+
+    let (status, options) = request(
+        &fixture.app,
+        "GET",
+        &format!("/api/projects/{project}/illustration-batches/options"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{options}");
+    let row = options["scenes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["scene"]["id"] == scene_id)
+        .unwrap();
+    assert_eq!(row["locked"], json!(false));
+    assert_eq!(row["textToImageSelectable"], json!(true));
+    assert_eq!(row["imageToImageSelectable"], json!(true), "{options}");
+    assert_eq!(row["eligibleCharacterIds"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn character_merge_http_rejects_self_and_lower_frequency_targets_and_requires_current_revisions()
+ {
     let fixture = Fixture::new();
     let project = fixture.project();
     let observations = [
         ("Traveler", 0),
         ("Traveler", 1),
-        ("Alias", 1),
-        ("Companion", 1),
+        ("Alias", 2),
+        ("Alias", 3),
+        ("Companion", 4),
     ]
     .map(
         |(name, chapter_order)| renovel_storage::CharacterObservation {
@@ -1798,7 +1867,7 @@ async fn character_merge_http_requires_a_higher_frequency_target_and_current_rev
     );
     fixture
         .storage
-        .refresh_illustration_characters(project, &observations, 2)
+        .refresh_illustration_characters(project, &observations, 5)
         .unwrap();
     let characters = fixture
         .storage
@@ -1812,7 +1881,7 @@ async fn character_merge_http_requires_a_higher_frequency_target_and_current_rev
         .iter()
         .find(|character| character.name == "Traveler")
         .unwrap();
-    let equal = characters
+    let lower = characters
         .iter()
         .find(|character| character.name == "Companion")
         .unwrap();
@@ -1822,7 +1891,7 @@ async fn character_merge_http_requires_a_higher_frequency_target_and_current_rev
     );
     let valid = json!({"targetCharacterId":target.id,"expectedSourceRevision":source.revision,"expectedTargetRevision":target.revision});
 
-    for target_id in [source.id, equal.id] {
+    for target_id in [source.id, lower.id] {
         let mut body = valid.clone();
         body["targetCharacterId"] = json!(target_id);
         let (status, response) = request(&fixture.app, "POST", &endpoint, body).await;
@@ -1869,7 +1938,7 @@ async fn character_merge_http_requires_a_higher_frequency_target_and_current_rev
     let (status, merged) = request(&fixture.app, "POST", &endpoint, valid.clone()).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
     assert_eq!(merged["character"]["id"], json!(target.id));
-    assert_eq!(merged["character"]["appearanceChapters"], 2);
+    assert_eq!(merged["character"]["appearanceChapters"], 4);
     assert!(
         merged["character"]["aliases"]
             .as_array()
@@ -1889,6 +1958,72 @@ async fn character_merge_http_requires_a_higher_frequency_target_and_current_rev
             .await
             .0
             .is_client_error()
+    );
+}
+
+#[tokio::test]
+async fn character_merge_http_allows_an_equal_frequency_target() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    fixture
+        .storage
+        .refresh_illustration_characters(
+            project,
+            &[
+                renovel_storage::CharacterObservation {
+                    name: "甲".into(),
+                    description: "甲的描述".into(),
+                    chapter_id: "chapter-0".into(),
+                    chapter_order: 0,
+                    summary_revision_id: EntityId::new_v4(),
+                },
+                renovel_storage::CharacterObservation {
+                    name: "乙".into(),
+                    description: "乙的描述".into(),
+                    chapter_id: "chapter-1".into(),
+                    chapter_order: 1,
+                    summary_revision_id: EntityId::new_v4(),
+                },
+            ],
+            2,
+        )
+        .unwrap();
+    let characters = fixture
+        .storage
+        .list_illustration_characters(project)
+        .unwrap();
+    let source = characters
+        .iter()
+        .find(|character| character.name == "甲")
+        .unwrap();
+    let target = characters
+        .iter()
+        .find(|character| character.name == "乙")
+        .unwrap();
+    let endpoint = format!(
+        "/api/projects/{project}/illustrations/characters/{}/merge",
+        source.id
+    );
+    let (status, merged) = request(
+        &fixture.app,
+        "POST",
+        &endpoint,
+        json!({
+            "targetCharacterId": target.id,
+            "expectedSourceRevision": source.revision,
+            "expectedTargetRevision": target.revision
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    assert_eq!(merged["character"]["id"], json!(target.id));
+    assert_eq!(
+        fixture
+            .storage
+            .list_illustration_characters(project)
+            .unwrap()
+            .len(),
+        1
     );
 }
 

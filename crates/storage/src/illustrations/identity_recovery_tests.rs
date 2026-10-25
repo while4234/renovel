@@ -386,7 +386,7 @@ fn manual_confirmation_survives_refresh_sync_and_late_completion_without_expandi
 }
 
 #[test]
-fn equal_frequency_cross_project_self_and_legacy_merge_requests_are_rejected_atomically() {
+fn equal_frequency_merge_is_allowed_but_cross_project_self_and_legacy_requests_remain_atomic() {
     let (_root, storage, project) = fixture();
     storage
         .refresh_illustration_characters(
@@ -400,11 +400,9 @@ fn equal_frequency_cross_project_self_and_legacy_merge_requests_are_rejected_ato
         .unwrap();
     let all = storage.list_illustration_characters(project).unwrap();
     let (a, b) = (&all[0], &all[1]);
-    assert!(
-        storage
-            .merge_illustration_character_into(project, a.id, b.id, a.revision, b.revision)
-            .is_err()
-    );
+    storage
+        .merge_illustration_character_into(project, a.id, b.id, a.revision, b.revision)
+        .unwrap();
     assert!(
         storage
             .merge_illustration_character_into(project, a.id, a.id, a.revision, a.revision)
@@ -422,7 +420,7 @@ fn equal_frequency_cross_project_self_and_legacy_merge_requests_are_rejected_ato
                 project,
                 b.id,
                 &CharacterUpdate {
-                    expected_revision: b.revision,
+                    expected_revision: b.revision + 1,
                     name: b.name.clone(),
                     description: b.description.clone(),
                     aliases: vec![],
@@ -431,12 +429,15 @@ fn equal_frequency_cross_project_self_and_legacy_merge_requests_are_rejected_ato
             )
             .is_err()
     );
-    assert_eq!(storage.list_illustration_characters(project).unwrap(), all);
+    let merged = storage.list_illustration_characters(project).unwrap();
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].id, b.id);
     assert!(
         storage
             .illustration_character_redirects(project)
             .unwrap()
-            .is_empty()
+            .get(&a.id)
+            .is_some_and(|canonical| *canonical == b.id)
     );
 }
 

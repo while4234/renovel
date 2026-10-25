@@ -101,6 +101,32 @@ CREATE TABLE IF NOT EXISTS export_snapshot_images (
  snapshot_id TEXT NOT NULL REFERENCES export_snapshots(id) ON DELETE CASCADE,
  image_key TEXT NOT NULL, blob_hash TEXT NOT NULL REFERENCES blobs(hash),
  payload_json TEXT NOT NULL, PRIMARY KEY(snapshot_id,image_key));
+-- Durable runtime state for one-click illustration generation. This is
+-- additive runtime state and intentionally does not change the package schema
+-- version used by older project exports.
+CREATE TABLE IF NOT EXISTS illustration_batches (
+ id TEXT PRIMARY KEY,
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ status TEXT NOT NULL,
+ payload_json TEXT NOT NULL,
+ updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS illustration_batches_project
+ ON illustration_batches(project_id,updated_at DESC,id);
+CREATE TABLE IF NOT EXISTS illustration_batch_scenes (
+ id TEXT PRIMARY KEY,
+ batch_id TEXT NOT NULL REFERENCES illustration_batches(id) ON DELETE CASCADE,
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ scene_id TEXT NOT NULL,
+ status TEXT NOT NULL,
+ payload_json TEXT NOT NULL,
+ updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS illustration_batch_scenes_batch
+ ON illustration_batch_scenes(batch_id,updated_at,id);
+CREATE UNIQUE INDEX IF NOT EXISTS illustration_batch_active_scene
+ ON illustration_batch_scenes(project_id,scene_id)
+ WHERE status IN ('queued','prompting','generating','placing','unknown','placement_pending');
 "#;
 
 pub(super) const MIGRATION_25: &str = r#"
@@ -309,6 +335,86 @@ mod tests {
             .find(|c| c.id == character)
             .unwrap()
             .primary_portrait_asset_id
+    }
+
+    #[test]
+    fn illustration_batches_round_trip_and_lock_active_scenes() {
+        let (dir, storage, project) = fixture();
+        let batch_id = EntityId::new_v4();
+        let scene = IllustrationBatchScene {
+            id: EntityId::new_v4(),
+            batch_id,
+            project_id: project,
+            scene_id: "scene-1".to_owned(),
+            chapter_id: "chapter-1".to_owned(),
+            chapter_order: 0,
+            participant_character_ids: Vec::new(),
+            reference_asset_ids: Vec::new(),
+            status: "queued".to_owned(),
+            prompt_attempts: 0,
+            image_attempts: 0,
+            prompt_task_id: None,
+            image_job_id: None,
+            prompt_draft_id: None,
+            asset_id: None,
+            placement_id: None,
+            error: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let batch = IllustrationBatch {
+            id: batch_id,
+            project_id: project,
+            config: IllustrationBatchConfig {
+                mode: "text_to_image".to_owned(),
+                style_id: Some("photorealistic".to_owned()),
+                prompt_model_id: None,
+                prompt_model_revision: None,
+                prompt_template_id: None,
+                prompt_template_snapshot: None,
+                prompt_template_frozen: true,
+                image_model_id: EntityId::new_v4(),
+                image_model_revision: 1,
+                image_model_config_hash: "hash".to_owned(),
+                requested_size: "1024x1536".to_owned(),
+                resolution: None,
+                concurrency: 2,
+                prompt_max_attempts: 2,
+                image_max_attempts: 2,
+            },
+            status: "queued".to_owned(),
+            total: 1,
+            succeeded: 0,
+            failed: 0,
+            cancelled: 0,
+            created_at: 1,
+            updated_at: 1,
+            cancel_requested: false,
+            scenes: vec![scene.clone()],
+        };
+        storage.create_illustration_batch(&batch, &[scene]).unwrap();
+        assert_eq!(
+            storage
+                .get_illustration_batch(batch_id)
+                .unwrap()
+                .scenes
+                .len(),
+            1
+        );
+        assert!(
+            storage
+                .illustration_batch_for_scene(project, "scene-1")
+                .unwrap()
+                .is_some()
+        );
+        drop(storage);
+        let reopened = Storage::open(dir.path().join("book.db"), dir.path().join("blobs")).unwrap();
+        assert_eq!(
+            reopened.list_illustration_batches(project).unwrap()[0]
+                .config
+                .concurrency,
+            2
+        );
     }
 
     #[test]
@@ -1995,6 +2101,178 @@ impl Storage {
             params![project_id.to_string(), id.to_string()],
         )?;
         Ok(())
+    }
+
+    pub fn create_illustration_batch(
+        &self,
+        batch: &IllustrationBatch,
+        scenes: &[IllustrationBatchScene],
+    ) -> Result<IllustrationBatch, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "INSERT INTO illustration_batches(id,project_id,status,payload_json,updated_at) VALUES(?1,?2,?3,?4,?5)",
+            params![
+                batch.id.to_string(),
+                batch.project_id.to_string(),
+                batch.status,
+                encode(batch)?,
+                batch.updated_at,
+            ],
+        )?;
+        for scene in scenes {
+            transaction.execute(
+                "INSERT INTO illustration_batch_scenes(id,batch_id,project_id,scene_id,status,payload_json,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    scene.id.to_string(),
+                    scene.batch_id.to_string(),
+                    scene.project_id.to_string(),
+                    scene.scene_id,
+                    scene.status,
+                    encode(scene)?,
+                    scene.updated_at,
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(batch.clone())
+    }
+
+    pub fn get_illustration_batch(&self, id: EntityId) -> Result<IllustrationBatch, StorageError> {
+        let connection = self.read_lock()?;
+        let payload: String = connection
+            .query_row(
+                "SELECT payload_json FROM illustration_batches WHERE id=?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| missing("illustration batch", id))?;
+        drop(connection);
+        let mut batch: IllustrationBatch = decode(&payload)?;
+        batch.scenes = self.list_illustration_batch_scenes(id)?;
+        Ok(batch)
+    }
+
+    pub fn list_illustration_batches(
+        &self,
+        project_id: EntityId,
+    ) -> Result<Vec<IllustrationBatch>, StorageError> {
+        let connection = self.read_lock()?;
+        let mut statement = connection.prepare(
+            "SELECT payload_json FROM illustration_batches WHERE project_id=?1 ORDER BY updated_at DESC,id DESC",
+        )?;
+        let payloads = statement
+            .query_map([project_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        drop(connection);
+        payloads
+            .into_iter()
+            .map(|payload| {
+                let mut batch: IllustrationBatch = decode(&payload)?;
+                batch.scenes = self.list_illustration_batch_scenes(batch.id)?;
+                Ok(batch)
+            })
+            .collect()
+    }
+
+    pub fn list_illustration_batch_scenes(
+        &self,
+        batch_id: EntityId,
+    ) -> Result<Vec<IllustrationBatchScene>, StorageError> {
+        let connection = self.read_lock()?;
+        let mut statement = connection.prepare(
+            "SELECT payload_json FROM illustration_batch_scenes WHERE batch_id=?1 ORDER BY CAST(json_extract(payload_json,'$.chapterOrder') AS INTEGER),scene_id,id",
+        )?;
+        statement
+            .query_map([batch_id.to_string()], |row| row.get::<_, String>(0))?
+            .map(|row| {
+                row.map_err(StorageError::from)
+                    .and_then(|payload| decode(&payload))
+            })
+            .collect()
+    }
+
+    pub fn update_illustration_batch(
+        &self,
+        batch: &IllustrationBatch,
+    ) -> Result<IllustrationBatch, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if transaction.execute(
+            "UPDATE illustration_batches SET status=?1,payload_json=?2,updated_at=?3 WHERE id=?4 AND project_id=?5",
+            params![batch.status, encode(batch)?, batch.updated_at, batch.id.to_string(), batch.project_id.to_string()],
+        )? != 1 {
+            return Err(missing("illustration batch", batch.id));
+        }
+        transaction.commit()?;
+        Ok(batch.clone())
+    }
+
+    pub fn update_illustration_batch_scene(
+        &self,
+        scene: &IllustrationBatchScene,
+    ) -> Result<IllustrationBatchScene, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if transaction.execute(
+            "UPDATE illustration_batch_scenes SET scene_id=?1,status=?2,payload_json=?3,updated_at=?4 WHERE id=?5 AND batch_id=?6 AND project_id=?7",
+            params![scene.scene_id, scene.status, encode(scene)?, scene.updated_at, scene.id.to_string(), scene.batch_id.to_string(), scene.project_id.to_string()],
+        )? != 1 {
+            return Err(missing("illustration batch scene", scene.id));
+        }
+        transaction.commit()?;
+        Ok(scene.clone())
+    }
+
+    pub fn refresh_illustration_batch_summary(
+        &self,
+        batch_id: EntityId,
+    ) -> Result<IllustrationBatch, StorageError> {
+        let mut batch = self.get_illustration_batch(batch_id)?;
+        batch.total = batch.scenes.len();
+        batch.succeeded = batch
+            .scenes
+            .iter()
+            .filter(|scene| scene.status == "succeeded")
+            .count();
+        batch.failed = batch
+            .scenes
+            .iter()
+            .filter(|scene| {
+                matches!(
+                    scene.status.as_str(),
+                    "failed" | "unknown" | "placement_pending"
+                )
+            })
+            .count();
+        batch.cancelled = batch
+            .scenes
+            .iter()
+            .filter(|scene| scene.status == "cancelled")
+            .count();
+        batch.updated_at = now();
+        self.update_illustration_batch(&batch)
+    }
+
+    pub fn illustration_batch_for_scene(
+        &self,
+        project_id: EntityId,
+        scene_id: &str,
+    ) -> Result<Option<IllustrationBatchScene>, StorageError> {
+        let connection = self.read_lock()?;
+        let payload: Option<String> = connection
+            .query_row(
+                "SELECT payload_json FROM illustration_batch_scenes WHERE project_id=?1 AND scene_id=?2 AND status IN ('queued','prompting','generating','placing','unknown','placement_pending') ORDER BY updated_at DESC LIMIT 1",
+                params![project_id.to_string(), scene_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        payload.map(|value| decode(&value)).transpose()
     }
 
     pub fn retain_export_image(

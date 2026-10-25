@@ -122,11 +122,79 @@
           "items": {
             "$ref": "#/$defs/ImageJobOverviewEntry"
           }
+        },
+        "batches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IllustrationBatchOverviewEntry"
+          }
         }
       },
       "required": [
         "jobs"
       ],
+      "additionalProperties": false
+    },
+    "IllustrationBatchOverviewEntry": {
+      "type": "object",
+      "description": "A lightweight global progress entry for one-click illustration batches.",
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "projectId": { "type": "string", "format": "uuid" },
+        "projectName": { "type": "string" },
+        "status": { "type": "string", "enum": ["queued", "running", "cancelling", "completed", "completed_with_failures", "cancelled"] },
+        "total": { "type": "integer", "minimum": 0 },
+        "succeeded": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "cancelled": { "type": "integer", "minimum": 0 },
+        "cancelRequested": { "type": "boolean" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "projectId", "projectName", "status", "total", "succeeded", "failed", "cancelled", "cancelRequested", "createdAt", "updatedAt"],
+      "additionalProperties": false
+    },
+    "IllustrationBatchCreateRequest": {
+      "type": "object",
+      "properties": {
+        "sceneIds": { "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true },
+        "mode": { "type": "string", "enum": ["text_to_image", "image_to_image"] },
+        "styleId": { "anyOf": [{ "type": "string", "enum": ["photorealistic", "japanese_game_cg", "japanese_anime", "korean_manhwa"] }, { "type": "null" }] },
+        "promptModelId": { "anyOf": [{ "type": "string", "format": "uuid" }, { "type": "null" }] },
+        "promptTemplateId": { "anyOf": [{ "type": "string", "format": "uuid" }, { "type": "null" }] },
+        "imageModelId": { "anyOf": [{ "type": "string", "format": "uuid" }, { "type": "null" }] },
+        "requestedSize": { "type": "string" },
+        "resolution": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "concurrency": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "promptMaxAttempts": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "imageMaxAttempts": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "participantsByScene": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string", "format": "uuid" } } }
+      },
+      "required": ["sceneIds", "mode"],
+      "additionalProperties": false
+    },
+    "IllustrationBatchEnvelope": {
+      "type": "object",
+      "properties": { "batch": {} },
+      "required": ["batch"],
+      "additionalProperties": false
+    },
+    "IllustrationBatchListResponse": {
+      "type": "object",
+      "properties": { "batches": { "type": "array", "items": {} } },
+      "required": ["batches"],
+      "additionalProperties": false
+    },
+    "IllustrationBatchOptionsResponse": {
+      "type": "object",
+      "properties": {
+        "scenes": { "type": "array", "items": {} },
+        "characters": { "type": "array", "items": {} },
+        "models": { "type": "array", "items": {} },
+        "defaults": {},
+        "batches": { "type": "array", "items": {} }
+      },
+      "required": ["scenes", "characters", "models", "defaults", "batches"],
       "additionalProperties": false
     },
     "PromptDraftHistoryEntry": {
@@ -732,8 +800,20 @@
         "chapterOrder": {
           "type": "integer"
         },
+        "chapterTitle": {
+          "anyOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ]
+        },
         "source": {
           "$ref": "#/$defs/IllustrationSourceBinding"
+        },
+        "categoryName": {
+          "anyOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ]
         },
         "evidence": {
           "type": "string"
@@ -3761,7 +3841,7 @@
         },
         "path": {
           "type": "string",
-          "pattern": "^/api/(illustration-capabilities|illustration-jobs|projects/[a-fA-F0-9-]+/(illustrations|illustration-prompt-drafts))"
+          "pattern": "^/api/(illustration-capabilities|illustration-jobs|projects/[a-fA-F0-9-]+/(illustrations|illustration-batches|illustration-prompt-drafts))"
         },
         "body": {}
       },
@@ -4072,6 +4152,31 @@
       "response": {
         "$ref": "#/$defs/ImageJobOverviewResponse"
       }
+    },
+    "GET /api/projects/{projectId}/illustration-batches/options": {
+      "handler": "batch_options",
+      "request": null,
+      "response": { "$ref": "#/$defs/IllustrationBatchOptionsResponse" }
+    },
+    "GET /api/projects/{projectId}/illustration-batches": {
+      "handler": "list_batches",
+      "request": null,
+      "response": { "$ref": "#/$defs/IllustrationBatchListResponse" }
+    },
+    "POST /api/projects/{projectId}/illustration-batches": {
+      "handler": "create_batch",
+      "request": { "$ref": "#/$defs/IllustrationBatchCreateRequest" },
+      "response": { "$ref": "#/$defs/IllustrationBatchEnvelope" }
+    },
+    "GET /api/projects/{projectId}/illustration-batches/{batchId}": {
+      "handler": "get_batch",
+      "request": null,
+      "response": { "$ref": "#/$defs/IllustrationBatchEnvelope" }
+    },
+    "POST /api/projects/{projectId}/illustration-batches/{batchId}/cancel": {
+      "handler": "cancel_batch",
+      "request": null,
+      "response": { "$ref": "#/$defs/IllustrationBatchEnvelope" }
     },
     "GET /api/projects/{projectId}/illustration-prompt-drafts": {
       "handler": "list_prompt_drafts",

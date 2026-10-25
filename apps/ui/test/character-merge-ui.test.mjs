@@ -73,10 +73,11 @@ async function render(t,viewport={width:960,height:640}){
  await page.getByRole('heading',{name:'于警官',exact:true}).waitFor();return page;
 }
 
-test('every role has merge; only strictly higher chapter counts qualify, including rounded equal percentages',{skip:!chromium},async t=>{
+test('every role has merge; equal or higher chapter counts qualify, including rounded equal percentages',{skip:!chromium},async t=>{
  const page=await render(t);assert.equal(await page.locator('.ri-character-row').count(),5);assert.equal(await page.locator('.ri-character-row-actions button').count(),5);
- await openSource(page);assert.equal(await page.getByRole('radio').count(),8);
- for(const excluded of ['同频角色','低频角色','于警官','缺版本资料'])assert.equal(await page.getByRole('radio',{name:new RegExp(excluded)}).count(),0);
+ await openSource(page);assert.equal(await page.getByRole('radio').count(),9);
+ for(const excluded of ['低频角色','于警官','缺版本资料'])assert.equal(await page.getByRole('radio',{name:new RegExp(excluded)}).count(),0);
+ assert.equal(await page.getByRole('radio',{name:/同频角色/}).count(),1,'equal chapter counts are valid merge targets');
  assert.equal(await page.getByRole('radio',{name:/高频角色6/}).count(),1,'2/1000 exceeds 1/1000 even though both display 0%');
  assert.equal(await button(page,'继续').isDisabled(),true);
  await page.getByLabel('搜索合并目标').fill('大章');assert.equal(await page.getByRole('radio').count(),1);
@@ -132,7 +133,7 @@ test('refresh updates selected role metadata from the full index when another pa
 
 test('highest-frequency role opens an explicit empty state without guessing incomplete candidate metadata',{skip:!chromium},async t=>{
  const page=await render(t);await page.locator('.ri-sidebar').getByRole('button',{name:'上一页',exact:true}).click();await button(page,'合并角色：于大章').click();
- await page.getByText('没有出现概率更高的角色',{exact:true}).waitFor();assert.equal(await page.getByRole('radio').count(),0);assert.equal(await button(page,'继续').isDisabled(),true);assert.deepEqual(await mergeRequests(page),[]);
+ await page.getByText('没有可合并的角色',{exact:true}).waitFor();assert.equal(await page.getByRole('radio').count(),0);assert.equal(await button(page,'继续').isDisabled(),true);assert.deepEqual(await mergeRequests(page),[]);
 });
 
 test('identity recovery only describes uncertain images still present, never a permanent historical scene warning',{skip:!chromium},async t=>{

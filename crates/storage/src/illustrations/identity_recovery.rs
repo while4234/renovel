@@ -102,9 +102,9 @@ impl Storage {
                 "ILLUSTRATION_CONFLICT: 角色资料已变化，请刷新后重新确认合并",
             ));
         }
-        if to.1 <= from.1 {
+        if to.1 < from.1 {
             return Err(invalid(
-                "ILLUSTRATION_CONFLICT: 只能合并到出现概率严格更高的角色，同频角色不能作为目标",
+                "ILLUSTRATION_CONFLICT: 只能合并到出现概率大于或等于当前角色的目标",
             ));
         }
         record_manual_merge(&transaction, project, source, target)?;

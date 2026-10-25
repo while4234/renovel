@@ -473,3 +473,18 @@ test("merge reader loads a deterministic original-or-rewrite body through the pa
   assert.match(source, /const useRewrite = rewriteStatus === "completed"/);
   assert.match(source, /source: useRewrite \? "rewrite" : "original"/);
 });
+
+test("merge reader persists the last chapter and restores it after a reopen", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  assert.match(bridge, /renovel\.merge-reader\.last-chapter\.v1/);
+  assert.match(bridge, /mergeReaderSaveProgress\(currentProjectId\(\), renderedChapterId/);
+  assert.match(bridge, /mergeReaderRestoreLastChapter/);
+  assert.match(bridge, /mergeReaderSelectChapter\(index\)/);
+  assert.match(bridge, /mergeReaderResolveProjectId/);
+  assert.match(bridge, /get_current_project_id/);
+  assert.match(bridge, /mergeReaderStorage/);
+  assert.match(bridge, /!stageMain\s*\)\s*\{[\s\S]{0,500}\.stage-container/);
+  assert.match(bridge, /!stageMain\.hasAttribute\("data-renovel-reading-view"\)/);
+  assert.match(bridge, /storage\.getItem/);
+  assert.match(bridge, /storage\.setItem/);
+});

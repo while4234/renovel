@@ -41,13 +41,52 @@ pub(crate) fn resolve_prompt_model(
     project_id: EntityId,
     purpose: &str,
 ) -> Result<ResolvedPromptModel, String> {
-    resolve_prompt_model_inner(storage, project_id, purpose).map_err(|error| error.to_string())
+    resolve_prompt_model_with_overrides(storage, project_id, purpose, None, None)
+}
+
+pub(crate) fn resolve_prompt_model_with_overrides(
+    storage: &Storage,
+    project_id: EntityId,
+    purpose: &str,
+    prompt_model_id: Option<EntityId>,
+    prompt_template_id: Option<EntityId>,
+) -> Result<ResolvedPromptModel, String> {
+    resolve_prompt_model_inner(
+        storage,
+        project_id,
+        purpose,
+        prompt_model_id,
+        prompt_template_id,
+        None,
+    )
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) fn resolve_prompt_model_with_template_snapshot(
+    storage: &Storage,
+    project_id: EntityId,
+    purpose: &str,
+    prompt_model_id: Option<EntityId>,
+    prompt_template_snapshot: Option<IllustrationPromptTemplateSnapshot>,
+) -> Result<ResolvedPromptModel, String> {
+    resolve_prompt_model_inner(
+        storage,
+        project_id,
+        purpose,
+        prompt_model_id,
+        None,
+        Some(prompt_template_snapshot),
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn resolve_prompt_model_inner(
     storage: &Storage,
     _project_id: EntityId,
     purpose: &str,
+    prompt_model_id: Option<EntityId>,
+    prompt_template_id: Option<EntityId>,
+    prompt_template_snapshot: Option<Option<IllustrationPromptTemplateSnapshot>>,
 ) -> Result<ResolvedPromptModel, PromptDraftError> {
     if !matches!(purpose, "cover" | "character" | "scene") {
         return Err(configuration("unsupported illustration purpose"));
@@ -55,7 +94,9 @@ fn resolve_prompt_model_inner(
     let global = storage.get_global_config()?;
     let provider = parse_object(&global.provider_json)?;
     let defaults = first_object(&provider, &["defaults"])?;
-    let selected = first_text(&defaults, &["illustrationPromptModelId"])?
+    let selected = prompt_model_id
+        .map(|id| id.to_string())
+        .or(first_text(&defaults, &["illustrationPromptModelId"])?)
         .ok_or_else(|| configuration("请先在模型配置中设置全局生图提示词模型"))?;
     let model_id = parse_id(&selected)?;
     let record = storage
@@ -76,7 +117,10 @@ fn resolve_prompt_model_inner(
         .ok_or_else(|| configuration("全局生图提示词模型尚未配置凭据"))?;
     let model_name = first_text(&config, &["modelName", "model_name", "modelId", "model_id"])?
         .unwrap_or_else(|| record.model.model_id.clone());
-    let prompt_template = resolve_prompt_template(storage, &defaults)?;
+    let prompt_template = match prompt_template_snapshot {
+        Some(snapshot) => snapshot,
+        None => resolve_prompt_template_with_override(storage, &defaults, prompt_template_id)?,
+    };
     let object = config.as_object_mut().expect("object parsed above");
     object.insert("modelName".to_owned(), Value::String(model_name.clone()));
     object.insert(
@@ -98,7 +142,18 @@ fn resolve_prompt_template(
     storage: &Storage,
     defaults: &Value,
 ) -> Result<Option<IllustrationPromptTemplateSnapshot>, PromptDraftError> {
-    let Some(selected) = first_text(defaults, &["illustrationPromptTemplateId"])? else {
+    resolve_prompt_template_with_override(storage, defaults, None)
+}
+
+fn resolve_prompt_template_with_override(
+    storage: &Storage,
+    defaults: &Value,
+    override_id: Option<EntityId>,
+) -> Result<Option<IllustrationPromptTemplateSnapshot>, PromptDraftError> {
+    let selected = override_id
+        .map(|id| id.to_string())
+        .or(first_text(defaults, &["illustrationPromptTemplateId"])?);
+    let Some(selected) = selected else {
         return Ok(None);
     };
     let template_id: EntityId = selected

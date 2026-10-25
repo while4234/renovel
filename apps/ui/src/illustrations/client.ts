@@ -1,4 +1,4 @@
-import type { Capabilities, Character, CharacterPage, ImageAsset, ImageInput, ImageJob, ImageModel, Invoke, Placement, PromptDraft, Scene, Workspace } from "./types";
+import type { Capabilities, Character, CharacterPage, ImageAsset, ImageInput, ImageJob, ImageModel, Invoke, Placement, PromptDraft, Scene, Workspace, IllustrationBatch, IllustrationBatchOptions, GenerationMode, StyleId } from "./types";
 import { ratioFromSize } from "./state";
 import { IMAGE_JOBS_CHANGED_EVENT } from "./background-job-state";
 import type { ImageHistoryAbandonResponse, ImageHistoryDeleteResult, ImageHistoryDeleteSelection } from "@renovel/contracts/illustration";
@@ -51,6 +51,12 @@ interface ImageSubmission {
   pending: Promise<ImageJob> | null;
 }
 export interface GenerateOptions { newAttempt?: boolean }
+export interface CreateIllustrationBatchInput {
+  sceneIds: string[]; mode: GenerationMode; styleId: StyleId | null; promptModelId?: string | null;
+  promptTemplateId?: string | null; imageModelId?: string | null; requestedSize?: string;
+  resolution?: string | null; concurrency: number; promptMaxAttempts: number; imageMaxAttempts: number;
+  participantsByScene?: Record<string, string[]>;
+}
 export interface ImageJobsChange {
   projectId?: string; projectIds?: string[]; job?: ImageJob;
   deletedJobIds?: string[]; deletedPromptDraftIds?: string[];
@@ -81,8 +87,29 @@ export class IllustrationClient {
   async command<T>(command: string, args: Record<string, unknown> = {}): Promise<T> { return unwrapBridge<T>(await this.invoke(command, args)); }
   async request<T>(method: string, path: string, body?: unknown): Promise<T> { return this.command<T>("illustration_request", { method, path, ...(body === undefined ? {} : { body }) }); }
   path(projectId: string, suffix = ""): string { return `/api/projects/${encodeURIComponent(projectId)}/illustrations${suffix}`; }
+  batchPath(projectId: string, suffix = ""): string { return `/api/projects/${encodeURIComponent(projectId)}/illustration-batches${suffix}`; }
   async workspace(projectId: string, page: number, search: string): Promise<Workspace> {
     return normalizeWorkspace(await this.request("GET", `${this.path(projectId)}?characterPage=${page}&search=${encodeURIComponent(search)}`));
+  }
+  async batchOptions(projectId: string): Promise<IllustrationBatchOptions> {
+    const payload = await this.request<{ scenes?: unknown[]; characters?: unknown[]; models?: unknown[]; defaults?: unknown; batches?: unknown[] }>("GET", this.batchPath(projectId, "/options"));
+    return payload as unknown as IllustrationBatchOptions;
+  }
+  async listBatches(projectId: string): Promise<IllustrationBatch[]> {
+    const payload = await this.request<{ batches?: IllustrationBatch[] }>("GET", this.batchPath(projectId));
+    return payload.batches ?? [];
+  }
+  async createBatch(projectId: string, input: CreateIllustrationBatchInput): Promise<IllustrationBatch> {
+    const payload = await this.request<{ batch: IllustrationBatch }>("POST", this.batchPath(projectId), input);
+    return payload.batch;
+  }
+  async getBatch(projectId: string, batchId: string): Promise<IllustrationBatch> {
+    const payload = await this.request<{ batch: IllustrationBatch }>("GET", this.batchPath(projectId, `/${encodeURIComponent(batchId)}`));
+    return payload.batch;
+  }
+  async cancelBatch(projectId: string, batchId: string): Promise<IllustrationBatch> {
+    const payload = await this.request<{ batch: IllustrationBatch }>("POST", this.batchPath(projectId, `/${encodeURIComponent(batchId)}/cancel`));
+    return payload.batch;
   }
   async capabilities(modelId = ""): Promise<Capabilities> {
     const payload = asRecord(await this.request("GET", `/api/illustration-capabilities${modelId ? `?modelId=${encodeURIComponent(modelId)}` : ""}`));
@@ -97,8 +124,10 @@ export class IllustrationClient {
       ? { parameter: resolution.parameter as NonNullable<Capabilities["resolution"]>["parameter"], options: resolution.options.map(item => ({ value: String(asRecord(item).value ?? ""), ...(Array.isArray(asRecord(item).sizes) ? { sizes: asRecord(item).sizes as string[] } : {}) })).filter(option => option.value) } : undefined;
     return { sizes, modes: array(value.modes ?? ["text_to_image", "image_to_image"]) as Capabilities["modes"], maxReferenceImages, ...(resolutionCapability ? { resolution: resolutionCapability } : {}), ...(referenceLimitSource ? { referenceLimitSource } : {}) };
   }
-  async prompt(input: ImageInput, requestId = crypto.randomUUID(), imageModelId?: string): Promise<PromptDraft> {
-    const payload = asRecord(await this.request("POST", `/api/projects/${encodeURIComponent(input.projectId)}/illustration-prompt-drafts`, { ...input, requestId, ...(imageModelId ? { imageModelId } : {}) }));
+  async prompt(input: ImageInput, requestId = crypto.randomUUID(), imageModelId?: string, promptTemplateId?: string): Promise<PromptDraft> {
+    const payload = asRecord(await this.request("POST", `/api/projects/${encodeURIComponent(input.projectId)}/illustration-prompt-drafts`, {
+      ...input, requestId, ...(imageModelId ? { imageModelId } : {}), ...(promptTemplateId ? { promptTemplateId } : {}),
+    }));
     return (payload.draft ?? payload.promptDraft ?? payload) as unknown as PromptDraft;
   }
   async saveManualPrompt(input: ImageInput, effectivePrompt: string, requestId = crypto.randomUUID()): Promise<PromptDraft> {

@@ -1,53 +1,53 @@
 # Project Handoff
 
-Last updated: 2026-10-25 17:52 Asia/Shanghai
+Last updated: 2026-10-26 02:04 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: delivered; implementation pushed to origin/main
+Status: implementation complete; final commit and push pending
 
 ## Current Goal
-完成插图工作台的场景识别、自动定位、移除和场景标签优化，并用已安装的 Windows 与 Android 构建验收新增界面。
+交付插图一键生成、角色合并等频率修复、插画工作台提示词模板选择，以及合并输出阅读进度持久化；完成目标项目的桌面与 Android 安装验收。
 
 ## Current Position
-- 场景角色候选的根因是 `list_scenes` 只扫描模型选中的原文窗口，没有扫描同场景 `source.evidence`。现在以原文窗口为主，再把 evidence 中出现且能在同章不可变原文验证的角色补入候选；不会退回项目角色全集。
-- 多场景自动定位的根因是多个场景落入同一个合并改写窗口时，旧 endpoint 映射把窗口内部边界当作冲突直接失败。现在按保留文本锚点、段落映射、UTF-8 安全的比例回退依次定位，因此同章相邻或同一段附近的多个场景可以稳定生成插图位置。
-- 合并输出移除卡住的根因是 legacy iframe 直接调用 WebView2 的内部 Tauri bridge，调用一直 pending。现在优先调用父工作台 bridge，并保留 15 秒超时和明确错误反馈。
-- 场景展示现在携带源章节标题 `chapterTitle` 与模板识别名称 `categoryName`，按源章节重新编号，显示格式为 `第20章 标题 场景1 亲吻场景`；缺少标题或名称时使用兼容回退。
+- 服务端已持久化一键生成批次与批次场景，冻结模板/模型/参考立绘配置，按场景并发执行提示词和生图独立重试，支持取消、恢复、未知任务保护、自动定位插入和 placement_pending。
+- 批量场景资格已修复：文生图不要求场景角色确认；图生图只要求至少一个场景角色有主立绘，默认勾选所有可用主立绘角色；已有生成或导入插图、未完成定位的场景锁定。Android 章节/场景勾选已在安装 APK 上实际切换。
+- 角色合并候选现在允许出现概率大于等于当前角色；增加服务端和 UI 回归测试。
+- 角色、场景、封面单场景生图都支持提示词模板选择，未选择时沿用默认模板。
+- 合并输出阅读器通过父 bridge 获取项目 ID，在无正文阶段持续恢复，并把最后阅读章节写入项目隔离的 localStorage；桌面重启后已直接恢复到第 3 章正文。
+- 目标项目 `堕落女主成病娇，我只是想回家丫 - 晨光梦`（`e3969e70-8bd6-4b68-90e0-4f4ccfca0d46`）已完成龙一山、梵真诀、慕芊芊三位角色的日漫主立绘；批次 `24058ecd-6045-4c0a-b424-e965462e8d94` 选择第一章和第三章，4 个场景全部成功并自动插入正文。
 
 ## Recent Actions
-- 更新 `crates/domain/src/illustrations.rs`、`crates/application/src/illustrations.rs`、`apps/ui/src/illustrations/types.ts` 与 `apps/ui/src/illustrations/workspace.tsx`。
-- 从项目模板设置中的 `categories` 解析模板名称，并加入服务端回归测试和 UI 标签回归测试。
-- 更新 legacy bridge、场景定位测试、合并阅读器测试和 `docs/illustration-contract.md`。
-- 安装 Windows NSIS 与 Android arm64 APK，打开真实项目完成新增标签界面验收。旧的多场景插入/移除流程不重复执行，沿用已存在的 `.codex/acceptance-image/desktop-illustration-receipt.json` 功能凭据。
-- 双端截图与哈希回执：`.codex/acceptance-image/20261025/scene-labels/dual-platform-scene-label-receipt.json`。
+- 完成最终源代码清理，确认 `bridge.js` 无调试符号。
+- 串行通过 `npm.cmd run build:desktop:installer`、`npm.cmd run build:android:release`、`npm.cmd run release:check`。
+- 安装最新 Windows EXE，打开目标项目合并输出，重启后直接显示第 3 章正文；保存桌面和 Android 原生截图。
+- Android 最新 APK 在 320×740、390×844、402×874、440×956、844×390 横屏和 320×280 状态截图；在 390×844 真机窗口点击场景复选框，数量由 10 变为 9。
+- 验收回执：`.codex/acceptance-image/20261025/illustration-batch/acceptance-receipt-final.json`。
 
 ## Changed / Relevant Files
-- `crates/application/src/illustrations.rs`: 角色证据补全、模板类别名称解析、合并改写窗口 endpoint 映射及回归测试。
-- `crates/domain/src/illustrations.rs`: 场景章节标题与模板类别名称字段。
-- `apps/ui/src/illustrations/workspace.tsx`: 章节下拉、场景编号和完整展示标签。
-- `apps/ui/public/workbench/illustration-hooks.js`: 父 bridge 调用、移除超时与确认。
-- `docs/illustration-contract.md`: 场景元数据与定位合同。
-- `.codex/acceptance-image/20261025/scene-labels/`: ignored 双端 native 截图和验收回执。
+- `apps/server/src/illustrations.rs`, `apps/server/src/illustration_prompts.rs`, `apps/server/src/illustration_tests.rs`: 批次接口、资格校验、执行器、重试、恢复、自动定位和回归测试。
+- `crates/domain/src/illustrations.rs`, `crates/storage/src/illustrations.rs`, `crates/storage/src/illustrations/identity_recovery.rs`: 批次/资产模型和大于等于频率合并规则。
+- `apps/ui/src/illustrations/batch-generation.tsx`, `apps/ui/src/illustrations/workspace.tsx`, `apps/ui/src/illustrations/generation-panel.tsx`, `apps/ui/src/illustrations/character-merge.tsx`: 批量弹窗、模板选择、资格和合并 UI。
+- `apps/ui/public/workbench/bridge.js`, `apps/ui/src/workbench-bridge.ts`, `apps/ui/test/merge-reader.test.mjs`: 合并输出阅读进度保存/恢复。
+- `contracts/illustration.schema.json`, `packages/contracts/src/illustration.ts`: 合同与 DTO。
+- `.codex/acceptance-image/20261025/illustration-batch/`: ignored 原生截图和验收回执。
 
 ## Validation
 - `cargo fmt --all -- --check`: passed.
-- `git diff --check`: passed.
+- `cargo test -p renovel-server --lib illustration_tests -- --nocapture`: 27 passed, 0 failed.
+- `npm.cmd run test:contracts`: passed (102 definitions, 42 HTTP operations, 5 bridge commands).
+- `npm.cmd --prefix apps/ui run test:unit`: 283 passed, 95 skipped, 0 failed.
 - `npm.cmd --prefix apps/ui run typecheck`: passed.
-- Targeted UI tests: scene label and scene generation tests 2/2 passed; identified-scene evidence test passed.
-- `cargo test -p runtime-core`: 126 unit tests passed; integration release/fault tests passed; one existing ignored migration test.
-- Serial `npm.cmd run build:desktop:installer`, `npm.cmd run build:android:release`, and `npm.cmd run release:check`: passed.
-- Desktop installed acceptance: source chapter headings plus template scene names rendered at CSS viewports 768×1024, 960×640, 1024×768, 1280×800, 1440×900.
-- Android installed acceptance: package `com.while4234.renovel` on `emulator-5554`; source chapter headings plus template scene names rendered at 320×740, 390×844, 402×874, 440×956 and 844×390 landscape. Native screenshots record DPR 1 and a 24px top safe-area inset. Android behavior remains layout acceptance only per project rules.
+- Release commands passed serially; desktop functional smoke and Android installed layout/checkbox acceptance passed. Android full functional run remains user-owned per project rules.
 
 ## Artifacts
-- Windows EXE SHA-256: `298673af50ad448c994210eee45f568d8a0f7e1403467afd7875128a4d6835cd`.
-- Windows MSI SHA-256: `8bfa44dbcfd1fd61004df044d1afa457f431d51c87d71f4eb6c72bfb77d1ca65`.
-- Windows NSIS SHA-256: `6ce8788f26c5ad1f8b8252d277d38093135c33edc9570b818cc1ed39466201f8`.
-- Android arm64 APK SHA-256: `b4a486d19dbb880cb06a5971b2e7068f15d6eb339a781f98497ff31a08a0d1dc`.
+- Windows EXE SHA-256: `0A4858BFDC6840DE6514C603815263EAFDFE44F6D332D8B83D93F16A3DDFA5E5`.
+- Windows MSI SHA-256: `E28D3BEFFE88CF38F5451DBF8BA9645405F8FC812343763742C2E8E5840B6B33`.
+- Windows NSIS SHA-256: `43AD4A5A31DB9DB9F88BF609345961D2AEC75C11F2CB5A9DF6EF4B51C01376DF`.
+- Android arm64 APK SHA-256: `9DB6971556A1305A2ACFC596C7B7B6CB5ACA75E3B79ED4252BC402B33B866644`.
 
 ## Blockers / Risks
-- A configured category rule with no human-readable name keeps the category suffix absent; source chapter/title and scene number still render.
-- Existing unrelated compiler warnings remain unchanged.
+- Existing unrelated Rust dead-code/compiler warnings remain.
+- Android native functional acceptance beyond layout and checkbox interaction is intentionally left for the user's own device test.
 
-## Delivery
-Implementation commit `11e2a0a` was pushed to `origin/main` without force-push. Post-commit `npm.cmd run release:check -- --strict` passed with a clean worktree. The follow-up handoff/Git-note commit records this delivery state.
+## Next Steps
+- Review staged diff, commit all intended source/tests/docs, and push the accepted commit to `origin/main`.
