@@ -1,3 +1,22 @@
+# 2026-10-25 — Scene metadata labels, multi-scene placement, and removal bridge
+
+- Root causes: scene cards only had an ordinal and evidence text, so the source chapter number/title and template category name were lost at the API/UI boundary; merged rewrite windows rejected an insertion endpoint inside the window; and the legacy merge-reader iframe called WebView2's internal Tauri object directly, leaving removal pending.
+- Fixes: `IllustrationScene` now carries optional `chapterTitle` and `categoryName`; the server reads source headings and project template `categories`, while the UI numbers scenes per source chapter and renders `第20章 标题 场景1 亲吻场景`. Endpoint mapping now uses source anchors, paragraph-relative mapping, and UTF-8-safe proportional fallback. Removal uses the parent workbench bridge with a 15-second timeout and confirmation check.
+- Role candidate recovery remains source-backed: evidence mentions are added only when the same identity is present in the immutable chapter, so a narrow source window no longer hides a real participant without introducing project-roster false positives.
+- Validation: `cargo fmt --all -- --check`, `git diff --check`, UI typecheck, targeted scene-label/evidence UI tests (2/2 plus evidence test), `cargo test -p runtime-core` (126 unit tests plus integration pass), serial desktop installer build, serial Android arm64 release build, and `release:check` all passed.
+- Installed acceptance: Windows NSIS and Android arm64 APK were installed. Windows scene labels were checked at 768×1024, 960×640, 1024×768, 1280×800 and 1440×900. Android scene labels were checked on `emulator-5554` at 320×740, 390×844, 402×874, 440×956 and 844×390 landscape. Native screenshots and the full receipt are under `.codex/acceptance-image/20261025/scene-labels/dual-platform-scene-label-receipt.json`. The earlier multi-scene insertion/removal functional receipt remains `.codex/acceptance-image/desktop-illustration-receipt.json`; those flows were not repeated in this pass.
+- Release artifacts: EXE `298673af50ad448c994210eee45f568d8a0f7e1403467afd7875128a4d6835cd`; MSI `8bfa44dbcfd1fd61004df044d1afa457f431d51c87d71f4eb6c72bfb77d1ca65`; NSIS `6ce8788f26c5ad1f8b8252d277d38093135c33edc9570b818cc1ed39466201f8`; Android APK `b4a486d19dbb880cb06a5971b2e7068f15d6eb339a781f98497ff31a08a0d1dc`.
+- Runtime databases, screenshots, installers, APKs and private data remain ignored. The accepted source and documentation are ready for commit and push to `origin/main`.
+
+# 2026-10-25 — Scene role evidence candidate recovery
+
+- Root cause: `crates/application/src/illustrations.rs` derived scene candidates only from the model-resolved source byte window. `candidate.source.evidence` was displayed but never scanned, so a participant mentioned by the evidence just outside a narrow range (the screenshot's 于大章) was absent from `candidateCharacterIds`.
+- Fix: preserve exact source-window name/alias matching as the primary signal, then add evidence names/aliases only when the same identity is present in the immutable text of that chapter. No chapter-summary or project-wide roster fallback was introduced. The server contract documentation now records this bound.
+- Regression: `scene_candidates_include_source_backed_names_from_scene_evidence` covers both recovery of a second chapter-backed participant and rejection of an evidence-only name absent from the chapter.
+- Validation: `cargo fmt --all -- --check`, `git diff --check`, `npm.cmd run test:contracts`, full `npm.cmd run test:unit` (Rust workspace pass; UI 373 total / 279 passed / 94 skipped / 0 failed; skin 25 passed), serial `npm.cmd run build:desktop:installer`, serial `npm.cmd run build:android:release` with APK v2 verification, and `npm.cmd run release:check` all passed.
+- Installed acceptance: Windows NSIS installed and navigated to 第14章·场景9, showing 曲脱脱 and 于大章. Android arm64 APK installed on `emulator-5554`; scene role panel layout confirmed at logical 390×844. Android functional testing remains user-owned. Evidence receipt and screenshots: `.codex/acceptance-image/20261025/scene-role-evidence-fix/dual-platform-acceptance-receipt.json`.
+- Artifact hashes: NSIS `4922282a98c4c47e4485c4cc35385215bbe13c2b98696c4ee6c5950f33afce19`; installed/portable Windows executable `03fbaa9b88998d9ccb0649b43b58919c8e7e1e9ea7257c7e73ef33882225584c`; Android arm64 APK `29165d1e1f8ba1b9c3c4cc4ce6917c6dff28fe81b2117644a8c14adf89635697`.
+- Source changes are ready to commit and push to `origin/main` per project instructions. Runtime databases, screenshots, packages and credentials remain ignored.
 # 2026-10-25 — Project rules and dual-platform 3D style delivery
 
 - User clarified the project acceptance split: functional acceptance is user-owned, with the project-side functional smoke test required only on the installed Windows package; Android functional testing is not an acceptance gate. UI changes still require installed Windows and Android screenshots, and Android layout confirmation is mandatory.
@@ -1501,5 +1520,3 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows artifacts: EXE `C4E0A967C08C7347E9011C1DAA0246DFC6D2F017540B7B593F9CC84A92AE57DE`, MSI `44D087098E3EC559DFF3A0F98FA9AAAEA202F9F21C43214627E8759114E23357`, NSIS `B6B422B92F822AE36F91827985D35F4A9266B0A2E9882BF14F52C6D089DA201A`. Android APK: `E853433977091770E895A5585EC976B4CF72FBE1EC7213E2F8F64F8BF7D802DD`.
 - Implementation commit: `2ea39d86a106f6dae63eaf333be83f2e5d1a495b` (`fix: preserve semi-automatic rewrite checkpoints`).
 - Follow-up format-only server commit: `75d0356` (`style: format rewrite checkpoint response`); no runtime behavior changed.
-
-

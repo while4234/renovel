@@ -284,9 +284,9 @@ import {IllustrationWorkspace} from './apps/ui/src/illustrations/workspace';
 import {IllustrationClient} from './apps/ui/src/illustrations/client';
 const calls=[],projects=new Map();
 const character={id:'person',name:'成年职员',aliases:[],description:'办公室职员，普通便衣。',appearanceChapters:1,summarizedChapters:1,appearanceProbability:1,firstChapterOrder:0,revision:1};
-const scene=(id,evidence,description)=>({id,projectId:'qa',chapterOrder:0,source:{chapterId:'chapter-1'},evidence,reviewRequired:false,candidateCharacterIds:[],participantSelectionRequired:false,draft:{description,characterIds:[],charactersConfirmed:true,revision:1}});
+const scene=(id,evidence,description,categoryName)=>({id,projectId:'qa',chapterOrder:0,chapterTitle:'第20章 标题',categoryName,source:{chapterId:'chapter-1'},evidence,reviewRequired:false,candidateCharacterIds:[],participantSelectionRequired:false,draft:{description,characterIds:[],charactersConfirmed:true,revision:1}});
 function data(projectId){
- if(!projects.has(projectId))projects.set(projectId,{projectName:projectId,characters:{items:[character],page:1,pageSize:5,total:1,totalPages:1,summarizedChapters:1},characterIndex:[character],scenes:[scene('office','办公室中，两位同事礼貌会面并查看案卷。','旧要求：窗边使用柔和日光。'),scene('archive','资料室中，工作人员整理分类案卷。','旧要求：使用均匀顶光。')],assets:[],jobs:[],placements:[],cover:null,models:[{id:'image',name:'测试图像模型',generationModelId:'fake-generation',editModelId:'fake-edit'}]});
+ if(!projects.has(projectId))projects.set(projectId,{projectName:projectId,characters:{items:[character],page:1,pageSize:5,total:1,totalPages:1,summarizedChapters:1},characterIndex:[character],scenes:[scene('office','办公室中，两位同事礼貌会面并查看案卷。','旧要求：窗边使用柔和日光。','亲吻场景'),scene('archive','资料室中，工作人员整理分类案卷。','旧要求：使用均匀顶光。','同睡场景')],assets:[],jobs:[],placements:[],cover:null,models:[{id:'image',name:'测试图像模型',generationModelId:'fake-generation',editModelId:'fake-edit'}]});
  return projects.get(projectId);
 }
 const client=new IllustrationClient(async(command,args)=>{
@@ -334,6 +334,7 @@ test('identified scene evidence stays separate from unsaved requirements across 
   const { page, boot } = await renderSceneWorkspace(t);
   const input = page.getByLabel('场景生成要求（可选）');
   const cards = page.locator('.ri-scene-list .ri-scene p');
+  assert.deepEqual(await page.locator('.ri-scene-list .ri-scene strong').allTextContents(), ['第20章 标题 场景1 亲吻场景', '第20章 标题 场景2 同睡场景']);
   const expectedEvidence = ['办公室中，两位同事礼貌会面并查看案卷。', '资料室中，工作人员整理分类案卷。'];
   assert.deepEqual(await cards.allTextContents(), expectedEvidence, 'legacy draft text must never replace identified evidence');
   assert.equal(await input.inputValue(), '旧要求：窗边使用柔和日光。');

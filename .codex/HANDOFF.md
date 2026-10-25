@@ -1,52 +1,53 @@
 # Project Handoff
 
-Last updated: 2026-10-25 13:14 Asia/Shanghai
+Last updated: 2026-10-25 17:40 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: accepted; ready to commit and push
 
 ## Current Goal
-将插图预设一键生成生图提示词中的 3D 预设调整为参考图所示的中国玄幻国漫 3D 方向，并先用 GPT Image 2.5 Sunburst 做真实成图验证。风格描述保持通用，不引用具体作品名称。
+完成插图工作台的场景识别、自动定位、移除和场景标签优化，并用已安装的 Windows 与 Android 构建验收新增界面。
 
 ## Current Position
-通用风格锚点已在 RENovel 当前场景任务中使用 AI2API GPT Image 2.5 Sunburst 真实生成环境图和人物立绘；原图检查显示二者都保持参考图方向。模板实现已更新，保留 `japanese_game_cg` ID 兼容历史输入。根目录新增 `AGENTS.md`，固化串行双端构建、桌面功能冒烟、双端原生 UI 截图、Android 布局确认、分辨率矩阵及提交推送规则。
+- 场景角色候选的根因是 `list_scenes` 只扫描模型选中的原文窗口，没有扫描同场景 `source.evidence`。现在以原文窗口为主，再把 evidence 中出现且能在同章不可变原文验证的角色补入候选；不会退回项目角色全集。
+- 多场景自动定位的根因是多个场景落入同一个合并改写窗口时，旧 endpoint 映射把窗口内部边界当作冲突直接失败。现在按保留文本锚点、段落映射、UTF-8 安全的比例回退依次定位，因此同章相邻或同一段附近的多个场景可以稳定生成插图位置。
+- 合并输出移除卡住的根因是 legacy iframe 直接调用 WebView2 的内部 Tauri bridge，调用一直 pending。现在优先调用父工作台 bridge，并保留 15 秒超时和明确错误反馈。
+- 场景展示现在携带源章节标题 `chapterTitle` 与模板识别名称 `categoryName`，按源章节重新编号，显示格式为 `第20章 标题 场景1 亲吻场景`；缺少标题或名称时使用兼容回退。
 
 ## Recent Actions
-- 用竖屏 2:3 的成年幻想女性角色、成年男性人物立绘和玄幻山城环境测试同一风格锚点，验证面部体块、分束发丝、PBR 材质、轮廓光、体积雾、接触阴影、景深和三维空间层次。
-- 更新 `apps/server/src/illustration_prompts.rs` 的 3D 风格指令，加入通用于人物、群像、动作、环境、建筑、道具和封面的中国玄幻国漫 3D 描述；移除具体作品名，只保留可迁移的视觉特征和反摄影/二维/塑料感约束。
-- 更新 3D UI 卡片说明、生成后的公共 bundle、提示词来源文档与 Rust/UI 回归断言。
-- 真实生成资产保留在当前本地运行时数据中；未写入 Git 或 handoff 的凭据、原始认证信息。
-- Windows NSIS 安装包已静默安装并启动，Android arm64 APK 已覆盖安装到 API 37 `renovel-test`；两端均打开到插图工作台并查看 3D 样式卡。Android 使用原生 ADB PNG 做 UI 确认，功能验收按用户要求由用户负责。
-- 本轮构建回执和截图位于 ignored `.codex/acceptance-image/20261025/3d-style-final/dual-platform-acceptance-receipt.json`。
+- 更新 `crates/domain/src/illustrations.rs`、`crates/application/src/illustrations.rs`、`apps/ui/src/illustrations/types.ts` 与 `apps/ui/src/illustrations/workspace.tsx`。
+- 从项目模板设置中的 `categories` 解析模板名称，并加入服务端回归测试和 UI 标签回归测试。
+- 更新 legacy bridge、场景定位测试、合并阅读器测试和 `docs/illustration-contract.md`。
+- 安装 Windows NSIS 与 Android arm64 APK，打开真实项目完成新增标签界面验收。旧的多场景插入/移除流程不重复执行，沿用已存在的 `.codex/acceptance-image/desktop-illustration-receipt.json` 功能凭据。
+- 双端截图与哈希回执：`.codex/acceptance-image/20261025/scene-labels/dual-platform-scene-label-receipt.json`。
 
 ## Changed / Relevant Files
-- `apps/server/src/illustration_prompts.rs`: 3D 预设的系统风格指令及回归断言。
-- `apps/ui/src/illustrations/state.ts`: 3D 卡片说明。
-- `apps/ui/public/workbench/illustrations.js`: 由源码重新生成的公共 bundle。
-- `apps/ui/test/illustrations.test.mjs`: 3D 卡片文案断言。
-- `docs/illustration-prompt-sources.md`: 当前 v5 3D 风格规则说明。
-- `AGENTS.md`: 项目级构建、桌面功能冒烟、双端 UI 截图、Android 布局确认、分辨率矩阵与交付规则。
+- `crates/application/src/illustrations.rs`: 角色证据补全、模板类别名称解析、合并改写窗口 endpoint 映射及回归测试。
+- `crates/domain/src/illustrations.rs`: 场景章节标题与模板类别名称字段。
+- `apps/ui/src/illustrations/workspace.tsx`: 章节下拉、场景编号和完整展示标签。
+- `apps/ui/public/workbench/illustration-hooks.js`: 父 bridge 调用、移除超时与确认。
+- `docs/illustration-contract.md`: 场景元数据与定位合同。
+- `.codex/acceptance-image/20261025/scene-labels/`: ignored 双端 native 截图和验收回执。
 
 ## Validation
-- `cargo fmt --all -- --check` -> passed.
-- `cargo test -p renovel-server illustration_prompts` -> 14 passed, 0 failed.
-- `npm.cmd --prefix apps/ui run typecheck` -> passed.
-- `node --test test/illustrations.test.mjs` -> 46 passed, 0 failed.
-- `npm.cmd --prefix apps/ui run test:unit` -> 373 total, 279 passed, 94 environment-skipped, 0 failed.
-- `git diff --check` -> passed.
-- Real Sunburst generation -> completed and visually checked against the attached reference for environment and character variants, including a final run without any work-specific reference phrase.
-- `npm.cmd run build:desktop:installer` -> passed; NSIS/portable EXE generated and NSIS exit code 0 installed.
-- `npm.cmd run build:android:release` -> passed; APK v2 signature verification passed and `adb install -r` succeeded on `renovel-test`.
-- `npm.cmd run release:check` -> passed on the clean source tree after the rule/acceptance documentation commit (`sourceWorktreeDirty: false`).
-- Installed Windows native screenshot and installed Android ADB screenshot reviewed for the affected illustration workbench; user confirmed final acceptance.
+- `cargo fmt --all -- --check`: passed.
+- `git diff --check`: passed.
+- `npm.cmd --prefix apps/ui run typecheck`: passed.
+- Targeted UI tests: scene label and scene generation tests 2/2 passed; identified-scene evidence test passed.
+- `cargo test -p runtime-core`: 126 unit tests passed; integration release/fault tests passed; one existing ignored migration test.
+- Serial `npm.cmd run build:desktop:installer`, `npm.cmd run build:android:release`, and `npm.cmd run release:check`: passed.
+- Desktop installed acceptance: source chapter headings plus template scene names rendered at CSS viewports 768×1024, 960×640, 1024×768, 1280×800, 1440×900.
+- Android installed acceptance: package `com.while4234.renovel` on `emulator-5554`; source chapter headings plus template scene names rendered at 320×740, 390×844, 402×874, 440×956 and 844×390 landscape. Native screenshots record DPR 1 and a 24px top safe-area inset. Android behavior remains layout acceptance only per project rules.
+
+## Artifacts
+- Windows EXE SHA-256: `298673af50ad448c994210eee45f568d8a0f7e1403467afd7875128a4d6835cd`.
+- Windows MSI SHA-256: `8bfa44dbcfd1fd61004df044d1afa457f431d51c87d71f4eb6c72bfb77d1ca65`.
+- Windows NSIS SHA-256: `6ce8788f26c5ad1f8b8252d277d38093135c33edc9570b818cc1ed39466201f8`.
+- Android arm64 APK SHA-256: `b4a486d19dbb880cb06a5971b2e7068f15d6eb339a781f98497ff31a08a0d1dc`.
 
 ## Blockers / Risks
-- `japanese_game_cg` remains the persisted style ID for backward compatibility; only its wording and UI description changed.
-- Functional acceptance is user-owned per `AGENTS.md`; the desktop installed navigation smoke passed, and no Android functional pass is claimed.
-- The real generated image is runtime test data and is intentionally not committed.
+- A configured category rule with no human-readable name keeps the category suffix absent; source chapter/title and scene number still render.
+- Existing unrelated compiler warnings remain unchanged.
 
 ## Next Steps
-The rule and acceptance documentation commits `892df20` and `f652cb5` were pushed to `origin/main`; runtime-generated test assets remain outside Git.
-
-## Notes For Next Session
-The tested visual target is polished Chinese fantasy donghua 3D: stylized-realistic East Asian facial forms, modeled hair, PBR materials, soft subsurface scattering, rim light, contact shadows, cinematic depth and soft glow; avoid photo, flat 2D linework, cel shading and plastic surfaces.
+Commit the accepted source, tests, docs, handoff and Git notes, push to `origin/main` without force-push, then run the final clean `release:check` against the committed tree.

@@ -21,7 +21,8 @@ export interface SceneDraft {
   description: string; characterIds: string[]; charactersConfirmed: boolean; revision: number;
 }
 export interface Scene {
-  id: string; projectId: string; chapterOrder: number; source: SceneSource;
+  id: string; projectId: string; chapterOrder: number; chapterTitle?: string | null; source: SceneSource;
+  categoryName?: string | null;
   evidence: string; reviewRequired: boolean; rewriteDecision: string; draft?: SceneDraft | null;
   candidateCharacterIds: string[]; participantSelectionRequired: boolean;
 }

@@ -114,13 +114,26 @@ Automatic descriptions show the earliest nonempty observation in chapter order;
 user-edited descriptions remain explicit overrides. Full source evidence remains
 available to prompt selection, including names with parenthetical descriptions.
 
-Scenes expose `candidateCharacterIds` derived from their own source window and
-known names/aliases. Only this set can be selected for either generation mode.
+Scenes expose `candidateCharacterIds` from their own source window plus
+source-backed names/aliases mentioned in that scene's evidence. Evidence names
+are accepted only when the same spelling is present in the immutable chapter;
+there is no chapter-summary or project-wide roster fallback. Only this set can
+be selected for either generation mode.
 `participantSelectionRequired` flags an unconfirmed scene or an old draft containing
 out-of-scene actors; the user must confirm the effective selection. Image mode fills an unselected role from
 its primary portrait, retains explicit choices and freezes reference order.
 Selected reference count must fit the configured edit model's `maxReferences`;
 the UI and server reject excess before dispatch.
+
+Every scene also carries the source split heading as `chapterTitle` and the
+human-readable identification rule as `categoryName`. These are display
+metadata derived from the confirmed source/review records; they do not change
+the immutable chapter binding or category ID. The scene list numbers scenes
+within each source chapter and renders the stable label
+`第20章 标题 场景1 亲吻场景` (falling back to the internal chapter order only
+when an older record has no saved heading). A chapter selector uses the same
+source heading, so adjacent scenes and chapters remain distinguishable even
+when several scenes share a paragraph or rewrite window.
 
 ## HTTP surface
 

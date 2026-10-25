@@ -78,7 +78,17 @@ pub struct IllustrationScene {
     pub id: String,
     pub project_id: EntityId,
     pub chapter_order: i64,
+    /// The source chapter heading as it appeared in the confirmed split.
+    /// Keeping the heading with the scene prevents consumers from rebuilding
+    /// a display label from the zero-based internal order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_title: Option<String>,
     pub source: IllustrationSourceBinding,
+    /// The human-readable name of the identification template category. This
+    /// is display metadata; the source category id remains in the evidence
+    /// contract and is never replaced by this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_name: Option<String>,
     pub evidence: String,
     pub review_required: bool,
     pub rewrite_decision: String,

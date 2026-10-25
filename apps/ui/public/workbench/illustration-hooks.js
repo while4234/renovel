@@ -26,6 +26,20 @@
   // Delegation also covers the Vue reader's chapter-recycling fallback. Only
   // our escaped block renderer creates these controls; novel text is inert.
   const removingPlacements = new Set();
+  function invokeIllustrationRequest(args) {
+    // WebView2 exposes a host-owned, non-configurable __TAURI_INTERNALS__
+    // object.  The compatibility shim in bridge.js cannot replace that
+    // object, so calling its native invoke directly leaves legacy commands
+    // pending forever.  Prefer the authenticated parent workbench bridge;
+    // retain the local Tauri fallback for browser tests and older shells.
+    const parentBridge = window.parent && window.parent.__RENOVEL_WORKBENCH__;
+    if (parentBridge && typeof parentBridge.invoke === "function") {
+      return parentBridge.invoke("illustration_request", args);
+    }
+    const ipc = window.__TAURI_INTERNALS__;
+    if (!ipc || typeof ipc.invoke !== "function") throw new Error("工作台桥接不可用，请重新打开应用");
+    return ipc.invoke("illustration_request", args);
+  }
   document.addEventListener("click", async function (event) {
     const button = event.target instanceof Element && event.target.closest("button[data-illustration-remove]");
     const controls = button && button.closest(".renovel-illustration-controls");
@@ -51,9 +65,13 @@
     controls.querySelectorAll("button").forEach(item => { item.disabled = true; });
     status.textContent = "正在移除插图…";
     try {
-      const response = await window.__TAURI_INTERNALS__.invoke("illustration_request", {
-        method: "DELETE", path: `/api/projects/${projectId}/illustrations/placements/${placementId}`
-      });
+      const response = await Promise.race([
+        invokeIllustrationRequest({
+          method: "DELETE",
+          path: `/api/projects/${projectId}/illustrations/placements/${placementId}`,
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("移除请求超时，请重试")), 15_000)),
+      ]);
       if (response?.success === false) throw new Error(response.error?.message || response.error || "移除失败，请重试");
       if ((response?.success === true ? response.data : response)?.deleted !== true) throw new Error("未收到移除确认，请重试");
       controls.closest(".renovel-inline-illustration")?.remove();

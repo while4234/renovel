@@ -80,6 +80,51 @@ impl From<StorageError> for IllustrationError {
 fn invalid(message: impl Into<String>) -> IllustrationError {
     IllustrationError::InvalidRequest(message.into())
 }
+
+fn collect_scene_category_names(value: &Value, names: &mut BTreeMap<String, String>) {
+    match value {
+        Value::Object(object) => {
+            if let Some(categories) = object.get("categories").and_then(Value::as_array) {
+                for category in categories {
+                    let Some(category) = category.as_object() else {
+                        continue;
+                    };
+                    let id = category
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    let name = category
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    if !id.is_empty() && !name.is_empty() {
+                        names
+                            .entry(id.to_owned())
+                            .or_insert_with(|| name.to_owned());
+                    }
+                }
+            }
+            for child in object.values() {
+                collect_scene_category_names(child, names);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_scene_category_names(child, names);
+            }
+        }
+        Value::String(text) => {
+            let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+                return;
+            };
+            collect_scene_category_names(&parsed, names);
+        }
+        _ => {}
+    }
+}
+
 fn conflict(message: impl Into<String>) -> IllustrationError {
     IllustrationError::Conflict(message.into())
 }
@@ -151,10 +196,10 @@ fn require_current_prompt_template(
     Ok(())
 }
 
-/// Only names/aliases present inside the located source window are candidates.
-/// Longest overlapping identity wins (e.g. Anna must not match Ann), and Latin
-/// names require word boundaries. No chapter summary or project-wide fallback.
-fn scene_character_candidates(text: &str, characters: &[IllustrationCharacter]) -> Vec<EntityId> {
+/// Find names and aliases in a source fragment. Longest overlapping identity
+/// wins (e.g. Anna must not match Ann), and Latin names require word
+/// boundaries. The returned order follows the first occurrence in the text.
+fn character_mentions(text: &str, characters: &[IllustrationCharacter]) -> Vec<EntityId> {
     let text = text.to_ascii_lowercase();
     let mut matches = Vec::new();
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -185,6 +230,28 @@ fn scene_character_candidates(text: &str, characters: &[IllustrationCharacter]) 
         }
         last_end = end;
         if !result.contains(&id) {
+            result.push(id);
+        }
+    }
+    result
+}
+
+/// Resolve the participants for one scene without falling back to a chapter
+/// roster. The located source range is the primary signal. Scene evidence is
+/// an additional, bounded semantic signal: a name from evidence is accepted
+/// only when the same name/alias is present somewhere in this chapter's
+/// immutable source. This covers evidence that refers to a participant whose
+/// introduction sits just outside a narrow model-selected range while still
+/// rejecting project-wide characters and unsupported model names.
+fn scene_character_candidates(
+    source_window: &str,
+    evidence: &str,
+    chapter_character_ids: &[EntityId],
+    characters: &[IllustrationCharacter],
+) -> Vec<EntityId> {
+    let mut result = character_mentions(source_window, characters);
+    for id in character_mentions(evidence, characters) {
+        if chapter_character_ids.contains(&id) && !result.contains(&id) {
             result.push(id);
         }
     }
@@ -485,6 +552,30 @@ impl IllustrationService {
             .ok_or_else(|| IllustrationError::NotFound("合并后的角色不存在，请刷新资料。".into()))
     }
 
+    /// Read the human-readable names from the project-local identification
+    /// template. The scene candidate contract intentionally stores only the
+    /// stable category id, so this lookup belongs at the application boundary
+    /// where display metadata is assembled. Older projects may not have a
+    /// settings row or a template document; those scenes keep `None` and the
+    /// UI can still render the source-bound evidence.
+    fn scene_category_names(&self, project_id: EntityId) -> BTreeMap<String, String> {
+        let Ok(settings) = self.storage.get_project_settings(project_id) else {
+            return BTreeMap::new();
+        };
+        let mut names = BTreeMap::new();
+        for raw in [
+            settings.strategy_json.as_str(),
+            settings.config_json.as_str(),
+            settings.base_json.as_str(),
+        ] {
+            let Ok(value) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            collect_scene_category_names(&value, &mut names);
+        }
+        names
+    }
+
     pub fn list_scenes(
         &self,
         project_id: EntityId,
@@ -493,7 +584,9 @@ impl IllustrationService {
         let (source, summaries) = self.current_summaries(project_id)?;
         let review = SceneReviewService::new(self.storage.clone());
         let characters = self.character_index(project_id)?;
+        let configured_category_names = self.scene_category_names(project_id);
         let mut chapter_texts = BTreeMap::new();
+        let mut chapter_character_ids = BTreeMap::new();
         let mut scenes = Vec::new();
         let mut by_run: BTreeMap<EntityId, Vec<&CurrentSummary>> = BTreeMap::new();
         for row in &summaries {
@@ -538,6 +631,19 @@ impl IllustrationService {
                     start_byte: candidate.start_byte,
                     end_byte: candidate.end_byte,
                 };
+                let category_name = approved
+                    .as_ref()
+                    .and_then(|set| {
+                        set.category_rules
+                            .iter()
+                            .find(|rule| rule.id == candidate.source.category_id)
+                            .map(|rule| rule.name.clone())
+                    })
+                    .or_else(|| {
+                        configured_category_names
+                            .get(&candidate.source.category_id)
+                            .cloned()
+                    });
                 let draft = self
                     .storage
                     .illustration_scene_draft(project_id, &candidate.id)?;
@@ -547,11 +653,27 @@ impl IllustrationService {
                         self.storage.read_split_chapter_text(&row.chapter)?,
                     );
                 }
+                if !chapter_character_ids.contains_key(&row.chapter.id) {
+                    let chapter_text = chapter_texts
+                        .get(&row.chapter.id)
+                        .expect("chapter text was inserted above");
+                    chapter_character_ids.insert(
+                        row.chapter.id.clone(),
+                        character_mentions(chapter_text, &characters),
+                    );
+                }
                 let candidate_character_ids = match (candidate.start_byte, candidate.end_byte) {
                     (Some(start), Some(end)) if !candidate.review_required => chapter_texts
                         [&row.chapter.id]
                         .get(start..end)
-                        .map(|text| scene_character_candidates(text, &characters))
+                        .map(|text| {
+                            scene_character_candidates(
+                                text,
+                                &candidate.source.evidence,
+                                &chapter_character_ids[&row.chapter.id],
+                                &characters,
+                            )
+                        })
                         .unwrap_or_default(),
                     _ => Vec::new(),
                 };
@@ -567,7 +689,9 @@ impl IllustrationService {
                     id: candidate.id,
                     project_id,
                     chapter_order: row.chapter.order as i64,
+                    chapter_title: row.chapter.title.clone(),
                     source: binding,
+                    category_name,
                     evidence: candidate.source.evidence,
                     review_required: candidate.review_required,
                     rewrite_decision: candidate.decision,
@@ -1644,8 +1768,15 @@ pub(crate) fn is_image_model(model: &Model) -> bool {
         || config.get("provider").and_then(Value::as_str) == Some("custom_image")
 }
 
-/// Exact boundary translation includes a patch ending at the scene end. An
-/// endpoint inside a merged replacement cannot be inferred from its text.
+/// Translate a source scene endpoint into the published rewrite.
+///
+/// A scene can end inside a rewrite window when several nearby scenes were
+/// merged into one model call.  The old implementation treated that case as
+/// ambiguous and forced manual placement.  We keep the exact boundary rules,
+/// then use source text anchors, paragraph-relative mapping, and finally a
+/// UTF-8-safe proportional fallback for an interior endpoint.  The latter is
+/// deliberately deterministic: inserting an image must remain possible even
+/// when the model rewrites every word in the window.
 pub fn map_scene_endpoint(
     endpoint: usize,
     patches: &[renovel_domain::RewritePatch],
@@ -1653,9 +1784,15 @@ pub fn map_scene_endpoint(
     let mut delta = 0isize;
     for patch in patches {
         if patch.start_byte < endpoint && endpoint < patch.end_byte {
-            return Err(conflict(
-                "Scene ends inside a combined rewrite window; choose an insertion position",
-            ));
+            let local = endpoint - patch.start_byte;
+            let mapped = map_interior_patch_offset(local, &patch.original_text, &patch.replacement);
+            let start = patch
+                .start_byte
+                .checked_add_signed(delta)
+                .ok_or_else(|| invalid("Invalid rewrite boundary mapping"))?;
+            return start
+                .checked_add(mapped)
+                .ok_or_else(|| invalid("Invalid rewrite boundary mapping"));
         }
         if patch.end_byte <= endpoint {
             delta +=
@@ -1665,6 +1802,143 @@ pub fn map_scene_endpoint(
     endpoint
         .checked_add_signed(delta)
         .ok_or_else(|| invalid("Invalid rewrite boundary mapping"))
+}
+
+fn map_interior_patch_offset(offset: usize, original: &str, replacement: &str) -> usize {
+    if replacement.is_empty() {
+        return 0;
+    }
+    if let Some(mapped) = find_text_anchor_offset(offset, original, replacement) {
+        return mapped;
+    }
+    if let Some(mapped) = map_paragraph_offset(offset, original, replacement) {
+        return mapped;
+    }
+    let original_len = original.len().max(1);
+    let estimate = ((offset.min(original.len()) as u128 * replacement.len() as u128)
+        / original_len as u128) as usize;
+    clamp_char_boundary(replacement, estimate)
+}
+
+/// Prefer a nearby exact prefix/suffix when the rewrite preserved an anchor.
+/// Longest matches win, with ties resolved by the proportional estimate.  A
+/// three-byte minimum avoids treating a single common ASCII punctuation mark
+/// as a meaningful anchor while still allowing one CJK character.
+fn find_text_anchor_offset(offset: usize, original: &str, replacement: &str) -> Option<usize> {
+    if offset == 0 || offset >= original.len() {
+        return None;
+    }
+    let estimate =
+        ((offset as u128 * replacement.len() as u128) / original.len().max(1) as u128) as usize;
+    let mut best: Option<(usize, usize, usize)> = None;
+    let min_start = offset.saturating_sub(128);
+    for start in (min_start..offset).rev() {
+        if !original.is_char_boundary(start) {
+            continue;
+        }
+        let needle = &original[start..offset];
+        if needle.len() < 3 {
+            continue;
+        }
+        for (index, _) in replacement.match_indices(needle) {
+            let mapped = index + needle.len();
+            let candidate = (mapped, needle.len(), mapped.abs_diff(estimate));
+            if best.is_none_or(|current| {
+                candidate.1 > current.1 || (candidate.1 == current.1 && candidate.2 < current.2)
+            }) {
+                best = Some(candidate);
+            }
+        }
+    }
+    let max_end = (offset + 128).min(original.len());
+    for end in (offset + 1)..=max_end {
+        if !original.is_char_boundary(end) {
+            continue;
+        }
+        let needle = &original[offset..end];
+        if needle.len() < 3 {
+            continue;
+        }
+        for (index, _) in replacement.match_indices(needle) {
+            let candidate = (index, needle.len(), index.abs_diff(estimate));
+            if best.is_none_or(|current| {
+                candidate.1 > current.1 || (candidate.1 == current.1 && candidate.2 < current.2)
+            }) {
+                best = Some(candidate);
+            }
+        }
+    }
+    best.map(|candidate| candidate.0)
+}
+
+fn paragraph_ranges(value: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    for (index, character) in value.char_indices() {
+        if character == '\n' {
+            ranges.push((start, index + character.len_utf8()));
+            start = index + character.len_utf8();
+        }
+    }
+    if start < value.len() || ranges.is_empty() {
+        ranges.push((start, value.len()));
+    }
+    ranges
+}
+
+/// Map an interior endpoint to the corresponding paragraph in the rewritten
+/// window.  Paragraph boundaries make multiple nearby scene images stable and
+/// avoid splitting a replacement in the middle of a newly generated sentence.
+fn map_paragraph_offset(offset: usize, original: &str, replacement: &str) -> Option<usize> {
+    let original_ranges = paragraph_ranges(original);
+    let replacement_ranges = paragraph_ranges(replacement);
+    if original_ranges.is_empty() || replacement_ranges.is_empty() {
+        return None;
+    }
+    let original_index = original_ranges
+        .iter()
+        .position(|(_, end)| offset <= *end)
+        .unwrap_or(original_ranges.len() - 1);
+    let replacement_index = ((original_index as u128 * replacement_ranges.len() as u128)
+        / original_ranges.len() as u128)
+        .min(replacement_ranges.len() as u128 - 1) as usize;
+    let (original_start, original_end) = original_ranges[original_index];
+    let (replacement_start, replacement_end) = replacement_ranges[replacement_index];
+    let original_content_end = original_end.saturating_sub(
+        if original_end > original_start
+            && original.as_bytes().get(original_end - 1) == Some(&b'\n')
+        {
+            1
+        } else {
+            0
+        },
+    );
+    let replacement_content_end = replacement_end.saturating_sub(
+        if replacement_end > replacement_start
+            && replacement.as_bytes().get(replacement_end - 1) == Some(&b'\n')
+        {
+            1
+        } else {
+            0
+        },
+    );
+    if offset >= original_content_end {
+        return Some(replacement_end);
+    }
+    let original_span = original_content_end.saturating_sub(original_start).max(1);
+    let replacement_span = replacement_content_end.saturating_sub(replacement_start);
+    let relative = offset.saturating_sub(original_start).min(original_span);
+    let mapped = replacement_start
+        + ((relative as u128 * replacement_span as u128) / original_span as u128) as usize;
+    Some(clamp_char_boundary(replacement, mapped))
+}
+
+fn clamp_char_boundary(value: &str, mut offset: usize) -> usize {
+    offset = offset.min(value.len());
+    while offset > 0 && !value.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
 }
 
 fn validate_image(
@@ -1865,6 +2139,25 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect()
+    }
+    #[test]
+    fn scene_metadata_keeps_source_heading_and_template_category_name() {
+        let (_dir, storage, service, project, _, _) = fixture();
+        let settings = storage.get_or_create_project_settings(project).unwrap();
+        storage
+            .save_project_settings(
+                project,
+                settings.revision,
+                "{}",
+                "{}",
+                r#"{"templateDocument":{"identification":{"categories":[{"id":"scene","name":"亲吻场景"}]}}}"#,
+                "{}",
+                &[],
+            )
+            .unwrap();
+        let scene = service.list_scenes(project, None).unwrap().remove(0);
+        assert_eq!(scene.chapter_title.as_deref(), Some("第一章"));
+        assert_eq!(scene.category_name.as_deref(), Some("亲吻场景"));
     }
     #[test]
     fn invalid_cover_crop_never_partially_changes_the_cover() {
@@ -2781,20 +3074,61 @@ mod tests {
         let mut long = companion.clone();
         long.name = "Anna".into();
         long.aliases.clear();
+        let chapter_character_ids = character_mentions(
+            "Anna meets 小安. Annual report.",
+            &[short.clone(), long.clone()],
+        );
         assert_eq!(
             scene_character_candidates(
                 "Anna meets 小安. Annual report.",
+                "",
+                &chapter_character_ids,
                 &[short.clone(), long.clone()]
             ),
             vec![long.id, short.id]
         );
         assert_eq!(
-            scene_character_candidates("Annual report.", &[short.clone(), long.clone()]),
+            scene_character_candidates("Annual report.", "", &[], &[short.clone(), long.clone()]),
             Vec::<EntityId>::new()
         );
         assert_eq!(
-            scene_character_candidates("空房间没有人物。", &[short, long]),
+            scene_character_candidates("空房间没有人物。", "", &[], &[short, long]),
             Vec::<EntityId>::new()
+        );
+    }
+
+    #[test]
+    fn scene_candidates_include_source_backed_names_from_scene_evidence() {
+        let (_dir, _storage, service, project, _, _) = fixture();
+        let characters = service.character_index(project).unwrap();
+        let lead = characters.iter().find(|c| c.name == "甲").unwrap();
+        let companion = characters.iter().find(|c| c.name == "乙").unwrap();
+        let chapter = "乙先救下甲。随后甲拒绝了联系方式。";
+        let chapter_character_ids = character_mentions(chapter, &[lead.clone(), companion.clone()]);
+
+        // The selected source range contains only 甲, while the scene
+        // evidence refers to 乙 as the other participant.  Both names are
+        // present in the immutable chapter, so the evidence can safely
+        // recover the missing candidate without opening the project roster.
+        assert_eq!(
+            scene_character_candidates(
+                "甲拒绝了联系方式。",
+                "甲因乙救她时采取的联系方式而拒绝。",
+                &chapter_character_ids,
+                &[lead.clone(), companion.clone()]
+            ),
+            vec![lead.id, companion.id]
+        );
+
+        // Evidence alone cannot introduce a name absent from the source.
+        assert_eq!(
+            scene_character_candidates(
+                "甲拒绝了联系方式。",
+                "甲因丙救她时采取的联系方式而拒绝。",
+                &chapter_character_ids,
+                &[lead.clone(), companion.clone()]
+            ),
+            vec![lead.id]
         );
     }
 
@@ -3602,7 +3936,7 @@ mod tests {
         assert_eq!(result.artifacts[1].sha256, replay.artifacts[1].sha256);
     }
     #[test]
-    fn endpoint_mapping_handles_unicode_patch_end_and_rejects_merged_interior() {
+    fn endpoint_mapping_handles_unicode_patch_end_and_maps_merged_interior() {
         let patch = RewritePatch {
             window_id: "window".into(),
             chapter_id: "chapter".into(),
@@ -3614,8 +3948,30 @@ mod tests {
         };
         assert_eq!(map_scene_endpoint(9, &[patch.clone()]).unwrap(), 13);
         assert_eq!(map_scene_endpoint(3, &[patch.clone()]).unwrap(), 3);
-        assert!(map_scene_endpoint(6, &[patch.clone()]).is_err());
+        // The endpoint is after the first CJK character.  The preserved text
+        // anchor maps it between `乙` and `😀`, rather than rejecting the
+        // entire scene as an ambiguous merged window.
+        assert_eq!(map_scene_endpoint(6, &[patch.clone()]).unwrap(), 6);
         assert_eq!(map_scene_endpoint(12, &[patch]).unwrap(), 16);
+    }
+
+    #[test]
+    fn endpoint_mapping_uses_paragraph_fallback_when_rewrite_has_no_anchors() {
+        let original = "alpha\nbeta";
+        let replacement = "first paragraph\nsecond paragraph\nthird paragraph";
+        let patch = RewritePatch {
+            window_id: "window".into(),
+            chapter_id: "chapter".into(),
+            start_byte: 0,
+            end_byte: original.len(),
+            expected_original_hash: "hash".into(),
+            original_text: original.into(),
+            replacement: replacement.into(),
+        };
+        let endpoint = original.find('\n').unwrap();
+        let mapped = map_scene_endpoint(endpoint, &[patch]).unwrap();
+        assert_eq!(mapped, replacement.find('\n').unwrap() + 1);
+        assert!(replacement.is_char_boundary(mapped));
     }
     #[test]
     fn scene_insert_follows_rewrite_end_and_marks_later_output_changes_unresolved() {

@@ -19,6 +19,7 @@ async function load(file) {
   return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 }
 const state = await load("apps/ui/src/illustrations/state.ts");
+const { sceneDisplayLabel } = await load("apps/ui/src/illustrations/workspace.tsx");
 const { IllustrationClient, normalizeWorkspace, unwrapBridge } = await load("apps/ui/src/illustrations/client.ts");
 const { paragraphPositions } = await load("apps/ui/src/illustrations/reader.tsx");
 const { GenerationPanel } = await load("apps/ui/src/illustrations/generation-panel.tsx");
@@ -29,6 +30,11 @@ const { imageModelConfig, remoteGenerationChoice, storedImageCapability } = awai
 const background = await load("apps/ui/src/illustrations/background-job-state.ts");
 const portrait = (id, targetId, style = "japanese_anime") => ({ id, projectId: "p", targetId, purpose: "character", originStyleGroup: style, width: 1024, height: 1536, mimeType: "image/png" });
 const names = new Map([["a", "角色甲"], ["b", "角色乙"]]);
+
+test("scene labels keep the source chapter heading and template name", () => {
+  assert.equal(sceneDisplayLabel({ chapterOrder: 0, chapterTitle: "第20章 标题", categoryName: "亲吻场景" }, 1), "第20章 标题 场景1 亲吻场景");
+  assert.equal(sceneDisplayLabel({ chapterOrder: 4, categoryName: "同睡场景" }, 2), "第5章 场景2 同睡场景");
+});
 
 test("model defaults prefer native 2:3, then portrait, square and available sizes", () => {
   const presets = [

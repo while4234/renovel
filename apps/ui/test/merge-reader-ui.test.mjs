@@ -113,3 +113,24 @@ test("merged reader removes only a confirmed placement, retries failure, and pre
   assert.deepEqual(actual.changes,[{projectId,kind:'placement'}]);
   assert.deepEqual(await page.locator('.paragraph').allTextContents(),['前文不变','后文不变']);
 });
+
+test("legacy merged reader prefers the authenticated parent bridge", {skip:!chromium}, async t => {
+  const compiled = await build({entryPoints:[new URL('../src/illustration-reader.ts',import.meta.url).pathname.replace(/^\/(\w:)/,'$1')],bundle:true,write:false,format:'esm',platform:'node'});
+  const {illustrationReaderHtml} = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+  const projectId='33333333-3333-4333-8333-333333333333', placementId='44444444-4444-4444-8444-444444444444';
+  const html=await illustrationReaderHtml([{type:'text',text:'前文'}, {type:'image',asset:{id:'parent-asset'},placementId}, {type:'text',text:'后文'}],async()=> 'blob:local/parent-asset',projectId);
+  const browser=await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent(`<div class="renovel-illustrated-reader">${html}</div>`);
+  await page.addScriptTag({content:`window.requests=[];window.__TAURI_INTERNALS__={invoke:()=>new Promise(()=>{})};window.__RENOVEL_WORKBENCH__={invoke:(command,args)=>{window.requests.push({command,...args});return Promise.resolve({success:true,data:{deleted:true}});}};`});
+  await page.addScriptTag({content:await readFile(new URL('../public/workbench/illustration-hooks.js',import.meta.url),'utf8')});
+  await page.getByRole('button',{name:'移除插图',exact:true}).click();
+  await page.getByRole('button',{name:'确认移除',exact:true}).click();
+  await page.waitForFunction(()=>!document.querySelector('figure'));
+  assert.deepEqual(await page.evaluate(()=>window.requests),[{
+    command:'illustration_request',
+    method:'DELETE',
+    path:`/api/projects/${projectId}/illustrations/placements/${placementId}`,
+  }]);
+});
