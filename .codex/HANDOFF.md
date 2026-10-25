@@ -1,9 +1,9 @@
 # Project Handoff
 
-Last updated: 2026-10-25 17:05 Asia/Shanghai
+Last updated: 2026-10-25 13:12 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_delivery
+Status: done
 
 ## Current Goal
 将插图预设一键生成生图提示词中的 3D 预设调整为参考图所示的中国玄幻国漫 3D 方向，并先用 GPT Image 2.5 Sunburst 做真实成图验证。风格描述保持通用，不引用具体作品名称。
@@ -37,7 +37,7 @@ Status: ready_for_delivery
 - Real Sunburst generation -> completed and visually checked against the attached reference for environment and character variants, including a final run without any work-specific reference phrase.
 - `npm.cmd run build:desktop:installer` -> passed; NSIS/portable EXE generated and NSIS exit code 0 installed.
 - `npm.cmd run build:android:release` -> passed; APK v2 signature verification passed and `adb install -r` succeeded on `renovel-test`.
-- `npm.cmd run release:check` -> passed before the final documentation-only changes; rerun after the final commit must be clean.
+- `npm.cmd run release:check` -> passed on the clean source tree after the rule/acceptance documentation commit (`sourceWorktreeDirty: false`).
 - Installed Windows native screenshot and installed Android ADB screenshot reviewed for the affected illustration workbench; user confirmed final acceptance.
 
 ## Blockers / Risks
@@ -46,7 +46,7 @@ Status: ready_for_delivery
 - The real generated image is runtime test data and is intentionally not committed.
 
 ## Next Steps
-Commit `AGENTS.md`, this handoff, and the delivery note; rerun `release:check` on the clean source tree and push the accepted commits to `origin/main`. Runtime-generated test assets remain outside Git.
+The rule and acceptance documentation commit is ready to push to `origin/main`; runtime-generated test assets remain outside Git.
 
 ## Notes For Next Session
 The tested visual target is polished Chinese fantasy donghua 3D: stylized-realistic East Asian facial forms, modeled hair, PBR materials, soft subsurface scattering, rim light, contact shadows, cinematic depth and soft glow; avoid photo, flat 2D linework, cel shading and plastic surfaces.
