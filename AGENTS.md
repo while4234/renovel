@@ -1,0 +1,64 @@
+# RENovel project instructions
+
+These rules apply to every source, UI, prompt, bridge, and build change in this
+repository.
+
+## Build and acceptance
+
+- Any logic or UI change must be rebuilt for both supported native targets. Run
+  the Windows desktop build and the Android arm64 release build **serially**;
+  both builds clean and repopulate `apps/ui/dist`.
+- Install and launch both freshly built artifacts for UI acceptance. A source
+  unit test, browser simulation, or static bundle check cannot replace the
+  installed native UI check.
+- UI changes require screenshots from both installed targets at the affected
+  screens and states. Android layout confirmation is mandatory; review both
+  platforms for layout, text, clipping, scrolling, and interaction state.
+  Keep local screenshots and receipts under the ignored
+  `.codex/acceptance-image/` tree.
+- The desktop acceptance matrix covers `768x1024`, `960x640`, `1024x768`,
+  `1280x800`, and `1440x900` CSS/window sizes. The Android matrix covers
+  `320x740`, `390x844`, `402x874`, `440x956`, and `844x390` (landscape), with
+  `390x844` restored as the default after testing. Reduced keyboard-height
+  states such as `320x280` must be checked for dialogs that accept text.
+- When a change touches responsive layout, capture the affected screens at the
+  complete matrix on both installed targets where the platform can expose that
+  size. Record the actual physical screenshot size, CSS viewport, DPR, and
+  Android safe-area inset; emulated browser screenshots alone do not count as
+  native acceptance.
+- Functional acceptance is user-owned. The project-side functional smoke test
+  is performed on the installed Windows desktop package only, including
+  persistence/reopen or restart when relevant; an Android functional run is
+  not required for acceptance. Record the observed desktop result and state
+  clearly when Android functionality remains for the user's own test.
+- The project-level build and acceptance requirements in
+  `docs/skin-system.md`, `README.md`, and `docs/release/README.md` remain
+  authoritative for the exact commands and release evidence.
+
+## Validation and delivery
+
+- Run the relevant Rust, UI, contract, build, and release checks after the
+  installed acceptance passes. Do not claim acceptance from tests alone.
+- Update `.codex/HANDOFF.md` and `GIT_NOTES.md` with the final state, validation,
+  artifact hashes, screenshots, and known limits. Never put credentials,
+  cookies, tokens, or private runtime data in either file.
+- After final acceptance, commit all intended source, documentation, and rule
+  changes and push the accepted commits to `origin/main`. Do not force-push.
+- Keep generated packages, databases, screenshots, logs, and test fixtures out
+  of Git unless a tracked source file explicitly requires them.
+
+## Required release commands
+
+From a clean project checkout with `.codex/toolchains/env.ps1` loaded, run the
+following in order:
+
+```powershell
+npm.cmd run build:desktop:installer
+npm.cmd run build:android:release
+npm.cmd run release:check
+```
+
+The desktop portable executable is `target/release/renovel-native.exe`; the
+Android arm64 release APK is
+`apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`.
+
