@@ -52,6 +52,7 @@ Release m (20261025m/schema28) remains installed on Windows and Android emulator
 2. Future model additions should update the reviewed shared profiles and increment source revision with official evidence.
 
 ## Notes For Next Session
+- A final post-cleanup check saw concurrent uncommitted edits in crates/capabilities/src/images.rs, crates/capabilities/src/images/tests.rs, and crates/providers/src/image_capabilities.rs. They appeared after the cleanup hash audit; this disk task did not edit, stage or revert them. Recheck live Git state before continuing product work.
 - APK: apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk; Windows installer: target/release/bundle/nsis/Renovel_0.1.0_x64-setup.exe.
 - Installed apps stay available. Android390x844/density160 and original hardware-keyboard setting restored. Fixture-only remembered model selections removed.
 - Earlier picker/history release l remains in Git history. Do not reuse its artifacts for this change.

@@ -5,6 +5,7 @@
 - Five supplementary targets totaling 18.32 GiB were rejected before execution with `blocked by policy` and remain untouched. User-selectable literal commands and complete local receipts are in `D:\DiskCleanupReports\20261025`.
 - Scope and limits: `docs/maintenance/disk-cleanup-2026-10-25.md`. No product tests/build were needed; metadata, absence checks and hashes were verified. Only maintenance notes/handoff are committed; no remote push is authorized by this task.
 - Maintenance commit is the latest commit touching the dated maintenance record; inspect with `git log -1 --format="%h %s" -- docs/maintenance/disk-cleanup-2026-10-25.md`.
+- Cleanup record commit: `b21e634`. At final verification, three concurrent unstaged product edits appeared in `crates/capabilities/src/images.rs`, its tests, and `crates/providers/src/image_capabilities.rs`; this task left them unchanged and excluded them from its documentation commits.
 
 # 2026-10-25 — Official A2E image ratios and native portrait defaults
 
