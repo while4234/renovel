@@ -1,60 +1,64 @@
 # Project Handoff
 
-Last updated: 2026-10-26 18:52 Asia/Shanghai
+Last updated: 2026-10-26 18:58 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-Make batch and single image-task notifications share one newest-first execution timeline, support batch history deletion, show readable project/chapter/category labels, and open the exact batch progress from the task center.
+Release one-click scene reservations when users review/abandon the failed image record or delete its batch notification, including stale reservations left by older versions.
 
 ## Current Position
-- Implementation commits: `b64c81e` (batch cleanup and deep-link) and `cf662f3` (unified timeline and pagination). Batch-first ordering was the reported defect, not the desired behavior.
-- Terminal batches participate in selected/single deletion, failed-event cleanup, and clear-all. Storage tombstones, terminal-state/CAS checks, and UI stale-response filtering prevent deleted batches from returning. Assets and placements are retained.
-- Batch and ordinary events are combined before sorting by execution/creation time descending and paginating. State/type does not give an event priority.
-- Batch progress shows the project name, chapter title, scene number/category and Chinese status. The task-center action selects the project scene-illustration tab and opens that exact batch, including completed batches.
+- Implementation commit `7984e7a` is pushed to `origin/main`; final acceptance documentation accompanies it.
+- Transactional history cleanup, startup reconciliation and stale-worker protection are implemented. Unreviewed unknown results and genuinely running jobs stay reserved. Existing assets/placements are preserved.
+- Prior notification ordering/deep-link fixes (`b64c81e`, `cf662f3`) are retained. This task changes Rust state handling, not responsive UI styles.
 
 ## Recent Actions
-- Built the final source commit in an isolated managed worktree because another window is editing Rust files in the primary checkout.
-- Ran the Windows installer build, then Android arm64 release build, then strict release check. All passed; release manifest records `cf662f3e3d3a4ea16caee32c798bc0c71f661ef5` and `sourceWorktreeDirty: false`.
-- Installed the final Windows NSIS package at `.codex/desktop-acceptance-install-20261026e`; installed the final APK on a separate read-only emulator instance.
-- Desktop smoke removed only two temporary records (one failed single job and one failed batch); the final installed application restart kept both hidden. Failed/all confirmation lists included batches; those global operations were cancelled to preserve existing user history.
-- Rechecked exact-batch navigation and readable progress labels in the final Windows package.
-- Android task-center screenshots cover the full five-size matrix and show a newer single job before an older batch; restored 390x844. Fixtures are terminal and make no provider calls.
+- Reproduced the disabled scene using neutral pending-review fixtures in installed Windows and Android packages.
+- On Windows, reviewed/abandoned a generation record and separately deleted a terminal batch notification; each restored scene availability.
+- Recreated an old stale reservation and normally restarted the installed Windows app; startup changed it to cancelled and the UI showed 可生成.
+- Captured Android native scene-availability states across the project matrix and 320x280; restored 390x844.
+- Removed the task-owned neutral project from desktop data; provider calls: zero.
+- Preserved final EXE/NSIS/APK and checksum manifest in `artifacts/private/batch-scene-review-7984e7a/`.
 
 ## Changed / Relevant Files
-- `apps/ui/src/illustrations/background-job-state.ts`, `background-jobs.tsx`: unified order, pagination, selection, deletion visibility.
-- `apps/ui/src/illustrations/batch-generation.tsx`, `entry.ts`, `workspace.tsx`, `types.ts`: exact-batch navigation and readable labels.
-- `apps/ui/src/illustrations/background-job-dismissals.ts`, `client.ts`: batch cleanup requests/events.
-- `crates/storage/src/illustrations/history.rs`, `illustrations.rs`: durable batch deletion and tombstones.
-- `crates/domain/src/illustrations.rs`, `crates/application/src/illustrations.rs`, `apps/server/src/illustrations.rs`, illustration contracts: batch deletion API.
-- `apps/ui/test/background-job-dismissals.test.mjs`, storage history tests: regression coverage.
-- `apps/ui/public/workbench/illustrations.js`: regenerated tracked bundle.
+- `crates/storage/src/illustrations/batch_history.rs`: reconcile reviewed scene reservations and batch counters.
+- `crates/storage/src/illustrations/history.rs`: release reservations atomically with history cleanup/abandonment.
+- `crates/storage/src/illustrations.rs`: recheck on new batch creation and reject stale cancelled-scene writes.
+- `crates/storage/src/lib.rs`: repair legacy reservations during startup, without changing schema version.
+- `apps/server/src/illustrations.rs`: propagate reservation lookup failures and retain normalized worker state.
+- `crates/storage/src/illustrations/history_tests.rs`, `apps/server/src/illustration_tests.rs`: cleanup, restart, unique-lock, race and HTTP-option regressions.
+- `GIT_NOTES.md`: release evidence and rollback notes.
 
 ## Validation
-- UI typecheck/lint and targeted illustration tests: 64 passed, no skips/failures, repeated on isolated final source.
-- Contracts: 104 definitions, 42 HTTP operations, 5 bridge commands passed.
-- Earlier unchanged Rust implementation checks passed: workspace check; 13 storage history tests; 127 runtime-core and 91 server library tests; rustfmt and diff check.
-- Full UI suite baseline: 285 passed, 95 skipped, 2 unrelated existing `model-catalog-refresh` failures (`imageModelGeneration` undefined); isolated model-catalog test reproduced them.
-- Required serial native builds and release check: passed; APK v2 signature verified.
-- Initial desktop progress layout matrix: `.codex/acceptance-image/20261026/desktop-batch-progress-{768x1024,960x640,1024x768,1280x800,1440x900}.jpg`. Final chronology/restart/progress recheck: `desktop-timeline-restart-1280x800.jpg`, `desktop-final-batch-progress-1280x800.jpg` (physical 1282x802, CSS 1280x800, DPR 1).
-- Final Android matrix: `android-timeline-tasks-*.png` and `android-timeline-matrix.json` under the same directory. Physical/CSS dimensions match each requested size, DPR 1, safe-area top/bottom 24px, no horizontal overflow. Scrolled batch controls are captured separately.
-- Final binaries preserved under `artifacts/private/image-task-history-cf662f3/`; build logs/screenshots/fixtures remain ignored.
-- Portable EXE SHA-256: `BD330FEFB13E3BED91B61E1D83A722DB6CA2984DB97905BBA21FDCB6053BD858`.
-- NSIS SHA-256: `810B961DA52A0414888BCA6EADB25F666BD386D829ED1142D30B59842E024296`.
-- APK SHA-256: `BC67A4676FED8E101DB3818588FA09BF1417990BD828DF915F60D117C8A3DAB3`.
+- Post-native storage history tests: 17 passed; server illustration HTTP tests: 29 passed.
+- Full runtime-core/server library tests: 127/92 passed.
+- Post-native UI batch/dismissal/bridge tests: 19 passed, no skips.
+- UI lint/typecheck, contracts (104 definitions/42 HTTP operations/5 bridge commands), rustfmt and diff checks passed.
+- Serial desktop installer build, Android arm64 release build and strict release checks passed.
+- Clean release check recorded source commit `7984e7a4c6367cb64606adcb3be66af3acd5ab4d` with `sourceWorktreeDirty: false`.
+- Native receipt: `.codex/acceptance-image/20261026-batch-review/acceptance-receipt.json`.
+- Windows: CSS 1280x800, DPR 1, screenshot 1282x802; actual review/deletion/reopen/restart states verified.
+- Android: 320x740, 390x844, 402x874, 440x956, 844x390 and 320x280 native captures, DPR 1, safe-area top/bottom 24px; default restored to 390x844.
+
+## Artifacts
+- Preserved package directory: `artifacts/private/batch-scene-review-7984e7a/`.
+- Portable EXE SHA-256: `F94867F3F875502F488DD91909F9C62E72AD86F575AD2DCBC68930CC19FE525A`.
+- NSIS SHA-256: `562988578436D4BC7E75E54411CFF208934130A4BEA2BD41E4E087C35DD9E877`.
+- APK SHA-256: `EBF5B639102E8029E8DE3E9087587B975C56F5570D187DC5317B382D0D5A9F82`.
+- Installed Windows EXE SHA-256: `21B665AE55C642D52BA3A45C5D91F55C8B2A022D7D351C1114CF092D1B578E39` (bundle-marker variation).
 
 ## Blockers / Risks
-- The unrelated model-catalog unit failures remain.
-- Android screenshots cover the task center and batch controls. Exact-batch progress with real summarized chapters and Android functional acceptance remain the user's own device check; desktop verified the full flow.
-- Primary checkout has concurrent Rust edits from another window, including `crates/storage/src/illustrations/batch_history.rs`; they are excluded from this delivery and must not be reverted or staged with it.
+- No blocker for this fix. Real provider generation and Android real-device functional acceptance remain user-owned.
+- The previously recorded unrelated model-catalog full UI-suite failures are not addressed; only relevant passing suites are claimed.
+- Desktop screenshots cover the affected state at 1280x800; no responsive layout source changed. The attempted native mouse resize did not change the viewport and is not counted as another matrix size.
 
 ## Next Steps
-1. Install the preserved final packages for the user's device acceptance.
-2. Address the unrelated model-catalog test failures separately if requested.
+1. Install the preserved APK on the user's device. Launching it repairs previously reviewed/deleted stale reservations automatically.
+2. Keep the receipt and checksum manifest with the preserved packages.
 
 ## Notes For Next Session
-- Build Windows and Android serially because both repopulate `apps/ui/dist`.
-- Final artifacts are copied out of the temporary validation worktree before cleanup.
-- New Windows checkouts can produce newline-only generated-file differences; compare normalized content before treating them as source changes.
-- The validation worktree remains attached: the app archive tool refused it as the task primary checkout. For new project work use `D:/workspace/reNovel` explicitly; the separate emulator was stopped and delivery packages are preserved in the primary checkout.
+- Build Windows and Android serially: both rebuild `apps/ui/dist`.
+- Native Windows application data is shared across installer locations. Use unique neutral fixtures and clean them afterwards; do not replace user databases.
+- Android fixture copies must include matching SQLite WAL/SHM ownership or be checkpointed before copying.
+- Keep packages, databases, screenshots and temporary fixture code out of Git.
