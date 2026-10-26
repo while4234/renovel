@@ -10,6 +10,37 @@ function journal() {
   const values = new Map();
   return { values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
 }
+
+test("character batch options normalize native model DTO labels and mode bindings", async () => {
+  const client = new IllustrationClient(async (_command, args) => {
+    assert.match(args.path, /options\?purpose=character$/);
+    return { success: true, data: { models: [{ id: "image", displayName: "原生模型名称", configJson: JSON.stringify({ generationModelId: "generation", editModelId: "edit" }) }] } };
+  });
+  const options = await client.characterBatchOptions("project");
+  assert.equal(options.models[0].name, "原生模型名称");
+  assert.equal(options.models[0].generationModelId, "generation");
+  assert.equal(options.models[0].editModelId, "edit");
+});
+
+test("character batches retain lost acknowledgements across clients and separate intentional new versions", async () => {
+  const store = journal(), requests = [], batches = new Map();
+  const invoke = async (_command, args) => {
+    requests.push(args.body);
+    const id = args.body.requestId;
+    if (!batches.has(id)) batches.set(id, { id: `batch-${batches.size + 1}` });
+    if (requests.length === 1) throw new Error("batch acknowledgement lost");
+    return { success: true, data: { batch: batches.get(id) } };
+  };
+  const input = { purpose: "character", requestId: crypto.randomUUID(), characterIds: ["role"], styleIds: ["photorealistic"], skipExistingPortraits: true, mode: "text_to_image" };
+  await assert.rejects(new IllustrationClient(invoke, store).createCharacterBatch("project", input));
+  const client = new IllustrationClient(invoke, store);
+  const first = await client.createCharacterBatch("project", { ...input, requestId: crypto.randomUUID() });
+  assert.equal(requests[0].requestId, requests[1].requestId);
+  assert.equal(store.values.size, 0);
+  const second = await client.createCharacterBatch("project", { ...input, requestId: crypto.randomUUID() });
+  assert.notEqual(first.batch.id, second.batch.id);
+  assert.equal(batches.size, 2);
+});
 function bridge({ loseFirstAcknowledgement = false } = {}) {
   const requests = [], jobs = new Map();
   const invoke = async (command, args) => {

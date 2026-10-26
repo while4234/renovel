@@ -7,6 +7,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, io};
 
 mod batch_history;
+pub(super) mod character_batches;
 pub(super) use batch_history::reconcile_reviewed_batch_scenes;
 #[cfg(test)]
 pub(super) mod concurrency_tests;
@@ -348,30 +349,40 @@ mod tests {
         let (dir, storage, project) = fixture();
         let batch_id = EntityId::new_v4();
         let scene = IllustrationBatchScene {
-            id: EntityId::new_v4(),
-            batch_id,
-            project_id: project,
+            progress: IllustrationBatchProgress {
+                id: EntityId::new_v4(),
+                batch_id,
+                project_id: project,
+                status: "queued".to_owned(),
+                prompt_attempts: 0,
+                image_attempts: 0,
+                prompt_task_id: None,
+                image_job_id: None,
+                prompt_draft_id: None,
+                asset_id: None,
+                error: None,
+                created_at: 1,
+                updated_at: 1,
+            },
             scene_id: "scene-1".to_owned(),
             chapter_id: "chapter-1".to_owned(),
             chapter_order: 0,
             participant_character_ids: Vec::new(),
             reference_asset_ids: Vec::new(),
-            status: "queued".to_owned(),
-            prompt_attempts: 0,
-            image_attempts: 0,
-            prompt_task_id: None,
-            image_job_id: None,
-            prompt_draft_id: None,
-            asset_id: None,
             placement_id: None,
-            error: None,
-            created_at: 1,
-            updated_at: 1,
         };
         let batch = IllustrationBatch {
+            purpose: "scene".into(),
+            request_id: None,
+            request_hash: None,
+            skipped: 0,
+            character_items: Vec::new(),
+
             id: batch_id,
             project_id: project,
             config: IllustrationBatchConfig {
+                style_ids: Vec::new(),
+                skip_existing_portraits: false,
                 mode: "text_to_image".to_owned(),
                 style_id: Some("photorealistic".to_owned()),
                 prompt_model_id: None,
@@ -1906,6 +1917,12 @@ impl Storage {
                     asset.created_at
                 ],
             )?;
+            if asset.purpose == "character" {
+                let batch_owned: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM illustration_batch_characters WHERE project_id=?1 AND json_extract(payload_json,'$.imageJobId')=?2)",params![job.project_id.to_string(),job.id.to_string()], |row| row.get(0))?;
+                if batch_owned {
+                    transaction.execute("INSERT OR IGNORE INTO illustration_primary_portraits(project_id,character_id,asset_id) VALUES(?1,?2,NULL)",params![asset.project_id.to_string(),asset.target_id])?;
+                }
+            }
             record_first_portrait(&transaction, &asset)?;
             let uncertain_legacy_target:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM illustration_identity_recovery r,json_each(r.payload_json,'$.uncertainJobIds') j WHERE r.project_id=?1 AND j.value=?2)",params![job.project_id.to_string(),job.id.to_string()],|row|row.get(0))?;
             record_asset_character_origin(
@@ -2163,6 +2180,7 @@ impl Storage {
         drop(connection);
         let mut batch: IllustrationBatch = decode(&payload)?;
         batch.scenes = self.list_illustration_batch_scenes(id)?;
+        batch.character_items = self.list_illustration_batch_characters(id)?;
         Ok(batch)
     }
 
@@ -2189,6 +2207,7 @@ impl Storage {
             .map(|payload| {
                 let mut batch: IllustrationBatch = decode(&payload)?;
                 batch.scenes = self.list_illustration_batch_scenes(batch.id)?;
+                batch.character_items = self.list_illustration_batch_characters(batch.id)?;
                 Ok(batch)
             })
             .collect()
@@ -2218,14 +2237,37 @@ impl Storage {
         let mut connection = self.lock()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let previous: Option<String> = transaction
+            .query_row(
+                "SELECT payload_json FROM illustration_batches WHERE id=?1 AND project_id=?2",
+                params![batch.id.to_string(), batch.project_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut saved = batch.clone();
+        if let Some(previous) = previous {
+            let previous: IllustrationBatch = decode(&previous)?;
+            if previous.cancel_requested {
+                saved.cancel_requested = true;
+                saved.status = if matches!(
+                    saved.status.as_str(),
+                    "completed" | "completed_with_failures" | "cancelled"
+                ) {
+                    "cancelled"
+                } else {
+                    "cancelling"
+                }
+                .into();
+            }
+        }
         if transaction.execute(
             "UPDATE illustration_batches SET status=?1,payload_json=?2,updated_at=?3 WHERE id=?4 AND project_id=?5",
-            params![batch.status, encode(batch)?, batch.updated_at, batch.id.to_string(), batch.project_id.to_string()],
+            params![saved.status, encode(&saved)?, saved.updated_at, saved.id.to_string(), saved.project_id.to_string()],
         )? != 1 {
             return Err(missing("illustration batch", batch.id));
         }
         transaction.commit()?;
-        Ok(batch.clone())
+        Ok(saved)
     }
 
     pub fn update_illustration_batch_scene(
@@ -2267,15 +2309,13 @@ impl Storage {
         batch_id: EntityId,
     ) -> Result<IllustrationBatch, StorageError> {
         let mut batch = self.get_illustration_batch(batch_id)?;
-        batch.total = batch.scenes.len();
+        batch.total = batch.progress_items().count();
         batch.succeeded = batch
-            .scenes
-            .iter()
+            .progress_items()
             .filter(|scene| scene.status == "succeeded")
             .count();
         batch.failed = batch
-            .scenes
-            .iter()
+            .progress_items()
             .filter(|scene| {
                 matches!(
                     scene.status.as_str(),
@@ -2284,9 +2324,12 @@ impl Storage {
             })
             .count();
         batch.cancelled = batch
-            .scenes
-            .iter()
+            .progress_items()
             .filter(|scene| scene.status == "cancelled")
+            .count();
+        batch.skipped = batch
+            .progress_items()
+            .filter(|item| item.status == "skipped")
             .count();
         batch.updated_at = now();
         self.update_illustration_batch(&batch)

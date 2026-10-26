@@ -266,8 +266,10 @@ test("prompt action sends one text-draft request and never submits an image job"
 });
 test("single character, scene and cover generation exposes the global prompt template fallback", async () => {
   const panel = await readFile(new URL("../src/illustrations/generation-panel.tsx", import.meta.url), "utf8");
-  assert.match(panel, /生图提示词模板/);
-  assert.match(panel, /使用默认生图提示词模板/);
+  const settings = await readFile(new URL("../src/illustrations/generation-settings.tsx", import.meta.url), "utf8");
+  assert.match(panel, /<PromptTemplateSelector value=\{draft.promptTemplateId/);
+  assert.match(settings, /生图提示词模板/);
+  assert.match(settings, /使用默认生图提示词模板/);
   assert.match(panel, /list_prompt_templates/);
   assert.match(panel, /promptTemplateId/);
 });

@@ -162,6 +162,8 @@
       "type": "object",
       "description": "A lightweight global progress entry for one-click illustration batches.",
       "properties": {
+        "purpose": { "type": "string", "enum": ["scene", "character"] },
+        "skipped": { "type": "integer", "minimum": 0 },
         "id": { "type": "string", "format": "uuid" },
         "projectId": { "type": "string", "format": "uuid" },
         "projectName": { "type": "string" },
@@ -180,6 +182,12 @@
     "IllustrationBatchCreateRequest": {
       "type": "object",
       "properties": {
+        "purpose": { "type": "string", "enum": ["scene", "character"] },
+        "requestId": { "type": "string", "format": "uuid" },
+        "characterIds": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "uniqueItems": true },
+        "styleIds": { "type": "array", "items": { "type": "string", "enum": ["photorealistic", "japanese_game_cg", "japanese_anime", "korean_manhwa"] }, "uniqueItems": true },
+        "referenceAssetByCharacter": { "type": "object", "additionalProperties": { "type": "string", "format": "uuid" } },
+        "skipExistingPortraits": { "type": "boolean", "default": false },
         "sceneIds": { "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true },
         "mode": { "type": "string", "enum": ["text_to_image", "image_to_image"] },
         "styleId": { "anyOf": [{ "type": "string", "enum": ["photorealistic", "japanese_game_cg", "japanese_anime", "korean_manhwa"] }, { "type": "null" }] },
@@ -193,31 +201,370 @@
         "imageMaxAttempts": { "type": "integer", "minimum": 1, "maximum": 5 },
         "participantsByScene": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string", "format": "uuid" } } }
       },
-      "required": ["sceneIds", "mode"],
+      "required": ["mode"],
+      "additionalProperties": false
+    },
+    "IllustrationBatchCharacter": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "batchId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "characterId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "characterName": {
+          "type": "string"
+        },
+        "characterRevision": {
+          "type": "integer"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "styleId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "photorealistic",
+                "japanese_game_cg",
+                "japanese_anime",
+                "korean_manhwa"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "referenceStyleId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "photorealistic",
+                "japanese_game_cg",
+                "japanese_anime",
+                "korean_manhwa"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "referenceAssetIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "prompting",
+            "generating",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "unknown",
+            "skipped"
+          ]
+        },
+        "promptAttempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "imageAttempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "integer"
+        },
+        "promptTaskId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "imageJobId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "promptDraftId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assetId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "matchedAssetId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "batchId",
+        "projectId",
+        "characterId",
+        "characterName",
+        "characterRevision",
+        "ordinal",
+        "styleId",
+        "referenceAssetIds",
+        "status",
+        "promptAttempts",
+        "imageAttempts",
+        "createdAt",
+        "updatedAt"
+      ],
+      "additionalProperties": false
+    },
+    "IllustrationBatchCharacterOption": {
+      "type": "object",
+      "properties": {
+        "character": {
+          "$ref": "#/$defs/IllustrationCharacter"
+        },
+        "portraits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageAsset"
+          }
+        },
+        "activeStyleIds": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "photorealistic",
+                  "japanese_game_cg",
+                  "japanese_anime",
+                  "korean_manhwa"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "character",
+        "portraits",
+        "activeStyleIds"
+      ],
+      "additionalProperties": false
+    },
+    "IllustrationBatchRecord": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "scene",
+            "character"
+          ]
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestHash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "config": {
+          "type": "object"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "cancelling",
+            "completed",
+            "completed_with_failures",
+            "cancelled"
+          ]
+        },
+        "cancelRequested": {
+          "type": "boolean"
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "succeeded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cancelled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updatedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scenes": {
+          "type": "array",
+          "items": {}
+        },
+        "characterItems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IllustrationBatchCharacter"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "config",
+        "status",
+        "total",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "createdAt",
+        "updatedAt",
+        "cancelRequested",
+        "scenes"
+      ],
       "additionalProperties": false
     },
     "IllustrationBatchEnvelope": {
       "type": "object",
-      "properties": { "batch": {} },
+      "properties": { "batch": { "anyOf": [{ "$ref": "#/$defs/IllustrationBatchRecord" }, { "type": "null" }] }, "allSkipped": { "type": "boolean" }, "skipped": { "type": "integer", "minimum": 0 } },
       "required": ["batch"],
       "additionalProperties": false
     },
     "IllustrationBatchListResponse": {
       "type": "object",
-      "properties": { "batches": { "type": "array", "items": {} } },
+      "properties": { "batches": { "type": "array", "items": { "$ref": "#/$defs/IllustrationBatchRecord" } } },
       "required": ["batches"],
       "additionalProperties": false
     },
     "IllustrationBatchOptionsResponse": {
       "type": "object",
       "properties": {
+        "purpose": { "type": "string", "enum": ["scene", "character"] },
+        "characterOptions": { "type": "array", "items": { "$ref": "#/$defs/IllustrationBatchCharacterOption" } },
         "scenes": { "type": "array", "items": {} },
         "characters": { "type": "array", "items": {} },
         "models": { "type": "array", "items": {} },
+        "sceneCategoryCatalog": { "$ref": "#/$defs/IllustrationSceneCategoryCatalog" },
         "defaults": {},
-        "batches": { "type": "array", "items": {} }
+        "batches": { "type": "array", "items": { "$ref": "#/$defs/IllustrationBatchRecord" } }
       },
       "required": ["scenes", "characters", "models", "defaults", "batches"],
+      "additionalProperties": false
+    },
+    "IllustrationSceneCategoryCatalog": {
+      "type": "object",
+      "properties": {
+        "templateId": { "type": ["string", "null"] },
+        "categories": { "type": "array", "items": { "$ref": "#/$defs/IllustrationSceneCategory" } }
+      },
+      "required": ["templateId", "categories"],
+      "additionalProperties": false
+    },
+    "IllustrationSceneCategory": {
+      "type": "object",
+      "properties": { "id": { "type": "string" }, "name": { "type": "string" } },
+      "required": ["id", "name"],
       "additionalProperties": false
     },
     "PromptDraftHistoryEntry": {
@@ -838,6 +1185,7 @@
             { "type": "null" }
           ]
         },
+        "categoryId": { "type": ["string", "null"] },
         "evidence": {
           "type": "string"
         },

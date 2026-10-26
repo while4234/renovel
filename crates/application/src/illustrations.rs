@@ -631,19 +631,27 @@ impl IllustrationService {
                     start_byte: candidate.start_byte,
                     end_byte: candidate.end_byte,
                 };
+                let category_id = approved
+                    .as_ref()
+                    .and_then(|set| {
+                        set.reviewed
+                            .iter()
+                            .find(|record| {
+                                record.candidate_id == candidate.id
+                                    && record.source_hash == binding.chapter_hash
+                            })
+                            .map(|record| record.category_id.clone())
+                    })
+                    .unwrap_or_else(|| candidate.source.category_id.clone());
                 let category_name = approved
                     .as_ref()
                     .and_then(|set| {
                         set.category_rules
                             .iter()
-                            .find(|rule| rule.id == candidate.source.category_id)
+                            .find(|rule| rule.id == category_id)
                             .map(|rule| rule.name.clone())
                     })
-                    .or_else(|| {
-                        configured_category_names
-                            .get(&candidate.source.category_id)
-                            .cloned()
-                    });
+                    .or_else(|| configured_category_names.get(&category_id).cloned());
                 let draft = self
                     .storage
                     .illustration_scene_draft(project_id, &candidate.id)?;
@@ -692,6 +700,7 @@ impl IllustrationService {
                     chapter_title: row.chapter.title.clone(),
                     source: binding,
                     category_name,
+                    category_id: Some(category_id),
                     evidence: candidate.source.evidence,
                     review_required: candidate.review_required,
                     rewrite_decision: candidate.decision,

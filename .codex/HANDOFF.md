@@ -1,64 +1,53 @@
 # Project Handoff
 
-Last updated: 2026-10-26 18:58 Asia/Shanghai
+Last updated: 2026-10-26 22:24 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: ready_for_review
 
 ## Current Goal
-Release one-click scene reservations when users review/abandon the failed image record or delete its batch notification, including stale reservations left by older versions.
+Deliver character portrait batch generation and per-character/style existing-portrait skipping together with the other window's scene batch/default-dimension/random-selection changes. The user explicitly authorized this integrating window to commit and push all intended source to origin/main after combined acceptance.
 
 ## Current Position
-- Implementation commit `7984e7a` is pushed to `origin/main`; final acceptance documentation accompanies it.
-- Transactional history cleanup, startup reconciliation and stale-worker protection are implemented. Unreviewed unknown results and genuinely running jobs stay reserved. Existing assets/placements are preserved.
-- Prior notification ordering/deep-link fixes (`b64c81e`, `cf662f3`) are retained. This task changes Rust state handling, not responsive UI styles.
+- Combined implementation, serial native release builds, installed native acceptance and final complete check:ci are passing. Android provider functionality remains user-owned.
+- Character batches support multi-style text generation, per-character image references, exact occurrence thresholds, cross-page selection, skip previews, persistent progress, retries/cancel/recovery, idempotency and reservations. Batch output never chooses a primary portrait automatically.
+- Scene changes are retained: capability-verified portrait defaults, category-prioritized per-chapter random selection and optional skipping of illustrated chapters. Earlier handoff failures are resolved.
+- Publication head and exact-head terminal CI result are recorded in the ignored acceptance directory's delivery.json after pushing. Consult that receipt and Git history; do not infer success from push alone.
 
 ## Recent Actions
-- Reproduced the disabled scene using neutral pending-review fixtures in installed Windows and Android packages.
-- On Windows, reviewed/abandoned a generation record and separately deleted a terminal batch notification; each restored scene availability.
-- Recreated an old stale reservation and normally restarted the installed Windows app; startup changed it to cancelled and the UI showed 可生成.
-- Captured Android native scene-availability states across the project matrix and 320x280; restored 390x844.
-- Removed the task-owned neutral project from desktop data; provider calls: zero.
-- Preserved final EXE/NSIS/APK and checksum manifest in `artifacts/private/batch-scene-review-7984e7a/`.
+- Extended domain/storage/server/contracts/bridge-facing DTOs and UI; legacy scene requests/records retain defaults. Character rows share batch progress infrastructure and do not create scene placements.
+- Native acceptance found raw model DTO labels bypassing normalization in the new selector. Fixed the client, added a regression, rebuilt both packages and repeated acceptance.
+- Windows installed smoke: 3 characters x 2 styles yielded 3 successful images + 3 skipped items, exactly 3 prompt and 3 image calls to the local simulator. Skipped attempts stayed zero, selected characters' primary portraits stayed unchanged, notifications reopened the correct batch, and restart caused no additional calls.
+- Captured native config, selection, occurrence dialog, reference/preview and progress states under light/dark/system/custom glass. Android progress uses an explicitly terminal layout fixture, not an Android provider-run claim.
+- Removed the task-owned Windows fixture project and soft-deleted its two temporary models; stopped the local simulator and test installation. Original custom theme retained. Android returned to 390x844 and original dark theme; task-owned emulator stopped.
 
 ## Changed / Relevant Files
-- `crates/storage/src/illustrations/batch_history.rs`: reconcile reviewed scene reservations and batch counters.
-- `crates/storage/src/illustrations/history.rs`: release reservations atomically with history cleanup/abandonment.
-- `crates/storage/src/illustrations.rs`: recheck on new batch creation and reject stale cancelled-scene writes.
-- `crates/storage/src/lib.rs`: repair legacy reservations during startup, without changing schema version.
-- `apps/server/src/illustrations.rs`: propagate reservation lookup failures and retain normalized worker state.
-- `crates/storage/src/illustrations/history_tests.rs`, `apps/server/src/illustration_tests.rs`: cleanup, restart, unique-lock, race and HTTP-option regressions.
-- `GIT_NOTES.md`: release evidence and rollback notes.
+- apps/server/src/illustrations/{character_batches.rs,batch_execution.rs,categories.rs}, illustrations.rs; corresponding illustration tests.
+- crates/domain/src/illustrations.rs; crates/storage/src/illustrations/{character_batches.rs,batch_history.rs,history.rs}; crates/application/src/illustrations.rs.
+- apps/ui/src/illustrations/{character-batch-generation.tsx,character-batch-selection.ts,appearance-selection-dialog.tsx,generation-settings.tsx,use-character-dimensions.ts,use-illustration-modal.ts,client.ts,workspace.tsx,background-jobs.tsx}.
+- Scene batch/random/dimension helpers, shared styles, generated workbench bundles and model-catalog VM regressions.
+- contracts/illustration.schema.json, generated packages/contracts/src/illustration.ts; AGENTS.md and package scripts for full CI gates.
 
 ## Validation
-- Post-native storage history tests: 17 passed; server illustration HTTP tests: 29 passed.
-- Full runtime-core/server library tests: 127/92 passed.
-- Post-native UI batch/dismissal/bridge tests: 19 passed, no skips.
-- UI lint/typecheck, contracts (104 definitions/42 HTTP operations/5 bridge commands), rustfmt and diff checks passed.
-- Serial desktop installer build, Android arm64 release build and strict release checks passed.
-- Clean release check recorded source commit `7984e7a4c6367cb64606adcb3be66af3acd5ab4d` with `sourceWorktreeDirty: false`.
-- Native receipt: `.codex/acceptance-image/20261026-batch-review/acceptance-receipt.json`.
-- Windows: CSS 1280x800, DPR 1, screenshot 1282x802; actual review/deletion/reopen/restart states verified.
-- Android: 320x740, 390x844, 402x874, 440x956, 844x390 and 320x280 native captures, DPR 1, safe-area top/bottom 24px; default restored to 390x844.
-
-## Artifacts
-- Preserved package directory: `artifacts/private/batch-scene-review-7984e7a/`.
-- Portable EXE SHA-256: `F94867F3F875502F488DD91909F9C62E72AD86F575AD2DCBC68930CC19FE525A`.
-- NSIS SHA-256: `562988578436D4BC7E75E54411CFF208934130A4BEA2BD41E4E087C35DD9E877`.
-- APK SHA-256: `EBF5B639102E8029E8DE3E9087587B975C56F5570D187DC5317B382D0D5A9F82`.
-- Installed Windows EXE SHA-256: `21B665AE55C642D52BA3A45C5D91F55C8B2A022D7D351C1114CF092D1B578E39` (bundle-marker variation).
+- Final serial builds: build:desktop:installer -> build:android:release -> release:check, all passed; logs ending -final.log in evidence root.
+- Final npm.cmd run check:ci passed after native acceptance: UI 302 passed / 104 environment-skipped / 0 failed; skin 25 passed; Rust workspace 480 passed / 1 existing ignored / 0 failed; lint, typecheck, 109 definitions / 42 HTTP / 5 bridge contract verification, server/UI build passed.
+- Additional rendered Chrome/client regressions: 70 passed, 0 skipped (browser-final.log). Native acceptance is separately recorded, not inferred from tests.
+- Windows requested matrix: 768x1024, 960x640, 1024x768, 1280x800, 1440x900. Native minimum width constrains the first to actual CSS 944x1024 / physical 946x1026. Other sizes match CSS requests; DPR 1, safe area 0.
+- Android native matrix: 320x740, 390x844, 402x874, 440x956, 844x390; occurrence dialog also at resized 320x280. DPR 1, safe areas 24px top/bottom. This compressed-height check is not an automated IME test.
+- Evidence: .codex/acceptance-image/20261026-character-batch/acceptance-receipt.json, windows-functional-result.json, windows-after-restart.json, packages/sha256.json and native screenshots/metrics. Scene-window evidence remains in 20261026-random-selection/; final combined artifacts supersede its older packages.
+- Final NSIS SHA-256: 7015ae1cda15ebc9ae2f5e5e450868ab6adc2f9e78fe45a68e9f7d076c487877.
+- Final APK SHA-256: 503feafdbd747fd45f06736b433f1cc687b3a71a91140c032a7ce7f2914fbea2.
+- Portable EXE: 55c6b7cdc11974d9fdb1d157b4c93c68749409683a669378e9526c7a73bf5725. MSI: 0d6ac85b14582567e7298f55fcb8dc525974482ed874765239255b66048c3910.
 
 ## Blockers / Risks
-- No blocker for this fix. Real provider generation and Android real-device functional acceptance remain user-owned.
-- The previously recorded unrelated model-catalog full UI-suite failures are not addressed; only relevant passing suites are claimed.
-- Desktop screenshots cover the affected state at 1280x800; no responsive layout source changed. The attempted native mouse resize did not change the viewport and is not counted as another matrix size.
+- No known implementation or native layout blocker. Android real-provider functionality is reserved for the user's test; Windows smoke used a local simulator and neutral fixture data.
+- Default CI skips browser-dependent UI tests without the optional Playwright module; relevant rendered regressions were run separately with the bundled Chrome runtime.
 
 ## Next Steps
-1. Install the preserved APK on the user's device. Launching it repairs previously reviewed/deleted stale reservations automatically.
-2. Keep the receipt and checksum manifest with the preserved packages.
+1. Read delivery.json for the exact publication head and terminal remote CI conclusion.
+2. User may test Android real-provider generation with the preserved final APK.
 
 ## Notes For Next Session
-- Build Windows and Android serially: both rebuild `apps/ui/dist`.
-- Native Windows application data is shared across installer locations. Use unique neutral fixtures and clean them afterwards; do not replace user databases.
-- Android fixture copies must include matching SQLite WAL/SHM ownership or be checkpointed before copying.
-- Keep packages, databases, screenshots and temporary fixture code out of Git.
+- Both native builds rewrite apps/ui/dist; never overlap builds. Final packages were built from the accepted worktree before its source commit; subsequent tracked edits only record delivery.
+- Batch state is local runtime data; assets retain existing backup/sync behavior. Unknown image outcomes require review and must not automatically resend. Successful/skipped items never restart.
+- Keep packages, screenshots, logs, databases and fixture helpers ignored. No subagents were used. gh authentication is stale; use the scoped GitHub API helper without printing credentials when necessary.

@@ -47,6 +47,29 @@ repository.
 - Keep generated packages, databases, screenshots, logs, and test fixtures out
   of Git unless a tracked source file explicitly requires them.
 
+## CI failure prevention
+
+- Before pushing, run `npm.cmd run check:ci` against the final intended source.
+  It mirrors the CI gates: lint, typecheck, contract verification, the complete
+  UI/skin/Rust unit suites, and the server/UI build. Native package acceptance
+  and targeted regressions are additional checks, not substitutes for this gate.
+- Do not push with known failing full-suite tests, including failures previously
+  described as unrelated. Resolve the failure or report a concrete blocker;
+  do not skip, weaken, or delete assertions merely to obtain a green result.
+- Keep fast UI/skin checks before the Rust workspace tests so JavaScript fixture
+  failures are discovered before a lengthy native compilation.
+- Legacy JavaScript VM tests must load the production state declarations and
+  all invoked helpers together. When catalogue invalidation changes, cover both
+  text and image caches, their in-flight responses, and mounted selectors.
+  On 2026-10-26, two repeated CI failures were caused by an outdated fixture
+  omitting `imageModelGeneration` and the additional image-catalogue request.
+- After pushing, inspect the CI run for the exact pushed commit until it reaches
+  a terminal result. Report its URL and conclusion; a successful Git push alone
+  is not a successful delivery. If CI fails, read the failing step and repair it.
+- Keep `check:ci` aligned with `.github/workflows/ci.yml`. Record actual gate
+  results and any skipped browser checks in the handoff; never claim skipped
+  browser tests as passing native acceptance.
+
 ## Required release commands
 
 From a clean project checkout with `.codex/toolchains/env.ps1` loaded, run the

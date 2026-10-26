@@ -9009,6 +9009,7 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
             transaction.execute_batch(MIGRATION_23)?;
             transaction.execute_batch(MIGRATION_REWRITE_CHECKPOINTS)?;
             transaction.execute_batch(illustrations::MIGRATION_24)?;
+            illustrations::character_batches::ensure_schema(&transaction)?;
             illustration_prompt_tasks::ensure_schema(&transaction)?;
             transaction.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (24, ?1)",

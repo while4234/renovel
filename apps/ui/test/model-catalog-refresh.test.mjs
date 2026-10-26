@@ -37,35 +37,41 @@ function roleCatalogContext(responses, selects = []) {
         return response.promise;
       },
     }),
-    roleModelCache: null,
-    roleModelLoad: null,
-    roleModelGeneration: 0,
   };
+  // Load the production cache declarations together. Invalidation owns both
+  // text and image catalogues; a hand-maintained partial VM used to omit the
+  // image generation counter and failed before either behaviour was tested.
+  const stateStart = bridgeSource.indexOf("  var roleModelCache = null;");
+  const stateEnd = bridgeSource.indexOf("  var roleTemplateCache = null;", stateStart);
   const start = bridgeSource.indexOf("  function roleModelList() {");
   const end = bridgeSource.indexOf("  function roleTemplateList() {", start);
+  assert.ok(stateStart >= 0 && stateEnd > stateStart, "model catalogue state should remain together");
   assert.ok(start >= 0 && end > start, "role model catalog functions should remain in bridge.js");
-  vm.runInNewContext(`${bridgeSource.slice(start, end)}\nglobalThis.roleModelList = roleModelList;\nglobalThis.invalidateRoleModelCatalog = invalidateRoleModelCatalog;`, context);
+  vm.runInNewContext(`${bridgeSource.slice(stateStart, stateEnd)}\n${bridgeSource.slice(start, end)}\nglobalThis.roleModelList = roleModelList;\nglobalThis.imageModelList = imageModelList;\nglobalThis.invalidateRoleModelCatalog = invalidateRoleModelCatalog;`, context);
   return { context, calls, listeners };
 }
 
 test("late model catalog response is refetched and never returned to a mounted selector", async () => {
   const oldResponse = deferred();
   const newResponse = deferred();
-  const { context, calls } = roleCatalogContext([oldResponse, newResponse]);
+  const imageResponse = deferred();
+  const { context, calls } = roleCatalogContext([oldResponse, newResponse, imageResponse]);
 
   const firstRead = vm.runInContext("roleModelList()", context);
   vm.runInContext("invalidateRoleModelCatalog()", context);
   oldResponse.resolve({ success: true, data: { models: [{ id: "old-model" }] } });
   newResponse.resolve({ success: true, data: { models: [{ id: "new-model" }] } });
+  imageResponse.resolve({ success: true, data: { models: [] } });
 
   const models = await firstRead;
   assert.deepEqual(models.map((model) => model.id), ["new-model"]);
-  assert.equal(calls.length, 2, "generation invalidation should issue a fresh catalog request");
+  assert.equal(calls.length, 3, "invalidation should refresh both text and image catalogues");
 });
 
 test("catalog invalidation refreshes already mounted role selectors", async () => {
   const oldResponse = deferred();
   const newResponse = deferred();
+  const imageResponse = deferred();
   const options = [];
   const select = {
     value: "old-model",
@@ -73,15 +79,36 @@ test("catalog invalidation refreshes already mounted role selectors", async () =
     remove: (index) => options.splice(index, 1),
     appendChild: (option) => options.push(option),
   };
-  const { context } = roleCatalogContext([oldResponse, newResponse], [select]);
+  const imageOptions = [];
+  const imageSelect = { className: "renovel-image-model", value: "", options: imageOptions,
+    remove: index => imageOptions.splice(index, 1), appendChild: option => imageOptions.push(option) };
+  const { context } = roleCatalogContext([oldResponse, newResponse, imageResponse], [select, imageSelect]);
 
   vm.runInContext("roleModelList()", context);
   vm.runInContext("invalidateRoleModelCatalog()", context);
   oldResponse.resolve({ success: true, data: { models: [{ id: "old-model" }] } });
   newResponse.resolve({ success: true, data: { models: [{ id: "new-model", name: "New model" }] } });
+  imageResponse.resolve({ success: true, data: { models: [{ id: "image-model", modelKind: "image", name: "Image model" }, { id: "text-only" }] } });
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(options.map((option) => option.value), ["new-model"]);
+  assert.deepEqual(imageOptions.map(option => option.value), ["", "image-model"]);
+});
+
+test("simultaneous stale text and image responses cannot repopulate either cache", async () => {
+  const responses = Array.from({ length: 4 }, deferred);
+  const { context, calls } = roleCatalogContext(responses);
+  const textRead = vm.runInContext("roleModelList()", context);
+  const imageRead = vm.runInContext("imageModelList()", context);
+  vm.runInContext("invalidateRoleModelCatalog()", context);
+  responses.forEach((response, index) => response.resolve({ success: true, data: { models: [
+    { id: index < 2 ? "old-text" : "new-text" },
+    { id: index < 2 ? "old-image" : "new-image", modelKind: "image" },
+  ] } }));
+  assert.deepEqual((await textRead).map(model => model.id), ["new-text"]);
+  assert.deepEqual((await imageRead).map(model => model.id), ["new-image"]);
+  assert.deepEqual((await vm.runInContext("imageModelList()", context)).map(model => model.id), ["new-image"]);
+  assert.equal(calls.length, 4);
 });
 
 test("legacy model management dispatches catalog invalidation after direct parent invoke", async () => {

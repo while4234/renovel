@@ -1,6 +1,7 @@
 import type { Capabilities, Character, CharacterPage, ImageAsset, ImageInput, ImageJob, ImageModel, Invoke, Placement, PromptDraft, Scene, Workspace, IllustrationBatch, IllustrationBatchOptions, GenerationMode, StyleId } from "./types";
 import { ratioFromSize } from "./state";
 import { IMAGE_JOBS_CHANGED_EVENT } from "./background-job-state";
+import type { CharacterBatchOptions } from "./types";
 import type { IllustrationBatchHistoryDeleteSelection, ImageHistoryAbandonResponse, ImageHistoryDeleteResult, ImageHistoryDeleteSelection } from "@renovel/contracts/illustration";
 
 export function asRecord(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
@@ -57,6 +58,13 @@ export interface CreateIllustrationBatchInput {
   resolution?: string | null; concurrency: number; promptMaxAttempts: number; imageMaxAttempts: number;
   participantsByScene?: Record<string, string[]>;
 }
+export interface CreateCharacterBatchInput {
+  purpose: "character"; requestId: string; characterIds: string[]; styleIds: StyleId[];
+  mode: GenerationMode; referenceAssetByCharacter: Record<string, string>; skipExistingPortraits: boolean;
+  promptModelId: string | null; promptTemplateId: string | null; imageModelId: string;
+  requestedSize: string; resolution: string | null; concurrency: number; promptMaxAttempts: number; imageMaxAttempts: number;
+}
+export interface CharacterBatchCreateResult { batch: IllustrationBatch | null; allSkipped?: boolean; skipped?: number }
 export interface ImageJobsChange {
   projectId?: string; projectIds?: string[]; job?: ImageJob;
   deletedJobIds?: string[]; deletedBatchIds?: string[]; deletedPromptDraftIds?: string[];
@@ -83,6 +91,7 @@ export class IllustrationClient {
   private previews = new Map<string, PreviewEntry>();
   private imageSubmissions = new Map<string, ImageSubmission>();
   private acknowledgedImageRequests = new Set<string>();
+  private acknowledgedBatchRequests = new Set<string>();
   constructor(private readonly invoke: Invoke, private readonly submissionStorage: SubmissionStorage | null = browserSubmissionStorage()) {}
   async command<T>(command: string, args: Record<string, unknown> = {}): Promise<T> { return unwrapBridge<T>(await this.invoke(command, args)); }
   async request<T>(method: string, path: string, body?: unknown): Promise<T> { return this.command<T>("illustration_request", { method, path, ...(body === undefined ? {} : { body }) }); }
@@ -95,8 +104,30 @@ export class IllustrationClient {
     const payload = await this.request<{ scenes?: unknown[]; characters?: unknown[]; models?: unknown[]; defaults?: unknown; batches?: unknown[] }>("GET", this.batchPath(projectId, "/options"));
     return payload as unknown as IllustrationBatchOptions;
   }
-  async listBatches(projectId: string): Promise<IllustrationBatch[]> {
-    const payload = await this.request<{ batches?: IllustrationBatch[] }>("GET", this.batchPath(projectId));
+  async characterBatchOptions(projectId: string): Promise<CharacterBatchOptions> {
+    const payload = await this.request<CharacterBatchOptions>("GET", this.batchPath(projectId, "/options?purpose=character"));
+    return { ...payload, models: array(payload.models).map(normalizeModel) };
+  }
+  async createCharacterBatch(projectId: string, input: CreateCharacterBatchInput): Promise<CharacterBatchCreateResult> {
+    const intent = canonicalJson({ ...input, projectId, requestId: undefined });
+    const key = this.submissionStorage ? await submissionStorageKey(`character-batch/${intent}`) : null;
+    let requestId = input.requestId;
+    if (key) {
+      try { const previous = this.submissionStorage?.getItem(key); if (previous && !this.acknowledgedBatchRequests.has(previous) && /^[a-f0-9-]{36}$/i.test(previous)) requestId = previous; this.submissionStorage?.setItem(key, requestId); }
+      catch { /* The in-memory request identity still protects this mounted dialog. */ }
+    }
+    try {
+      const result = await this.request<CharacterBatchCreateResult>("POST", this.batchPath(projectId), { ...input, requestId });
+      if (!result?.batch?.id && !result?.allSkipped) throw new Error("批次尚未确认，请重试核查同一请求。");
+      this.acknowledgedBatchRequests.add(requestId);
+      if (key) { try { if (this.submissionStorage?.getItem(key) === requestId) this.submissionStorage.removeItem(key); } catch { /* The next explicit submission gets its own request identity. */ } }
+      return result;
+    } finally {
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(IMAGE_JOBS_CHANGED_EVENT, { detail: { projectId } }));
+    }
+  }
+  async listBatches(projectId: string, purpose: "scene" | "character" = "scene"): Promise<IllustrationBatch[]> {
+    const payload = await this.request<{ batches?: IllustrationBatch[] }>("GET", this.batchPath(projectId, purpose === "character" ? "?purpose=character" : ""));
     return payload.batches ?? [];
   }
   async createBatch(projectId: string, input: CreateIllustrationBatchInput): Promise<IllustrationBatch> {

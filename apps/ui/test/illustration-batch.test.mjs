@@ -44,6 +44,6 @@ test("batch dialog puts settings first and paginates chapters with a jump contro
   assert.match(source, /setSelected\(new Set\(\)\)/);
   assert.match(source, /一键全选/);
   assert.match(source, /一键反选/);
-  assert.match(source, /DEFAULT_ILLUSTRATION_SIZE/);
-  assert.match(source, /useState\(DEFAULT_ILLUSTRATION_SIZE\)/);
+  assert.match(source, /useBatchDimensions/);
+  assert.match(source, /RandomSelectionDialog/);
 });

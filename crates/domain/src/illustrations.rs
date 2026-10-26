@@ -89,6 +89,8 @@ pub struct IllustrationScene {
     /// contract and is never replaced by this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_id: Option<String>,
     pub evidence: String,
     pub review_required: bool,
     pub rewrite_decision: String,
@@ -421,6 +423,10 @@ pub struct IllustratedChapter {
 pub struct IllustrationBatchConfig {
     pub mode: String,
     pub style_id: Option<String>,
+    #[serde(default)]
+    pub style_ids: Vec<String>,
+    #[serde(default)]
+    pub skip_existing_portraits: bool,
     pub prompt_model_id: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_model_revision: Option<i64>,
@@ -444,15 +450,10 @@ pub struct IllustrationBatchConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct IllustrationBatchScene {
+pub struct IllustrationBatchProgress {
     pub id: EntityId,
     pub batch_id: EntityId,
     pub project_id: EntityId,
-    pub scene_id: String,
-    pub chapter_id: String,
-    pub chapter_order: i64,
-    pub participant_character_ids: Vec<EntityId>,
-    pub reference_asset_ids: Vec<EntityId>,
     pub status: String,
     pub prompt_attempts: u8,
     pub image_attempts: u8,
@@ -465,8 +466,6 @@ pub struct IllustrationBatchScene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placement_id: Option<EntityId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -474,20 +473,87 @@ pub struct IllustrationBatchScene {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct IllustrationBatchScene {
+    #[serde(flatten)]
+    pub progress: IllustrationBatchProgress,
+    pub scene_id: String,
+    pub chapter_id: String,
+    pub chapter_order: i64,
+    pub participant_character_ids: Vec<EntityId>,
+    pub reference_asset_ids: Vec<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_id: Option<EntityId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationBatchCharacter {
+    #[serde(flatten)]
+    pub progress: IllustrationBatchProgress,
+    pub character_id: EntityId,
+    pub character_name: String,
+    pub character_revision: i64,
+    pub ordinal: usize,
+    pub style_id: Option<String>,
+    #[serde(default)]
+    pub reference_style_id: Option<String>,
+    pub reference_asset_ids: Vec<EntityId>,
+    #[serde(default)]
+    pub matched_asset_id: Option<EntityId>,
+}
+
+macro_rules! batch_progress_access {
+    ($($item:ty),+ $(,)?) => {$(
+        impl std::ops::Deref for $item {
+            type Target = IllustrationBatchProgress;
+            fn deref(&self) -> &Self::Target { &self.progress }
+        }
+        impl std::ops::DerefMut for $item {
+            fn deref_mut(&mut self) -> &mut Self::Target { &mut self.progress }
+        }
+    )+};
+}
+batch_progress_access!(IllustrationBatchScene, IllustrationBatchCharacter);
+
+pub fn default_batch_purpose() -> String {
+    "scene".to_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IllustrationBatch {
     pub id: EntityId,
     pub project_id: EntityId,
+    #[serde(default = "default_batch_purpose")]
+    pub purpose: String,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub request_hash: Option<String>,
     pub config: IllustrationBatchConfig,
     pub status: String,
     pub total: usize,
     pub succeeded: usize,
     pub failed: usize,
     pub cancelled: usize,
+    #[serde(default)]
+    pub skipped: usize,
     pub created_at: i64,
     pub updated_at: i64,
     pub cancel_requested: bool,
     #[serde(default)]
     pub scenes: Vec<IllustrationBatchScene>,
+    #[serde(default)]
+    pub character_items: Vec<IllustrationBatchCharacter>,
+}
+
+impl IllustrationBatch {
+    pub fn progress_items(&self) -> impl Iterator<Item = &IllustrationBatchProgress> {
+        self.scenes
+            .iter()
+            .map(|item| &item.progress)
+            .chain(self.character_items.iter().map(|item| &item.progress))
+    }
 }
 
 /// A frozen position in an exported text range. Image bytes are held by the

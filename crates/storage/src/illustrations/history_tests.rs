@@ -65,6 +65,8 @@ fn selection(job: &ImageGenerationJob) -> ImageHistoryDeleteSelection {
 
 fn batch_config() -> IllustrationBatchConfig {
     IllustrationBatchConfig {
+        style_ids: Vec::new(),
+        skip_existing_portraits: false,
         mode: "text_to_image".into(),
         style_id: Some("photorealistic".into()),
         prompt_model_id: None,
@@ -99,6 +101,12 @@ fn batch_with_scene(
     status: &str,
 ) -> (IllustrationBatch, IllustrationBatchScene) {
     let batch = IllustrationBatch {
+        purpose: "scene".into(),
+        request_id: None,
+        request_hash: None,
+        skipped: 0,
+        character_items: Vec::new(),
+
         id: EntityId::new_v4(),
         project_id: project,
         config: batch_config(),
@@ -113,25 +121,27 @@ fn batch_with_scene(
         scenes: Vec::new(),
     };
     let scene = IllustrationBatchScene {
-        id: EntityId::new_v4(),
-        batch_id: batch.id,
-        project_id: project,
+        progress: IllustrationBatchProgress {
+            id: EntityId::new_v4(),
+            batch_id: batch.id,
+            project_id: project,
+            status: status.into(),
+            prompt_attempts: 1,
+            image_attempts: 1,
+            prompt_task_id: None,
+            image_job_id: job_id,
+            prompt_draft_id: None,
+            asset_id: None,
+            error: Some("outcome pending review".into()),
+            created_at: 10,
+            updated_at: 20,
+        },
         scene_id: "scene-1".into(),
         chapter_id: "chapter-1".into(),
         chapter_order: 0,
         participant_character_ids: Vec::new(),
         reference_asset_ids: Vec::new(),
-        status: status.into(),
-        prompt_attempts: 1,
-        image_attempts: 1,
-        prompt_task_id: None,
-        image_job_id: job_id,
-        prompt_draft_id: None,
-        asset_id: None,
         placement_id: None,
-        error: Some("outcome pending review".into()),
-        created_at: 10,
-        updated_at: 20,
     };
     storage
         .create_illustration_batch(&batch, std::slice::from_ref(&scene))
@@ -350,6 +360,12 @@ fn batch_history_deletion_hides_batch_and_linked_terminal_jobs_but_preserves_ass
     let linked_job = job(&storage, project, "failed", Some(draft.id));
     let batch_id = EntityId::new_v4();
     let batch = IllustrationBatch {
+        purpose: "scene".into(),
+        request_id: None,
+        request_hash: None,
+        skipped: 0,
+        character_items: Vec::new(),
+
         id: batch_id,
         project_id: project,
         config: batch_config(),
@@ -364,25 +380,27 @@ fn batch_history_deletion_hides_batch_and_linked_terminal_jobs_but_preserves_ass
         scenes: Vec::new(),
     };
     let scene = IllustrationBatchScene {
-        id: EntityId::new_v4(),
-        batch_id,
-        project_id: project,
+        progress: IllustrationBatchProgress {
+            id: EntityId::new_v4(),
+            batch_id,
+            project_id: project,
+            status: "failed".into(),
+            prompt_attempts: 1,
+            image_attempts: 1,
+            prompt_task_id: None,
+            image_job_id: Some(linked_job.id),
+            prompt_draft_id: Some(draft.id),
+            asset_id: None,
+            error: Some("provider failed".into()),
+            created_at: 10,
+            updated_at: 20,
+        },
         scene_id: "scene-1".into(),
         chapter_id: "chapter-1".into(),
         chapter_order: 0,
         participant_character_ids: Vec::new(),
         reference_asset_ids: Vec::new(),
-        status: "failed".into(),
-        prompt_attempts: 1,
-        image_attempts: 1,
-        prompt_task_id: None,
-        image_job_id: Some(linked_job.id),
-        prompt_draft_id: Some(draft.id),
-        asset_id: None,
         placement_id: None,
-        error: Some("provider failed".into()),
-        created_at: 10,
-        updated_at: 20,
     };
     storage.create_illustration_batch(&batch, &[scene]).unwrap();
 
@@ -420,6 +438,12 @@ fn batch_history_deletion_hides_batch_and_linked_terminal_jobs_but_preserves_ass
 fn active_batch_history_cleanup_is_cas_safe() {
     let (_directory, storage, project) = fixture();
     let batch = IllustrationBatch {
+        purpose: "scene".into(),
+        request_id: None,
+        request_hash: None,
+        skipped: 0,
+        character_items: Vec::new(),
+
         id: EntityId::new_v4(),
         project_id: project,
         config: batch_config(),

@@ -388,14 +388,14 @@ impl Storage {
             }
             let scene_payloads = {
                 let mut statement = transaction.prepare(
-                    "SELECT payload_json FROM illustration_batch_scenes WHERE batch_id=?1",
+                    "SELECT payload_json FROM illustration_batch_scenes WHERE batch_id=?1 UNION ALL SELECT payload_json FROM illustration_batch_characters WHERE batch_id=?1",
                 )?;
                 statement
                     .query_map([batch.id.to_string()], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?
             };
             for scene_payload in scene_payloads {
-                let scene: IllustrationBatchScene = decode(&scene_payload)?;
+                let scene: IllustrationBatchProgress = decode(&scene_payload)?;
                 if let Some(draft_id) = scene.prompt_draft_id {
                     batch_draft_ids.push((scene.project_id, draft_id));
                 }

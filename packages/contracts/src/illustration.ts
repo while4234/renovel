@@ -66,6 +66,8 @@ export interface ImageJobOverviewResponse {
 
 /** A lightweight global progress entry for one-click illustration batches. */
 export interface IllustrationBatchOverviewEntry {
+  purpose?: "scene" | "character";
+  skipped?: number;
   id: string;
   projectId: string;
   projectName: string;
@@ -80,7 +82,15 @@ export interface IllustrationBatchOverviewEntry {
 }
 
 export interface IllustrationBatchCreateRequest {
-  sceneIds: Array<string>;
+  purpose?: "scene" | "character";
+  requestId?: string;
+  characterIds?: Array<string>;
+  styleIds?: Array<"photorealistic" | "japanese_game_cg" | "japanese_anime" | "korean_manhwa">;
+  referenceAssetByCharacter?: {
+  [key: string]: string;
+};
+  skipExistingPortraits?: boolean;
+  sceneIds?: Array<string>;
   mode: "text_to_image" | "image_to_image";
   styleId?: "photorealistic" | "japanese_game_cg" | "japanese_anime" | "korean_manhwa" | null;
   promptModelId?: string | null;
@@ -96,20 +106,85 @@ export interface IllustrationBatchCreateRequest {
 };
 }
 
+export interface IllustrationBatchCharacter {
+  id: string;
+  batchId: string;
+  projectId: string;
+  characterId: string;
+  characterName: string;
+  characterRevision: number;
+  ordinal: number;
+  styleId: "photorealistic" | "japanese_game_cg" | "japanese_anime" | "korean_manhwa" | null;
+  referenceStyleId?: "photorealistic" | "japanese_game_cg" | "japanese_anime" | "korean_manhwa" | null;
+  referenceAssetIds: Array<string>;
+  status: "queued" | "prompting" | "generating" | "succeeded" | "failed" | "cancelled" | "unknown" | "skipped";
+  promptAttempts: number;
+  imageAttempts: number;
+  createdAt: number;
+  updatedAt: number;
+  promptTaskId?: string | null;
+  imageJobId?: string | null;
+  promptDraftId?: string | null;
+  assetId?: string | null;
+  matchedAssetId?: string | null;
+  error?: string | null;
+}
+
+export interface IllustrationBatchCharacterOption {
+  character: IllustrationCharacter;
+  portraits: Array<ImageAsset>;
+  activeStyleIds: Array<"photorealistic" | "japanese_game_cg" | "japanese_anime" | "korean_manhwa" | null>;
+}
+
+export interface IllustrationBatchRecord {
+  id: string;
+  projectId: string;
+  purpose?: "scene" | "character";
+  requestId?: string | null;
+  requestHash?: string | null;
+  config: Record<string, JsonValue>;
+  status: "queued" | "running" | "cancelling" | "completed" | "completed_with_failures" | "cancelled";
+  cancelRequested: boolean;
+  total: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  skipped?: number;
+  createdAt: number;
+  updatedAt: number;
+  scenes: Array<JsonValue>;
+  characterItems?: Array<IllustrationBatchCharacter>;
+}
+
 export interface IllustrationBatchEnvelope {
-  batch: JsonValue;
+  batch: IllustrationBatchRecord | null;
+  allSkipped?: boolean;
+  skipped?: number;
 }
 
 export interface IllustrationBatchListResponse {
-  batches: Array<JsonValue>;
+  batches: Array<IllustrationBatchRecord>;
 }
 
 export interface IllustrationBatchOptionsResponse {
+  purpose?: "scene" | "character";
+  characterOptions?: Array<IllustrationBatchCharacterOption>;
   scenes: Array<JsonValue>;
   characters: Array<JsonValue>;
   models: Array<JsonValue>;
+  sceneCategoryCatalog?: IllustrationSceneCategoryCatalog;
   defaults: JsonValue;
-  batches: Array<JsonValue>;
+  batches: Array<IllustrationBatchRecord>;
+}
+
+export interface IllustrationSceneCategoryCatalog {
+  templateId: string | null;
+  categories: Array<IllustrationSceneCategory>;
+}
+
+export interface IllustrationSceneCategory {
+  id: string;
+  name: string;
 }
 
 export interface PromptDraftHistoryEntry {
@@ -260,6 +335,7 @@ export interface IllustrationScene {
   chapterTitle?: string | null;
   source: IllustrationSourceBinding;
   categoryName?: string | null;
+  categoryId?: string | null;
   evidence: string;
   reviewRequired: boolean;
   rewriteDecision: string;

@@ -23,6 +23,7 @@ export interface SceneDraft {
 export interface Scene {
   id: string; projectId: string; chapterOrder: number; chapterTitle?: string | null; source: SceneSource;
   categoryName?: string | null;
+  categoryId?: string | null;
   evidence: string; reviewRequired: boolean; rewriteDecision: string; draft?: SceneDraft | null;
   candidateCharacterIds: string[]; participantSelectionRequired: boolean;
 }
@@ -63,6 +64,7 @@ export interface Workspace {
 }
 export type BatchSceneStatus = "queued" | "prompting" | "generating" | "placing" | "succeeded" | "failed" | "cancelled" | "unknown" | "placement_pending";
 export interface IllustrationBatchConfig {
+  styleIds?: StyleId[]; skipExistingPortraits?: boolean;
   mode: GenerationMode; styleId: StyleId | null; promptModelId?: string | null; promptTemplateId?: string | null;
   promptModelRevision?: number | null; promptTemplateSnapshot?: Record<string, unknown> | null; promptTemplateFrozen?: boolean;
   imageModelId: string; imageModelRevision?: number; imageModelConfigHash?: string; requestedSize: string; resolution?: string | null; concurrency: number;
@@ -76,19 +78,36 @@ export interface IllustrationBatchScene {
   createdAt: number; updatedAt: number;
 }
 export interface IllustrationBatch {
+  purpose?: "scene" | "character"; skipped?: number; characterItems?: IllustrationBatchCharacter[];
   id: string; projectId: string; config: IllustrationBatchConfig; status: string; total: number;
   succeeded: number; failed: number; cancelled: number; createdAt: number; updatedAt: number;
   cancelRequested: boolean; scenes: IllustrationBatchScene[];
+}
+export interface IllustrationBatchCharacter {
+  id: string; batchId: string; projectId: string; characterId: string; characterName: string;
+  characterRevision: number; ordinal: number; styleId: StyleId | null; referenceStyleId?: StyleId | null; referenceAssetIds: string[];
+  status: "queued" | "prompting" | "generating" | "succeeded" | "failed" | "cancelled" | "unknown" | "skipped";
+  promptAttempts: number; imageAttempts: number; promptTaskId?: string | null; imageJobId?: string | null;
+  promptDraftId?: string | null; assetId?: string | null; matchedAssetId?: string | null; error?: string | null;
+  createdAt: number; updatedAt: number;
+}
+export interface BatchCharacterOption {
+  character: Character; portraits: ImageAsset[]; activeStyleIds: (StyleId | null)[];
+}
+export interface CharacterBatchOptions extends IllustrationBatchOptions {
+  purpose: "character"; characterOptions: BatchCharacterOption[];
 }
 export interface BatchSceneOption {
   scene: Scene; hasAsset: boolean; placementCount: number; locked: boolean; lockReason?: string | null;
   eligibleCharacterIds: string[]; textToImageSelectable: boolean; imageToImageSelectable: boolean;
 }
 export interface IllustrationBatchOptions {
+  sceneCategoryCatalog?: SceneCategoryCatalog;
   scenes: BatchSceneOption[]; characters: CharacterIndexEntry[]; models: ImageModel[];
   defaults: { imageModelId?: string | null; promptModelId?: string | null; promptTemplateId?: string | null; mode: GenerationMode; styleId: StyleId; concurrency: number; promptMaxAttempts: number; imageMaxAttempts: number };
   batches: IllustrationBatch[];
 }
+export interface SceneCategoryCatalog { templateId: string | null; categories: { id: string; name: string }[] }
 export interface SizeOption { size: string; ratio: string }
 export interface ResolutionOption { value: string; sizes?: string[] }
 export interface Capabilities {

@@ -95,7 +95,7 @@ impl Fixture {
                 &revision.working_blob_hash,
                 "fixture",
                 "{}",
-                "fixture-run",
+                &format!("fixture-run-{project_id}"),
                 &specs,
             )
             .unwrap();
@@ -182,6 +182,8 @@ impl FakeProvider {
         let image_log = Arc::clone(&image_requests);
         let image_gate = Arc::clone(&image_release);
         let image_posts = Arc::clone(&posts);
+        let edit_log = Arc::clone(&image_requests);
+        let edit_gate = Arc::clone(&image_release);
         let fake = Router::new()
             .route("/v1/models", get(move || {
                 let catalog = Arc::clone(&catalog_route);
@@ -209,6 +211,15 @@ impl FakeProvider {
                 async move {
                     log.lock().unwrap().push(body);
                     count.fetch_add(1, Ordering::SeqCst);
+                    gate.notified().await;
+                    Json(json!({"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQCGgAAAGEAPEM84MXAAAAAElFTkSuQmCC"}]}))
+                }
+            }))
+            .route("/v1/images/edits", post(move |body: axum::body::Bytes| {
+                let log = Arc::clone(&edit_log);
+                let gate = Arc::clone(&edit_gate);
+                async move {
+                    log.lock().unwrap().push(json!({"mode":"edit","multipart":String::from_utf8_lossy(&body)}));
                     gate.notified().await;
                     Json(json!({"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQCGgAAAGEAPEM84MXAAAAAElFTkSuQmCC"}]}))
                 }
@@ -1913,6 +1924,7 @@ fn batch_scene_roles_follow_canonical_candidates_after_character_merge() {
         chapter_title: None,
         source: binding.clone(),
         category_name: None,
+        category_id: None,
         evidence: "别名角色出现在场景中".into(),
         review_required: false,
         rewrite_decision: "include".into(),
@@ -2539,3 +2551,76 @@ async fn prompt_messages_canonicalize_redirected_participants_but_keep_the_froze
         json!([original])
     );
 }
+
+#[tokio::test]
+async fn batch_categories_use_the_effective_summary_template_including_unseen_and_legacy_categories()
+ {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    fixture.prepared_scene(project);
+    let endpoint = format!("/api/projects/{project}/illustration-batches/options");
+    let settings = fixture
+        .storage
+        .get_or_create_project_settings(project)
+        .unwrap();
+    let document = json!({"schemaVersion":2,"id":"summary-local","name":"总结规则","revision":1,
+        "systemPrompt":"","summaryPrompt":"总结","identification":{"categories":[
+            {"id":"unseen","name":"尚未出现的类别","conditions":"条件","order":2},
+            {"id":"scene","name":"旅行对话","conditions":"条件","order":1}]},
+        "rewriting":{"commonPrompt":"","categoryPrompts":{}}});
+    let rewrite =
+        json!({"identification":{"categories":[{"id":"wrong","name":"不应混入改写类别"}]}});
+    let saved = fixture
+        .storage
+        .save_project_settings(
+            project,
+            settings.revision,
+            "{}",
+            "{}",
+            &json!({"summaryTemplateDocument":document,"rewriteTemplateDocument":rewrite})
+                .to_string(),
+            "{}",
+            &[],
+        )
+        .unwrap();
+    let (status, response) = request(&fixture.app, "GET", &endpoint, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(
+        response["sceneCategoryCatalog"]["templateId"],
+        "summary-local"
+    );
+    assert_eq!(
+        response["sceneCategoryCatalog"]["categories"],
+        json!([
+        {"id":"scene","name":"旅行对话"},{"id":"unseen","name":"尚未出现的类别"}])
+    );
+    assert_eq!(response["scenes"][0]["scene"]["categoryId"], "scene");
+    let legacy = json!({"name":"旧总结模板","summaryTemplate":"总结","breakthroughTemplate":"",
+        "identifyTemplate":json!({"categories":[{"id":"scene","name":"旧版类别","conditions":"条件"}]}).to_string(),
+        "rewriteTemplate":json!({"commonPrompt":"","categoryPrompts":{}}).to_string()});
+    fixture
+        .storage
+        .save_project_settings(
+            project,
+            saved.revision,
+            "{}",
+            "{}",
+            &json!({"templateDocument":legacy}).to_string(),
+            "{}",
+            &[],
+        )
+        .unwrap();
+    let (status, first) = request(&fixture.app, "GET", &endpoint, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (_, second) = request(&fixture.app, "GET", &endpoint, json!({})).await;
+    assert_eq!(
+        first["sceneCategoryCatalog"],
+        second["sceneCategoryCatalog"]
+    );
+    assert_eq!(
+        first["sceneCategoryCatalog"]["categories"][0]["name"],
+        "旧版类别"
+    );
+}
+
+mod character_batches;
