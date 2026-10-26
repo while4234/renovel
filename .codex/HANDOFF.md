@@ -57,3 +57,4 @@ Make batch and single image-task notifications share one newest-first execution 
 - Build Windows and Android serially because both repopulate `apps/ui/dist`.
 - Final artifacts are copied out of the temporary validation worktree before cleanup.
 - New Windows checkouts can produce newline-only generated-file differences; compare normalized content before treating them as source changes.
+- The validation worktree remains attached: the app archive tool refused it as the task primary checkout. For new project work use `D:/workspace/reNovel` explicitly; the separate emulator was stopped and delivery packages are preserved in the primary checkout.
