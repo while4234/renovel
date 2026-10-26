@@ -1544,4 +1544,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Release validation passed serially: desktop installer build, Android arm64 release build, strict release check. Windows installer was installed and desktop character/scene text-to-image and image-to-image prompts were exercised. Android APK was installed/launched and native screenshots captured at 320x740, 390x844, 402x874, 440x956, 844x390 landscape, and 320x280 before restoring 390x844.
 - Final artifact hashes: portable EXE `AECCDB12B9FBBF78A36986A9695F0DC45849E59663A2CE76AF27FD245216C00D`; NSIS `1ADD0B4D428599173310CBFE136E11A0190F029B2FAF1105AC61BBBC8AC1DB1C`; Android APK `5A7586AAD09A20ED3098A93934C6C2D98B5D43804FB98CCFD494F960E23620C1`.
 - Acceptance evidence remains under ignored `.codex/acceptance-image/20261026-final-*`; Android generation functionality is left for the user's own device test per project rules.
-- Implementation commit: `5fa2494` (`feat: compose illustration rewrite context`).
+- Implementation commit: `02b1bf5` (`feat: compose illustration rewrite context`).
