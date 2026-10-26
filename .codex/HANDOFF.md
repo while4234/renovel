@@ -3,7 +3,7 @@
 Last updated: 2026-10-26 12:55 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: implementation complete; native acceptance complete; final Android and Windows artifacts rebuilt serially; push pending.
+Status: implementation complete; native acceptance complete; final Android and Windows artifacts rebuilt serially; commit 76773c7 pushed to origin/main.
 
 ## Current Goal
 
