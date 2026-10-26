@@ -1533,3 +1533,15 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Native evidence and dimensions/safe-area data: `.codex/acceptance-image/20261025/illustration-batch/acceptance-receipt-final.json`; generated packages and screenshots remain ignored.
 
 - Implementation commit: 178a358 (eat: add illustration batches and reader resume).
+
+## 2026-10-26 — Illustration prompt context precedence and reference appearance scope
+
+- Frozen the selected template's common/category rewriting rules as optional `rewriteContext` in illustration prompt snapshots. Both text-to-image and image-to-image requests now compose `rewriteContext` before the user supplement; the supplement overrides template rules, and the combined requirements override plot settings.
+- Text-to-image prompts retain explicit appearance requirements such as Korean beauty styling, makeup, fair skin, hairstyle, and body shape. Image-to-image prompts delegate appearance for reference-bound characters to the reference images and omit facial features, hairstyle, skin tone, body shape, and similar descriptors from the final prompt. Reference clothing/action/background is not treated as a must-keep fact; unbound incidental characters such as passersby may still receive plot-based appearance descriptions.
+- Updated the domain/JSON/TypeScript contract, prompt source documentation, UI hints, and server/application/integration regressions. Legacy snapshots without `rewriteContext` remain readable.
+- Validation passed: `cargo fmt --all -- --check`; server prompt tests 16/16; server illustration integration tests 27/27; runtime illustration tests 34/34; contract checks (102 definitions, 42 HTTP operations, 5 bridge commands); UI typecheck; `git diff --check`.
+- Targeted illustration UI tests (six illustration/navigation/responsive/generation files): 49 passed, 24 skipped, 0 failed. The full UI unit command was attempted but left two Node runners holding open handles; they were stopped after the targeted suite passed.
+- Release validation passed serially: desktop installer build, Android arm64 release build, strict release check. Windows installer was installed and desktop character/scene text-to-image and image-to-image prompts were exercised. Android APK was installed/launched and native screenshots captured at 320x740, 390x844, 402x874, 440x956, 844x390 landscape, and 320x280 before restoring 390x844.
+- Final artifact hashes: portable EXE `AECCDB12B9FBBF78A36986A9695F0DC45849E59663A2CE76AF27FD245216C00D`; NSIS `1ADD0B4D428599173310CBFE136E11A0190F029B2FAF1105AC61BBBC8AC1DB1C`; Android APK `5A7586AAD09A20ED3098A93934C6C2D98B5D43804FB98CCFD494F960E23620C1`.
+- Acceptance evidence remains under ignored `.codex/acceptance-image/20261026-final-*`; Android generation functionality is left for the user's own device test per project rules.
+- Implementation commit: `5fa2494` (`feat: compose illustration rewrite context`).

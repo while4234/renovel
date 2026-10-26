@@ -190,12 +190,26 @@ manual prompt editing remains available. Drafts freeze the actual model and
 configuration revision under `modelScope: illustration_prompt_default`.
 
 `provider.defaults.illustrationPromptTemplateId` independently selects the optional
-prompt template. Template v5 uses only that revision's `systemPrompt` and
-`systemPromptAfter`, alongside the built-in task/style/size/edit rules. The frozen
-`context.promptTemplate` stores `{id,revision,hash,systemPrompt,systemPromptAfter}`;
-the hash covers the canonical system-section snapshot, not summary/identify/rewrite
-sections. An absent selection uses the built-in template. Later changes to the
-global selection do not silently rewrite an existing draft. v4 drafts remain valid;
+prompt template. Template v5 keeps that revision's `systemPrompt` and
+`systemPromptAfter` alongside the built-in task/style/size/edit rules. It also
+freezes the selected `rewriting.commonPrompt` and non-empty
+`rewriting.categoryPrompts` as the optional `rewriteContext`. The frozen
+`context.promptTemplate` stores `{id,revision,hash,systemPrompt,systemPromptAfter,
+rewriteContext?}`; the current hash covers all three canonical strings. For both
+text-to-image and image-to-image drafts, the rewrite context is the base of
+`userInstructions` and a user supplement is appended after it. This combined
+requirement has priority over conflicting plot settings, and the direct user
+supplement has priority over a conflicting template rule. In image-to-image
+drafts, references provide the bound characters' appearance and the final prompt
+omits facial features, hairstyle, skin tone, body shape and other appearance
+descriptions for those bound characters. Unbound incidental characters such as
+passersby may still receive appearance descriptions from the plot. Clothing,
+action, setting, props and composition follow the plot and these requirements, so
+the prompt must not preserve reference-image clothing by default.
+Summary and identification sections remain outside this context. An absent
+selection uses the built-in template. Later changes to the global selection do not
+silently rewrite an existing draft. Snapshots without `rewriteContext` remain
+readable through the legacy hash compatibility path; v4 drafts remain valid and
 v1–v3 drafts remain readable but require new drafting before new generation.
 
 New f contexts optionally freeze `materialBudget` and `materialCoverage`. The

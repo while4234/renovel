@@ -1581,7 +1581,8 @@
         "revision": { "type": "integer", "minimum": 1 },
         "hash": { "type": "string" },
         "systemPrompt": { "type": "string" },
-        "systemPromptAfter": { "type": "string" }
+        "systemPromptAfter": { "type": "string" },
+        "rewriteContext": { "type": "string" }
       },
       "required": ["id", "revision", "hash", "systemPrompt", "systemPromptAfter"],
       "additionalProperties": false,

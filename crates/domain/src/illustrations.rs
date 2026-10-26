@@ -229,6 +229,11 @@ pub struct IllustrationPromptTemplateSnapshot {
     pub hash: String,
     pub system_prompt: String,
     pub system_prompt_after: String,
+    /// Rewriting guidance is kept separately from system sections so the
+    /// prompt builder can compose it with both generation modes. Older
+    /// snapshots omit this field and remain readable.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rewrite_context: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

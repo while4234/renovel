@@ -2028,7 +2028,7 @@ async fn character_merge_http_allows_an_equal_frequency_target() {
 }
 
 #[tokio::test]
-async fn prompt_templates_use_only_v1_v2_system_sections_and_freeze_history_before_dispatch() {
+async fn prompt_templates_freeze_system_and_rewrite_sections_before_dispatch() {
     let fixture = Fixture::new();
     let provider = FakeProvider::start().await;
     let model = create_text(&fixture, &provider, "dedicated-template-drafter").await;
@@ -2067,7 +2067,7 @@ async fn prompt_templates_use_only_v1_v2_system_sections_and_freeze_history_befo
         assert_eq!(snapshot["hash"].as_str().unwrap().len(), 64);
         assert_eq!(snapshot["systemPrompt"], before);
         assert_eq!(snapshot["systemPromptAfter"], after);
-        assert_eq!(snapshot.as_object().unwrap().len(), 5);
+        assert_eq!(snapshot.as_object().unwrap().len(), 6);
         assert_eq!(response["task"]["context"]["promptTemplate"], *snapshot);
         assert_eq!(
             response["draft"]["context"]["templateVersion"],
@@ -2089,14 +2089,12 @@ async fn prompt_templates_use_only_v1_v2_system_sections_and_freeze_history_befo
         let tail = call["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(tail["role"], "system");
         assert!(tail["content"].as_str().unwrap().contains(after));
-        for ignored in [
-            "EXCLUDED_SUMMARY",
-            "EXCLUDED_IDENTIFICATION",
-            "EXCLUDED_REWRITING",
-        ] {
+        for ignored in ["EXCLUDED_SUMMARY", "EXCLUDED_IDENTIFICATION"] {
             assert!(!call.to_string().contains(ignored));
             assert!(!snapshot.to_string().contains(ignored));
         }
+        assert!(call.to_string().contains("EXCLUDED_REWRITING"));
+        assert!(snapshot.to_string().contains("EXCLUDED_REWRITING"));
         let before_delete_calls = provider.posts.load(Ordering::SeqCst);
         fixture
             .storage
@@ -2242,7 +2240,9 @@ async fn long_character_and_v5_system_template_are_budgeted_before_fake_provider
     );
     assert!(messages[0]["content"].as_str().unwrap().contains("赛璐璐"));
     let data: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(data["userInstructions"], input["userInstructions"]);
+    let merged_user_instructions = data["userInstructions"].as_str().unwrap();
+    assert!(merged_user_instructions.starts_with("通用改写规则：\nEXCLUDED_REWRITING"));
+    assert!(merged_user_instructions.contains(input["userInstructions"].as_str().unwrap()));
     for fact in [
         "年龄二十五岁",
         "体型肥胖",

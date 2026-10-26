@@ -3297,6 +3297,7 @@ mod tests {
                     ),
                     system_prompt: before.into(),
                     system_prompt_after: after.into(),
+                    rewrite_context: String::new(),
                 });
             }
             let first = service

@@ -383,6 +383,7 @@ export interface IllustrationPromptTemplateSnapshot {
   hash: string;
   systemPrompt: string;
   systemPromptAfter: string;
+  rewriteContext?: string;
 }
 
 export interface PromptCharacterCoverage {

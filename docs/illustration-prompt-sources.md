@@ -2,7 +2,9 @@
 
 The illustration draft rules are original, versioned application instructions in
 `apps/server/src/illustration_prompts.rs` (`illustration-draft-v5`). Its built-in task
-rules are independent of chapter-summary, identification and rewrite templates.
+rules remain independent of chapter-summary and identification templates; the
+selected template's rewriting rules are now an explicit generation context layer
+for both text-to-image and image-to-image described below.
 The four text-to-image styles are `photorealistic`, `japanese_game_cg`,
 `japanese_anime`, and `korean_manhwa`. Image-to-image has no style selector and
 preserves the supplied references' style. Mixed known reference styles are
@@ -80,19 +82,35 @@ built-in drawing rules. A selected missing, deleted or invalid template causes a
 explicit error, without falling back to another template.
 
 The existing V1/V2 parser normalizes legacy `breakthroughTemplate` and optional
-`breakthroughTemplateAfter` into `systemPrompt` and `systemPromptAfter`. Only these
-two system sections are used. Summary, identification, rewriting and extension
-fields are never sent to the drawing prompt model. The system prefix precedes the
-built-in drawing rules; a nonempty suffix is a final system message. Provider
+`breakthroughTemplateAfter` into `systemPrompt` and `systemPromptAfter`. Summary,
+identification and extension fields stay out of drawing prompts. For scene and
+character drafting, the selected template's `rewriting.commonPrompt` and nonempty
+`rewriting.categoryPrompts` are frozen as `rewriteContext`. Both text-to-image and
+image-to-image requests compose that context before the generation requirement; an
+empty generation requirement therefore still has the template rules, while a user
+supplement is appended after them. The resulting `userInstructions` is the
+highest-priority visual constraint and overrides conflicting plot or scene
+settings. When the supplement and template rules conflict, the supplement takes
+precedence. For
+image-to-image, reference images provide the bound characters' appearance, while
+the final prompt omits facial features, hairstyle, skin tone, body shape and other
+appearance descriptions for those bound characters. Unbound incidental characters
+such as passersby may still receive appearance descriptions from the plot. Clothing,
+action, setting, props and composition come from the plot material and these
+higher-priority requirements. The prompt must not say that clothing remains consistent
+with the reference image. The system prefix precedes
+the built-in drawing rules; a nonempty suffix is a final system message. Provider
 adapters retain these system sections using their supported protocol layout.
-Built-in purpose, participant, size, style and minimal-edit constraints remain in
+Built-in purpose, participant, size, style and image-edit constraints remain in
 force. No selected template is created or modified by this process.
 
 The prompt task and resulting draft freeze `context.promptTemplate` with the
-selected local template `id`, `revision`, `hash`, `systemPrompt` and
-`systemPromptAfter`. The hash is SHA-256 of canonical JSON containing
-`snapshotVersion: "illustration-system-template-v1"` and the two exact system
-strings. Unrelated template field changes do not change this system-only hash.
+selected local template `id`, `revision`, `hash`, `systemPrompt`,
+`systemPromptAfter` and optional `rewriteContext`. The hash is SHA-256 of
+canonical JSON containing `snapshotVersion: "illustration-system-template-v2"`,
+the two exact system strings and `rewriteContext`. An old snapshot without the
+new field remains readable through the v1 hash compatibility path. Changes to
+summary or identification fields do not enter this snapshot.
 This embedded snapshot needs no chapter template snapshot or summary execution.
 All system sections count toward the existing 16,000-character request limit;
 oversized selected templates fail rather than truncating user instructions.
