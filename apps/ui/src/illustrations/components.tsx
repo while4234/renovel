@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { IllustrationClient } from "./client";
 import type { ImageAsset, ImageJob, ImageModel } from "./types";
 import { imageAspectRatioMismatch, styleLabel } from "./state";
@@ -89,13 +89,14 @@ export function assetModelInfo(asset: ImageAsset, jobs: ImageJob[] = [], models:
   if (origin === "import" || provenance.imported === true) return { label: "来源：上传图片", title: "来源：上传图片" };
   return { label: "生图模型：未记录", title: "生图模型：未记录" };
 }
-export function AssetLibrary({ assets, client, jobs = [], models = [], selectedIds = [], onSelect, onApplyCover, onInsert, onRemove, onSaved, coverId, primaryPortraitId, isPrimaryPortrait, onSetPrimaryPortrait, heading, description, assetContext, isInserted }: {
+export function AssetLibrary({ assets, client, jobs = [], models = [], selectedIds = [], onSelect, onApplyCover, onInsert, onRemove, onSaved, coverId, primaryPortraitId, isPrimaryPortrait, onSetPrimaryPortrait, heading, description, assetContext, isInserted, onPageChange, emptyState }: {
   assets: ImageAsset[]; client: IllustrationClient; jobs?: ImageJob[]; models?: ImageModel[]; selectedIds?: string[]; coverId?: string | null;
   onSelect?: (asset: ImageAsset) => void; onApplyCover?: (asset: ImageAsset) => Promise<void>;
   onInsert?: (asset: ImageAsset) => void; onRemove: (asset: ImageAsset) => Promise<void>; onSaved?: () => void;
   primaryPortraitId?: string | null; isPrimaryPortrait?: (asset: ImageAsset) => boolean;
   onSetPrimaryPortrait?: (assetId: string | null, asset?: ImageAsset) => Promise<void>;
   heading?: string; description?: string; assetContext?: (asset: ImageAsset) => string | null; isInserted?: (asset: ImageAsset) => boolean;
+  onPageChange?: () => void; emptyState?: { title: string; description: string };
 }) {
   const [page, setPage] = useState(1);
   const [preview, setPreview] = useState<ImageAsset | null>(null);
@@ -105,6 +106,12 @@ export function AssetLibrary({ assets, client, jobs = [], models = [], selectedI
   const actionPending = useRef(false);
   const pages = Math.max(1, Math.ceil(assets.length / 6));
   const current = Math.min(page, pages);
+  const previousPage = useRef(current);
+  useLayoutEffect(() => {
+    if (previousPage.current === current) return;
+    previousPage.current = current;
+    onPageChange?.();
+  }, [current, onPageChange]);
   const perform = async (id: string, action: () => Promise<void>) => {
     if (actionPending.current) return;
     actionPending.current = true;
@@ -118,7 +125,7 @@ export function AssetLibrary({ assets, client, jobs = [], models = [], selectedI
   });
   return <section className="ri-library" aria-label={heading ?? "图片资产库"}><div className="ri-section-heading"><h3>{heading ?? "资产库"} <span>{assets.length}</span></h3><p>{description ?? "原图按实际比例完整显示"}</p></div>
     {!deleting ? <Notice error>{error}</Notice> : null}
-    {!assets.length ? <Empty title="还没有图片资产">生成或上传后，图片会保存在当前项目中。</Empty> : <div className="ri-asset-grid">{assets.slice((current - 1) * 6, current * 6).map(asset => { const modelInfo = assetModelInfo(asset, jobs, models); return <article className={`ri-asset${selectedIds.includes(asset.id) ? " ri-selected" : ""}`} key={asset.id}>
+    {!assets.length ? <Empty title={emptyState?.title ?? "还没有图片资产"}>{emptyState?.description ?? "生成或上传后，图片会保存在当前项目中。"}</Empty> : <div className="ri-asset-grid">{assets.slice((current - 1) * 6, current * 6).map(asset => { const modelInfo = assetModelInfo(asset, jobs, models); return <article className={`ri-asset${selectedIds.includes(asset.id) ? " ri-selected" : ""}`} key={asset.id}>
       <div className="ri-asset-preview"><AssetImage asset={asset} client={client} thumbnail label={`${styleLabel(asset.originStyleGroup)}生成图片`} /></div>
       <div className="ri-asset-meta"><strong>{styleLabel(asset.originStyleGroup)}</strong><span>{asset.width} × {asset.height}</span>{coverId === asset.id ? <span className="ri-badge">当前封面</span> : null}{primaryPortraitId === asset.id || isPrimaryPortrait?.(asset) ? <span className="ri-badge ri-primary-portrait-badge">主立绘</span> : null}{assetContext?.(asset) ? <span className="ri-asset-context">{assetContext(asset)}</span> : null}<span className="ri-asset-model" title={modelInfo.title}>{modelInfo.label}</span></div>
       <ImageSizeNotice asset={asset} />
