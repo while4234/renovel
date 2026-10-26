@@ -6,6 +6,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, io};
 
+mod batch_history;
+pub(super) use batch_history::reconcile_reviewed_batch_scenes;
 #[cfg(test)]
 pub(super) mod concurrency_tests;
 #[cfg(test)]
@@ -2115,6 +2117,7 @@ impl Storage {
         let mut connection = self.lock()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        reconcile_reviewed_batch_scenes(&transaction, Some(batch.project_id))?;
         transaction.execute(
             "INSERT INTO illustration_batches(id,project_id,status,payload_json,updated_at) VALUES(?1,?2,?3,?4,?5)",
             params![
@@ -2232,14 +2235,31 @@ impl Storage {
         let mut connection = self.lock()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A worker may still hold its pre-review snapshot. It must not reclaim
+        // a scene that the user released (possibly acquired by a newer batch).
+        let cancelled: Option<String> = transaction.query_row(
+            "SELECT payload_json FROM illustration_batch_scenes WHERE id=?1 AND batch_id=?2 AND project_id=?3 AND status='cancelled'",
+            params![scene.id.to_string(), scene.batch_id.to_string(), scene.project_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        if let Some(payload) = cancelled {
+            return decode(&payload);
+        }
         if transaction.execute(
             "UPDATE illustration_batch_scenes SET scene_id=?1,status=?2,payload_json=?3,updated_at=?4 WHERE id=?5 AND batch_id=?6 AND project_id=?7",
             params![scene.scene_id, scene.status, encode(scene)?, scene.updated_at, scene.id.to_string(), scene.batch_id.to_string(), scene.project_id.to_string()],
         )? != 1 {
             return Err(missing("illustration batch scene", scene.id));
         }
+        reconcile_reviewed_batch_scenes(&transaction, Some(scene.project_id))?;
+        let payload: String = transaction.query_row(
+            "SELECT payload_json FROM illustration_batch_scenes WHERE id=?1",
+            [scene.id.to_string()],
+            |row| row.get(0),
+        )?;
+        let stored = decode(&payload)?;
         transaction.commit()?;
-        Ok(scene.clone())
+        Ok(stored)
     }
 
     pub fn refresh_illustration_batch_summary(

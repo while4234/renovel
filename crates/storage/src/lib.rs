@@ -9069,6 +9069,9 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     [now()],
                 )?;
             }
+            // Repair reservations left by earlier versions after history cleanup
+            // or explicit abandonment, including already-migrated databases.
+            illustrations::reconcile_reviewed_batch_scenes(&transaction, None)?;
             transaction.commit()?;
             Ok(())
         })();

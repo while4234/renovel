@@ -460,6 +460,18 @@ impl Storage {
         }
         result.deleted_prompt_draft_ids.sort_unstable();
         result.deleted_prompt_draft_ids.dedup();
+        let projects = selections
+            .iter()
+            .map(|selection| selection.project_id)
+            .chain(
+                batch_selections
+                    .iter()
+                    .map(|selection| selection.project_id),
+            )
+            .collect::<HashSet<_>>();
+        for project in projects {
+            reconcile_reviewed_batch_scenes(&transaction, Some(project))?;
+        }
         transaction.commit()?;
         Ok(result)
     }
@@ -498,6 +510,7 @@ impl Storage {
         )?;
         tombstone_job(&transaction, &job)?;
         hide_unused_drafts(&transaction, std::slice::from_ref(&job))?;
+        reconcile_reviewed_batch_scenes(&transaction, Some(job.project_id))?;
         transaction.commit()?;
         Ok(job)
     }

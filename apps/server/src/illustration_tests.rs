@@ -1944,6 +1944,72 @@ fn batch_scene_roles_follow_canonical_candidates_after_character_merge() {
 }
 
 #[tokio::test]
+async fn reviewed_or_deleted_batch_scene_becomes_selectable_again() {
+    for action in ["abandon", "delete_job", "delete_batch"] {
+        let fixture = Fixture::new();
+        let project = fixture.project();
+        let (_, scene_id) = fixture.prepared_scene(project);
+        let job_id = EntityId::new_v4();
+        let batch_id = EntityId::new_v4();
+        let pending = serde_json::from_value(json!({
+            "id":job_id,"projectId":project,"requestId":"review-fixture","requestHash":"review-fixture",
+            "request":{"projectId":project,"purpose":"scene","targetId":scene_id,"mode":"text_to_image",
+                "requestId":"review-fixture","modelId":EntityId::new_v4(),"effectivePrompt":"A quiet courtyard"},
+            "status":"unknown","error":"timeout","assetId":null,"createdAt":10,"updatedAt":20
+        })).unwrap();
+        fixture.storage.create_image_job(&pending).unwrap();
+        let batch = serde_json::from_value(json!({
+            "id":batch_id,"projectId":project,"status":"completed_with_failures","total":1,"succeeded":0,"failed":1,"cancelled":0,
+            "createdAt":10,"updatedAt":20,"cancelRequested":false,
+            "config":{"mode":"text_to_image","styleId":"photorealistic","promptModelId":null,"promptTemplateId":null,
+                "imageModelId":EntityId::new_v4(),"requestedSize":"1024x1536","concurrency":1,"promptMaxAttempts":1,"imageMaxAttempts":1}
+        })).unwrap();
+        let scene = serde_json::from_value(json!({
+            "id":EntityId::new_v4(),"batchId":batch_id,"projectId":project,"sceneId":scene_id,"chapterId":"chapter-1","chapterOrder":0,
+            "participantCharacterIds":[],"referenceAssetIds":[],"status":"unknown","promptAttempts":1,"imageAttempts":1,
+            "imageJobId":job_id,"createdAt":10,"updatedAt":20
+        })).unwrap();
+        fixture
+            .storage
+            .create_illustration_batch(&batch, &[scene])
+            .unwrap();
+        let options_path = format!("/api/projects/{project}/illustration-batches/options");
+        let (status, before) = request(&fixture.app, "GET", &options_path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{before}");
+        assert_eq!(before["scenes"][0]["lockReason"], "一键生成正在处理此场景");
+        let (status, result) = if action == "abandon" {
+            request(
+                &fixture.app,
+                "POST",
+                &format!("/api/projects/{project}/illustrations/jobs/{job_id}/abandon"),
+                json!({}),
+            )
+            .await
+        } else {
+            let selection = json!({"projectId":project,"jobId":job_id,"expectedStatus":"unknown","expectedUpdatedAt":20});
+            let batch_selection = json!({"projectId":project,"batchId":batch_id,"expectedStatus":"completed_with_failures","expectedUpdatedAt":20});
+            request(
+                &fixture.app,
+                "POST",
+                "/api/illustration-jobs/delete",
+                if action == "delete_job" {
+                    json!({"jobs":[selection]})
+                } else {
+                    json!({"jobs":[],"batches":[batch_selection]})
+                },
+            )
+            .await
+        };
+        assert_eq!(status, StatusCode::OK, "{action}: {result}");
+        let (status, after) = request(&fixture.app, "GET", &options_path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{after}");
+        assert_eq!(after["scenes"][0]["locked"], false, "{action}: {after}");
+        assert_eq!(after["scenes"][0]["textToImageSelectable"], true);
+        assert!(after["scenes"][0]["lockReason"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn character_merge_http_rejects_self_and_lower_frequency_targets_and_requires_current_revisions()
  {
     let fixture = Fixture::new();

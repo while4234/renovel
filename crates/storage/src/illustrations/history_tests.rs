@@ -92,6 +92,242 @@ fn batch_selection(batch: &IllustrationBatch) -> IllustrationBatchHistoryDeleteS
     }
 }
 
+fn batch_with_scene(
+    storage: &Storage,
+    project: EntityId,
+    job_id: Option<EntityId>,
+    status: &str,
+) -> (IllustrationBatch, IllustrationBatchScene) {
+    let batch = IllustrationBatch {
+        id: EntityId::new_v4(),
+        project_id: project,
+        config: batch_config(),
+        status: "completed_with_failures".into(),
+        total: 1,
+        succeeded: 0,
+        failed: 1,
+        cancelled: 0,
+        created_at: 10,
+        updated_at: 20,
+        cancel_requested: false,
+        scenes: Vec::new(),
+    };
+    let scene = IllustrationBatchScene {
+        id: EntityId::new_v4(),
+        batch_id: batch.id,
+        project_id: project,
+        scene_id: "scene-1".into(),
+        chapter_id: "chapter-1".into(),
+        chapter_order: 0,
+        participant_character_ids: Vec::new(),
+        reference_asset_ids: Vec::new(),
+        status: status.into(),
+        prompt_attempts: 1,
+        image_attempts: 1,
+        prompt_task_id: None,
+        image_job_id: job_id,
+        prompt_draft_id: None,
+        asset_id: None,
+        placement_id: None,
+        error: Some("outcome pending review".into()),
+        created_at: 10,
+        updated_at: 20,
+    };
+    storage
+        .create_illustration_batch(&batch, std::slice::from_ref(&scene))
+        .unwrap();
+    (batch, scene)
+}
+
+#[test]
+fn reviewed_batch_scene_is_released_by_abandonment_job_cleanup_or_batch_cleanup() {
+    for action in ["abandon", "job", "batch"] {
+        let (_directory, storage, project) = fixture();
+        let pending = job(&storage, project, "unknown", None);
+        let (batch, stale_scene) = batch_with_scene(&storage, project, Some(pending.id), "unknown");
+        assert!(
+            storage
+                .illustration_batch_for_scene(project, "scene-1")
+                .unwrap()
+                .is_some()
+        );
+        match action {
+            "abandon" => {
+                storage
+                    .abandon_image_job_and_delete_history(pending.id)
+                    .unwrap();
+            }
+            "job" => {
+                storage
+                    .delete_image_history(&[selection(&pending)])
+                    .unwrap();
+            }
+            _ => {
+                storage
+                    .delete_image_history_with_batches(&[], &[batch_selection(&batch)])
+                    .unwrap();
+            }
+        }
+        assert!(
+            storage
+                .illustration_batch_for_scene(project, "scene-1")
+                .unwrap()
+                .is_none(),
+            "{action}"
+        );
+        assert_eq!(
+            storage.get_image_job(pending.id).unwrap().status,
+            "abandoned"
+        );
+        let released = storage.list_illustration_batch_scenes(batch.id).unwrap();
+        assert_eq!(released[0].status, "cancelled");
+        if action != "batch" {
+            let summary = storage.get_illustration_batch(batch.id).unwrap();
+            assert_eq!((summary.failed, summary.cancelled), (0, 1));
+        }
+        // The unique reservation must be released, not merely hidden in the UI.
+        let (_, retry) = batch_with_scene(&storage, project, None, "queued");
+        assert_eq!(
+            storage
+                .illustration_batch_for_scene(project, "scene-1")
+                .unwrap()
+                .unwrap()
+                .id,
+            retry.id
+        );
+        // A delayed write from the previous worker cannot resurrect the lock.
+        assert_eq!(
+            storage
+                .update_illustration_batch_scene(&stale_scene)
+                .unwrap()
+                .status,
+            "cancelled"
+        );
+        assert_eq!(
+            storage
+                .illustration_batch_for_scene(project, "scene-1")
+                .unwrap()
+                .unwrap()
+                .id,
+            retry.id
+        );
+    }
+}
+
+#[test]
+fn startup_repairs_legacy_reviewed_reservations_without_releasing_unreviewed_or_active_jobs() {
+    for action in [
+        "abandoned",
+        "deleted_job",
+        "deleted_batch",
+        "unreviewed",
+        "active",
+    ] {
+        let (directory, storage, project) = fixture();
+        let pending = job(
+            &storage,
+            project,
+            if action == "active" {
+                "running"
+            } else {
+                "unknown"
+            },
+            None,
+        );
+        let (batch, _) = batch_with_scene(&storage, project, Some(pending.id), "unknown");
+        // Simulate an old build that wrote review/tombstone state without
+        // updating the separate batch-scene reservation.
+        {
+            let connection = storage.lock().unwrap();
+            if action == "abandoned" {
+                connection.execute("UPDATE image_generation_jobs SET status='abandoned',payload_json=json_set(payload_json,'$.status','abandoned') WHERE id=?1", [pending.id.to_string()]).unwrap();
+            } else if action == "deleted_job" {
+                connection
+                    .execute(
+                        "INSERT INTO illustration_deleted_image_jobs VALUES(?1,?2,20)",
+                        params![project.to_string(), pending.id.to_string()],
+                    )
+                    .unwrap();
+            } else if action == "deleted_batch" || action == "active" {
+                connection
+                    .execute(
+                        "INSERT INTO illustration_deleted_batches VALUES(?1,?2,20)",
+                        params![project.to_string(), batch.id.to_string()],
+                    )
+                    .unwrap();
+            }
+        }
+        drop(storage);
+        let reopened = Storage::open(
+            directory.path().join("book.db"),
+            directory.path().join("blobs"),
+        )
+        .unwrap();
+        let should_remain_locked = matches!(action, "unreviewed" | "active");
+        assert_eq!(
+            reopened
+                .illustration_batch_for_scene(project, "scene-1")
+                .unwrap()
+                .is_some(),
+            should_remain_locked,
+            "{action}"
+        );
+        if !should_remain_locked {
+            batch_with_scene(&reopened, project, None, "queued");
+        }
+    }
+}
+
+#[test]
+fn review_racing_with_worker_completion_cannot_recreate_a_reservation() {
+    let (_directory, storage, project) = fixture();
+    let pending = job(&storage, project, "running", None);
+    let (_, mut scene) = batch_with_scene(&storage, project, Some(pending.id), "generating");
+    // The job reaches an uncertain outcome before the worker publishes its scene state.
+    storage
+        .transition_image_job(pending.id, &["running"], "unknown", Some("timeout"), None)
+        .unwrap();
+    storage
+        .abandon_image_job_and_delete_history(pending.id)
+        .unwrap();
+    scene.status = "unknown".into();
+    assert_eq!(
+        storage
+            .update_illustration_batch_scene(&scene)
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+    assert!(
+        storage
+            .illustration_batch_for_scene(project, "scene-1")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn deleting_pending_placement_batch_releases_scene_without_removing_generated_asset() {
+    let (_directory, storage, project) = fixture();
+    let asset = storage
+        .store_image_asset(&image_request(project, None), b"kept image")
+        .unwrap();
+    let (batch, _) = batch_with_scene(&storage, project, None, "placement_pending");
+    storage
+        .delete_image_history_with_batches(&[], &[batch_selection(&batch)])
+        .unwrap();
+    assert!(
+        storage
+            .illustration_batch_for_scene(project, "scene-1")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        storage.get_image_asset(project, asset.id).unwrap().id,
+        asset.id
+    );
+}
+
 fn image_request(project: EntityId, draft: Option<EntityId>) -> ImageAssetRequest {
     ImageAssetRequest {
         project_id: project,

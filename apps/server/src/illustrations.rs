@@ -505,12 +505,11 @@ fn build_batch_options(state: AppState, project_id: EntityId) -> ApiResult {
     let placements = service.list_placements(project_id, None).map_err(error)?;
     let active_scene_ids = scenes
         .iter()
-        .filter_map(|scene| {
-            store
-                .illustration_batch_for_scene(project_id, &scene.id)
-                .ok()
-                .flatten()
-        })
+        .map(|scene| store.illustration_batch_for_scene(project_id, &scene.id))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|value| error(value.into()))?
+        .into_iter()
+        .flatten()
         .map(|scene| scene.scene_id)
         .collect::<HashSet<_>>();
     let portraits = primary_portrait_ids(&characters, &assets);
@@ -943,7 +942,7 @@ fn batch_scene_update(
     scene.status = status.to_owned();
     scene.error = error;
     scene.updated_at = batch_now();
-    store
+    *scene = store
         .update_illustration_batch_scene(scene)
         .map_err(|value| value.to_string())?;
     store
