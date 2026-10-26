@@ -1565,3 +1565,6 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: UI typecheck, UI build, targeted illustration UI tests (55 total, 49 passed, 6 Chromium skips), `git diff --check`, Android release build first, Windows installer build second, and strict `release:check` passed.
 - Artifacts: Android APK `57C9E57576CBAE972A3A78891560FF2E642BECF4AAB528E66E79159BD3AE7364`; Windows EXE `1B759CA4BEC61863FD8AB738903165EB84A066D3105DAF27DB59EE787FA33140`; NSIS `3239ADF9336CA805AF6B77CCBE15027F3A92976E5E49CF57C055A0BF048E6F7D`; MSI `C0086BA4FEAB95904702172EE322305DA6A0C43815FCF2C8DC0B603C8D9C2ED1`.
 - Evidence remains under ignored `.codex/acceptance-image/`; no credentials, runtime databases, packages, or screenshots are staged.
+
+- Delivery commit: 3bfb6f3 (ix: align illustration asset card actions) was pushed to origin/main without force-push after Android-first build order and dual-platform native acceptance.
+

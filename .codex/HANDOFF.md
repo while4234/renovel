@@ -3,7 +3,7 @@
 Last updated: 2026-10-26 15:21 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: implementation and native acceptance complete; final commit and push are pending.
+Status: implementation and native acceptance complete; commit 3bfb6f3 is pushed to origin/main.
 
 ## Current goal
 
@@ -45,4 +45,5 @@ Improve the project illustration asset library across Windows and Android. Asset
 
 - Existing unrelated compiler warnings remain; required builds and release check pass.
 - Android functionality beyond layout remains the user's own device test per project rules.
-- Stage the intended source/docs changes, commit, push `main` to `origin/main`, rerun `release:check` on the clean committed tree, and run the self-evolution finish hook.
+- The accepted source and documentation are committed and pushed. Rerun `release:check` on the clean committed tree and run the self-evolution finish hook.
+
