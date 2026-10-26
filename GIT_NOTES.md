@@ -1569,3 +1569,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Delivery commit: 3bfb6f3 (ix: align illustration asset card actions) was pushed to origin/main without force-push after Android-first build order and dual-platform native acceptance.
 
 - Final clean verification: npm.cmd run release:check passed on source commit 0d9bf2d with sourceWorktreeDirty false; dev-finish completed with no new lessons.
+
+## 2026-10-26 — Batch illustration history deletion, ordering, labels, and progress deep-link
+
+- Batch history deletion now accepts batch selections, uses terminal-state/CAS checks, tombstones deleted batches, hides linked terminal jobs and unused drafts, preserves generated assets and placements, and remains idempotent. Failed-event cleanup and clear-all include terminal batches.
+- Global image-task events render batches first, sort ordinary events by execution/creation time, and suppress duplicate linked scene jobs. Batch progress rows show project/chapter/scene-category names instead of `scene-<uuid>`.
+- `查看批次场景` now opens the matching project illustration workbench, selects scene illustration, and opens the exact batch progress dialog, including completed batches.
+- Validation: cargo workspace check; storage history tests (13); runtime-core/server libs (127/91); UI typecheck; targeted illustration UI tests (63); contracts; UI lint; rustfmt; diff check; serial desktop installer build, Android arm64 release build, and strict release check all passed. Full UI unit run had 285 passed, 95 skipped, and two unrelated existing model-catalog failures caused by `imageModelGeneration` being undefined.
+- Native acceptance: fresh Windows install confirmed batch-first ordering, concrete labels, and batch-specific progress deep-link at the full desktop matrix; fresh Android install confirmed notification layout at 320x740, 390x844, 402x874, 440x956, and 844x390 landscape, restored to 390x844. Android batch rows were absent in the test profile.
+- Artifacts: Windows EXE `C3AD5FC9FD8CB38B6E74535893F965B4B12E60EE90D37E38BA13E93ED4695812` (portable), NSIS `80593E6413655E96252B90999B746DB115FABBAFCF64901F4D43760CA730ECCF`, Android APK `925A1D53C61124A5A296153BDF448AA9E94328691EEC158471B34F2783158033`. Implementation commit: `b64c81e` (`fix: clean up batch illustration history`).
