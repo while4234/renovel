@@ -515,7 +515,22 @@ pub struct ImageHistoryDeleteSelection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageHistoryDeleteRequest {
+    #[serde(default)]
     pub jobs: Vec<ImageHistoryDeleteSelection>,
+    #[serde(default)]
+    pub batches: Vec<IllustrationBatchHistoryDeleteSelection>,
+}
+
+/// The event the user confirmed removing from the global batch history.
+/// Lifecycle changes after confirmation are skipped instead of deleting a
+/// newer batch result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationBatchHistoryDeleteSelection {
+    pub project_id: EntityId,
+    pub batch_id: EntityId,
+    pub expected_status: String,
+    pub expected_updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -526,12 +541,24 @@ pub struct ImageHistoryDeleteSkipped {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IllustrationBatchHistoryDeleteSkipped {
+    pub batch_id: EntityId,
+    /// `active`, `changed`, or `missing`.
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageHistoryDeleteResult {
     pub deleted_job_ids: Vec<EntityId>,
     pub deleted_prompt_draft_ids: Vec<EntityId>,
     pub skipped: Vec<ImageHistoryDeleteSkipped>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_batch_ids: Vec<EntityId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_batches: Vec<IllustrationBatchHistoryDeleteSkipped>,
 }
 
 #[cfg(test)]

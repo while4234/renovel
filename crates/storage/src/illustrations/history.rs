@@ -15,6 +15,18 @@ fn job_deleted(
     )?)
 }
 
+fn batch_deleted(
+    connection: &Connection,
+    project: EntityId,
+    id: EntityId,
+) -> Result<bool, StorageError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM illustration_deleted_batches WHERE project_id=?1 AND batch_id=?2)",
+        params![project.to_string(), id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn require_job_history_visible(
     connection: &Connection,
     project: EntityId,
@@ -89,6 +101,38 @@ fn hide_unused_drafts(
     Ok(deleted)
 }
 
+fn hide_unused_draft_ids(
+    connection: &Connection,
+    project: EntityId,
+    draft_ids: impl IntoIterator<Item = EntityId>,
+) -> Result<Vec<EntityId>, StorageError> {
+    let mut deleted = Vec::new();
+    let mut seen = HashSet::new();
+    for id in draft_ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let removable: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM image_prompt_drafts d WHERE d.id=?1 AND d.project_id=?2
+             AND NOT EXISTS(SELECT 1 FROM image_generation_jobs j WHERE j.project_id=d.project_id
+                 AND json_extract(j.payload_json,'$.request.promptDraftId')=d.id
+                 AND NOT EXISTS(SELECT 1 FROM illustration_deleted_image_jobs x WHERE x.job_id=j.id))
+             AND NOT EXISTS(SELECT 1 FROM illustration_prompt_tasks t WHERE t.project_id=d.project_id
+                 AND t.request_id=d.draft_key AND t.status IN ('queued','running'))) ",
+            params![id.to_string(), project.to_string()],
+            |row| row.get(0),
+        )?;
+        if removable {
+            connection.execute(
+                "INSERT OR IGNORE INTO illustration_deleted_prompt_drafts(project_id,draft_id,deleted_at) VALUES(?1,?2,?3)",
+                params![project.to_string(), id.to_string(), now()],
+            )?;
+            deleted.push(id);
+        }
+    }
+    Ok(deleted)
+}
+
 pub(crate) fn backfill_abandoned_history(
     connection: &Connection,
     project: Option<EntityId>,
@@ -133,6 +177,15 @@ impl Storage {
     ) -> Result<bool, StorageError> {
         let connection = self.read_lock()?;
         Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM illustration_deleted_prompt_drafts WHERE project_id=?1 AND draft_id=?2)",params![project.to_string(),id.to_string()],|row|row.get(0))?)
+    }
+
+    pub fn is_illustration_batch_deleted(
+        &self,
+        project: EntityId,
+        id: EntityId,
+    ) -> Result<bool, StorageError> {
+        let connection = self.read_lock()?;
+        batch_deleted(&connection, project, id)
     }
 
     pub fn list_visible_image_jobs(
@@ -196,6 +249,18 @@ impl Storage {
     pub fn delete_image_history(
         &self,
         selections: &[ImageHistoryDeleteSelection],
+    ) -> Result<ImageHistoryDeleteResult, StorageError> {
+        self.delete_image_history_with_batches(selections, &[])
+    }
+
+    /// Delete terminal image history and terminal one-click batch history in
+    /// one transaction. Batch rows remain as immutable receipts behind a
+    /// tombstone so repeated cleanup stays idempotent and generated assets are
+    /// never removed.
+    pub fn delete_image_history_with_batches(
+        &self,
+        selections: &[ImageHistoryDeleteSelection],
+        batch_selections: &[IllustrationBatchHistoryDeleteSelection],
     ) -> Result<ImageHistoryDeleteResult, StorageError> {
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -267,7 +332,134 @@ impl Storage {
             result.deleted_job_ids.push(job.id);
             deleted.push(job);
         }
+        let mut seen_batches = HashSet::new();
+        let mut batch_draft_ids: Vec<(EntityId, EntityId)> = Vec::new();
+        for selection in batch_selections {
+            if !seen_batches.insert((selection.project_id, selection.batch_id)) {
+                continue;
+            }
+            let payload: Option<String> = transaction
+                .query_row(
+                    "SELECT b.payload_json FROM illustration_batches b
+                     WHERE b.project_id=?1 AND b.id=?2",
+                    params![
+                        selection.project_id.to_string(),
+                        selection.batch_id.to_string()
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(payload) = payload else {
+                result
+                    .skipped_batches
+                    .push(IllustrationBatchHistoryDeleteSkipped {
+                        batch_id: selection.batch_id,
+                        reason: "missing".into(),
+                    });
+                continue;
+            };
+            if batch_deleted(&transaction, selection.project_id, selection.batch_id)? {
+                result.deleted_batch_ids.push(selection.batch_id);
+                continue;
+            }
+            let batch: IllustrationBatch = decode(&payload)?;
+            let reason = if matches!(batch.status.as_str(), "queued" | "running" | "cancelling") {
+                Some("active")
+            } else if batch.status != selection.expected_status
+                || batch.updated_at != selection.expected_updated_at
+            {
+                Some("changed")
+            } else if !matches!(
+                batch.status.as_str(),
+                "completed" | "completed_with_failures" | "cancelled"
+            ) {
+                Some("active")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                result
+                    .skipped_batches
+                    .push(IllustrationBatchHistoryDeleteSkipped {
+                        batch_id: batch.id,
+                        reason: reason.into(),
+                    });
+                continue;
+            }
+            let scene_payloads = {
+                let mut statement = transaction.prepare(
+                    "SELECT payload_json FROM illustration_batch_scenes WHERE batch_id=?1",
+                )?;
+                statement
+                    .query_map([batch.id.to_string()], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for scene_payload in scene_payloads {
+                let scene: IllustrationBatchScene = decode(&scene_payload)?;
+                if let Some(draft_id) = scene.prompt_draft_id {
+                    batch_draft_ids.push((scene.project_id, draft_id));
+                }
+                let Some(job_id) = scene.image_job_id else {
+                    continue;
+                };
+                let payload: Option<String> = transaction
+                    .query_row(
+                        "SELECT payload_json FROM image_generation_jobs WHERE project_id=?1 AND id=?2",
+                        params![scene.project_id.to_string(), job_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(payload) = payload else {
+                    continue;
+                };
+                let mut job: ImageGenerationJob = decode(&payload)?;
+                if job_deleted(&transaction, job.project_id, job.id)? {
+                    continue;
+                }
+                if matches!(job.status.as_str(), "queued" | "sent" | "running") {
+                    result.skipped.push(ImageHistoryDeleteSkipped {
+                        job_id: job.id,
+                        reason: "active".into(),
+                    });
+                    continue;
+                }
+                if job.status == "unknown" {
+                    job.status = "abandoned".into();
+                    job.error = Some(
+                        "Unknown upstream outcome explicitly abandoned while deleting its batch record"
+                            .into(),
+                    );
+                    job.updated_at = now();
+                    transaction.execute(
+                        "UPDATE image_generation_jobs SET status=?1,payload_json=?2,updated_at=?3 WHERE id=?4",
+                        params![job.status, encode(&job)?, job.updated_at, job.id.to_string()],
+                    )?;
+                }
+                transaction.execute(
+                    "DELETE FROM image_job_references WHERE job_id=?1",
+                    [job.id.to_string()],
+                )?;
+                tombstone_job(&transaction, &job)?;
+                result.deleted_job_ids.push(job.id);
+                deleted.push(job);
+            }
+            transaction.execute(
+                "INSERT OR IGNORE INTO illustration_deleted_batches(project_id,batch_id,deleted_at) VALUES(?1,?2,?3)",
+                params![batch.project_id.to_string(), batch.id.to_string(), now()],
+            )?;
+            result.deleted_batch_ids.push(batch.id);
+        }
         result.deleted_prompt_draft_ids = hide_unused_drafts(&transaction, &deleted)?;
+        let mut batch_drafts_by_project = HashSet::new();
+        for (project, draft_id) in batch_draft_ids {
+            if batch_drafts_by_project.insert((project, draft_id)) {
+                result
+                    .deleted_prompt_draft_ids
+                    .extend(hide_unused_draft_ids(&transaction, project, [draft_id])?);
+            }
+        }
+        result.deleted_prompt_draft_ids.sort_unstable();
+        result.deleted_prompt_draft_ids.dedup();
         transaction.commit()?;
         Ok(result)
     }

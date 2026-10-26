@@ -63,6 +63,35 @@ fn selection(job: &ImageGenerationJob) -> ImageHistoryDeleteSelection {
     }
 }
 
+fn batch_config() -> IllustrationBatchConfig {
+    IllustrationBatchConfig {
+        mode: "text_to_image".into(),
+        style_id: Some("photorealistic".into()),
+        prompt_model_id: None,
+        prompt_model_revision: None,
+        prompt_template_id: None,
+        prompt_template_snapshot: None,
+        prompt_template_frozen: true,
+        image_model_id: EntityId::new_v4(),
+        image_model_revision: 1,
+        image_model_config_hash: "test-model".into(),
+        requested_size: "1024x1536".into(),
+        resolution: None,
+        concurrency: 1,
+        prompt_max_attempts: 1,
+        image_max_attempts: 1,
+    }
+}
+
+fn batch_selection(batch: &IllustrationBatch) -> IllustrationBatchHistoryDeleteSelection {
+    IllustrationBatchHistoryDeleteSelection {
+        project_id: batch.project_id,
+        batch_id: batch.id,
+        expected_status: batch.status.clone(),
+        expected_updated_at: batch.updated_at,
+    }
+}
+
 fn image_request(project: EntityId, draft: Option<EntityId>) -> ImageAssetRequest {
     ImageAssetRequest {
         project_id: project,
@@ -76,6 +105,111 @@ fn image_request(project: EntityId, draft: Option<EntityId>) -> ImageAssetReques
         prompt_draft_id: draft,
         provenance: json!({"origin":"generation","immutable":"receipt"}),
     }
+}
+
+#[test]
+fn batch_history_deletion_hides_batch_and_linked_terminal_jobs_but_preserves_assets() {
+    let (_directory, storage, project) = fixture();
+    let draft = draft(&storage, project);
+    let linked_job = job(&storage, project, "failed", Some(draft.id));
+    let batch_id = EntityId::new_v4();
+    let batch = IllustrationBatch {
+        id: batch_id,
+        project_id: project,
+        config: batch_config(),
+        status: "completed_with_failures".into(),
+        total: 1,
+        succeeded: 0,
+        failed: 1,
+        cancelled: 0,
+        created_at: 10,
+        updated_at: 20,
+        cancel_requested: false,
+        scenes: Vec::new(),
+    };
+    let scene = IllustrationBatchScene {
+        id: EntityId::new_v4(),
+        batch_id,
+        project_id: project,
+        scene_id: "scene-1".into(),
+        chapter_id: "chapter-1".into(),
+        chapter_order: 0,
+        participant_character_ids: Vec::new(),
+        reference_asset_ids: Vec::new(),
+        status: "failed".into(),
+        prompt_attempts: 1,
+        image_attempts: 1,
+        prompt_task_id: None,
+        image_job_id: Some(linked_job.id),
+        prompt_draft_id: Some(draft.id),
+        asset_id: None,
+        placement_id: None,
+        error: Some("provider failed".into()),
+        created_at: 10,
+        updated_at: 20,
+    };
+    storage.create_illustration_batch(&batch, &[scene]).unwrap();
+
+    let result = storage
+        .delete_image_history_with_batches(&[], &[batch_selection(&batch)])
+        .unwrap();
+    assert_eq!(result.deleted_batch_ids, vec![batch_id]);
+    assert_eq!(result.deleted_job_ids, vec![linked_job.id]);
+    assert_eq!(result.deleted_prompt_draft_ids, vec![draft.id]);
+    assert!(result.skipped.is_empty());
+    assert!(
+        storage
+            .list_illustration_batches(project)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(storage.list_visible_image_jobs(project).unwrap().is_empty());
+    assert!(
+        storage
+            .is_illustration_batch_deleted(project, batch_id)
+            .unwrap()
+    );
+    assert!(storage.get_image_job(linked_job.id).is_ok());
+    assert!(storage.get_image_prompt_draft(draft.id).is_ok());
+
+    // A second cleanup is idempotent and does not resurrect the receipt.
+    let repeated = storage
+        .delete_image_history_with_batches(&[], &[batch_selection(&batch)])
+        .unwrap();
+    assert_eq!(repeated.deleted_batch_ids, vec![batch_id]);
+    assert!(repeated.deleted_job_ids.is_empty());
+}
+
+#[test]
+fn active_batch_history_cleanup_is_cas_safe() {
+    let (_directory, storage, project) = fixture();
+    let batch = IllustrationBatch {
+        id: EntityId::new_v4(),
+        project_id: project,
+        config: batch_config(),
+        status: "running".into(),
+        total: 0,
+        succeeded: 0,
+        failed: 0,
+        cancelled: 0,
+        created_at: 10,
+        updated_at: 10,
+        cancel_requested: false,
+        scenes: Vec::new(),
+    };
+    storage.create_illustration_batch(&batch, &[]).unwrap();
+    let result = storage
+        .delete_image_history_with_batches(&[], &[batch_selection(&batch)])
+        .unwrap();
+    assert!(result.deleted_batch_ids.is_empty());
+    assert_eq!(
+        result.skipped_batches,
+        vec![IllustrationBatchHistoryDeleteSkipped {
+            batch_id: batch.id,
+            reason: "active".into()
+        }]
+    );
+    assert_eq!(storage.list_illustration_batches(project).unwrap().len(), 1);
 }
 
 fn entity(storage: &Storage, project: EntityId) -> crate::SyncEntityRecord {

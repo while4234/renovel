@@ -19,9 +19,30 @@
     "ImageHistoryDeleteRequest": {
       "type": "object",
       "properties": {
-        "jobs": { "type": "array", "items": { "$ref": "#/$defs/ImageHistoryDeleteSelection" }, "maxItems": 10000 }
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/ImageHistoryDeleteSelection" }, "maxItems": 10000 },
+        "batches": { "type": "array", "items": { "$ref": "#/$defs/IllustrationBatchHistoryDeleteSelection" }, "maxItems": 10000 }
       },
       "required": ["jobs"],
+      "additionalProperties": false
+    },
+    "IllustrationBatchHistoryDeleteSelection": {
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "format": "uuid" },
+        "batchId": { "type": "string", "format": "uuid" },
+        "expectedStatus": { "type": "string", "enum": ["queued", "running", "cancelling", "completed", "completed_with_failures", "cancelled"] },
+        "expectedUpdatedAt": { "type": "integer" }
+      },
+      "required": ["projectId", "batchId", "expectedStatus", "expectedUpdatedAt"],
+      "additionalProperties": false
+    },
+    "IllustrationBatchHistoryDeleteSkipped": {
+      "type": "object",
+      "properties": {
+        "batchId": { "type": "string", "format": "uuid" },
+        "reason": { "type": "string", "enum": ["active", "changed", "missing"] }
+      },
+      "required": ["batchId", "reason"],
       "additionalProperties": false
     },
     "ImageHistoryDeleteSkipped": {
@@ -38,7 +59,9 @@
       "properties": {
         "deletedJobIds": { "type": "array", "items": { "type": "string", "format": "uuid" } },
         "deletedPromptDraftIds": { "type": "array", "items": { "type": "string", "format": "uuid" } },
-        "skipped": { "type": "array", "items": { "$ref": "#/$defs/ImageHistoryDeleteSkipped" } }
+        "skipped": { "type": "array", "items": { "$ref": "#/$defs/ImageHistoryDeleteSkipped" } },
+        "deletedBatchIds": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+        "skippedBatches": { "type": "array", "items": { "$ref": "#/$defs/IllustrationBatchHistoryDeleteSkipped" } }
       },
       "required": ["deletedJobIds", "deletedPromptDraftIds", "skipped"],
       "additionalProperties": false

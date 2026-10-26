@@ -1502,12 +1502,14 @@ impl IllustrationService {
         &self,
         request: ImageHistoryDeleteRequest,
     ) -> Result<ImageHistoryDeleteResult, IllustrationError> {
-        if request.jobs.len() > 10_000 {
+        if request.jobs.len().saturating_add(request.batches.len()) > 10_000 {
             return Err(invalid(
                 "At most 10000 generation records can be deleted per request",
             ));
         }
-        Ok(self.storage.delete_image_history(&request.jobs)?)
+        Ok(self
+            .storage
+            .delete_image_history_with_batches(&request.jobs, &request.batches)?)
     }
     pub fn mark_job_sent(&self, id: EntityId) -> Result<ImageGenerationJob, IllustrationError> {
         Ok(self
@@ -2323,6 +2325,7 @@ mod tests {
                     expected_status: complete.status,
                     expected_updated_at: complete.updated_at,
                 }],
+                batches: Vec::new(),
             })
             .unwrap();
         assert_eq!(result.deleted_job_ids, vec![job.id]);

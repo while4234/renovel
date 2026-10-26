@@ -1578,18 +1578,15 @@ async fn global_jobs(State(state): State<AppState>) -> ApiResult {
     tokio::task::spawn_blocking(move || {
         let store=storage(&state)?;
         let projects=store.list_projects().map_err(|err|error(err.into()))?;
-        let mut jobs=Vec::new();
-        for project in projects {
-            for job in store.list_visible_image_jobs(project.id).map_err(|err|error(err.into()))? {
-                jobs.push((job,project.name.clone()));
-            }
-        }
-        jobs.sort_by_key(|(job,_)|std::cmp::Reverse((matches!(job.status.as_str(),"queued"|"running"|"sent"),job.updated_at,job.id)));
-        let rows:Vec<_>=jobs.into_iter()
-            .map(|(job,name)|json!({"id":job.id,"projectId":job.project_id,"projectName":name,"status":job.status,"purpose":job.request.input.purpose,"targetId":job.request.input.target_id,"assetId":job.asset_id,"error":job.error,"createdAt":job.created_at,"updatedAt":job.updated_at})).collect();
         let mut batches = Vec::new();
-        for project in store.list_projects().map_err(|err|error(err.into()))? {
+        let mut batch_job_ids = std::collections::HashSet::new();
+        for project in &projects {
             for batch in store.list_illustration_batches(project.id).map_err(|err|error(err.into()))? {
+                for scene in &batch.scenes {
+                    if let Some(job_id) = scene.image_job_id {
+                        batch_job_ids.insert(job_id);
+                    }
+                }
                 batches.push(json!({
                     "id": batch.id,
                     "projectId": batch.project_id,
@@ -1605,7 +1602,19 @@ async fn global_jobs(State(state): State<AppState>) -> ApiResult {
                 }));
             }
         }
-        batches.sort_by_key(|batch| std::cmp::Reverse(batch.get("updatedAt").and_then(Value::as_i64).unwrap_or_default()));
+        let mut jobs=Vec::new();
+        for project in projects {
+            for job in store.list_visible_image_jobs(project.id).map_err(|err|error(err.into()))? {
+                if batch_job_ids.contains(&job.id) {
+                    continue;
+                }
+                jobs.push((job,project.name.clone()));
+            }
+        }
+        jobs.sort_by_key(|(job,_)|std::cmp::Reverse((job.created_at,job.id)));
+        let rows:Vec<_>=jobs.into_iter()
+            .map(|(job,name)|json!({"id":job.id,"projectId":job.project_id,"projectName":name,"status":job.status,"purpose":job.request.input.purpose,"targetId":job.request.input.target_id,"assetId":job.asset_id,"error":job.error,"createdAt":job.created_at,"updatedAt":job.updated_at})).collect();
+        batches.sort_by_key(|batch| std::cmp::Reverse((batch.get("createdAt").and_then(Value::as_i64).unwrap_or_default(), batch.get("id").and_then(Value::as_str).unwrap_or_default().to_owned())));
         Ok(Json(json!({"jobs":rows,"batches":batches})))
     }).await.map_err(|_|invalid("后台图片任务读取失败"))?
 }
@@ -1613,7 +1622,7 @@ async fn delete_job_history(
     State(state): State<AppState>,
     Json(request): Json<ImageHistoryDeleteRequest>,
 ) -> ApiResult {
-    if request.jobs.len() > 10_000 {
+    if request.jobs.len().saturating_add(request.batches.len()) > 10_000 {
         return Err(invalid("一次最多清理 10000 条生成记录，请分批选择"));
     }
     tokio::task::spawn_blocking(move || {

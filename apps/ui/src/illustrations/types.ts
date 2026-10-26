@@ -1,7 +1,7 @@
 export type IllustrationPurpose = "cover" | "character" | "scene";
 export type GenerationMode = "text_to_image" | "image_to_image";
 export type StyleId = "photorealistic" | "japanese_game_cg" | "japanese_anime" | "korean_manhwa";
-export type OpenView = { projectId: string; view: "cover" | "workspace" | "model"; modelId?: string; provider?: string; purpose?: IllustrationPurpose; targetId?: string | null };
+export type OpenView = { projectId: string; view: "cover" | "workspace" | "model"; modelId?: string; provider?: string; purpose?: IllustrationPurpose; targetId?: string | null; batchId?: string | null };
 
 export interface Character {
   id: string; name: string; aliases: string[]; description: string;

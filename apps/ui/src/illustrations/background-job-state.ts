@@ -27,7 +27,9 @@ export function updateBackgroundJobs(previous: BackgroundJobSnapshot, jobs: Imag
     if (canDismissJob(job) && !isDismissedJob(job, dismissed)
       && (previous.initialized ? previousEvents.get(job.id) !== jobEventSignature(job) : previouslyDismissedIds.has(job.id))) unread.add(job.id);
   }
-  const ordered = [...jobs].sort((left, right) => Number(RUNNING_STATUSES.has(right.status)) - Number(RUNNING_STATUSES.has(left.status)) || right.createdAt - left.createdAt || left.id.localeCompare(right.id));
+  // Keep the notification stream chronological. Running state controls the
+  // polling cadence, not the position of an event in the user's history.
+  const ordered = [...jobs].sort((left, right) => right.createdAt - left.createdAt || right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
   return { jobs: ordered, unreadIds: [...unread], initialized: true };
 }
 

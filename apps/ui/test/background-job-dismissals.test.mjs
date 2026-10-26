@@ -11,6 +11,7 @@ async function load(file) {
 const notices = await load('apps/ui/src/illustrations/background-job-dismissals.ts');
 const state = await load('apps/ui/src/illustrations/background-job-state.ts');
 const job = (id, status = 'succeeded', extra = {}) => ({ id, status, projectId: 'qa', projectName: '办公室插图验收', purpose: 'cover', targetId: null, assetId: status === 'succeeded' ? 'asset-' + id : null, error: null, createdAt: 1, updatedAt: 2, ...extra });
+const batch = (id, status = 'completed', extra = {}) => ({ id, status, projectId: 'qa', projectName: '办公室插图验收', total: 2, succeeded: status === 'completed' ? 2 : 0, failed: status === 'completed_with_failures' ? 1 : 0, cancelled: status === 'cancelled' ? 1 : 0, cancelRequested: false, createdAt: 1, updatedAt: 2, ...extra });
 const storage = () => { let value = null; return { getItem: () => value, setItem: (_key, next) => { value = next; } }; };
 
 test('notice event identity includes status/revision/result/error but never persists error contents', () => {
@@ -39,6 +40,16 @@ test('queued/sent/running are never hidden even if passed a matching dismissal s
 test('unsuccessful-event clear includes exactly failed/cancelled/unknown/abandoned', () => {
   for (const status of ['queued', 'sent', 'running', 'succeeded']) assert.equal(notices.isUnsuccessfulJob(job('keep', status)), false);
   for (const status of ['failed', 'cancelled', 'unknown', 'abandoned']) assert.equal(notices.isUnsuccessfulJob(job('clear', status)), true);
+});
+
+test('batch notifications are dismissible only after completion and failed batches join failure cleanup', () => {
+  for (const status of ['queued', 'running', 'cancelling']) assert.equal(notices.canDismissBatch(batch('active', status)), false);
+  assert.equal(notices.canDismissBatch(batch('done', 'completed')), true);
+  for (const status of ['completed_with_failures', 'cancelled']) assert.equal(notices.isUnsuccessfulBatch(batch('failed', status)), true);
+  assert.equal(notices.isUnsuccessfulBatch(batch('done', 'completed')), false);
+  const current = batch('done', 'completed_with_failures', { updatedAt: 11, failed: 2 });
+  assert.equal(notices.batchEventSignature(current), `batch:${JSON.stringify(['done', 'completed_with_failures', 11, 0, 2, 0])}`);
+  assert.deepEqual(notices.batchHistoryDeleteSelection(current), { projectId: 'qa', batchId: 'done', expectedStatus: 'completed_with_failures', expectedUpdatedAt: 11 });
 });
 
 test('confirmation freezes exact events and excludes later arrivals and same-id new results', () => {
@@ -91,6 +102,11 @@ test('reloaded cleared history is quiet but a newer result for the same job is u
   const reopenedAfterCompletion = state.updateBackgroundJobs(state.initialBackgroundJobs(), [completed, job('old-history')], dismissed);
   assert.deepEqual(reopenedAfterCompletion.unreadIds, ['one']);
   assert.deepEqual(state.updateBackgroundJobs({ ...snapshot, unreadIds: [] }, snapshot.jobs, dismissed).unreadIds, []);
+});
+
+test('ordinary notifications stay in execution order even when a newer job is active', () => {
+  const rows = [job('old', 'succeeded', { createdAt: 10, updatedAt: 10 }), job('new-active', 'running', { createdAt: 20, updatedAt: 20 }), job('middle', 'failed', { createdAt: 15, updatedAt: 15 })];
+  assert.deepEqual(state.updateBackgroundJobs(state.initialBackgroundJobs(), rows).jobs.map(item => item.id), ['new-active', 'middle', 'old']);
 });
 
 test('same-status result revisions and error changes are new events and clearing removes their unread badge', () => {

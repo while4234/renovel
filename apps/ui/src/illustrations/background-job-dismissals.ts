@@ -1,8 +1,10 @@
-import type { ImageHistoryDeleteSelection, ImageJobOverviewEntry } from "@renovel/contracts/illustration";
+import type { IllustrationBatchHistoryDeleteSelection, IllustrationBatchOverviewEntry, ImageHistoryDeleteSelection, ImageJobOverviewEntry } from "@renovel/contracts/illustration";
 
 export const JOB_DISMISSALS_STORAGE_KEY = "renovel.illustration-job-dismissals.v1";
 const DISMISSIBLE_STATUSES = new Set<ImageJobOverviewEntry["status"]>(["succeeded", "failed", "cancelled", "unknown", "abandoned"]);
 const UNSUCCESSFUL_STATUSES = new Set<ImageJobOverviewEntry["status"]>(["failed", "cancelled", "unknown", "abandoned"]);
+const BATCH_DISMISSIBLE_STATUSES = new Set<IllustrationBatchOverviewEntry["status"]>(["completed", "completed_with_failures", "cancelled"]);
+const UNSUCCESSFUL_BATCH_STATUSES = new Set<IllustrationBatchOverviewEntry["status"]>(["completed_with_failures", "cancelled"]);
 export type NoticeStorage = Pick<Storage, "getItem" | "setItem">;
 
 /** A comparison fingerprint, not a security hash. Error text is never persisted. */
@@ -22,6 +24,14 @@ export function canDismissJob(job: ImageJobOverviewEntry): boolean {
 
 export function isUnsuccessfulJob(job: ImageJobOverviewEntry): boolean {
   return UNSUCCESSFUL_STATUSES.has(job.status);
+}
+
+export function canDismissBatch(batch: IllustrationBatchOverviewEntry): boolean {
+  return BATCH_DISMISSIBLE_STATUSES.has(batch.status);
+}
+
+export function isUnsuccessfulBatch(batch: IllustrationBatchOverviewEntry): boolean {
+  return UNSUCCESSFUL_BATCH_STATUSES.has(batch.status);
 }
 
 /** Include the event revision so a later result for a cleared unknown job reappears. */
@@ -64,6 +74,14 @@ export function retireLegacyDismissals(storage: NoticeStorage, acknowledged: Rea
 
 export function historyDeleteSelection(job: ImageJobOverviewEntry): ImageHistoryDeleteSelection {
   return { projectId: job.projectId, jobId: job.id, expectedStatus: job.status, expectedUpdatedAt: job.updatedAt };
+}
+
+export function batchEventSignature(batch: IllustrationBatchOverviewEntry): string {
+  return `batch:${JSON.stringify([batch.id, batch.status, batch.updatedAt, batch.succeeded, batch.failed, batch.cancelled])}`;
+}
+
+export function batchHistoryDeleteSelection(batch: IllustrationBatchOverviewEntry): IllustrationBatchHistoryDeleteSelection {
+  return { projectId: batch.projectId, batchId: batch.id, expectedStatus: batch.status, expectedUpdatedAt: batch.updatedAt };
 }
 
 /** Resolve only frozen events that are still dismissible; never consume a newer result. */

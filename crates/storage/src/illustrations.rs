@@ -172,6 +172,10 @@ CREATE TABLE IF NOT EXISTS illustration_deleted_prompt_drafts (
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  draft_id TEXT PRIMARY KEY REFERENCES image_prompt_drafts(id) ON DELETE CASCADE,
  deleted_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS illustration_deleted_batches (
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ batch_id TEXT PRIMARY KEY,
+ deleted_at INTEGER NOT NULL);
 "#;
 
 /// Backfill only unambiguous historical single portraits. A NULL row records an
@@ -2143,7 +2147,11 @@ impl Storage {
         let connection = self.read_lock()?;
         let payload: String = connection
             .query_row(
-                "SELECT payload_json FROM illustration_batches WHERE id=?1",
+                "SELECT b.payload_json FROM illustration_batches b
+                 WHERE b.id=?1 AND NOT EXISTS(
+                   SELECT 1 FROM illustration_deleted_batches d
+                   WHERE d.project_id=b.project_id AND d.batch_id=b.id
+                 )",
                 [id.to_string()],
                 |row| row.get(0),
             )
@@ -2161,7 +2169,12 @@ impl Storage {
     ) -> Result<Vec<IllustrationBatch>, StorageError> {
         let connection = self.read_lock()?;
         let mut statement = connection.prepare(
-            "SELECT payload_json FROM illustration_batches WHERE project_id=?1 ORDER BY updated_at DESC,id DESC",
+            "SELECT b.payload_json FROM illustration_batches b
+             WHERE b.project_id=?1 AND NOT EXISTS(
+               SELECT 1 FROM illustration_deleted_batches d
+               WHERE d.project_id=b.project_id AND d.batch_id=b.id
+             )
+             ORDER BY b.updated_at DESC,b.id DESC",
         )?;
         let payloads = statement
             .query_map([project_id.to_string()], |row| row.get::<_, String>(0))?

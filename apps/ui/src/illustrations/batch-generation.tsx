@@ -13,12 +13,12 @@ function records(value: unknown): Record<string, unknown>[] {
 }
 function text(value: unknown, fallback = ""): string { return typeof value === "string" ? value : fallback; }
 function number(value: unknown, fallback: number): number { return typeof value === "number" && Number.isFinite(value) ? value : fallback; }
-function sceneNumberMap(options: IllustrationBatchOptions): Map<string, number> {
+function sceneNumberMap(scenes: Scene[]): Map<string, number> {
   const counts = new Map<string, number>();
-  return new Map(options.scenes.map(row => {
-    const next = (counts.get(row.scene.source.chapterId) ?? 0) + 1;
-    counts.set(row.scene.source.chapterId, next);
-    return [row.scene.id, next] as const;
+  return new Map(scenes.map(scene => {
+    const next = (counts.get(scene.source.chapterId) ?? 0) + 1;
+    counts.set(scene.source.chapterId, next);
+    return [scene.id, next] as const;
   }));
 }
 function sceneChapterLabel(scene: Pick<Scene, "chapterOrder" | "chapterTitle">): string {
@@ -58,7 +58,7 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
   const [loading, setLoading] = useState(true);
   const [chapterPage, setChapterPage] = useState(1);
   const availableImageModels = useMemo(() => workspace.models.filter(model => mode === "image_to_image" ? Boolean(model.editModelId) : Boolean(model.generationModelId)), [mode, workspace.models]);
-  const numberByScene = useMemo(() => options ? sceneNumberMap(options) : new Map<string, number>(), [options]);
+  const numberByScene = useMemo(() => sceneNumberMap(options?.scenes.map(row => row.scene) ?? workspace.scenes), [options, workspace.scenes]);
   const host = typeof document === "undefined" ? null : document.querySelector<HTMLElement>(".renovel-illustrations");
 
   useEffect(() => {
@@ -80,7 +80,9 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
       setPromptAttempts(defaults.promptMaxAttempts ?? 2);
       setImageAttempts(defaults.imageMaxAttempts ?? 2);
       const running = nextOptions.batches.find(item => ["queued", "running", "cancelling"].includes(item.status));
-      if (running) { setBatch(running); onStarted(running); }
+      // A deep link may already provide a completed batch to inspect. Only
+      // fall back to the newest running batch when no batch was requested.
+      if (!initialBatch && running) { setBatch(running); onStarted(running); }
       setPromptModels(records(modelPayload.models).filter(model => {
         const kind = text(model.modelKind ?? model.model_kind).toLowerCase();
         const protocol = text(model.protocol).toLowerCase();
@@ -194,7 +196,7 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
       {batch ? <div className="ri-modal-content ri-batch-progress" aria-live="polite">
         <div className="ri-batch-summary"><strong>{batch.succeeded} / {batch.total} 个场景已完成</strong><span>{statusLabel(batch.status)}</span></div>
         <p className="ri-hint">成功场景会立即自动定位插入正文；关闭此窗口不会停止后台任务。</p>
-        <div className="ri-batch-scene-status">{batch.scenes.map(scene => <article key={scene.id}><div><strong>{scene.sceneId}</strong><span data-status={scene.status}>{statusLabel(scene.status)}</span></div><small>提示词 {scene.promptAttempts} 次 · 生图 {scene.imageAttempts} 次</small>{scene.error ? <p className="ri-notice-error">{scene.error}</p> : null}</article>)}</div>
+        <div className="ri-batch-scene-status">{batch.scenes.map(batchScene => { const option = options?.scenes.find(row => row.scene.id === batchScene.sceneId); const workspaceScene = workspace.scenes.find(scene => scene.id === batchScene.sceneId); const scene = option?.scene ?? workspaceScene; const label = scene ? sceneDisplayLabel(scene, numberByScene.get(scene.id) ?? 1) : `第${batchScene.chapterOrder + 1}章 场景分类待读取`; return <article key={batchScene.id}><div><strong>{label}</strong><span data-status={batchScene.status}>{statusLabel(batchScene.status)}</span></div><small>提示词 {batchScene.promptAttempts} 次 · 生图 {batchScene.imageAttempts} 次</small>{batchScene.error ? <p className="ri-notice-error">{batchScene.error}</p> : null}</article>; })}</div>
         {batch.status === "running" || batch.status === "cancelling" || batch.status === "queued" ? <footer><button type="button" className="ri-danger" disabled={busy || batch.cancelRequested} onClick={() => void cancel()}>{batch.cancelRequested ? "正在取消…" : "取消批次"}</button></footer> : null}
       </div> : <div className="ri-modal-content ri-batch-content">
         {loading ? <p role="status">正在读取可生成场景…</p> : <>

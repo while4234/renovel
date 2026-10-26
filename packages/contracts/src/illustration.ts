@@ -11,6 +11,19 @@ export interface ImageHistoryDeleteSelection {
 
 export interface ImageHistoryDeleteRequest {
   jobs: Array<ImageHistoryDeleteSelection>;
+  batches?: Array<IllustrationBatchHistoryDeleteSelection>;
+}
+
+export interface IllustrationBatchHistoryDeleteSelection {
+  projectId: string;
+  batchId: string;
+  expectedStatus: "queued" | "running" | "cancelling" | "completed" | "completed_with_failures" | "cancelled";
+  expectedUpdatedAt: number;
+}
+
+export interface IllustrationBatchHistoryDeleteSkipped {
+  batchId: string;
+  reason: "active" | "changed" | "missing";
 }
 
 export interface ImageHistoryDeleteSkipped {
@@ -22,6 +35,8 @@ export interface ImageHistoryDeleteResult {
   deletedJobIds: Array<string>;
   deletedPromptDraftIds: Array<string>;
   skipped: Array<ImageHistoryDeleteSkipped>;
+  deletedBatchIds?: Array<string>;
+  skippedBatches?: Array<IllustrationBatchHistoryDeleteSkipped>;
 }
 
 export interface ImageHistoryAbandonResponse {
