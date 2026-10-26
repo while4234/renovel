@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { IllustrationClient, CreateIllustrationBatchInput } from "./client";
-import { IMAGE_STYLES, preferredImageSize, resolutionOptions, sizesForResolution } from "./state";
+import { Pager } from "./components";
+import { DEFAULT_ILLUSTRATION_SIZE, IMAGE_STYLES, preferredImageSize, resolutionOptions, sizesForResolution } from "./state";
 import type { Capabilities, IllustrationBatch, IllustrationBatchOptions, ImageModel, GenerationMode, Scene, StyleId } from "./types";
 
 type CatalogOption = { id: string; name: string };
+const BATCH_CHAPTER_PAGE_SIZE = 5;
 
 function records(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(item => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[] : [];
@@ -42,7 +44,7 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
   const [promptModelId, setPromptModelId] = useState("");
   const [promptTemplateId, setPromptTemplateId] = useState("");
   const [imageModelId, setImageModelId] = useState("");
-  const [requestedSize, setRequestedSize] = useState("1024x1536");
+  const [requestedSize, setRequestedSize] = useState(DEFAULT_ILLUSTRATION_SIZE);
   const [resolution, setResolution] = useState("");
   const [capabilities, setCapabilities] = useState<Capabilities>({ sizes: [], modes: [] });
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -54,6 +56,7 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [chapterPage, setChapterPage] = useState(1);
   const availableImageModels = useMemo(() => workspace.models.filter(model => mode === "image_to_image" ? Boolean(model.editModelId) : Boolean(model.generationModelId)), [mode, workspace.models]);
   const numberByScene = useMemo(() => options ? sceneNumberMap(options) : new Map<string, number>(), [options]);
   const host = typeof document === "undefined" ? null : document.querySelector<HTMLElement>(".renovel-illustrations");
@@ -85,8 +88,10 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
         return kind !== "image" && protocol !== "openai_images" && provider !== "custom_image";
       }).map(model => ({ id: text(model.id), name: text(model.name ?? model.displayName, "提示词模型") })).filter(model => model.id));
       setTemplates(records(templatePayload.templates).map(template => ({ id: text(template.id), name: text(template.name, "未命名模板") })).filter(template => template.id));
-      const initial = new Set(nextOptions.scenes.filter(row => row.textToImageSelectable).map(row => row.scene.id));
-      setSelected(initial);
+      // Keep the batch empty by default so the user explicitly chooses the
+      // chapters/scenes to generate. The old default silently queued every
+      // selectable scene, which made a large batch easy to start by mistake.
+      setSelected(new Set());
       setLoading(false);
     }).catch(reason => { if (active) { setError(reason instanceof Error ? reason.message : String(reason)); setLoading(false); } });
     return () => { active = false; };
@@ -131,6 +136,12 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
     const rows = options?.scenes ?? [];
     return [...new Map(rows.map(row => [row.scene.source.chapterId, row.scene])).values()].sort((left, right) => left.chapterOrder - right.chapterOrder);
   }, [options]);
+  const chapterPages = Math.max(1, Math.ceil(chapters.length / BATCH_CHAPTER_PAGE_SIZE));
+  const currentChapterPage = Math.min(chapterPage, chapterPages);
+  const visibleChapters = chapters.slice((currentChapterPage - 1) * BATCH_CHAPTER_PAGE_SIZE, currentChapterPage * BATCH_CHAPTER_PAGE_SIZE);
+  useEffect(() => {
+    setChapterPage(previous => Math.min(previous, chapterPages));
+  }, [chapterPages]);
   const selectedCount = selected.size;
   const toggleScene = (rowId: string, checked: boolean) => setSelected(previous => { const next = new Set(previous); if (checked) next.add(rowId); else next.delete(rowId); return next; });
   const selectAll = () => setSelected(new Set(selectable.map(row => row.scene.id)));
@@ -141,13 +152,14 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
   };
   const changeMode = (nextMode: GenerationMode) => {
     setMode(nextMode);
+    // Changing mode changes the availability rules, so require an explicit
+    // selection again instead of carrying an implicit all-scenes selection.
+    setSelected(new Set());
     if (nextMode === "text_to_image") {
       setStyleId("photorealistic");
-      setSelected(new Set(options?.scenes.filter(row => row.textToImageSelectable).map(row => row.scene.id) ?? []));
       return;
     }
     const rows = options?.scenes.filter(row => row.imageToImageSelectable) ?? [];
-    setSelected(new Set(rows.map(row => row.scene.id)));
     setParticipants(previous => {
       const next = { ...previous };
       rows.forEach(row => { next[row.scene.id] = [...row.eligibleCharacterIds]; });
@@ -186,16 +198,16 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
         {batch.status === "running" || batch.status === "cancelling" || batch.status === "queued" ? <footer><button type="button" className="ri-danger" disabled={busy || batch.cancelRequested} onClick={() => void cancel()}>{batch.cancelRequested ? "正在取消…" : "取消批次"}</button></footer> : null}
       </div> : <div className="ri-modal-content ri-batch-content">
         {loading ? <p role="status">正在读取可生成场景…</p> : <>
-          <section className="ri-batch-selection"><div className="ri-section-heading"><div><h3>选择章节和场景</h3><p className="ri-hint">已选 {selectedCount} 个，可选 {selectable.length} 个；已有插图的场景无法勾选。</p><p className="ri-hint">文生图不要求确认场景角色；图生图只需场景中至少一名角色有主立绘，默认勾选所有可用主立绘角色。</p></div><div className="ri-actions"><button type="button" onClick={selectAll}>一键全选</button><button type="button" onClick={invert}>一键反选</button></div></div>
-             <div className="ri-batch-tree">{chapters.map(chapter => { const rows = options?.scenes.filter(row => row.scene.source.chapterId === chapter.source.chapterId) ?? []; const available = rows.filter(row => mode === "image_to_image" ? row.imageToImageSelectable : row.textToImageSelectable); const checked = available.length > 0 && available.every(row => selected.has(row.scene.id)); return <section key={chapter.source.chapterId}><label className="ri-batch-chapter"><input type="checkbox" checked={checked} disabled={!available.length} onChange={event => selectChapter(chapter.source.chapterId, event.target.checked)} /><strong>{sceneChapterLabel(chapter)}</strong><small>{available.length} 个可选</small></label>{rows.map(row => <label className={`ri-batch-scene-row${selected.has(row.scene.id) ? " ri-selected" : ""}${row.locked || (mode === "image_to_image" && !row.imageToImageSelectable) ? " ri-batch-locked" : ""}`} key={row.scene.id}><input type="checkbox" checked={selected.has(row.scene.id)} disabled={row.locked || !(mode === "image_to_image" ? row.imageToImageSelectable : row.textToImageSelectable)} onChange={event => toggleScene(row.scene.id, event.target.checked)} /><span><strong>{sceneDisplayLabel(row.scene, numberByScene.get(row.scene.id) ?? 1)}</strong><small>{row.lockReason ?? (mode === "image_to_image" && !row.imageToImageSelectable ? "没有可用的主立绘角色" : "可生成")}</small></span></label>)}</section>; })}</div>
-          </section>
           <section className="ri-batch-settings"><h3>生成设置</h3><div className="ri-form-grid"><label className="ri-field"><span>提示词模板</span><select value={promptTemplateId} onChange={event => setPromptTemplateId(event.target.value)}><option value="">使用默认生图提示词模板</option>{templates.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select></label><label className="ri-field"><span>提示词模型</span><select value={promptModelId} onChange={event => setPromptModelId(event.target.value)}><option value="">使用默认提示词模型</option>{promptModels.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}</select></label></div>
             <div className="ri-segment" aria-label="批量生成方式"><button type="button" aria-pressed={mode === "text_to_image"} className={mode === "text_to_image" ? "ri-active" : ""} onClick={() => changeMode("text_to_image")}>文生图</button><button type="button" aria-pressed={mode === "image_to_image"} className={mode === "image_to_image" ? "ri-active" : ""} onClick={() => changeMode("image_to_image")}>图生图</button></div>
-            {mode === "text_to_image" ? <fieldset className="ri-style-field"><legend>画面风格</legend><div className="ri-style-grid">{IMAGE_STYLES.map(style => <button type="button" key={style.id} aria-pressed={styleId === style.id} className={styleId === style.id ? "ri-active" : ""} onClick={() => setStyleId(style.id)}><strong>{style.label}</strong><small>{style.description}</small></button>)}</div></fieldset> : <p className="ri-notice">图生图沿用角色主立绘的原图风格。每个场景默认选择全部有主立绘的角色，可在下方取消部分角色。</p>}
-             {mode === "image_to_image" ? <div className="ri-batch-participants">{(options?.scenes.filter(row => selected.has(row.scene.id)) ?? []).map(row => <fieldset key={row.scene.id}><legend>{sceneDisplayLabel(row.scene, numberByScene.get(row.scene.id) ?? 1)}</legend>{row.eligibleCharacterIds.map(id => { const selectedIds = participants[row.scene.id] ?? row.eligibleCharacterIds; const checked = selectedIds.includes(id); const character = options?.characters.find(item => item.id === id); return <label key={id}><input type="checkbox" checked={checked} disabled={checked && selectedIds.length <= 1} onChange={event => setParticipants(previous => ({ ...previous, [row.scene.id]: event.target.checked ? [...new Set([...(previous[row.scene.id] ?? row.eligibleCharacterIds), id])] : (previous[row.scene.id] ?? row.eligibleCharacterIds).filter(value => value !== id) }))} /><span>{character?.name ?? id}</span><small>{checked && selectedIds.length <= 1 ? "至少保留一个主立绘角色" : "已有主立绘"}</small></label>; })}</fieldset>)}</div> : null}
+            {mode === "text_to_image" ? <fieldset className="ri-style-field"><legend>画面风格</legend><div className="ri-style-grid">{IMAGE_STYLES.map(style => <button type="button" key={style.id} aria-pressed={styleId === style.id} className={styleId === style.id ? "ri-active" : ""} onClick={() => setStyleId(style.id)}><strong>{style.label}</strong><small>{style.description}</small></button>)}</div></fieldset> : <p className="ri-notice">图生图沿用角色主立绘的原图风格。勾选场景后会默认选择该场景全部有主立绘的角色，可在下方取消部分角色。</p>}
+            {mode === "image_to_image" ? <div className="ri-batch-participants">{(options?.scenes.filter(row => selected.has(row.scene.id)) ?? []).map(row => <fieldset key={row.scene.id}><legend>{sceneDisplayLabel(row.scene, numberByScene.get(row.scene.id) ?? 1)}</legend>{row.eligibleCharacterIds.map(id => { const selectedIds = participants[row.scene.id] ?? row.eligibleCharacterIds; const checked = selectedIds.includes(id); const character = options?.characters.find(item => item.id === id); return <label key={id}><input type="checkbox" checked={checked} disabled={checked && selectedIds.length <= 1} onChange={event => setParticipants(previous => ({ ...previous, [row.scene.id]: event.target.checked ? [...new Set([...(previous[row.scene.id] ?? row.eligibleCharacterIds), id])] : (previous[row.scene.id] ?? row.eligibleCharacterIds).filter(value => value !== id) }))} /><span>{character?.name ?? id}</span><small>{checked && selectedIds.length <= 1 ? "至少保留一个主立绘角色" : "已有主立绘"}</small></label>; })}</fieldset>)}</div> : null}
             <div className="ri-form-grid"><label className="ri-field"><span>生图模型</span><select value={imageModelId} disabled={!availableImageModels.length} onChange={event => setImageModelId(event.target.value)}>{availableImageModels.map(model => <option value={model.id} key={model.id}>{model.name}</option>)}</select>{!availableImageModels.length ? <small className="ri-hint">当前模式没有可用的生图模型。</small> : null}</label><label className="ri-field"><span>画面尺寸</span><select value={requestedSize} onChange={event => setRequestedSize(event.target.value)}>{sizesForResolution(capabilities, resolution).map(option => <option value={option.size} key={option.size}>{option.ratio} · {option.size.replace("x", " × ")}</option>)}</select></label></div>
             <div className="ri-form-grid"><label className="ri-field"><span>并发场景数（1–8）</span><input type="number" min={1} max={8} value={concurrency} onChange={event => setConcurrency(Math.min(8, Math.max(1, number(event.target.value, 2))))} /></label><label className="ri-field"><span>提示词最多尝试（含首次）</span><input type="number" min={1} max={5} value={promptAttempts} onChange={event => setPromptAttempts(Math.min(5, Math.max(1, number(event.target.value, 2))))} /></label><label className="ri-field"><span>生图最多尝试（含首次）</span><input type="number" min={1} max={5} value={imageAttempts} onChange={event => setImageAttempts(Math.min(5, Math.max(1, number(event.target.value, 2))))} /></label></div>
-            <p className="ri-hint">文生图和图生图都会自动使用所选提示词模板的改写规则作为基础上下文；用户补充要求会在其后追加并优先覆盖剧情设定。图生图不重复描述参考立绘角色的外貌，未绑定参考图的路人等角色仍可按剧情描述。</p>
+            <p className="ri-hint">文生图和图生图都会自动使用所选提示词模板的改写规则作为基础上下文；用户补充要求会在其后追加并优先覆盖剧情设定。图生图不重复描述参考立绘角色的静态外貌，角色立绘默认沿用参考图表情；场景插画会按剧情和高优先级改写要求描述表情，模板可以修改或禁止表情，模型会按规则处理。未绑定参考图的路人等角色仍可按剧情描述。</p>
+          </section>
+          <section className="ri-batch-selection"><div className="ri-section-heading"><div><h3>选择章节和场景</h3><p className="ri-hint">已选 {selectedCount} 个，可选 {selectable.length} 个；默认不选择任何场景，请手动勾选。已有插图的场景无法勾选。</p><p className="ri-hint">文生图不要求确认场景角色；图生图只需场景中至少一名角色有主立绘，选中场景后默认勾选其可用主立绘角色。</p></div><div className="ri-actions"><button type="button" onClick={selectAll}>一键全选</button><button type="button" onClick={invert}>一键反选</button></div></div>
+             <div className="ri-batch-tree">{visibleChapters.map(chapter => { const rows = options?.scenes.filter(row => row.scene.source.chapterId === chapter.source.chapterId) ?? []; const available = rows.filter(row => mode === "image_to_image" ? row.imageToImageSelectable : row.textToImageSelectable); const checked = available.length > 0 && available.every(row => selected.has(row.scene.id)); return <section key={chapter.source.chapterId}><label className="ri-batch-chapter"><input type="checkbox" checked={checked} disabled={!available.length} onChange={event => selectChapter(chapter.source.chapterId, event.target.checked)} /><strong>{sceneChapterLabel(chapter)}</strong><small>{available.length} 个可选</small></label>{rows.map(row => <label className={`ri-batch-scene-row${selected.has(row.scene.id) ? " ri-selected" : ""}${row.locked || (mode === "image_to_image" && !row.imageToImageSelectable) ? " ri-batch-locked" : ""}`} key={row.scene.id}><input type="checkbox" checked={selected.has(row.scene.id)} disabled={row.locked || !(mode === "image_to_image" ? row.imageToImageSelectable : row.textToImageSelectable)} onChange={event => toggleScene(row.scene.id, event.target.checked)} /><span><strong>{sceneDisplayLabel(row.scene, numberByScene.get(row.scene.id) ?? 1)}</strong><small>{row.lockReason ?? (mode === "image_to_image" && !row.imageToImageSelectable ? "没有可用的主立绘角色" : "可生成")}</small></span></label>)}</section>; })}</div>{chapterPages > 1 ? <Pager page={currentChapterPage} totalPages={chapterPages} total={chapters.length} onChange={setChapterPage} showJump /> : null}
           </section>
         </>}
         {error ? <p className="ri-notice ri-notice-error" role="alert">{error}</p> : null}

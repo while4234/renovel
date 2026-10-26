@@ -47,8 +47,10 @@ do not claim that it examined image pixels. Actual reference image bytes go only
 to the image-edit endpoint when the user starts image generation.
 
 Image-to-image changes only what the user explicitly requests. Unspecified setting,
-action, props and composition remain those of the references. Novel context may
-clarify identity but must not introduce a new plot or replace the original scene.
+action, props and composition remain those of the references. Scene expressions are
+handled separately: when plot evidence or user instructions provide an expression,
+the scene prompt describes it even if the reference expression differs. Novel context
+may clarify identity but must not introduce a new plot or replace the original scene.
 For example, a request to soften morning light changes only light. Undescribed
 reference details are expressed as "preserve the reference", never invented.
 
@@ -98,7 +100,14 @@ appearance descriptions for those bound characters. Unbound incidental character
 such as passersby may still receive appearance descriptions from the plot. Clothing,
 action, setting, props and composition come from the plot material and these
 higher-priority requirements. The prompt must not say that clothing remains consistent
-with the reference image. The system prefix precedes
+with the reference image. For image-to-image character portraits, the reference
+expression is kept by default and is not repeated in the prompt. For image-to-image
+scene illustrations, expression is a scene state rather than reference appearance:
+an expression supported by the plot or user instructions must be described even when
+the reference is expressionless. Template rewrite rules and user supplements may
+change or prohibit an expression; the model handles the conflict and omits a
+prohibited expression instead of replacing it with another specific expression. The
+system prefix precedes
 the built-in drawing rules; a nonempty suffix is a final system message. Provider
 adapters retain these system sections using their supported protocol layout.
 Built-in purpose, participant, size, style and image-edit constraints remain in

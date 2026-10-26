@@ -1545,3 +1545,14 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Final artifact hashes: portable EXE `AECCDB12B9FBBF78A36986A9695F0DC45849E59663A2CE76AF27FD245216C00D`; NSIS `1ADD0B4D428599173310CBFE136E11A0190F029B2FAF1105AC61BBBC8AC1DB1C`; Android APK `5A7586AAD09A20ED3098A93934C6C2D98B5D43804FB98CCFD494F960E23620C1`.
 - Acceptance evidence remains under ignored `.codex/acceptance-image/20261026-final-*`; Android generation functionality is left for the user's own device test per project rules.
 - Implementation commit: `02b1bf5` (`feat: compose illustration rewrite context`); handoff commits `47abc54` and `4a02141` were pushed to `origin/main`.
+
+
+## 2026-10-26 — Expression-aware illustration prompt composition
+
+- Refined illustration prompt composition so the selected template rewrite rules become the first user requirement context and manual supplementation follows them. The combined requirements outrank plot settings.
+- Made the model system prompt explicit about expression policy. Character-portrait image-to-image prompts keep the reference expression by default; scene image-to-image prompts describe plot/high-priority expressions even when the reference is expressionless. If rewrite rules or supplementation prohibit an expression, the model omits it directly. The app does not perform a fixed string replacement.
+- Kept reference-bound image-to-image roles free of face, facial-feature, face-shape, hairstyle, skin-tone, body-shape, and reference-clothing wording. Unbound passersby and other incidental roles may still receive appearance descriptions. Text-to-image keeps explicit Korean-beauty, makeup, and fair-skin requirements.
+- Validation: cargo fmt; server prompt 17/17; server illustration integration 28/28; runtime illustration 35/35; UI typecheck; targeted illustration UI 50 passed, 24 skipped; strict release check passed.
+- Final release order was Android arm64 APK first, then Windows desktop installer. Android APK SHA-256: DCA8A4AEA37B8038D37D8E8DA637676C01D60AAFCE9C326B761E2F401A1351AB. Windows portable EXE SHA-256: 0A057F91B47D4AAB777FC13847CF52A5DD5E643E23B4F856F31104B6B5C989F7. Windows MSI SHA-256: 559E62BABAA4C20162D708A54F312FCAA902D557D93F00746F56C2D26D90930A. Windows NSIS SHA-256: DED7C0E8817068E28E69AB1E9C1EE3F19F25D1A3F6FE27CC3A6B8BA7AD30C965.
+- Android was freshly installed/launched on emulator-5554 and layout screenshots were retained under .codex/acceptance-image. Windows character/scene text-to-image and image-to-image prompts were accepted by the user; prompt screenshots are retained under the same ignored directory.
+- The full UI unit command was not claimed because two Node runners retained open handles in an earlier attempt; the targeted illustration suite passed cleanly. Unrelated work from another process remains unstaged.

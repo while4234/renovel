@@ -205,7 +205,13 @@ omits facial features, hairstyle, skin tone, body shape and other appearance
 descriptions for those bound characters. Unbound incidental characters such as
 passersby may still receive appearance descriptions from the plot. Clothing,
 action, setting, props and composition follow the plot and these requirements, so
-the prompt must not preserve reference-image clothing by default.
+the prompt must not preserve reference-image clothing by default. For image-to-image
+character portraits, the reference expression is kept by default and is not repeated
+in the prompt. For image-to-image scene illustrations, expression is a scene state:
+plot or user requirements should be described even when the reference is
+expressionless. Template rewrite rules and direct supplements can change or prohibit
+an expression; the model handles the conflict and omits a prohibited expression
+instead of replacing it with a different specific expression.
 Summary and identification sections remain outside this context. An absent
 selection uses the built-in template. Later changes to the global selection do not
 silently rewrite an existing draft. Snapshots without `rewriteContext` remain
