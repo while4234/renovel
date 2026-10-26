@@ -1568,3 +1568,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 - Delivery commit: 3bfb6f3 (ix: align illustration asset card actions) was pushed to origin/main without force-push after Android-first build order and dual-platform native acceptance.
 
+- Final clean verification: npm.cmd run release:check passed on source commit 0d9bf2d with sourceWorktreeDirty false; dev-finish completed with no new lessons.

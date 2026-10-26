@@ -23,7 +23,7 @@ Improve the project illustration asset library across Windows and Android. Asset
 - `node --test apps/ui/test/illustrations.test.mjs apps/ui/test/asset-deletion-ui.test.mjs`: 55 tests, 49 passed, 6 Chromium-environment skips, 0 failed.
 - `git diff --check`: passed.
 - Release order followed the user request: `npm.cmd run build:android:release` first, then `npm.cmd run build:desktop:installer`; both passed.
-- `npm.cmd run release:check`: passed (the pre-commit run reported only the expected dirty source worktree).
+- `npm.cmd run release:check`: passed after the final documentation commit with sourceWorktreeDirty: false.
 - Android arm64 APK was installed on `emulator-5554`, launched, and checked at 320x740, 390x844, 402x874, 440x956, 844x390 landscape, and 320x280 reduced height; display was restored to 390x844. Character, scene, and cover tabs show bottom-aligned actions and no scroll-overlap.
 - The freshly built Windows portable executable was launched, and the freshly built NSIS package was installed to `.codex/desktop-acceptance-install-20261026b`. The installed app was opened on the real `堕落女主成病娇，我只是想回家丫 - 晨光梦` project and its project asset library; character and scene cards showed aligned bottom actions, and scene cards showed disabled `已插入` state.
 
@@ -46,4 +46,5 @@ Improve the project illustration asset library across Windows and Android. Asset
 - Existing unrelated compiler warnings remain; required builds and release check pass.
 - Android functionality beyond layout remains the user's own device test per project rules.
 - The accepted source and documentation are committed and pushed. Rerun `release:check` on the clean committed tree and run the self-evolution finish hook.
+
 
