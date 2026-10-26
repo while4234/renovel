@@ -9,7 +9,7 @@ Status: ready_for_review
 Deliver character portrait batch generation and per-character/style existing-portrait skipping together with the other window's scene batch/default-dimension/random-selection changes. The user explicitly authorized this integrating window to commit and push all intended source to origin/main after combined acceptance.
 
 ## Current Position
-- Combined implementation, serial native release builds, installed native acceptance and final complete check:ci are passing. Android provider functionality remains user-owned.
+- Accepted implementation commit: ca3b338. Combined implementation, serial native release builds, installed native acceptance and final complete check:ci are passing. Android provider functionality remains user-owned.
 - Character batches support multi-style text generation, per-character image references, exact occurrence thresholds, cross-page selection, skip previews, persistent progress, retries/cancel/recovery, idempotency and reservations. Batch output never chooses a primary portrait automatically.
 - Scene changes are retained: capability-verified portrait defaults, category-prioritized per-chapter random selection and optional skipping of illustrated chapters. Earlier handoff failures are resolved.
 - Publication head and exact-head terminal CI result are recorded in the ignored acceptance directory's delivery.json after pushing. Consult that receipt and Git history; do not infer success from push alone.
