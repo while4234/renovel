@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { createPortal } from "react-dom";
 import type { IllustrationBatchOverviewEntry, ImageJobOverviewEntry, ImageJobOverviewResponse } from "@renovel/contracts/illustration";
 import type { IllustrationClient, ImageJobsChange } from "./client";
-import { BackgroundJobPoller, IMAGE_JOBS_CHANGED_EVENT, initialBackgroundJobs, updateBackgroundJobs } from "./background-job-state";
+import { BackgroundJobPoller, IMAGE_JOBS_CHANGED_EVENT, initialBackgroundJobs, orderBackgroundEvents, updateBackgroundJobs } from "./background-job-state";
 import { PURPOSE_LABELS, RUNNING_STATUSES } from "./state";
 import type { OpenView } from "./types";
 import { mountTaskNavigation, taskPanelViewport, type TaskPanelViewport } from "./background-job-layout";
@@ -58,6 +58,7 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
   const migrationRunning = useRef(false);
   const clearingRef = useRef(false);
   const deletedIds = useRef(new Set<string>());
+  const deletedBatchIds = useRef(new Set<string>());
   const confirmationRef = useRef<ClearConfirmation | null>(null);
   const confirmationOrigin = useRef<HTMLElement | null>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -100,7 +101,7 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
     const reader = new BackgroundJobPoller(
       async () => {
         const payload = await client.request<ImageJobOverviewResponse>("GET", "/api/illustration-jobs");
-        if (active) setBatchRows(payload.batches ?? []);
+        if (active) setBatchRows((payload.batches ?? []).filter(batch => !deletedBatchIds.current.has(batch.id)));
         return payload.jobs;
       },
       jobs => {
@@ -117,7 +118,8 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
       const change = (event as CustomEvent<ImageJobsChange | undefined>).detail;
       for (const id of change?.deletedJobIds ?? []) deletedIds.current.add(id);
       setSnapshot(previous => ({ ...previous, jobs: previous.jobs.filter(job => !deletedIds.current.has(job.id)), unreadIds: previous.unreadIds.filter(id => !deletedIds.current.has(id)) }));
-      if (change?.deletedBatchIds?.length) setBatchRows(previous => previous.filter(batch => !change.deletedBatchIds?.includes(batch.id)));
+      for (const id of change?.deletedBatchIds ?? []) deletedBatchIds.current.add(id);
+      setBatchRows(previous => previous.filter(batch => !deletedBatchIds.current.has(batch.id)));
       reader.invalidate();
     };
     window.addEventListener(IMAGE_JOBS_CHANGED_EVENT, changed);
@@ -154,7 +156,8 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
   const activeCount = snapshot.jobs.filter(job => RUNNING_STATUSES.has(job.status)).length;
   const activeBatchCount = batchRows.filter(batch => ["queued", "running", "cancelling"].includes(batch.status)).length;
   const visibleJobs = snapshot.jobs;
-  const visibleBatches = [...batchRows].sort((left, right) => right.createdAt - left.createdAt || right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
+  const visibleBatches = batchRows;
+  const orderedEvents = orderBackgroundEvents(visibleJobs, visibleBatches);
   const clearableJobs = visibleJobs.filter(canDismissJob);
   const clearableBatches = visibleBatches.filter(canDismissBatch);
   const unsuccessfulJobs = clearableJobs.filter(isUnsuccessfulJob);
@@ -162,13 +165,12 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
   const selectedJobs = matchingDismissalEvents(visibleJobs, selected, new Set());
   const selectedBatches = visibleBatches.filter(batch => canDismissBatch(batch) && selected.has(batchEventSignature(batch)));
   const selectedEventCount = selectedJobs.length + selectedBatches.length;
-  const pages = Math.max(1, Math.ceil(visibleJobs.length / 10));
+  const pages = Math.max(1, Math.ceil(orderedEvents.length / 10));
   const currentPage = Math.min(page, pages);
-  const pageJobs = visibleJobs.slice((currentPage - 1) * 10, currentPage * 10);
-  const selectableCurrentPageEvents = [
-    ...pageJobs.filter(canDismissJob).map(jobEventSignature),
-    ...visibleBatches.filter(canDismissBatch).map(batchEventSignature),
-  ];
+  const pageEvents = orderedEvents.slice((currentPage - 1) * 10, currentPage * 10);
+  const selectableCurrentPageEvents = pageEvents.flatMap(event => event.kind === "batch"
+    ? canDismissBatch(event.value) ? [batchEventSignature(event.value)] : []
+    : canDismissJob(event.value) ? [jobEventSignature(event.value)] : []);
   useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [currentPage]);
   const resetSelection = () => { setSelected(new Set()); setConfirmation(null); confirmationRef.current = null; };
   const closePanel = () => { if (clearingRef.current) return; openRef.current = false; setOpened(false); resetSelection(); requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true })); };
@@ -257,9 +259,14 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
         {noticeMessage ? <p className="ri-background-feedback" role="status">{noticeMessage}</p> : null}
         {error ? <div className="ri-background-error" role="status"><p>{error}</p><button type="button" onClick={() => void poller.current?.refresh()}>重新读取</button></div> : null}
          {!snapshot.initialized && !error ? <p className="ri-background-empty" role="status">正在读取图片任务…</p> : null}
-         {visibleBatches.map(batch => <article key={`batch-${batch.id}`} data-batch-id={batch.id} className="ri-background-batch"><div className="ri-background-job-row"><label className="ri-background-checkbox" title={canDismissBatch(batch) ? "选择此通知" : "进行中的批量任务不可清理"}><input type="checkbox" disabled={!canDismissBatch(batch)} checked={selected.has(batchEventSignature(batch))} aria-label={`选择${batch.projectName || "未命名项目"}的一键生成通知`} onChange={event => setSelected(previous => { const next = new Set(previous), signature = batchEventSignature(batch); if (event.target.checked) next.add(signature); else next.delete(signature); return next; })} /></label><div className="ri-background-job-title"><strong>{batch.projectName || "未命名项目"} · 一键生成</strong><span data-status={batch.status}>{BATCH_STATUS_LABELS[batch.status] ?? batch.status}</span></div></div><p>一键生成 · {new Date(batch.createdAt * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</p><p>已完成 {batch.succeeded} / {batch.total} 个场景 · 失败 {batch.failed} · 取消 {batch.cancelled}</p><div className="ri-background-job-actions"><button type="button" onClick={() => openBatch(batch)}>查看批次场景</button><button type="button" className="ri-background-delete" disabled={!canDismissBatch(batch)} onClick={() => askClear("single", [], [batch])}>删除通知</button></div></article>)}
          {snapshot.initialized && !visibleJobs.length && !visibleBatches.length ? <p className="ri-background-empty">当前没有图片任务记录。已保存的图片仍可在所属项目资产库中查看。</p> : null}
-        {pageJobs.map(job => <article key={job.id} data-job-id={job.id}>
+         {pageEvents.map(event => {
+           if (event.kind === "batch") {
+             const batch = event.value;
+             return <article key={`batch-${batch.id}`} data-batch-id={batch.id} className="ri-background-batch"><div className="ri-background-job-row"><label className="ri-background-checkbox" title={canDismissBatch(batch) ? "选择此通知" : "进行中的批量任务不可清理"}><input type="checkbox" disabled={!canDismissBatch(batch)} checked={selected.has(batchEventSignature(batch))} aria-label={`选择${batch.projectName || "未命名项目"}的一键生成通知`} onChange={event => setSelected(previous => { const next = new Set(previous), signature = batchEventSignature(batch); if (event.target.checked) next.add(signature); else next.delete(signature); return next; })} /></label><div className="ri-background-job-title"><strong>{batch.projectName || "未命名项目"} · 一键生成</strong><span data-status={batch.status}>{BATCH_STATUS_LABELS[batch.status] ?? batch.status}</span></div></div><p>一键生成 · {new Date(batch.createdAt * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</p><p>已完成 {batch.succeeded} / {batch.total} 个场景 · 失败 {batch.failed} · 取消 {batch.cancelled}</p><div className="ri-background-job-actions"><button type="button" onClick={() => openBatch(batch)}>查看批次场景</button><button type="button" className="ri-background-delete" disabled={!canDismissBatch(batch)} onClick={() => askClear("single", [], [batch])}>删除通知</button></div></article>;
+           }
+           const job = event.value;
+           return <article key={`job-${job.id}`} data-job-id={job.id}>
           <div className="ri-background-job-row"><label className="ri-background-checkbox" title={canDismissJob(job) ? "选择此通知" : "进行中的任务不可清理"}><input type="checkbox" disabled={!canDismissJob(job)} checked={selected.has(jobEventSignature(job))} aria-label={`选择${job.projectName || "未命名项目"}的${PURPOSE_LABELS[job.purpose]}通知`} onChange={event => setSelected(previous => {
             const next = new Set(previous), signature = jobEventSignature(job);
             if (event.target.checked) next.add(signature); else next.delete(signature);
@@ -269,7 +276,8 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
           {job.error ? <p className="ri-background-error">{job.error}</p> : null}
           {job.status === "unknown" ? <p>请求结果尚未确认，请进入项目核查。</p> : null}
           <div className="ri-background-job-actions"><button type="button" onClick={() => openProject(job)}>{job.status === "succeeded" ? "查看所属项目图片" : "打开所属项目插图"}</button><button type="button" className="ri-background-delete" disabled={!canDismissJob(job)} onClick={() => askClear("single", [job])}>删除通知</button></div>
-        </article>)}
+        </article>;
+         })}
       </div>
       {pages > 1 ? <nav className="ri-background-pages" aria-label="图片任务分页"><button type="button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button><span>{currentPage} / {pages}</span><button type="button" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}>下一页</button></nav> : null}
       </>}

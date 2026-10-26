@@ -109,6 +109,18 @@ test('ordinary notifications stay in execution order even when a newer job is ac
   assert.deepEqual(state.updateBackgroundJobs(state.initialBackgroundJobs(), rows).jobs.map(item => item.id), ['new-active', 'middle', 'old']);
 });
 
+test('batch and ordinary notifications share one chronological timeline and page boundary', () => {
+  const jobs = [job('new-single', 'running', { createdAt: 40 }), job('old-active', 'running', { createdAt: 10 })];
+  const batches = [batch('old-batch', 'completed', { createdAt: 20 }), batch('new-batch', 'running', { createdAt: 30 })];
+  const events = state.orderBackgroundEvents(jobs, batches);
+  assert.deepEqual(events.map(event => [event.kind, event.value.id]), [
+    ['job', 'new-single'], ['batch', 'new-batch'], ['batch', 'old-batch'], ['job', 'old-active'],
+  ]);
+  assert.deepEqual(events.slice(0, 2).map(event => event.value.id), ['new-single', 'new-batch']);
+  assert.deepEqual(jobs.map(item => item.id), ['new-single', 'old-active']);
+  assert.deepEqual(batches.map(item => item.id), ['old-batch', 'new-batch']);
+});
+
 test('same-status result revisions and error changes are new events and clearing removes their unread badge', () => {
   const old = job('one', 'failed', { error: 'original failure' });
   const dismissed = new Set([notices.jobEventSignature(old)]);

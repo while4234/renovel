@@ -1,10 +1,24 @@
-import type { ImageJobOverviewEntry } from "@renovel/contracts/illustration";
+import type { IllustrationBatchOverviewEntry, ImageJobOverviewEntry } from "@renovel/contracts/illustration";
 import { RUNNING_STATUSES } from "./state";
 import { canDismissJob, dismissedJobIds, isDismissedJob, jobEventSignature } from "./background-job-dismissals";
 
 export const IMAGE_JOBS_CHANGED_EVENT = "renovel:illustration-jobs:changed";
 export const ACTIVE_JOB_POLL_MS = 2_500;
 export const IDLE_JOB_POLL_MS = 15_000;
+
+export type BackgroundJobEvent =
+  | { kind: "job"; value: ImageJobOverviewEntry }
+  | { kind: "batch"; value: IllustrationBatchOverviewEntry };
+
+/** One timeline and pagination boundary for all image-task types. */
+export function orderBackgroundEvents(jobs: ImageJobOverviewEntry[], batches: IllustrationBatchOverviewEntry[]): BackgroundJobEvent[] {
+  const events: BackgroundJobEvent[] = [
+    ...jobs.map(value => ({ kind: "job" as const, value })),
+    ...batches.map(value => ({ kind: "batch" as const, value })),
+  ];
+  return events.sort((left, right) => right.value.createdAt - left.value.createdAt
+    || right.value.updatedAt - left.value.updatedAt || left.value.id.localeCompare(right.value.id));
+}
 
 export interface BackgroundJobSnapshot {
   jobs: ImageJobOverviewEntry[];

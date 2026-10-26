@@ -28,11 +28,11 @@ function sceneDisplayLabel(scene: Pick<Scene, "chapterOrder" | "chapterTitle" | 
   return `${sceneChapterLabel(scene)} 场景${sceneNumber}${scene.categoryName?.trim() ? ` ${scene.categoryName.trim()}` : ""}`;
 }
 function statusLabel(status: string): string {
-  return ({ queued: "等待中", prompting: "生成提示词", generating: "生成插图", placing: "插入正文", succeeded: "已完成", failed: "失败", cancelled: "已取消", unknown: "待核查", placement_pending: "插入待处理" } as Record<string, string>)[status] ?? status;
+  return ({ queued: "等待中", prompting: "生成提示词", generating: "生成插图", placing: "插入正文", running: "批量生成中", cancelling: "正在取消", completed: "已完成", completed_with_failures: "部分失败", succeeded: "已完成", failed: "失败", cancelled: "已取消", unknown: "待核查", placement_pending: "插入待处理" } as Record<string, string>)[status] ?? status;
 }
 
 export function BatchGenerationDialog({ projectId, client, workspace, initialBatch, onClose, onStarted }: {
-  projectId: string; client: IllustrationClient; workspace: { scenes: Scene[]; models: ImageModel[] };
+  projectId: string; client: IllustrationClient; workspace: { projectName?: string; scenes: Scene[]; models: ImageModel[] };
   initialBatch?: IllustrationBatch | null;
   onClose: () => void; onStarted: (batch: IllustrationBatch) => void;
 }) {
@@ -192,7 +192,7 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
   if (!host) return null;
   const body = <div className="ri-modal-mask ri-batch-modal-mask" role="dialog" aria-modal="true" aria-labelledby="ri-batch-title">
     <section className="ri-modal ri-batch-modal">
-      <header><div><p className="ri-eyebrow">场景插图</p><h2 id="ri-batch-title">{batch ? "一键生成进度" : "一键生成插图"}</h2></div><button type="button" onClick={onClose} disabled={busy && !batch}>关闭</button></header>
+      <header><div><p className="ri-eyebrow">{workspace.projectName ? `${workspace.projectName} · 场景插图` : "场景插图"}</p><h2 id="ri-batch-title">{batch ? "一键生成进度" : "一键生成插图"}</h2></div><button type="button" onClick={onClose} disabled={busy && !batch}>关闭</button></header>
       {batch ? <div className="ri-modal-content ri-batch-progress" aria-live="polite">
         <div className="ri-batch-summary"><strong>{batch.succeeded} / {batch.total} 个场景已完成</strong><span>{statusLabel(batch.status)}</span></div>
         <p className="ri-hint">成功场景会立即自动定位插入正文；关闭此窗口不会停止后台任务。</p>
