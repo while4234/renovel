@@ -218,8 +218,21 @@ impl IllustrationService {
         input: IllustrationInput,
         frozen: &IllustrationPromptContext,
     ) -> Result<IllustrationPromptContext, IllustrationError> {
+        self.rebuild_prompt_context_with_scene_policy(input, frozen, false)
+    }
+
+    pub(super) fn rebuild_prompt_context_with_scene_policy(
+        &self,
+        input: IllustrationInput,
+        frozen: &IllustrationPromptContext,
+        allow_unconfirmed_scene: bool,
+    ) -> Result<IllustrationPromptContext, IllustrationError> {
         match frozen.material_budget {
-            Some(budget) => self.prepare_prompt_context_with_budget(input, budget),
+            Some(budget) => self.prepare_prompt_context_with_scene_policy(
+                input,
+                budget,
+                allow_unconfirmed_scene,
+            ),
             None => self.prepare_prompt_context(input),
         }
     }
@@ -229,13 +242,33 @@ impl IllustrationService {
         input: PromptContextRequest,
         budget: usize,
     ) -> Result<IllustrationPromptContext, IllustrationError> {
+        self.prepare_prompt_context_with_scene_policy(input, budget, false)
+    }
+
+    /// Prepare frozen prompt material for a batch scene. A batch owns the
+    /// participant selection and therefore may use current scene candidates
+    /// before a user has persisted a scene draft.
+    pub fn prepare_batch_prompt_context_with_budget(
+        &self,
+        input: PromptContextRequest,
+        budget: usize,
+    ) -> Result<IllustrationPromptContext, IllustrationError> {
+        self.prepare_prompt_context_with_scene_policy(input, budget, true)
+    }
+
+    fn prepare_prompt_context_with_scene_policy(
+        &self,
+        input: PromptContextRequest,
+        budget: usize,
+        allow_unconfirmed_scene: bool,
+    ) -> Result<IllustrationPromptContext, IllustrationError> {
         if !(MIN_MATERIAL_BUDGET..=MAX_MATERIAL_BUDGET).contains(&budget) {
             return Err(invalid(
                 "Prompt material budget must be between 512 and 12000",
             ));
         }
         let input = self.canonical_input(input)?;
-        let references = self.validate_input(&input)?;
+        let references = self.validate_input_with_scene_policy(&input, allow_unconfirmed_scene)?;
         let (source, summaries) = self.current_summaries(input.project_id)?;
         let characters = self.character_index(input.project_id)?;
         let mut material = MaterialText {
@@ -283,7 +316,10 @@ impl IllustrationService {
             }
             "scene" => {
                 let scene = self.scene(input.project_id, input.target_id.as_deref().unwrap())?;
-                let draft = scene.draft.as_ref().unwrap();
+                let draft = scene
+                    .draft
+                    .as_ref()
+                    .filter(|draft| draft.source == scene.source);
                 let chapter = summaries
                     .iter()
                     .find(|row| row.chapter.id == scene.source.chapter_id)
@@ -293,13 +329,24 @@ impl IllustrationService {
                     .get(scene.source.start_byte.unwrap()..scene.source.end_byte.unwrap())
                     .ok_or_else(|| conflict("Scene location is no longer valid"))?
                     .to_owned();
+                let description = draft
+                    .map(|value| value.description.as_str())
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or(scene.evidence.as_str());
+                let revision = draft.map(|value| value.revision).unwrap_or_default();
                 material.required(&format!(
                     "Confirmed drawing description: {}\nScene draft revision: {}\n",
-                    draft.description, draft.revision
+                    description, revision
                 ))?;
                 scene_evidence = scene.evidence.clone();
-                let cast = draft
-                    .character_ids
+                let cast_ids = if !input.participant_character_ids.is_empty() {
+                    input.participant_character_ids.clone()
+                } else {
+                    draft
+                        .map(|value| value.character_ids.clone())
+                        .unwrap_or_default()
+                };
+                let cast = cast_ids
                     .iter()
                     .map(|id| {
                         characters

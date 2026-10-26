@@ -459,6 +459,31 @@ fn primary_portrait_ids(
         .collect()
 }
 
+fn canonical_scene_character_ids(
+    service: &IllustrationService,
+    project_id: EntityId,
+    character_ids: &[EntityId],
+) -> Result<Vec<EntityId>, IllustrationError> {
+    let mut seen = HashSet::new();
+    character_ids
+        .iter()
+        .map(|id| service.canonical_character_id(project_id, *id))
+        .collect::<Result<Vec<_>, _>>()
+        .map(|ids| ids.into_iter().filter(|id| seen.insert(*id)).collect())
+}
+
+pub(crate) fn batch_scene_character_ids(
+    service: &IllustrationService,
+    project_id: EntityId,
+    scene: &IllustrationScene,
+) -> Result<Vec<EntityId>, IllustrationError> {
+    let character_ids = match scene.draft.as_ref() {
+        Some(draft) if draft.characters_confirmed => &draft.character_ids,
+        _ => &scene.candidate_character_ids,
+    };
+    canonical_scene_character_ids(service, project_id, character_ids)
+}
+
 async fn batch_options(
     State(state): State<AppState>,
     Path(project_id): Path<EntityId>,
@@ -491,7 +516,7 @@ fn build_batch_options(state: AppState, project_id: EntityId) -> ApiResult {
     let portraits = primary_portrait_ids(&characters, &assets);
     let rows = scenes
         .into_iter()
-        .map(|scene| {
+        .map(|scene| -> Result<Value, IllustrationError> {
             let has_asset = assets.iter().any(|asset| {
                 asset.purpose == "scene" && asset.target_id.as_deref() == Some(scene.id.as_str())
             });
@@ -505,12 +530,12 @@ fn build_batch_options(state: AppState, project_id: EntityId) -> ApiResult {
             } else {
                 None
             };
-            let eligible_character_ids = scene
-                .draft
-                .as_ref()
-                .map(|draft| draft.character_ids.iter().filter(|id| portraits.contains_key(id)).copied().collect::<Vec<_>>())
-                .unwrap_or_default();
-            json!({
+            let scene_character_ids = batch_scene_character_ids(&service, project_id, &scene)?;
+            let eligible_character_ids = scene_character_ids
+                .into_iter()
+                .filter(|id| portraits.contains_key(id))
+                .collect::<Vec<_>>();
+            Ok(json!({
                 "scene": scene,
                 "hasAsset": has_asset,
                 "placementCount": placement_count,
@@ -522,9 +547,10 @@ fn build_batch_options(state: AppState, project_id: EntityId) -> ApiResult {
                 // image-to-image mode below.
                 "textToImageSelectable": !has_asset && !active_scene_ids.contains(&scene.id) && !scene.review_required,
                 "imageToImageSelectable": !has_asset && !active_scene_ids.contains(&scene.id) && !scene.review_required && !eligible_character_ids.is_empty(),
-            })
+            }))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
     let image_model_id = global_default_id(&store, "imageModelId")?;
     let prompt_model_id = global_default_id(&store, "illustrationPromptModelId")?;
     let prompt_template_id = global_default_id(&store, "illustrationPromptTemplateId")?;
@@ -695,16 +721,16 @@ async fn create_batch(
             return Err(invalid("所选场景尚未完成定位"));
         }
         let participant_ids = if request.mode == "image_to_image" {
-            let draft = scene.draft.as_ref().ok_or_else(|| {
-                invalid(format!("场景 {} 没有可用主立绘，无法使用图生图", scene.id))
-            })?;
+            let scene_character_ids =
+                batch_scene_character_ids(&service, project_id, scene).map_err(error)?;
             let selected = request
                 .participants_by_scene
                 .get(&scene.id)
-                .cloned()
+                .map(|ids| canonical_scene_character_ids(&service, project_id, ids))
+                .transpose()
+                .map_err(error)?
                 .unwrap_or_else(|| {
-                    draft
-                        .character_ids
+                    scene_character_ids
                         .iter()
                         .filter(|id| portraits.contains_key(id))
                         .copied()
@@ -719,7 +745,7 @@ async fn create_batch(
             }
             for id in &selected {
                 if !participant_seen.insert(*id)
-                    || !draft.character_ids.contains(id)
+                    || !scene_character_ids.contains(id)
                     || !portraits.contains_key(id)
                 {
                     return Err(invalid(format!("场景 {} 的图生图角色选择无效", scene.id)));
@@ -734,7 +760,11 @@ async fn create_batch(
                 .draft
                 .as_ref()
                 .filter(|draft| draft.characters_confirmed)
-                .map(|draft| draft.character_ids.clone())
+                .map(|draft| {
+                    canonical_scene_character_ids(&service, project_id, &draft.character_ids)
+                })
+                .transpose()
+                .map_err(error)?
                 .unwrap_or_default()
         };
         // Text-to-image keeps the scene participants in the frozen prompt
@@ -1224,6 +1254,7 @@ async fn run_batch_prompt(
         )?;
         return Ok(None);
     }
+    let mut last_error = None;
     for attempt in first_attempt..=batch.config.prompt_max_attempts {
         if batch_scene_cancelled(state, batch.id, token) {
             batch_scene_update(
@@ -1274,6 +1305,7 @@ async fn run_batch_prompt(
             &request_id,
             task.id,
             &guard.token,
+            true,
         )
         .await;
         drop(guard);
@@ -1299,6 +1331,7 @@ async fn run_batch_prompt(
             Err(response) => {
                 let cancelled =
                     token.is_cancelled() || batch_scene_cancelled(state, batch.id, token);
+                let failure = batch_error_response(response, "提示词生成");
                 store
                     .finish_illustration_prompt_task(
                         task.id,
@@ -1309,7 +1342,7 @@ async fn run_batch_prompt(
                         } else {
                             "PROMPT_FAILED"
                         }),
-                        Some(&batch_error_response(response, "提示词生成")),
+                        Some(&failure),
                     )
                     .map_err(|value| value.to_string())?;
                 if cancelled {
@@ -1321,7 +1354,8 @@ async fn run_batch_prompt(
                     )?;
                     return Ok(None);
                 }
-                scene.error = Some(format!("提示词第 {attempt} 次失败"));
+                last_error = Some(failure.clone());
+                scene.error = Some(format!("第 {attempt} 次：{failure}"));
                 scene.updated_at = batch_now();
                 store
                     .update_illustration_batch_scene(scene)
@@ -1329,15 +1363,20 @@ async fn run_batch_prompt(
             }
         }
     }
-    batch_scene_update(
-        store.as_ref(),
-        scene,
-        "failed",
-        Some(format!(
-            "提示词生成失败，已耗尽 {} 次尝试",
-            batch.config.prompt_max_attempts
-        )),
-    )?;
+    let message = last_error
+        .map(|failure| {
+            format!(
+                "提示词生成失败，已耗尽 {} 次尝试：{failure}",
+                batch.config.prompt_max_attempts
+            )
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "提示词生成失败，已耗尽 {} 次尝试",
+                batch.config.prompt_max_attempts
+            )
+        });
+    batch_scene_update(store.as_ref(), scene, "failed", Some(message))?;
     Ok(None)
 }
 
@@ -1403,7 +1442,7 @@ async fn run_batch_image(
         let (client, remote_id) = image_connection(state, &record, &mut request)
             .map_err(|response| batch_error_response(response, "生图配置"))?;
         let job = service
-            .create_job_with_remote_model(request, &remote_id, &record.config_hash)
+            .create_batch_job_with_remote_model(request, &remote_id, &record.config_hash)
             .map_err(|value| value.to_string())?;
         scene.image_job_id = Some(job.id);
         scene.updated_at = batch_now();
@@ -1695,6 +1734,7 @@ async fn generate_prompt(
         &request_id,
         task.id,
         &guard.token,
+        false,
     )
     .await;
     match result {
@@ -1741,6 +1781,7 @@ async fn run_prompt_attempt(
     request_id: &str,
     task_id: EntityId,
     token: &CancellationToken,
+    allow_unconfirmed_scene: bool,
 ) -> Result<ImagePromptDraft, Response> {
     validate_prompt_image_selection(state, input, image_model_id)?;
     let service = service(state)?;
@@ -1768,9 +1809,12 @@ async fn run_prompt_attempt(
     let material_budget =
         illustration_prompts::material_budget(&prompt_input, resolved.prompt_template.as_ref())
             .map_err(invalid)?;
-    let mut context = service
-        .prepare_prompt_context_with_budget(prompt_input.clone(), material_budget)
-        .map_err(error)?;
+    let mut context = if allow_unconfirmed_scene {
+        service.prepare_batch_prompt_context_with_budget(prompt_input.clone(), material_budget)
+    } else {
+        service.prepare_prompt_context_with_budget(prompt_input.clone(), material_budget)
+    }
+    .map_err(error)?;
     let client = provider_client_for_record_with_config(
         &resolved.record,
         &state.secrets,
@@ -1821,16 +1865,20 @@ async fn run_prompt_attempt(
     if token.is_cancelled() {
         return Err(invalid("提示词生成已取消；已保留原草稿"));
     }
-    service
-        .save_prompt_draft(PromptDraftRequest {
-            input: input.clone(),
-            draft_key: request_id.to_owned(),
-            expected_revision: 0,
-            generated_prompt: prompt.clone(),
-            effective_prompt: prompt,
-            context,
-        })
-        .map_err(error)
+    let save_prompt = PromptDraftRequest {
+        input: input.clone(),
+        draft_key: request_id.to_owned(),
+        expected_revision: 0,
+        generated_prompt: prompt.clone(),
+        effective_prompt: prompt,
+        context,
+    };
+    if allow_unconfirmed_scene {
+        service.save_batch_prompt_draft(save_prompt)
+    } else {
+        service.save_prompt_draft(save_prompt)
+    }
+    .map_err(error)
 }
 
 fn validate_prompt_image_selection(

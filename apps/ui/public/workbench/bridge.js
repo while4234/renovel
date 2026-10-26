@@ -28,6 +28,9 @@
   var roleModelCache = null;
   var roleModelLoad = null;
   var roleModelGeneration = 0;
+  var imageModelCache = null;
+  var imageModelLoad = null;
+  var imageModelGeneration = 0;
   var roleTemplateCache = null;
   var roleTemplateLoad = null;
   var roleTemplateGeneration = 0;
@@ -153,28 +156,54 @@
     roleModelGeneration += 1;
     roleModelCache = null;
     roleModelLoad = null;
+    imageModelGeneration += 1;
+    imageModelCache = null;
+    imageModelLoad = null;
     // Model management and project settings can already be mounted when a
     // model is created. Refill those selects immediately from the new catalog
     // instead of waiting for the next route or dialog mount.
-    roleModelList().then(function (models) {
-      var selects = document.querySelectorAll("select.renovel-summary-model, select.renovel-rewrite-model, select.renovel-illustration-prompt-model");
+    Promise.all([roleModelList(), imageModelList()]).then(function (catalogs) {
+      var models = catalogs[0] || [];
+      var imageModels = catalogs[1] || [];
+      var selects = document.querySelectorAll("select.renovel-summary-model, select.renovel-rewrite-model, select.renovel-illustration-prompt-model, select.renovel-image-model");
       Array.prototype.forEach.call(selects, function (select) {
         var selected = String(select.value || "");
         while (select.options && select.options.length) select.remove(0);
+        var imageDefault = select.className === "renovel-image-model";
         var promptDefault = select.className === "renovel-illustration-prompt-model";
-        if (promptDefault) {
-          var empty = document.createElement("option"); empty.value = ""; empty.textContent = "请选择提示词模型"; select.appendChild(empty);
+        if (imageDefault || promptDefault) {
+          var empty = document.createElement("option"); empty.value = ""; empty.textContent = imageDefault ? "请选择生图模型" : "请选择提示词模型"; select.appendChild(empty);
         }
-        models.forEach(function (model) {
+        (imageDefault ? imageModels : models).forEach(function (model) {
           var option = document.createElement("option");
           option.value = String(model.id || "");
           option.textContent = String(model.name || model.model || model.id || "");
           select.appendChild(option);
         });
         if (selected) select.value = selected;
-        if (!promptDefault && !select.value && models[0]) select.value = String(models[0].id || "");
+        if (!imageDefault && !promptDefault && !select.value && models[0]) select.value = String(models[0].id || "");
       });
     }).catch(function () {});
+  }
+
+  function imageModelList() {
+    if (imageModelCache) return Promise.resolve(imageModelCache);
+    if (imageModelLoad) return imageModelLoad;
+    var generation = imageModelGeneration;
+    var loading = Promise.resolve(bridge().invoke("list_ai_models", {})).then(function (response) {
+      var models = response && response.success && response.data && Array.isArray(response.data.models) ? response.data.models : [];
+      models = models.filter(function (model) { return model.modelKind === "image" || model.protocol === "openai_images" || model.provider === "custom_image"; });
+      if (generation === imageModelGeneration) imageModelCache = models;
+      if (generation !== imageModelGeneration) {
+        if (imageModelLoad === loading) imageModelLoad = null;
+        return imageModelList();
+      }
+      return models;
+    }).catch(function () { return []; }).finally(function () {
+      if (generation === imageModelGeneration && imageModelLoad === loading) imageModelLoad = null;
+    });
+    imageModelLoad = loading;
+    return loading;
   }
 
   window.addEventListener("renovel-model-catalog-changed", invalidateRoleModelCatalog);
@@ -429,16 +458,18 @@
     heading.textContent = "默认模型（供应商独立配置）";
     heading.style.cssText = "font-size:14px;font-weight:700;color:var(--text-primary);margin-bottom:4px;";
     var hint = document.createElement("div");
-    hint.textContent = "新工程使用这里的总结和改写默认模型，已有工程保持原绑定。封面、角色和场景的一键提示词统一使用提示词默认模型。";
+    hint.textContent = "新工程使用这里的总结和改写默认模型，已有工程保持原绑定。封面、角色和场景的一键提示词统一使用提示词默认模型；一键生图使用默认生图模型。";
     hint.style.cssText = "font-size:12px;line-height:1.5;color:var(--text-secondary);margin-bottom:8px;";
     panel.appendChild(heading);
     panel.appendChild(hint);
     var summary = roleSelect("总结默认模型 / 供应商", "renovel-summary-model");
     var rewrite = roleSelect("改写默认模型 / 供应商", "renovel-rewrite-model");
     var illustrationPrompt = roleSelect("提示词默认模型 / 供应商", "renovel-illustration-prompt-model");
+    var image = roleSelect("默认生图模型 / 供应商", "renovel-image-model");
     panel.appendChild(summary.wrapper);
     panel.appendChild(rewrite.wrapper);
     panel.appendChild(illustrationPrompt.wrapper);
+    panel.appendChild(image.wrapper);
     var actions = document.createElement("div");
     actions.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;";
     var saveButton = document.createElement("button");
@@ -454,6 +485,7 @@
         summaryModelId: String(summary.select.value || ""),
         rewriteModelId: String(rewrite.select.value || ""),
         illustrationPromptModelId: String(illustrationPrompt.select.value || ""),
+        imageModelId: String(image.select.value || ""),
       }).then(function (defaults) {
         status.textContent = "默认模型已保存";
       }).catch(function (error) {
@@ -464,23 +496,26 @@
     actions.appendChild(status);
     panel.appendChild(actions);
     management.insertBefore(panel, management.firstChild || null);
-    Promise.all([roleModelList(), loadGlobalDefaults()]).then(function (values) {
+    Promise.all([roleModelList(), imageModelList(), loadGlobalDefaults()]).then(function (values) {
       var models = values[0] || [];
-      var defaults = values[1] || {};
+      var imageModels = values[1] || [];
+      var defaults = values[2] || {};
       var summaryId = defaults.summaryModelId || "";
       var rewriteId = defaults.rewriteModelId || "";
       var illustrationPromptId = defaults.illustrationPromptModelId || "";
-      [summary.select, rewrite.select, illustrationPrompt.select].forEach(function (select, index) {
-        if (index === 2) {
-          var empty = document.createElement("option"); empty.value = ""; empty.textContent = "请选择提示词模型"; select.appendChild(empty);
+      var imageId = defaults.imageModelId || "";
+      [summary.select, rewrite.select, illustrationPrompt.select, image.select].forEach(function (select, index) {
+        var imageDefault = index === 3;
+        if (index === 2 || imageDefault) {
+          var empty = document.createElement("option"); empty.value = ""; empty.textContent = imageDefault ? "请选择生图模型" : "请选择提示词模型"; select.appendChild(empty);
         }
-        models.forEach(function (model) {
+        (imageDefault ? imageModels : models).forEach(function (model) {
           var option = document.createElement("option");
           option.value = String(model.id || "");
           option.textContent = String(model.name || model.model || model.id || "");
           select.appendChild(option);
         });
-        select.value = [summaryId, rewriteId, illustrationPromptId][index];
+        select.value = [summaryId, rewriteId, illustrationPromptId, imageId][index];
       });
       if (!summary.select.value && models[0]) summary.select.value = String(models[0].id || "");
       if (!rewrite.select.value && models[0]) rewrite.select.value = String(models[0].id || "");

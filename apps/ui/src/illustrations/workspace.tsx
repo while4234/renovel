@@ -62,6 +62,13 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
   const [mergingCharacter, setMergingCharacter] = useState<Character | null>(null);
   const [cropping, setCropping] = useState(false);
   const [insertAsset, setInsertAsset] = useState<ImageAsset | null>(null);
+  const [projectLibraryOpen, setProjectLibraryOpen] = useState(false);
+  const [projectLibraryTab, setProjectLibraryTab] = useState<"character" | "scene" | "cover">("scene");
+  const [projectCharacterFilter, setProjectCharacterFilter] = useState("");
+  const [projectCharacterSearch, setProjectCharacterSearch] = useState("");
+  const [projectSceneChapterFilter, setProjectSceneChapterFilter] = useState("");
+  const [projectSceneChapterInput, setProjectSceneChapterInput] = useState("");
+  const [globalInsertAsset, setGlobalInsertAsset] = useState<ImageAsset | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
@@ -202,6 +209,14 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
   const scenes = data.scenes.filter(scene => !chapter || scene.source.chapterId === chapter);
   const sceneNumbers = new Map<string, number>();
   const sceneCounts = new Map<string, number>();
+  const allSceneNumbers = new Map<string, number>();
+  const allSceneCounts = new Map<string, number>();
+  for (const scene of data.scenes) {
+    const chapterKey = scene.source.chapterId;
+    const number = (allSceneCounts.get(chapterKey) ?? 0) + 1;
+    allSceneCounts.set(chapterKey, number);
+    allSceneNumbers.set(scene.id, number);
+  }
   for (const scene of scenes) {
     const chapterKey = scene.source.chapterId;
     const number = (sceneCounts.get(chapterKey) ?? 0) + 1;
@@ -209,6 +224,55 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     sceneNumbers.set(scene.id, number);
   }
   const scenePages = Math.max(1, Math.ceil(scenes.length / 5));
+  const projectAssetContext = (asset: ImageAsset): string => {
+    if (asset.purpose === "scene") {
+      const scene = data.scenes.find(item => item.id === asset.targetId);
+      return scene ? sceneDisplayLabel(scene, allSceneNumbers.get(scene.id) ?? 1) : "场景插图 · 未知场景";
+    }
+    if (asset.purpose === "character") {
+      const character = data.characterIndex.find(item => item.id === resolveCharacterId(asset.targetId ?? "", data.characterRedirects));
+      return character ? `角色立绘 · ${character.name}` : "角色立绘 · 未知角色";
+    }
+    return "项目封面";
+  };
+  const projectCharacterAssetIds = new Set(data.assets.filter(asset => asset.purpose === "character").map(asset => resolveCharacterId(asset.targetId ?? "", data.characterRedirects)));
+  const projectCharacterOptions = data.characterIndex
+    .filter(character => projectCharacterAssetIds.has(character.id))
+    .sort((left, right) => right.appearanceProbability - left.appearanceProbability || left.firstChapterOrder - right.firstChapterOrder)
+    .map(character => ({ id: character.id, name: character.name }));
+  const projectCharacterSearchIds = projectCharacterSearch.trim()
+    ? new Set(projectCharacterOptions.filter(character => character.name.toLocaleLowerCase().includes(projectCharacterSearch.trim().toLocaleLowerCase())).map(character => character.id))
+    : null;
+  const projectSceneChapters = [...new Map(data.scenes.map(scene => [scene.source.chapterId, scene])).values()]
+    .sort((left, right) => left.chapterOrder - right.chapterOrder)
+    .map(scene => ({ id: scene.source.chapterId, order: scene.chapterOrder, label: sceneChapterLabel(scene) }));
+  const projectSceneById = new Map(data.scenes.map(scene => [scene.id, scene]));
+  const projectSceneAssets = data.assets
+    .filter(asset => asset.purpose === "scene")
+    .filter(asset => !projectSceneChapterFilter || projectSceneById.get(asset.targetId ?? "")?.source.chapterId === projectSceneChapterFilter)
+    .sort((left, right) => {
+      const leftScene = projectSceneById.get(left.targetId ?? "");
+      const rightScene = projectSceneById.get(right.targetId ?? "");
+      if (!leftScene && !rightScene) return right.createdAt - left.createdAt;
+      if (!leftScene) return 1;
+      if (!rightScene) return -1;
+      return leftScene.chapterOrder - rightScene.chapterOrder
+        || (allSceneNumbers.get(leftScene.id) ?? 0) - (allSceneNumbers.get(rightScene.id) ?? 0)
+        || left.createdAt - right.createdAt;
+    });
+  const projectCharacterAssets = data.assets
+    .filter(asset => asset.purpose === "character")
+    .filter(asset => !projectCharacterFilter || resolveCharacterId(asset.targetId ?? "", data.characterRedirects) === projectCharacterFilter)
+    .filter(asset => !projectCharacterSearchIds || projectCharacterSearchIds.has(resolveCharacterId(asset.targetId ?? "", data.characterRedirects)));
+  const projectLibraryAssets = projectLibraryTab === "character" ? projectCharacterAssets : projectLibraryTab === "scene" ? projectSceneAssets : data.assets.filter(asset => asset.purpose === "cover");
+  const openProjectLibrary = (nextTab: "character" | "scene" | "cover") => {
+    setProjectLibraryTab(nextTab);
+    setProjectCharacterFilter("");
+    setProjectCharacterSearch("");
+    setProjectSceneChapterFilter("");
+    setProjectSceneChapterInput("");
+    setProjectLibraryOpen(true);
+  };
   const openCharacter = (id: string) => {
     const canonicalId = resolveCharacterId(id, data.characterRedirects);
     const character = data.characters.items.find(item => item.id === canonicalId);
@@ -227,6 +291,7 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
   const removeAsset = async (asset: ImageAsset) => {
     await client.remove(projectId, asset.id);
     setInsertAsset(value => value?.id === asset.id ? null : value);
+    setGlobalInsertAsset(value => value?.id === asset.id ? null : value);
     announceIllustrationChange(projectId, "placement");
     announceIllustrationChange(projectId, "cover");
     await refresh();
@@ -254,7 +319,7 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     drafts.current.set(draftKey, removed ? { draft: { ...draft, promptDraft: null, effectivePrompt: "" } }
       : { draft, sourceJobId: sourceJobId && !removedJobs.current.has(sourceJobId) ? sourceJobId : undefined, sourcePromptDraftId });
   };
-  return <div className="ri-workspace"><div className="ri-workspace-heading"><div><p className="ri-eyebrow">{data.projectName}</p><h1>{coverOnly ? "封面编辑与生成" : "插图工作台"}</h1></div><div className="ri-actions"><button type="button" disabled={loading || busy} onClick={() => void refresh()}>{loading ? "正在刷新…" : "刷新资料"}</button>{!coverOnly && tab === "scene" ? <button type="button" className="ri-primary" disabled={loading || busy} onClick={() => setBatchDialogOpen(true)}>{activeBatch && ["queued", "running", "cancelling"].includes(activeBatch.status) ? "查看一键生成" : "一键生成"}</button> : null}{coverOnly ? <button type="button" disabled={busy} onClick={() => void perform(async () => { const asset = await client.importImage(projectId, "cover", null); if (asset) { await setCover(asset.id); setNotice("封面已上传并应用。"); } })}>上传封面</button> : null}</div></div>
+  return <div className="ri-workspace"><div className="ri-workspace-heading"><div><p className="ri-eyebrow">{data.projectName}</p><h1>{coverOnly ? "封面编辑与生成" : "插图工作台"}</h1></div><div className="ri-actions"><button type="button" disabled={loading || busy} onClick={() => void refresh()}>{loading ? "正在刷新…" : "刷新资料"}</button>{!coverOnly ? <button type="button" onClick={() => openProjectLibrary(tab === "character" ? "character" : tab === "scene" ? "scene" : "cover")}>项目资产库</button> : null}{!coverOnly && tab === "scene" ? <button type="button" className="ri-primary" disabled={loading || busy} onClick={() => setBatchDialogOpen(true)}>{activeBatch && ["queued", "running", "cancelling"].includes(activeBatch.status) ? "查看一键生成" : "一键生成"}</button> : null}{coverOnly ? <button type="button" disabled={busy} onClick={() => void perform(async () => { const asset = await client.importImage(projectId, "cover", null); if (asset) { await setCover(asset.id); setNotice("封面已上传并应用。"); } })}>上传封面</button> : null}</div></div>
     <Notice error>{error}</Notice><Notice>{notice}</Notice>
     {uncertainAssets.length ? <Notice><p>历史图片归属无法确认，已保留当前资产库。</p><details className="ri-recovery-notice"><summary>查看相关角色或图片（{uncertainAssets.length} 张）</summary><p>{uncertainCharacterNames.join("、")}</p></details></Notice> : null}
     {!coverOnly ? <nav className="ri-tabs" aria-label="插图工作台分类">{([{ id: "character", label: "角色立绘" }, { id: "scene", label: "场景插图" }, { id: "jobs", label: "生成记录" }] as const).map(item => <button type="button" key={item.id} className={tab === item.id ? "ri-active" : ""} aria-current={tab === item.id ? "page" : undefined} onClick={() => { setTab(item.id); setInitialJob(null); }}>{item.label}{item.id === "jobs" && pending ? <span className="ri-badge">进行中</span> : null}</button>)}</nav> : null}
@@ -266,13 +331,15 @@ export function IllustrationWorkspace({ projectId, coverOnly, client, initialTar
     </aside><main className="ri-main" ref={panel}>{purpose === "cover" || targetId ? <>
       {purpose === "character" && selectedCharacter ? <div className="ri-target-summary"><div><p>{selectedCharacter.description}</p><p className="ri-hint">{selectedCharacter.primaryPortraitAssetId ? "已有主立绘，场景图生图会默认选用；可在下方资产库切换。" : targetAssets.length ? "尚未设置主立绘，可在下方资产库指定。" : "首张立绘会自动成为主图，之后可在资产库切换。"}</p></div><button type="button" onClick={() => setEditing(true)}>编辑角色资料</button></div> : null}
       <GenerationPanel key={`${purpose}/${targetId}/${initialJob?.id ?? "new"}`} projectId={projectId} purpose={purpose} targetId={targetId} title={purpose === "cover" ? "制作作品封面" : purpose === "character" ? selectedCharacter?.name ?? "角色" : activeScene ? sceneDisplayLabel(activeScene, sceneNumbers.get(activeScene.id) ?? 1) : "场景插图"} scene={activeScene ?? undefined} workspace={data} client={client} onRefresh={refresh} onJob={job => setData(value => value ? { ...value, jobs: [job, ...value.jobs.filter(item => item.id !== job.id)] } : value)} onOpenCharacter={openCharacter} initialJob={initialJob} savedDraft={drafts.current.get(draftKey)?.draft} sourceHistory={drafts.current.get(draftKey)} onDraftChange={cacheDraft} />
-      <AssetLibrary key={`${purpose}/${targetId}/assets`} assets={targetAssets} jobs={data.jobs} models={data.models} client={client} coverId={data.cover?.assetId} primaryPortraitId={purpose === "character" ? selectedCharacter?.primaryPortraitAssetId : null} onSetPrimaryPortrait={purpose === "character" && targetId ? async assetId => { await client.setPrimaryPortrait(projectId, targetId, assetId); await refresh(); setNotice(assetId ? "主立绘已更新，之后选入场景时会默认使用。" : "已取消主立绘，现有图片和已选参考版本保持不变。"); } : undefined} onApplyCover={purpose === "cover" ? async asset => { await setCover(asset.id); await refresh(); } : undefined} onInsert={purpose === "scene" ? setInsertAsset : undefined} onRemove={removeAsset} onSaved={() => setNotice("图片已保存。")} />
+      <AssetLibrary key={`${purpose}/${targetId}/assets`} assets={targetAssets} jobs={data.jobs} models={data.models} client={client} coverId={data.cover?.assetId} primaryPortraitId={purpose === "character" ? selectedCharacter?.primaryPortraitAssetId : null} onSetPrimaryPortrait={purpose === "character" && targetId ? async assetId => { await client.setPrimaryPortrait(projectId, targetId, assetId); await refresh(); setNotice(assetId ? "主立绘已更新，之后选入场景时会默认使用。" : "已取消主立绘，现有图片和已选参考版本保持不变。"); } : undefined} onApplyCover={purpose === "cover" ? async asset => { await setCover(asset.id); await refresh(); } : undefined} onInsert={purpose === "scene" ? setInsertAsset : undefined} isInserted={purpose === "scene" ? asset => data.placements.some(placement => placement.sceneId === targetId && placement.assetId === asset.id) : undefined} onRemove={removeAsset} onSaved={() => setNotice("图片已保存。")} />
     </> : <Empty title={purpose === "scene" ? "选择一个场景" : "选择一个角色"}>选择后可生成、管理图片并查看历史资产。</Empty>}</main></div> : null}
     {tab === "jobs" || coverOnly ? <JobHistory jobs={coverOnly ? data.jobs.filter(job => job.request.purpose === "cover") : data.jobs} projectId={projectId} client={client} onRefresh={refresh} onReuse={reuseJob} /> : null}
     {editing && selectedCharacter ? <CharacterEditor character={selectedCharacter} projectId={projectId} client={client} onSaved={refresh} onClose={() => setEditing(false)} /> : null}
     {mergingCharacter ? <CharacterMergeDialog source={mergingCharacter} characters={data.characterIndex} projectId={projectId} client={client} onMerged={mergedCharacter} onClose={() => setMergingCharacter(null)} /> : null}
     {cropping && currentCover ? <CoverCrop asset={currentCover} initial={data.cover?.thumbnailCrop} client={client} onClose={() => setCropping(false)} onSave={async crop => { await setCover(currentCover.id, crop); await refresh(); }} /> : null}
     {insertAsset && activeScene ? <InsertReader projectId={projectId} scene={activeScene} asset={insertAsset} client={client} onClose={() => setInsertAsset(null)} onInserted={async () => { announceIllustrationChange(projectId, "placement"); setNotice("插图已插入，合并输出可查看正文与插画。"); await refresh(); }} onRemoved={async () => { announceIllustrationChange(projectId, "placement"); setNotice("插图已从正文移除，原图仍保存在资产库。"); await refresh(); }} /> : null}
+    {globalInsertAsset && data.scenes.find(scene => scene.id === globalInsertAsset.targetId) ? <InsertReader projectId={projectId} scene={data.scenes.find(scene => scene.id === globalInsertAsset.targetId)!} asset={globalInsertAsset} client={client} onClose={() => setGlobalInsertAsset(null)} onInserted={async () => { announceIllustrationChange(projectId, "placement"); setNotice("插图已插入，合并输出可查看正文与插画。"); await refresh(); }} onRemoved={async () => { announceIllustrationChange(projectId, "placement"); setNotice("插图已从正文移除，原图仍保存在资产库。"); await refresh(); }} /> : null}
+    {projectLibraryOpen ? <div className="ri-modal-mask ri-project-library-mask" onClick={event => { if (event.target === event.currentTarget) setProjectLibraryOpen(false); }}><section className="ri-modal ri-project-library-modal" role="dialog" aria-modal="true" aria-label="项目资产库"><header><div><h2>项目资产库</h2><p className="ri-hint">集中查看本项目已生成的角色立绘、场景插画和封面。</p></div><button type="button" onClick={() => setProjectLibraryOpen(false)}>关闭</button></header><div className="ri-project-library-tabs" role="tablist" aria-label="项目资产类型"><button type="button" role="tab" aria-selected={projectLibraryTab === "character"} className={projectLibraryTab === "character" ? "ri-active" : ""} onClick={() => { setProjectLibraryTab("character"); setProjectCharacterFilter(""); setProjectCharacterSearch(""); }}>角色立绘 <span>{data.assets.filter(asset => asset.purpose === "character").length}</span></button><button type="button" role="tab" aria-selected={projectLibraryTab === "scene"} className={projectLibraryTab === "scene" ? "ri-active" : ""} onClick={() => { setProjectLibraryTab("scene"); setProjectSceneChapterFilter(""); setProjectSceneChapterInput(""); }}>场景插画 <span>{data.assets.filter(asset => asset.purpose === "scene").length}</span></button><button type="button" role="tab" aria-selected={projectLibraryTab === "cover"} className={projectLibraryTab === "cover" ? "ri-active" : ""} onClick={() => setProjectLibraryTab("cover")}>封面 <span>{data.assets.filter(asset => asset.purpose === "cover").length}</span></button></div><div className="ri-modal-content">{projectLibraryTab === "character" ? <div className="ri-project-library-filter" aria-label="角色筛选"><label className="ri-field"><span>角色（仅显示已有立绘，按出现概率排序）</span><select className="ri-project-library-selector" value={projectCharacterFilter} onChange={event => setProjectCharacterFilter(event.target.value)}><option value="">全部角色</option>{projectCharacterOptions.filter(character => !projectCharacterSearch.trim() || character.name.toLocaleLowerCase().includes(projectCharacterSearch.trim().toLocaleLowerCase())).map(character => <option value={character.id} key={character.id}>{character.name}</option>)}</select></label><label className="ri-field"><span>搜索角色名</span><input value={projectCharacterSearch} onChange={event => setProjectCharacterSearch(event.target.value)} placeholder="输入角色名关键词" /></label></div> : projectLibraryTab === "scene" ? <div className="ri-project-library-filter" aria-label="章节筛选"><label className="ri-field"><span>章节（按章节顺序）</span><select className="ri-project-library-selector" value={projectSceneChapterFilter} onChange={event => { const value = event.target.value; setProjectSceneChapterFilter(value); const selected = projectSceneChapters.find(chapterItem => chapterItem.id === value); setProjectSceneChapterInput(selected ? String(selected.order + 1) : ""); }}><option value="">全部章节</option>{projectSceneChapters.map(chapterItem => <option value={chapterItem.id} key={chapterItem.id}>第{chapterItem.order + 1}章 · {chapterItem.label.replace(/^第\d+章\s*/, "")}</option>)}</select></label><label className="ri-field"><span>输入章节编号</span><input type="number" min={1} step={1} value={projectSceneChapterInput} onChange={event => { const value = event.target.value; setProjectSceneChapterInput(value); const order = Number(value); const selected = Number.isInteger(order) && order > 0 ? projectSceneChapters.find(chapterItem => chapterItem.order + 1 === order) : undefined; setProjectSceneChapterFilter(selected?.id ?? ""); }} placeholder="例如 2" /></label></div> : null}<AssetLibrary assets={projectLibraryAssets} jobs={data.jobs} models={data.models} client={client} onApplyCover={projectLibraryTab === "cover" ? async asset => { await setCover(asset.id); await refresh(); setNotice("封面已应用。"); } : undefined} onInsert={projectLibraryTab === "scene" ? asset => { setGlobalInsertAsset(asset); setProjectLibraryOpen(false); } : undefined} isInserted={projectLibraryTab === "scene" ? asset => data.placements.some(placement => placement.sceneId === asset.targetId && placement.assetId === asset.id) : undefined} onRemove={removeAsset} onSaved={() => setNotice("图片已保存。")} heading={projectLibraryTab === "character" ? "角色立绘资产库" : projectLibraryTab === "scene" ? "场景插画资产库" : "封面资产库"} description={projectLibraryTab === "scene" ? "按章节顺序展示，原图按实际比例完整显示" : "原图按实际比例完整显示"} assetContext={projectAssetContext} isPrimaryPortrait={projectLibraryTab === "character" ? asset => { const character = data.characterIndex.find(item => item.id === resolveCharacterId(asset.targetId ?? "", data.characterRedirects)); return character?.primaryPortraitAssetId === asset.id; } : undefined} onSetPrimaryPortrait={projectLibraryTab === "character" ? async (assetId, asset) => { const characterId = asset?.targetId ? resolveCharacterId(asset.targetId, data.characterRedirects) : null; if (!characterId) throw new Error("这张立绘没有对应的角色，无法设置主立绘。"); await client.setPrimaryPortrait(projectId, characterId, assetId); await refresh(); setNotice(assetId ? "主立绘已更新。" : "已取消主立绘。"); } : undefined} /></div></section></div> : null}
     {batchDialogOpen && !coverOnly && tab === "scene" ? <BatchGenerationDialog projectId={projectId} client={client} workspace={data} initialBatch={activeBatch && ["queued", "running", "cancelling"].includes(activeBatch.status) ? activeBatch : null} onClose={() => setBatchDialogOpen(false)} onStarted={handleBatchStarted} /> : null}
   </div>;
 }

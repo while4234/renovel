@@ -37,6 +37,43 @@ test("scene labels keep the source chapter heading and template name", () => {
   assert.equal(sceneDisplayLabel({ chapterOrder: 4, categoryName: "同睡场景" }, 2), "第5章 场景2 同睡场景");
 });
 
+test("project asset library reuses asset actions while exposing location and merged-role labels", async () => {
+  const workspace = await readFile(new URL("../src/illustrations/workspace.tsx", import.meta.url), "utf8");
+  assert.match(workspace, /项目资产库/);
+  assert.match(workspace, /角色立绘/);
+  assert.match(workspace, /场景插画/);
+  assert.match(workspace, /封面/);
+  assert.match(workspace, /projectAssetContext/);
+  const client = { acquirePreview: () => ({ url: Promise.resolve(""), release() {} }) };
+  const html = renderToStaticMarkup(createElement(AssetLibrary, {
+    assets: [{ ...portrait("asset", "canonical"), purpose: "character" }],
+    client,
+    onRemove: async () => {},
+    isPrimaryPortrait: () => true,
+    assetContext: () => "角色立绘 · 主角色",
+    onSetPrimaryPortrait: async () => {},
+  }));
+  assert.match(html, /角色立绘 · 主角色/);
+  assert.match(html, /主立绘/);
+  assert.match(html, /预览原图/);
+  assert.match(html, /保存图片/);
+  assert.match(html, /删除/);
+  const insertedScene = renderToStaticMarkup(createElement(AssetLibrary, {
+    assets: [{ ...portrait("scene-asset", "scene-1"), purpose: "scene" }],
+    client,
+    onRemove: async () => {},
+    onInsert: () => {},
+    isInserted: () => true,
+  }));
+  assert.match(insertedScene, /已插入/);
+  assert.match(insertedScene, /disabled=""/);
+  const reader = await readFile(new URL("../src/illustrations/reader.tsx", import.meta.url), "utf8");
+  assert.match(reader, /此场景已插入场景插图，是否替换/);
+  assert.match(reader, /确认替换/);
+  assert.match(reader, /role="alertdialog"/);
+  assert.match(reader, /ri-replace-modal/);
+});
+
 test("model defaults prefer native 2:3, then portrait, square and available sizes", () => {
   const presets = [
     {ratio:"1:1",size:"1024x1024"}, {ratio:"9:16",size:"720x1280"},

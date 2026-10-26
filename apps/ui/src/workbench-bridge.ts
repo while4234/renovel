@@ -2518,7 +2518,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const provider = parseJson(current.providerJson ?? current.provider_json);
     const previous = globalDefaultsFromConfig(current);
     const defaults = {
-      ...((patch.imageModelId?.trim() || previous.imageModelId) ? { imageModelId: patch.imageModelId?.trim() || previous.imageModelId } : {}),
+      ...(Object.hasOwn(patch, "imageModelId") ? { imageModelId: patch.imageModelId?.trim() || null } : previous.imageModelId ? { imageModelId: previous.imageModelId } : {}),
       ...(Object.hasOwn(patch, "illustrationPromptModelId") ? { illustrationPromptModelId: patch.illustrationPromptModelId?.trim() || null } : previous.illustrationPromptModelId ? { illustrationPromptModelId: previous.illustrationPromptModelId } : {}),
       ...(Object.hasOwn(patch, "illustrationPromptTemplateId") ? { illustrationPromptTemplateId: patch.illustrationPromptTemplateId?.trim() || null } : previous.illustrationPromptTemplateId ? { illustrationPromptTemplateId: previous.illustrationPromptTemplateId } : {}),
       summaryModelId: patch.summaryModelId?.trim() || previous.summaryModelId || null,
@@ -2895,7 +2895,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "save_global_defaults": {
           const defaults = record(value.defaults);
           return result({ defaults: await saveGlobalDefaults({
-            ...(stringValue(defaults.imageModelId).trim() ? { imageModelId: stringValue(defaults.imageModelId).trim() } : {}),
+            ...(Object.hasOwn(defaults, "imageModelId") ? { imageModelId: stringValue(defaults.imageModelId).trim() } : {}),
             ...(Object.hasOwn(defaults, "illustrationPromptModelId") ? { illustrationPromptModelId: stringValue(defaults.illustrationPromptModelId).trim() } : {}),
             ...(Object.hasOwn(defaults, "illustrationPromptTemplateId") ? { illustrationPromptTemplateId: stringValue(defaults.illustrationPromptTemplateId).trim() } : {}),
             summaryModelId: stringValue(defaults.summaryModelId).trim() || undefined,

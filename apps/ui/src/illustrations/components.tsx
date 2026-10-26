@@ -37,8 +37,20 @@ export function AssetImage({ asset, client, label, className = "", thumbnail = f
     {error ? <div className="ri-image-error" role="alert"><span>{error}</span><button type="button" onClick={() => setAttempt(value => value + 1)}>重试预览</button></div> : url ? <img src={url} alt={label} loading="lazy" onError={() => setError("图片加载失败")} /> : <span role="status">{visible ? "正在读取图片…" : "图片预览"}</span>}
   </div>;
 }
-export function Pager({ page, totalPages, total, onChange }: { page: number; totalPages: number; total: number; onChange: (page: number) => void }) {
-  return <nav className="ri-pager" aria-label="分页"><button type="button" disabled={page <= 1} onClick={() => onChange(page - 1)}>上一页</button><span>{page} / {Math.max(1, totalPages)}<small>共 {total} 项</small></span><button type="button" disabled={page >= totalPages} onClick={() => onChange(page + 1)}>下一页</button></nav>;
+export function Pager({ page, totalPages, total, onChange, showJump = false }: { page: number; totalPages: number; total: number; onChange: (page: number) => void; showJump?: boolean }) {
+  const [jumpPage, setJumpPage] = useState(String(page));
+  useEffect(() => setJumpPage(String(page)), [page]);
+  const submitJump = () => {
+    const requested = Number.parseInt(jumpPage, 10);
+    if (!Number.isFinite(requested)) { setJumpPage(String(page)); return; }
+    onChange(Math.min(Math.max(requested, 1), Math.max(1, totalPages)));
+  };
+  return <nav className={`ri-pager${showJump ? " ri-pager-jump" : ""}`} aria-label="分页">
+    <button type="button" disabled={page <= 1} onClick={() => onChange(page - 1)}>上一页</button>
+    <span>{page} / {Math.max(1, totalPages)}<small>共 {total} 项</small></span>
+    {showJump ? <><input aria-label="跳转页码" inputMode="numeric" value={jumpPage} onChange={event => setJumpPage(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); submitJump(); } }} /><button type="button" onClick={submitJump}>跳转</button></> : null}
+    <button type="button" disabled={page >= totalPages} onClick={() => onChange(page + 1)}>下一页</button>
+  </nav>;
 }
 export function assetDeletionError(reason: unknown): string {
   const message = reason instanceof Error ? reason.message : String(reason);
@@ -77,11 +89,13 @@ export function assetModelInfo(asset: ImageAsset, jobs: ImageJob[] = [], models:
   if (origin === "import" || provenance.imported === true) return { label: "来源：上传图片", title: "来源：上传图片" };
   return { label: "生图模型：未记录", title: "生图模型：未记录" };
 }
-export function AssetLibrary({ assets, client, jobs = [], models = [], selectedIds = [], onSelect, onApplyCover, onInsert, onRemove, onSaved, coverId, primaryPortraitId, onSetPrimaryPortrait }: {
+export function AssetLibrary({ assets, client, jobs = [], models = [], selectedIds = [], onSelect, onApplyCover, onInsert, onRemove, onSaved, coverId, primaryPortraitId, isPrimaryPortrait, onSetPrimaryPortrait, heading, description, assetContext, isInserted }: {
   assets: ImageAsset[]; client: IllustrationClient; jobs?: ImageJob[]; models?: ImageModel[]; selectedIds?: string[]; coverId?: string | null;
   onSelect?: (asset: ImageAsset) => void; onApplyCover?: (asset: ImageAsset) => Promise<void>;
   onInsert?: (asset: ImageAsset) => void; onRemove: (asset: ImageAsset) => Promise<void>; onSaved?: () => void;
-  primaryPortraitId?: string | null; onSetPrimaryPortrait?: (assetId: string | null) => Promise<void>;
+  primaryPortraitId?: string | null; isPrimaryPortrait?: (asset: ImageAsset) => boolean;
+  onSetPrimaryPortrait?: (assetId: string | null, asset?: ImageAsset) => Promise<void>;
+  heading?: string; description?: string; assetContext?: (asset: ImageAsset) => string | null; isInserted?: (asset: ImageAsset) => boolean;
 }) {
   const [page, setPage] = useState(1);
   const [preview, setPreview] = useState<ImageAsset | null>(null);
@@ -102,16 +116,16 @@ export function AssetLibrary({ assets, client, jobs = [], models = [], selectedI
     catch (reason) { throw new Error(assetDeletionError(reason)); }
     setPreview(currentPreview => currentPreview?.id === asset.id ? null : currentPreview);
   });
-  return <section className="ri-library" aria-label="图片资产库"><div className="ri-section-heading"><h3>资产库 <span>{assets.length}</span></h3><p>原图按实际比例完整显示</p></div>
+  return <section className="ri-library" aria-label={heading ?? "图片资产库"}><div className="ri-section-heading"><h3>{heading ?? "资产库"} <span>{assets.length}</span></h3><p>{description ?? "原图按实际比例完整显示"}</p></div>
     {!deleting ? <Notice error>{error}</Notice> : null}
     {!assets.length ? <Empty title="还没有图片资产">生成或上传后，图片会保存在当前项目中。</Empty> : <div className="ri-asset-grid">{assets.slice((current - 1) * 6, current * 6).map(asset => { const modelInfo = assetModelInfo(asset, jobs, models); return <article className={`ri-asset${selectedIds.includes(asset.id) ? " ri-selected" : ""}`} key={asset.id}>
       <div className="ri-asset-preview"><AssetImage asset={asset} client={client} thumbnail label={`${styleLabel(asset.originStyleGroup)}生成图片`} /></div>
-      <div className="ri-asset-meta"><strong>{styleLabel(asset.originStyleGroup)}</strong><span>{asset.width} × {asset.height}</span>{coverId === asset.id ? <span className="ri-badge">当前封面</span> : null}{primaryPortraitId === asset.id ? <span className="ri-badge ri-primary-portrait-badge">主立绘</span> : null}<span className="ri-asset-model" title={modelInfo.title}>{modelInfo.label}</span></div>
+      <div className="ri-asset-meta"><strong>{styleLabel(asset.originStyleGroup)}</strong><span>{asset.width} × {asset.height}</span>{coverId === asset.id ? <span className="ri-badge">当前封面</span> : null}{primaryPortraitId === asset.id || isPrimaryPortrait?.(asset) ? <span className="ri-badge ri-primary-portrait-badge">主立绘</span> : null}{assetContext?.(asset) ? <span className="ri-asset-context">{assetContext(asset)}</span> : null}<span className="ri-asset-model" title={modelInfo.title}>{modelInfo.label}</span></div>
       <ImageSizeNotice asset={asset} />
-      <div className="ri-actions"><button type="button" onClick={() => setPreview(asset)}>预览原图</button>{onSelect ? <button type="button" aria-pressed={selectedIds.includes(asset.id)} onClick={() => onSelect(asset)}>{selectedIds.includes(asset.id) ? "已选参考图" : "用作参考"}</button> : null}
+      <div className="ri-actions ri-asset-actions"><button type="button" onClick={() => setPreview(asset)}>预览原图</button>{onSelect ? <button type="button" aria-pressed={selectedIds.includes(asset.id)} onClick={() => onSelect(asset)}>{selectedIds.includes(asset.id) ? "已选参考图" : "用作参考"}</button> : null}
         {onApplyCover ? <button type="button" disabled={Boolean(busy) || coverId === asset.id} onClick={() => void perform(asset.id, () => onApplyCover(asset))}>应用封面</button> : null}
-        {onSetPrimaryPortrait && asset.purpose === "character" ? <button type="button" aria-pressed={primaryPortraitId === asset.id} disabled={Boolean(busy)} onClick={() => void perform(asset.id, () => onSetPrimaryPortrait(primaryPortraitId === asset.id ? null : asset.id))}>{primaryPortraitId === asset.id ? "取消主立绘" : "设为主立绘"}</button> : null}
-        {onInsert ? <button type="button" onClick={() => onInsert(asset)}>插入正文</button> : null}
+        {onSetPrimaryPortrait && asset.purpose === "character" ? <button type="button" aria-pressed={primaryPortraitId === asset.id || isPrimaryPortrait?.(asset) === true} disabled={Boolean(busy)} onClick={() => void perform(asset.id, () => onSetPrimaryPortrait(primaryPortraitId === asset.id || isPrimaryPortrait?.(asset) === true ? null : asset.id, asset))}>{primaryPortraitId === asset.id || isPrimaryPortrait?.(asset) === true ? "取消主立绘" : "设为主立绘"}</button> : null}
+        {onInsert && asset.purpose === "scene" ? <button type="button" disabled={isInserted?.(asset) === true} aria-disabled={isInserted?.(asset) === true} onClick={() => onInsert(asset)}>{isInserted?.(asset) === true ? "已插入" : "插入正文"}</button> : null}
         <button type="button" disabled={Boolean(busy)} onClick={() => void perform(asset.id, async () => { if (await client.save(asset.projectId, asset.id)) onSaved?.(); })}>保存图片</button>
         <button className="ri-danger-text" type="button" disabled={Boolean(busy)} onClick={() => { setError(""); setDeleting(asset.id); }}>删除</button></div>
       {deleting === asset.id ? <div className="ri-delete-confirm" role="alert"><p>确认删除这张图片？正文中引用它的插图会同步移除，封面和主立绘绑定也会一并解除。图片删除后无法撤销。</p><p className="ri-hint">如仍有进行中或结果未确认的任务使用这张参考图，需要先等待任务结束，或核查后明确放弃追踪。</p><Notice error>{error}</Notice><div className="ri-actions"><button type="button" disabled={Boolean(busy)} onClick={() => { setDeleting(null); setError(""); }}>保留</button><button className="ri-danger" type="button" disabled={Boolean(busy)} onClick={() => void remove(asset)}>{busy === asset.id ? "正在删除…" : "确认删除"}</button></div></div> : null}

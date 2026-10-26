@@ -7,6 +7,8 @@ export const IMAGE_STYLES: { id: StyleId; label: string; description: string }[]
   { id: "korean_manhwa", label: "韩漫", description: "彩色条漫线条与细腻渐变" },
 ];
 export const PURPOSE_LABELS = { cover: "封面", character: "角色立绘", scene: "场景插图" };
+/** Keep one portrait default across single and batch illustration flows. */
+export const DEFAULT_ILLUSTRATION_SIZE = "1024x1536";
 
 /** Providers may resize or round their native output. Only a material change
  * in shape needs attention; actual pixels remain recorded on the asset. */
@@ -58,7 +60,7 @@ export function resolveDraftCharacters(draft: GeneratorDraft, redirects: Record<
 
 export function initialDraft(saved: Partial<GeneratorDraft> = {}): GeneratorDraft {
   const draft: GeneratorDraft = {
-    mode: "text_to_image", styleId: "photorealistic", requestedSize: "1024x1536",
+    mode: "text_to_image", styleId: "photorealistic", requestedSize: DEFAULT_ILLUSTRATION_SIZE,
     modelId: "", promptTemplateId: null, userInstructions: "", effectivePrompt: "", promptDraft: null,
     referenceAssetIds: [], participantCharacterIds: [], unknownStyleConfirmed: false, ...saved,
   };

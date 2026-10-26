@@ -347,6 +347,7 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(app, /rewriteModelId/);
   assert.match(bridge, /summaryModelId: draft\.summaryModelId/);
   assert.match(bridge, /rewriteModelId: draft\.rewriteModelId/);
+  assert.match(bridge, /imageModelId/);
   assert.match(bridge, /\/api\/rewrite\/allocate/);
   assert.match(bridge, /case "get_project_settings"/);
   assert.match(bridge, /preserveExplicitRolesOnLegacyModel/);
@@ -375,6 +376,10 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(legacyBridge, /renovel-illustration-prompt-template/);
   assert.match(legacyBridge, /默认模型（供应商独立配置）/);
   assert.match(legacyBridge, /提示词默认模型 \/ 供应商/);
+  assert.match(legacyBridge, /默认生图模型 \/ 供应商/);
+  assert.match(legacyBridge, /renovel-image-model/);
+  assert.match(legacyBridge, /imageModelId: String\(image\.select\.value \|\| ""\)/);
+  assert.match(legacyBridge, /imageModelList/);
   assert.match(legacyBridge, /illustrationPromptModelId/);
   assert.match(legacyBridge, /get_global_defaults/);
   assert.match(legacyBridge, /save_global_defaults/);

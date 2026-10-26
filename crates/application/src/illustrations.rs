@@ -794,6 +794,14 @@ impl IllustrationService {
         &self,
         input: &IllustrationInput,
     ) -> Result<Vec<ImageReferenceBinding>, IllustrationError> {
+        self.validate_input_with_scene_policy(input, false)
+    }
+
+    fn validate_input_with_scene_policy(
+        &self,
+        input: &IllustrationInput,
+        allow_unconfirmed_scene: bool,
+    ) -> Result<Vec<ImageReferenceBinding>, IllustrationError> {
         self.storage.get_project(input.project_id)?;
         if !matches!(input.purpose.as_str(), "cover" | "character" | "scene") {
             return Err(invalid("Unknown illustration purpose"));
@@ -854,22 +862,29 @@ impl IllustrationService {
                 )?;
                 self.require_located(&scene)?;
                 self.validate_scene_participants(&scene, &input.participant_character_ids)?;
-                let draft = scene.draft.ok_or_else(|| {
-                    conflict("Confirm scene participants before generating an illustration")
-                })?;
-                if draft.source != scene.source {
-                    return Err(conflict(
-                        "Scene source changed; review its participants and description",
-                    ));
+                if allow_unconfirmed_scene {
+                    // Batch generation freezes the current candidate IDs in
+                    // its own record. It must not mutate a scene draft merely
+                    // to satisfy the single-scene confirmation gate.
+                    participant_ids = input.participant_character_ids.clone();
+                } else {
+                    let draft = scene.draft.ok_or_else(|| {
+                        conflict("Confirm scene participants before generating an illustration")
+                    })?;
+                    if draft.source != scene.source {
+                        return Err(conflict(
+                            "Scene source changed; review its participants and description",
+                        ));
+                    }
+                    if !draft.characters_confirmed
+                        || draft.character_ids != input.participant_character_ids
+                    {
+                        return Err(conflict(
+                            "Scene participants must match the confirmed draft in order",
+                        ));
+                    }
+                    participant_ids = draft.character_ids;
                 }
-                if !draft.characters_confirmed
-                    || draft.character_ids != input.participant_character_ids
-                {
-                    return Err(conflict(
-                        "Scene participants must match the confirmed draft in order",
-                    ));
-                }
-                participant_ids = draft.character_ids;
             }
             _ => unreachable!(),
         }
@@ -1125,14 +1140,38 @@ impl IllustrationService {
     }
     pub fn save_prompt_draft(
         &self,
+        request: PromptDraftRequest,
+    ) -> Result<ImagePromptDraft, IllustrationError> {
+        self.save_prompt_draft_with_scene_policy(request, false)
+    }
+
+    /// Publish a prompt produced by the durable batch worker. Batch scenes
+    /// freeze their participant candidates in the batch record and therefore
+    /// may not have a confirmed single-scene draft. Rebuild the same batch
+    /// context while publishing so an otherwise successful provider response
+    /// is not turned into a misleading HTTP 409 at the final save step.
+    pub fn save_batch_prompt_draft(
+        &self,
+        request: PromptDraftRequest,
+    ) -> Result<ImagePromptDraft, IllustrationError> {
+        self.save_prompt_draft_with_scene_policy(request, true)
+    }
+
+    fn save_prompt_draft_with_scene_policy(
+        &self,
         mut request: PromptDraftRequest,
+        allow_unconfirmed_scene: bool,
     ) -> Result<ImagePromptDraft, IllustrationError> {
         request.input = self.canonical_input(request.input)?;
         if request.draft_key.trim().is_empty() || request.effective_prompt.trim().is_empty() {
             return Err(invalid("Draft key and effective prompt are required"));
         }
         require_current_prompt_template(&request.context)?;
-        let context = self.rebuild_prompt_context(request.input.clone(), &request.context)?;
+        let context = self.rebuild_prompt_context_with_scene_policy(
+            request.input.clone(),
+            &request.context,
+            allow_unconfirmed_scene,
+        )?;
         if context.context_hash != request.context.context_hash
             || context_revision(&request.input, &request.context)? != context.context_hash
         {
@@ -1300,7 +1339,7 @@ impl IllustrationService {
         &self,
         request: ImageJobRequest,
     ) -> Result<ImageGenerationJob, IllustrationError> {
-        self.create_job_with_binding(request, None)
+        self.create_job_with_binding_policy(request, None, false)
     }
     /// Accepts the mode-specific remote ID resolved by the host's provider adapter.
     /// The revision and hash must describe the same catalog configuration that
@@ -1316,7 +1355,25 @@ impl IllustrationService {
             config_hash: expected_config_hash,
             revision: request.model_revision,
         };
-        self.create_job_with_binding(request, Some(binding))
+        self.create_job_with_binding_policy(request, Some(binding), false)
+    }
+
+    /// Create a batch image job from the current scene candidates without
+    /// requiring a persisted, confirmed scene draft. The batch record already
+    /// freezes its participant IDs; single-scene generation keeps its stricter
+    /// confirmation rule through `create_job_with_remote_model`.
+    pub fn create_batch_job_with_remote_model(
+        &self,
+        request: ImageJobRequest,
+        remote_model_id: &str,
+        expected_config_hash: &str,
+    ) -> Result<ImageGenerationJob, IllustrationError> {
+        let binding = TrustedImageModel {
+            remote_model_id,
+            config_hash: expected_config_hash,
+            revision: request.model_revision,
+        };
+        self.create_job_with_binding_policy(request, Some(binding), true)
     }
     /// Resolve a replay before credentials or current provider settings are read.
     /// A prior request keeps its frozen result even if the model was edited or removed.
@@ -1351,17 +1408,19 @@ impl IllustrationService {
         }
         Ok(existing)
     }
-    fn create_job_with_binding(
+    fn create_job_with_binding_policy(
         &self,
         mut request: ImageJobRequest,
         binding: Option<TrustedImageModel<'_>>,
+        allow_unconfirmed_scene: bool,
     ) -> Result<ImageGenerationJob, IllustrationError> {
         if let Some(existing) = self.existing_job_for_request(&request)? {
             return Ok(existing);
         }
         request.input = self.canonical_input(request.input)?;
         let request_hash = image_job_request_hash(&request)?;
-        request.reference_bindings = self.validate_input(&request.input)?;
+        request.reference_bindings =
+            self.validate_input_with_scene_policy(&request.input, allow_unconfirmed_scene)?;
         let record = self.storage.get_model_record(request.model_id)?;
         let model = &record.model;
         if !is_image_model(model) {
@@ -1388,7 +1447,11 @@ impl IllustrationService {
         if let Some(id) = request.prompt_draft_id {
             let draft = self.storage.get_visible_image_prompt_draft(id)?;
             require_current_prompt_template(&draft.context)?;
-            let context = self.rebuild_prompt_context(request.input.clone(), &draft.context)?;
+            let context = self.rebuild_prompt_context_with_scene_policy(
+                request.input.clone(),
+                &draft.context,
+                allow_unconfirmed_scene,
+            )?;
             if draft.project_id != request.input.project_id
                 || draft.target_id != request.input.target_id
                 || draft.mode != request.input.mode
@@ -2984,6 +3047,77 @@ mod tests {
         input.reference_asset_ids.swap(0, 1);
         assert!(service.validate_input(&input).is_err());
     }
+
+    #[test]
+    fn batch_prompt_context_accepts_unconfirmed_scene_candidates_in_both_modes() {
+        let (_dir, storage, service, project, _, _) = fixture();
+        let character = service
+            .character_index(project)
+            .unwrap()
+            .into_iter()
+            .find(|value| value.name == "甲")
+            .unwrap();
+        let confirmed = scene_input(&service, project, vec![character.id]);
+        let scene_id = confirmed.target_id.clone().unwrap();
+        let current = service
+            .list_scenes(project, None)
+            .unwrap()
+            .into_iter()
+            .find(|scene| scene.id == scene_id)
+            .unwrap();
+        service
+            .save_scene_draft(SceneDraftRequest {
+                project_id: project,
+                scene_id: scene_id.clone(),
+                expected_revision: current.draft.unwrap().revision,
+                description: "保留场景中的庭院景色".into(),
+                character_ids: vec![character.id],
+                characters_confirmed: false,
+            })
+            .unwrap();
+
+        let mut text = confirmed.clone();
+        text.participant_character_ids.clear();
+        let strict_error = service.prepare_prompt_context(text.clone()).unwrap_err();
+        assert_eq!(strict_error.status_code(), 409);
+        let text_context = service
+            .prepare_batch_prompt_context_with_budget(text.clone(), 6_000)
+            .unwrap();
+        assert!(text_context.material.contains("保留场景中的庭院景色"));
+        let text_draft = service
+            .save_batch_prompt_draft(PromptDraftRequest {
+                input: text,
+                draft_key: "batch-unconfirmed-text".into(),
+                expected_revision: 0,
+                generated_prompt: "一处安全的庭院场景".into(),
+                effective_prompt: "一处安全的庭院场景".into(),
+                context: text_context,
+            })
+            .unwrap();
+        assert_eq!(
+            text_draft.context.template_version,
+            "illustration-prompt-v5"
+        );
+
+        let mut image = confirmed;
+        image.mode = "image_to_image".into();
+        image.style_id = None;
+        image.unknown_style_confirmed = true;
+        let portrait = asset(
+            &storage,
+            project,
+            "character",
+            Some(character.id.to_string()),
+            Some("japanese_anime"),
+        );
+        image.reference_asset_ids = vec![portrait.id];
+        let image_context = service
+            .prepare_batch_prompt_context_with_budget(image, 6_000)
+            .unwrap();
+        assert_eq!(image_context.references.len(), 1);
+        assert!(image_context.material.contains("Participant 甲:"));
+    }
+
     #[test]
     fn scene_candidates_use_the_exact_window_and_aliases_and_require_legacy_reselection() {
         let (_dir, storage, service, project, _, model) = fixture();

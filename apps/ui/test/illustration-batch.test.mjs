@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -31,4 +32,18 @@ test("batch client uses the durable project batch endpoints and preserves frozen
   assert.equal(calls[0].args.path, "/api/projects/project-1/illustration-batches/options");
   assert.equal(calls[1].args.path, "/api/projects/project-1/illustration-batches");
   assert.deepEqual(calls[1].args.body.participantsByScene, { "scene-1": ["character-1"] });
+});
+
+test("batch dialog puts settings first and paginates chapters with a jump control", async () => {
+  const source = await fs.readFile(path.join(root, "apps/ui/src/illustrations/batch-generation.tsx"), "utf8");
+  assert.ok(source.indexOf('className="ri-batch-settings"') < source.indexOf('className="ri-batch-selection"'));
+  assert.match(source, /BATCH_CHAPTER_PAGE_SIZE = 5/);
+  assert.match(source, /visibleChapters\.map/);
+  assert.match(source, /import \{ Pager \} from "\.\/components"/);
+  assert.match(source, /showJump/);
+  assert.match(source, /setSelected\(new Set\(\)\)/);
+  assert.match(source, /一键全选/);
+  assert.match(source, /一键反选/);
+  assert.match(source, /DEFAULT_ILLUSTRATION_SIZE/);
+  assert.match(source, /useState\(DEFAULT_ILLUSTRATION_SIZE\)/);
 });

@@ -1844,6 +1844,105 @@ async fn batch_options_allow_text_and_image_when_a_scene_has_any_primary_portrai
     assert_eq!(row["eligibleCharacterIds"].as_array().unwrap().len(), 1);
 }
 
+#[test]
+fn batch_scene_roles_follow_canonical_candidates_after_character_merge() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let chapter_id = "chapter-1";
+    fixture
+        .storage
+        .refresh_illustration_characters(
+            project,
+            &[
+                renovel_storage::CharacterObservation {
+                    name: "主角色".into(),
+                    description: "主角色描述".into(),
+                    chapter_id: chapter_id.into(),
+                    chapter_order: 0,
+                    summary_revision_id: EntityId::new_v4(),
+                },
+                renovel_storage::CharacterObservation {
+                    name: "别名角色".into(),
+                    description: "别名角色描述".into(),
+                    chapter_id: chapter_id.into(),
+                    chapter_order: 0,
+                    summary_revision_id: EntityId::new_v4(),
+                },
+            ],
+            1,
+        )
+        .unwrap();
+    let characters = fixture
+        .storage
+        .list_illustration_characters(project)
+        .unwrap();
+    let target = characters
+        .iter()
+        .find(|character| character.name == "主角色")
+        .unwrap();
+    let source = characters
+        .iter()
+        .find(|character| character.name == "别名角色")
+        .unwrap();
+    fixture
+        .storage
+        .merge_illustration_character_into(
+            project,
+            source.id,
+            target.id,
+            source.revision,
+            target.revision,
+        )
+        .unwrap();
+
+    let binding = renovel_domain::IllustrationSourceBinding {
+        source_id: EntityId::new_v4(),
+        source_revision: 1,
+        split_revision: 1,
+        chapter_id: chapter_id.into(),
+        chapter_hash: "hash".into(),
+        summary_revision_id: EntityId::new_v4(),
+        candidate_id: "candidate".into(),
+        start_byte: None,
+        end_byte: None,
+    };
+    let scene = renovel_domain::IllustrationScene {
+        id: "scene".into(),
+        project_id: project,
+        chapter_order: 0,
+        chapter_title: None,
+        source: binding.clone(),
+        category_name: None,
+        evidence: "别名角色出现在场景中".into(),
+        review_required: false,
+        rewrite_decision: "include".into(),
+        candidate_character_ids: vec![target.id],
+        participant_selection_required: false,
+        draft: Some(renovel_domain::IllustrationSceneDraft {
+            project_id: project,
+            scene_id: "scene".into(),
+            source: binding,
+            description: String::new(),
+            character_ids: vec![source.id],
+            characters_confirmed: false,
+            revision: 1,
+        }),
+    };
+    let service = runtime_core::IllustrationService::new(Arc::clone(&fixture.storage));
+    assert_eq!(
+        crate::illustrations::batch_scene_character_ids(&service, project, &scene).unwrap(),
+        vec![target.id]
+    );
+
+    let mut confirmed = scene;
+    confirmed.draft.as_mut().unwrap().characters_confirmed = true;
+    confirmed.candidate_character_ids.clear();
+    assert_eq!(
+        crate::illustrations::batch_scene_character_ids(&service, project, &confirmed).unwrap(),
+        vec![target.id]
+    );
+}
+
 #[tokio::test]
 async fn character_merge_http_rejects_self_and_lower_frequency_targets_and_requires_current_revisions()
  {
