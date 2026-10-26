@@ -45,6 +45,7 @@ Improve the project illustration asset library across Windows and Android. Asset
 
 - Existing unrelated compiler warnings remain; required builds and release check pass.
 - Android functionality beyond layout remains the user's own device test per project rules.
-- The accepted source and documentation are committed and pushed. Rerun `release:check` on the clean committed tree and run the self-evolution finish hook.
+- The accepted source and documentation are committed and pushed; final clean release check and self-evolution finish hook are complete.
+
 
 
