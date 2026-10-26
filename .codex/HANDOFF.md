@@ -3,7 +3,7 @@
 Last updated: 2026-10-26 12:40 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: implementation and native acceptance complete; commit `02b1bf5` created, push pending.
+Status: implementation and native acceptance complete; commits `02b1bf5` and `47abc54` pushed to `origin/main`.
 
 ## Current Goal
 优化角色立绘与场景插画一键生成提示词的上下文拼接：模板改写规则同时作用于文生图和图生图，用户补充在规则之后追加并覆盖剧情设定；图生图只省略参考图绑定角色的外貌描述，未绑定的路人等角色仍可描述外貌。
@@ -53,4 +53,4 @@ Status: implementation and native acceptance complete; commit `02b1bf5` created,
 
 ## Delivery
 - Implementation commit `02b1bf5` (`feat: compose illustration rewrite context`) contains the source, contract, documentation, handoff, and Git notes changes.
-- Push the accepted commit to `origin/main` after this final handoff update.
+- Pushed accepted commits `02b1bf5` and `47abc54` to `origin/main`.
