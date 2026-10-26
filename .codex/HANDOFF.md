@@ -1,53 +1,54 @@
 # Project Handoff
 
-Last updated: 2026-10-26 22:24 Asia/Shanghai
+Last updated: 2026-10-26 23:43 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
-Deliver character portrait batch generation and per-character/style existing-portrait skipping together with the other window's scene batch/default-dimension/random-selection changes. The user explicitly authorized this integrating window to commit and push all intended source to origin/main after combined acceptance.
+Improve project asset library pagination, portrait style filtering and occurrence ordering, and preserve the library when inserting a scene illustration.
 
 ## Current Position
-- Accepted implementation commit: ca3b338. Combined implementation, serial native release builds, installed native acceptance and final complete check:ci are passing. Android provider functionality remains user-owned.
-- Character batches support multi-style text generation, per-character image references, exact occurrence thresholds, cross-page selection, skip previews, persistent progress, retries/cancel/recovery, idempotency and reservations. Batch output never chooses a primary portrait automatically.
-- Scene changes are retained: capability-verified portrait defaults, category-prioritized per-chapter random selection and optional skipping of illustrated chapters. Earlier handoff failures are resolved.
-- Publication head and exact-head terminal CI result are recorded in the ignored acceptance directory's delivery.json after pushing. Consult that receipt and Git history; do not infer success from push alone.
+- Implementation commit: `06904e8` (`fix: improve project asset library browsing`). All four requested changes are implemented and accepted on the installed Windows package; both native packages passed layout acceptance.
+- Exact pushed SHA, CI URL and terminal conclusion are recorded after push in `.codex/acceptance-image/20261026-asset-library/delivery.json` and reported in the final reply. This separate local receipt avoids self-referential commit hashes in tracked documentation.
+- No logic or UI changes were made after the final native builds and installed acceptance.
 
 ## Recent Actions
-- Extended domain/storage/server/contracts/bridge-facing DTOs and UI; legacy scene requests/records retain defaults. Character rows share batch progress infrastructure and do not create scene placements.
-- Native acceptance found raw model DTO labels bypassing normalization in the new selector. Fixed the client, added a regression, rebuilt both packages and repeated acceptance.
-- Windows installed smoke: 3 characters x 2 styles yielded 3 successful images + 3 skipped items, exactly 3 prompt and 3 image calls to the local simulator. Skipped attempts stayed zero, selected characters' primary portraits stayed unchanged, notifications reopened the correct batch, and restart caused no additional calls.
-- Captured native config, selection, occurrence dialog, reference/preview and progress states under light/dark/system/custom glass. Android progress uses an explicitly terminal layout fixture, not an Android provider-run claim.
-- Removed the task-owned Windows fixture project and soft-deleted its two temporary models; stopped the local simulator and test installation. Original custom theme retained. Android returned to 390x844 and original dark theme; task-owned emulator stopped.
+- Pagination scrolls only the project library content to the top; filter changes restart at page 1.
+- Portraits support All/真人/3D/日漫/韩漫, compose with character/name filters, resolve merged identities and sort/group by occurrence before pagination. Unknown styles remain in All.
+- Scene insertion keeps the library mounted but hidden/inert; confirmation, cancellation and errors retain page/chapter/scroll. Reader DOM order preserves the existing modal focus behavior.
+- Native short-height checks led to full-height overlay usage, nonsticky library headings and unsplit tab counts.
+- Windows final-package insertion retained page 2/3 and scrollTop 167; badges updated. Earlier inserted placement survived reinstall/restart. Four style totals and six-page character grouping were checked.
+- Temporary Windows project/model removed. Android original database restored byte-for-byte and integrity checked; original themes and Android 390x844 restored; task emulator stopped.
 
 ## Changed / Relevant Files
-- apps/server/src/illustrations/{character_batches.rs,batch_execution.rs,categories.rs}, illustrations.rs; corresponding illustration tests.
-- crates/domain/src/illustrations.rs; crates/storage/src/illustrations/{character_batches.rs,batch_history.rs,history.rs}; crates/application/src/illustrations.rs.
-- apps/ui/src/illustrations/{character-batch-generation.tsx,character-batch-selection.ts,appearance-selection-dialog.tsx,generation-settings.tsx,use-character-dimensions.ts,use-illustration-modal.ts,client.ts,workspace.tsx,background-jobs.tsx}.
-- Scene batch/random/dimension helpers, shared styles, generated workbench bundles and model-catalog VM regressions.
-- contracts/illustration.schema.json, generated packages/contracts/src/illustration.ts; AGENTS.md and package scripts for full CI gates.
+- `apps/ui/src/illustrations/workspace.tsx`: library filters, ordering, scrollport and retained insertion state.
+- `apps/ui/src/illustrations/components.tsx`: page-change notification and filtered empty state.
+- `apps/ui/src/illustrations/styles.css`: portrait filters and compact layout.
+- `apps/ui/test/project-asset-library-ui.test.mjs`, `apps/ui/package.json`: seven new rendered regression cases in the unit suite.
+- `apps/ui/public/workbench/illustrations.{js,css}`: rebuilt tracked bundles.
+- `GIT_NOTES.md`: validation, package hashes and rollback.
 
 ## Validation
-- Final serial builds: build:desktop:installer -> build:android:release -> release:check, all passed; logs ending -final.log in evidence root.
-- Final npm.cmd run check:ci passed after native acceptance: UI 302 passed / 104 environment-skipped / 0 failed; skin 25 passed; Rust workspace 480 passed / 1 existing ignored / 0 failed; lint, typecheck, 109 definitions / 42 HTTP / 5 bridge contract verification, server/UI build passed.
-- Additional rendered Chrome/client regressions: 70 passed, 0 skipped (browser-final.log). Native acceptance is separately recorded, not inferred from tests.
-- Windows requested matrix: 768x1024, 960x640, 1024x768, 1280x800, 1440x900. Native minimum width constrains the first to actual CSS 944x1024 / physical 946x1026. Other sizes match CSS requests; DPR 1, safe area 0.
-- Android native matrix: 320x740, 390x844, 402x874, 440x956, 844x390; occurrence dialog also at resized 320x280. DPR 1, safe areas 24px top/bottom. This compressed-height check is not an automated IME test.
-- Evidence: .codex/acceptance-image/20261026-character-batch/acceptance-receipt.json, windows-functional-result.json, windows-after-restart.json, packages/sha256.json and native screenshots/metrics. Scene-window evidence remains in 20261026-random-selection/; final combined artifacts supersede its older packages.
-- Final NSIS SHA-256: 7015ae1cda15ebc9ae2f5e5e450868ab6adc2f9e78fe45a68e9f7d076c487877.
-- Final APK SHA-256: 503feafdbd747fd45f06736b433f1cc687b3a71a91140c032a7ce7f2914fbea2.
-- Portable EXE: 55c6b7cdc11974d9fdb1d157b4c93c68749409683a669378e9526c7a73bf5725. MSI: 0d6ac85b14582567e7298f55fcb8dc525974482ed874765239255b66048c3910.
+- Final serial `build:desktop:installer`, `build:android:release`, `release:check` passed; both artifacts installed and launched.
+- Focused Chrome-rendered tests: 14 passed, 0 skipped, 0 failed (new library cases plus deletion/navigation).
+- Full `npm.cmd run check:ci` after native acceptance passed: UI 302 passed/111 optional browser tests skipped; skin 25 passed; Rust 480 passed/1 ignored; lint, typecheck, contracts and server/UI build passed. Skipped tests are not claimed as native acceptance.
+- 74 native screenshots and per-screen physical/CSS/DPR/safe-area metadata are indexed by `.codex/acceptance-image/20261026-asset-library/acceptance-receipt.json`; all inspected library scrollports had no horizontal overflow.
+- All three asset tabs covered the full desktop and Android matrices, including compressed Android 320x280; both targets checked dark/light/system/custom themes.
+- Logs: `targeted-tests.log`, `check-ci-final.log`, `build-desktop-final.log`, `build-android-final.log`, `release-check-final.log` under the same ignored evidence root.
 
 ## Blockers / Risks
-- No known implementation or native layout blocker. Android real-provider functionality is reserved for the user's test; Windows smoke used a local simulator and neutral fixture data.
-- Default CI skips browser-dependent UI tests without the optional Playwright module; relevant rendered regressions were run separately with the bundled Chrome runtime.
+- No implementation blocker. Android functionality remains user-owned; project-side native functional smoke was performed on Windows.
+- Windows minimum CSS width is 944: requested 768x1024 was checked at actual 944x1024 (physical 946x1026); the other four desktop sizes matched exactly.
+- Android used a task-owned emulator with DPR 1 and 24px top/bottom safe areas. The 320x280 case simulates compressed height, not automated IME interaction.
 
 ## Next Steps
-1. Read delivery.json for the exact publication head and terminal remote CI conclusion.
-2. User may test Android real-provider generation with the preserved final APK.
+1. User can install the preserved APK/installer and perform Android functional acceptance.
+2. Read `delivery.json` for the exact pushed head and CI result; no implementation follow-up is known.
 
 ## Notes For Next Session
-- Both native builds rewrite apps/ui/dist; never overlap builds. Final packages were built from the accepted worktree before its source commit; subsequent tracked edits only record delivery.
-- Batch state is local runtime data; assets retain existing backup/sync behavior. Unknown image outcomes require review and must not automatically resend. Successful/skipped items never restart.
-- Keep packages, screenshots, logs, databases and fixture helpers ignored. No subagents were used. gh authentication is stale; use the scoped GitHub API helper without printing credentials when necessary.
+- Evidence and preserved packages: `.codex/acceptance-image/20261026-asset-library/`; `packages/sha256.json` holds all hashes.
+- NSIS SHA-256: `dd214ca14bb22e63ce8e9d2e06c20c77d7b1d8ab9aba25e7548fe0651f55b61f`.
+- APK SHA-256: `9ef34df8de4071c375525300d899de3dba19872f89f61f4d46f340091f37f9aa`.
+- Native Windows control used node_repl + sky. Resizing requires short waits after opening the system menu and selecting Size; first Right/Down selects the corresponding edge. Refresh native state after resizing before coordinate input.
+- Android SQLite fixture transfer must checkpoint WAL before copying the main database. Original backup restoration is verified in `cleanup-receipt.json`.
