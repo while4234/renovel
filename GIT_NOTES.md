@@ -10,7 +10,7 @@
 - SHA256 portable EXE: `77bf1d8feaa034f44fd6af56358f610d8ac5230d9ea9a6688677f7ad99d95774`; NSIS: `eadf20c39d50935f868753e3e35414039cd15ce5ee0bd3532464cc296e0d455c`; MSI: `3c66ca521d8d68ebf44b328d19f6582c22698a150a9395233f6d7681ef8b6310`.
 - SHA256 APK: `91fc3a2b8d72807185e69a2ea153c830ca969f56a1be42451d53755ffd2f3f43` (matches installed APK); installed Windows EXE: `05144314e95e061249585512a5158bb8e9140d018669c70b09bc2c23505eb55a` (installer metadata differs from portable).
 - Evidence and immutable packages stay ignored under `.codex/acceptance-image/20261027-scene-flicker/`; see `acceptance-receipt.json`, `validation-receipt.json`, `packages/` and native observation traces. No runtime databases, manuscripts or credentials are staged.
-- Implementation commit: recorded after the implementation commit below. Delivery head and terminal remote CI URL/conclusion are in the ignored `delivery.json` and current `.codex/HANDOFF.md`.
+- Implementation commit: `41d5d5c07eb220421cb54f34974856f9effa668c` (baseline `7713e7b`). Delivery head and terminal remote CI URL/conclusion are in the ignored `delivery.json` and current `.codex/HANDOFF.md`.
 - Rollback affects UI/bridge resources and tests only; it does not undo any chapter data because this task made no content mutation.
 
 # 2026-10-27 — Character intelligent merge implementation and native acceptance
