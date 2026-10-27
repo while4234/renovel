@@ -244,4 +244,4 @@
 - Windows和Android安装版完成配置、进度/审查的尺寸矩阵和四种主题检查，共73张已索引原生截图；Android覆盖真实数字键盘、模型选项弹层、滚动和320×280状态。Windows768宽请求受宿主限制为944；Android恢复390×844、DPR1，临时桌面只读路由已移除。Android业务功能仍由用户验收。
 - 串行Windows installer、Android arm64 release、release:check通过。原生验收后完整check:ci通过：UI315通过/120可选浏览器跳过，皮肤25通过，Rust507通过/1既有忽略/0失败；另行启用真实Chrome的专项回归1通过/0跳过。
 
-本轮详细证据位于忽略目录 `.codex/acceptance-image/20261027-character-merge-token-limit/`；包哈希、最终审查和提交CI状态更新到 `GIT_NOTES.md` 及交付回执。此前72条已确认合并结果保持不变。
+本轮详细证据位于忽略目录 `.codex/acceptance-image/20261027-character-merge-token-limit/`；包哈希、最终审查和提交CI状态已记录在 `GIT_NOTES.md` 及交付回执。实现提交 `cefe662` 已推送，[对应CI通过](https://github.com/while4234/renovel/actions/runs/40549682418)。最终文档检查点的准确提交和CI终态见忽略目录 `delivery.json`。此前72条已确认合并结果保持不变。

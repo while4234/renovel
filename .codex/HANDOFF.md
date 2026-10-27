@@ -1,15 +1,15 @@
 # Project Handoff
 
-Last updated: 2026-10-28 01:22 Asia/Shanghai
+Last updated: 2026-10-28 01:36 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: ready_for_review
+Status: done
 
 ## Current Goal
 Deliver configurable character-merge input budgets (default 50,000) and a per-task text-model selector defaulting to the summary model.
 
 ## Current Position
-Implementation, targeted regressions, serial native builds/installations, both native UI matrices, full check:ci and post-native release:check are complete. The real 964-chapter/4,283-character task completed at 0%/50,000 with the default summary model. All 71 final suggestions were independently reviewed: 27 selected, 44 excluded or unconfirmed, saved and reopened in the installed UI. No new merge was applied. Commit/push and exact-commit remote CI remain.
+Implementation, targeted regressions, serial native builds/installations, both native UI matrices, full check:ci and post-native release:check are complete. The real 964-chapter/4,283-character task completed at 0%/50,000 with the default summary model. All 71 final suggestions were independently reviewed: 27 selected, 44 excluded or unconfirmed, saved and reopened in the installed UI. No new merge was applied. Implementation `cefe662` is pushed and its exact-commit CI passed: https://github.com/while4234/renovel/actions/runs/40549682418. Final documentation checkpoint SHA/CI are recorded in ignored delivery.json.
 
 ## Recent Actions
 - Added optional inputTokenLimit/modelId. New tasks default50,000; old snapshots missing the budget retain10,000. Task model ID/revision and budget survive resume/retry/restart.
@@ -41,9 +41,9 @@ Implementation, targeted regressions, serial native builds/installations, both n
 - Do not run Cargo from another checkout against the same target directory; this caused stale metadata collisions.
 
 ## Next Steps
-1. Commit only intended changes and push origin/main without force.
-2. Monitor CI for that exact commit, repair any failures and record the terminal result.
-3. Record the implementation hash/CI in the documentation checkpoint; verify the final checkpoint CI and clean Git status before delivery.
+1. User can inspect the saved 27-selection draft in the installed Windows app; no additional merge was applied by this configuration task.
+2. Android business-function testing remains user-owned; layout and keyboard acceptance are complete.
+3. For future source changes, follow serial native builds and full check:ci before pushing; consult the final delivery receipt for the exact accepted head.
 
 ## Notes For Next Session
 - Evidence: .codex/acceptance-image/20261027-character-merge-token-limit/ (ignored). acceptance-receipt.json, native-image-index.json, review-selection-receipt.json and data-preservation.json contain final observations. Source chapters/audit helpers remain ignored. Immutable packages and all SHA-256 values are in the receipt and GIT_NOTES.md.
