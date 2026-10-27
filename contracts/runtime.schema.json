@@ -369,6 +369,34 @@
         "inputHash": { "type": "string" }
       }
     },
+    "RewriteBudgetSnapshot": {
+      "type": "object",
+      "required": ["version", "requestedTargetDelta", "minSceneExpansionCharacters", "effectiveTargetDelta", "source", "windows"],
+      "properties": {
+        "version": { "type": "integer", "minimum": 1 },
+        "requestedTargetDelta": { "type": "integer", "minimum": 0 },
+        "minSceneExpansionCharacters": { "type": "integer", "minimum": 0, "maximum": 20000 },
+        "maxSceneExpansionCharacters": { "type": "integer", "minimum": 0, "maximum": 20000, "default": 0 },
+        "effectiveTargetDelta": { "type": "integer", "minimum": 0 },
+        "source": { "enum": ["model", "single_scene", "deterministic_fallback"] },
+        "windows": { "type": "array", "items": {
+          "type": "object", "required": ["windowId", "allocatedTargetDelta", "targetDelta"],
+          "properties": {
+            "windowId": { "type": "string" },
+            "allocatedTargetDelta": { "type": "integer", "minimum": 0 },
+            "targetDelta": { "type": "integer", "minimum": 0 }
+          }
+        } }
+      }
+    },
+    "RewriteAllocationResponse": {
+      "type": "object", "required": ["plan", "groups", "budget"],
+      "properties": {
+        "plan": { "$ref": "#/definitions/RewritePlan" },
+        "budget": { "anyOf": [{ "$ref": "#/definitions/RewriteBudgetSnapshot" }, { "type": "null" }] },
+        "groups": { "type": "array", "items": { "type": "object" } }
+      }
+    },
     "RewritePlan": {
       "type": "object",
       "required": ["planId", "sourceRevision", "splitRevision", "sourceHash", "targetDelta", "totalTargetDelta", "inputHash", "skipped", "fixedFacts", "windows"],
@@ -383,7 +411,8 @@
         "skipped": { "type": "boolean" },
         "skipReason": { "type": ["string", "null"] },
         "fixedFacts": { "type": "object", "additionalProperties": { "type": "string" } },
-        "windows": { "type": "array", "items": { "$ref": "#/definitions/RewriteWindow" } }
+        "windows": { "type": "array", "items": { "$ref": "#/definitions/RewriteWindow" } },
+        "budget": { "anyOf": [{ "$ref": "#/definitions/RewriteBudgetSnapshot" }, { "type": "null" }] }
       }
     },
     "RewritePlanResponse": {

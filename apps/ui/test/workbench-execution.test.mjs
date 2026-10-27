@@ -7,6 +7,16 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 let bridgeModulePromise;
 
+// Mock HTTP allocation responses use the same public shape as the native server.
+// Provider failure behavior remains in each test's handler.
+function finalizedAllocationFixture(initialPlan, rawGroups, minimum = 150) {
+  const raw = new Map(rawGroups.flatMap(group => group.budgets).map(budget => [budget.windowId, budget.targetDelta]));
+  const windows = initialPlan.windows.map(window => ({ ...window, targetDelta: Math.max(raw.get(window.windowId), minimum) }));
+  const effective = windows.reduce((sum, window) => sum + window.targetDelta, 0);
+  const budget = { version: 2, requestedTargetDelta: initialPlan.targetDelta, minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: 0, effectiveTargetDelta: effective, source: initialPlan.windows.length > 1 ? "model" : "single_scene", windows: windows.map(window => ({ windowId: window.windowId, allocatedTargetDelta: raw.get(window.windowId), targetDelta: window.targetDelta })) };
+  return { plan: { ...initialPlan, windows, budget, targetDelta: effective, totalTargetDelta: effective }, budget, groups: rawGroups.map(group => ({ ...group, budgets: group.budgets.map(budget => ({ ...budget, targetDelta: Math.max(budget.targetDelta, minimum) })) })) };
+}
+
 async function loadBridgeModule() {
   bridgeModulePromise ??= (async () => {
     const bundled = await build({
@@ -20,7 +30,19 @@ async function loadBridgeModule() {
     });
     const source = bundled.outputFiles[0]?.text;
     assert.ok(source, "esbuild must produce the bridge module");
-    return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+    const module = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+    return { ...module, createWorkbenchBridge(options) {
+      const requestJson = async (url, init = {}) => {
+        if (url !== "/api/rewrite/allocate" || init.method !== "POST") return options.requestJson(url, init);
+        const body = JSON.parse(init.body);
+        const raw = body.plan.windows.length > 1 ? await options.requestJson(url, init)
+          : { groups: body.plan.windows.map(window => ({ windowIds: [window.windowId], budgets: [{ windowId: window.windowId, targetDelta: window.targetDelta }] })) };
+        if (raw.plan) return raw;
+        return finalizedAllocationFixture(body.plan, raw.groups);
+      };
+      return module.createWorkbenchBridge({ ...options, requestJson });
+    } };
+
   })();
   return bridgeModulePromise;
 }

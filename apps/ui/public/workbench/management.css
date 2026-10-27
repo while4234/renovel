@@ -186,3 +186,17 @@
 .mgmt-dialog :is(.arco-modal-header, .arco-modal-footer) { flex-shrink: 0; }
 .mgmt-dialog .arco-modal-body { min-height: 0; overflow-y: auto; }
 .mgmt-dialog .arco-input-wrapper { min-height: 44px; align-items: center; }
+
+/* Chapter expansion budget remains readable in narrow native windows. */
+.renovel-rewrite-budget { margin: 12px 0; overflow-wrap: anywhere; line-height: 1.6; }
+.renovel-rewrite-budget p { margin: 6px 0; }
+.renovel-rewrite-budget summary { cursor: pointer; }
+.renovel-scene-budgets { max-height: 180px; overflow-y: auto; padding-top: 6px; }
+/* Keep project actions inside low-height desktop windows. Mobile owns its
+ * own safe-area-aware modal height below 901px. */
+@media (min-width: 901px) {
+  .custom-modal-container {
+    height: min(700px, calc(100dvh - 32px)) !important;
+    max-height: calc(100dvh - 32px) !important;
+  }
+}

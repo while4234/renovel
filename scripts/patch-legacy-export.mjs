@@ -9,9 +9,14 @@ async function patchFile(file, patches) {
   let source = await readFile(file, "utf8");
   let changed = false;
   for (const patch of patches) {
+    const priorShape = source
+      .replaceAll(/,o\.maxSceneExpansionCharacters=(?:i\.project\.maxSceneExpansionCharacters\?\?0|0)/g, "")
+      .replaceAll(/maxSceneExpansionCharacters:(?:0|o\.maxSceneExpansionCharacters|i\.maxSceneExpansionCharacters),/g, "")
+      .replaceAll(/,o\.minSceneExpansionCharacters=(?:i\.project\.minSceneExpansionCharacters\?\?150|150)/g, "")
+      .replaceAll(/minSceneExpansionCharacters:(?:150|o\.minSceneExpansionCharacters|i\.minSceneExpansionCharacters),/g, "");
     if (
-      source.includes(patch.replacement)
-      || (patch.alreadyPatched && source.includes(patch.alreadyPatched))
+      priorShape.includes(patch.replacement)
+      || (patch.alreadyPatched && priorShape.includes(patch.alreadyPatched))
       || (patch.name === "count original fallback chapters" && source.includes("mergeStats=K(null)"))
     ) continue;
     if (!source.includes(patch.original)) throw new Error(`legacy asset is not at the expected revision (${path.basename(file)}: ${patch.name})`);

@@ -266,6 +266,10 @@ pub struct ProjectWizardDraft {
     pub auto_retry_count: i64,
     pub concurrency: i64,
     pub target_characters: i64,
+    #[serde(default = "default_min_scene_expansion_characters")]
+    pub min_scene_expansion_characters: i64,
+    #[serde(default)]
+    pub max_scene_expansion_characters: i64,
     pub idempotency_key: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -782,6 +786,35 @@ pub struct RewritePlan {
     pub skip_reason: Option<String>,
     pub fixed_facts: BTreeMap<String, String>,
     pub windows: Vec<RewriteWindow>,
+    /// Present only after the chapter allocation has been finalized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<RewriteBudgetSnapshot>,
+}
+
+pub const fn default_min_scene_expansion_characters() -> i64 {
+    150
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteWindowBudget {
+    pub window_id: String,
+    pub allocated_target_delta: usize,
+    pub target_delta: usize,
+}
+
+/// The exact budget used by a published revision, independent of later settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteBudgetSnapshot {
+    pub version: u8,
+    pub requested_target_delta: usize,
+    pub min_scene_expansion_characters: usize,
+    #[serde(default)]
+    pub max_scene_expansion_characters: usize,
+    pub effective_target_delta: usize,
+    pub source: String,
+    pub windows: Vec<RewriteWindowBudget>,
 }
 
 /// A validated replacement for one planned window.  The model never supplies
@@ -812,6 +845,8 @@ pub struct PatchSet {
     pub result_hash: String,
     pub quality_status: String,
     pub patches: Vec<RewritePatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<RewriteBudgetSnapshot>,
 }
 
 /// An append-only published chapter candidate.  `result_blob_hash` points at
@@ -842,6 +877,8 @@ pub struct RewriteRevision {
     /// Machine-readable reason for the latest configuration invalidation.
     #[serde(default)]
     pub quality_config_change_reason: Option<String>,
+    #[serde(default)]
+    pub budget_snapshot_json: Option<String>,
     pub created_at: i64,
 }
 

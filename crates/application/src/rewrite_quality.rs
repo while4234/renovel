@@ -161,6 +161,17 @@ pub fn quality_bounds_with_tolerance(
     tolerance: QualityTolerance,
 ) -> Result<QualityBounds, QualityError> {
     validate_target_delta(target_delta)?;
+    effective_quality_bounds(target_delta, tolerance)
+}
+
+/// A finalized chapter budget may exceed the configurable per-chapter input limit.
+pub fn effective_quality_bounds(
+    target_delta: usize,
+    tolerance: QualityTolerance,
+) -> Result<QualityBounds, QualityError> {
+    if target_delta == 0 || target_delta > i64::MAX as usize {
+        return Err(QualityError::TargetOutOfRange(target_delta));
+    }
     let tolerance = tolerance.validate()?;
     Ok(QualityBounds {
         metric_version: QUALITY_METRIC_VERSION.to_owned(),
@@ -251,7 +262,7 @@ pub fn evaluate_quality_with_tolerance(
     target_delta: usize,
     tolerance: QualityTolerance,
 ) -> Result<QualityEvaluation, QualityError> {
-    let bounds = quality_bounds_with_tolerance(target_delta, tolerance)?;
+    let bounds = effective_quality_bounds(target_delta, tolerance)?;
     let original_count = count_graphemes_non_whitespace(original);
     let result_count = count_graphemes_non_whitespace(candidate);
     let actual_delta = result_count as i64 - original_count as i64;

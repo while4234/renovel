@@ -484,7 +484,7 @@ mod tests {
         storage.lock().unwrap().execute_batch("DROP TABLE illustration_character_redirects; DROP TABLE illustration_primary_portraits; DELETE FROM schema_migrations WHERE version>=25;").unwrap();
         drop(storage);
         let migrated = Storage::open(dir.path().join("book.db"), dir.path().join("blobs")).unwrap();
-        assert_eq!(migrated.schema_version().unwrap(), 28);
+        assert_eq!(migrated.schema_version().unwrap(), 29);
         assert_eq!(primary(&migrated, project, characters[0].id), Some(sole.id));
         assert_eq!(primary(&migrated, project, characters[1].id), None);
         migrated
@@ -840,7 +840,7 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(entity.payload_json.as_ref().unwrap()).unwrap();
         assert_eq!(value["packageVersion"], 3);
-        assert_eq!(value["schemaVersion"], 28);
+        assert_eq!(value["schemaVersion"], 29);
         assert!(value["blobs"].get(&image.blob_hash).is_some());
         let targetdir = TempDir::new().unwrap();
         let target = Storage::open(
@@ -954,7 +954,7 @@ mod tests {
             dir.path().join("restored-blobs"),
         )
         .unwrap();
-        assert_eq!(restored.schema_version().unwrap(), 28);
+        assert_eq!(restored.schema_version().unwrap(), 29);
         assert_eq!(restored.image_cover(project).unwrap().unwrap().id, image.id);
         assert_eq!(
             restored.read_blob(&image.blob_hash).unwrap(),
@@ -1029,7 +1029,7 @@ mod tests {
         }
         drop(storage);
         let migrated = Storage::open(dir.path().join("book.db"), dir.path().join("blobs")).unwrap();
-        assert_eq!(migrated.schema_version().unwrap(), 28);
+        assert_eq!(migrated.schema_version().unwrap(), 29);
         assert_eq!(
             migrated
                 .get_source_revision(source.id, 1)

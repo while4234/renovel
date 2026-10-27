@@ -1,4 +1,4 @@
-import { useRef, type MouseEvent } from "react";
+import { useEffect, useRef, type MouseEvent } from "react";
 import { createWorkbenchBridge, type WorkbenchBridge } from "./workbench-bridge";
 import { isAndroidRuntime, isNativeRuntime, nativeInvoke } from "./native";
 import { workbenchEntry } from "./workbench-entry";
@@ -17,6 +17,27 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
   const frameRef = useRef<HTMLIFrameElement>(null);
   const entryRef = useRef(workbenchEntry(window.location.hash));
   const bridgeRef = useRef<WorkbenchBridge | undefined>(undefined);
+  useEffect(() => {
+    if (!isAndroidRuntime() || !window.visualViewport) return;
+    const viewport = window.visualViewport;
+    const frame = frameRef.current;
+    if (!frame) return;
+    // Android IME resizes the host visual viewport, but not an iframe's vh.
+    // Give the workbench its visible height so dialog actions stay above it.
+    const resize = () => {
+      frame.style.height = `${viewport.scale === 1 ? Math.min(window.innerHeight, viewport.height) : window.innerHeight}px`;
+      frame.style.minHeight = "0";
+    };
+    resize();
+    viewport.addEventListener("resize", resize);
+    window.addEventListener("resize", resize);
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      window.removeEventListener("resize", resize);
+      frame.style.removeProperty("height");
+      frame.style.removeProperty("min-height");
+    };
+  }, []);
   if (!bridgeRef.current) {
     bridgeRef.current = createWorkbenchBridge({
       requestJson,

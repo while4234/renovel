@@ -163,6 +163,22 @@ export interface RewriteWindow {
   inputHash: string;
 }
 
+export interface RewriteBudgetSnapshot {
+  version: number;
+  requestedTargetDelta: number;
+  minSceneExpansionCharacters: number;
+  maxSceneExpansionCharacters?: number;
+  effectiveTargetDelta: number;
+  source: string;
+  windows: Array<{ windowId: string; allocatedTargetDelta: number; targetDelta: number }>;
+}
+
+export interface RewriteAllocationResponse {
+  plan: RewritePlan;
+  budget: RewriteBudgetSnapshot | null;
+  groups: Array<{ windowIds: string[]; budgets: Array<{ windowId: string; targetDelta: number }> }>;
+}
+
 export interface RewritePlan {
   planId: string;
   sourceRevision: number;
@@ -175,6 +191,7 @@ export interface RewritePlan {
   skipReason?: string | null;
   fixedFacts: Record<string, string>;
   windows: RewriteWindow[];
+  budget?: RewriteBudgetSnapshot | null;
 }
 
 export interface RewritePlanResponse {

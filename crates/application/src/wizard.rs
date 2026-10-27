@@ -100,6 +100,9 @@ impl ProjectWizardService {
             auto_retry_count: DEFAULT_AUTO_RETRY_COUNT,
             concurrency: 4,
             target_characters: 5_000,
+            min_scene_expansion_characters: renovel_domain::default_min_scene_expansion_characters(
+            ),
+            max_scene_expansion_characters: 0,
             idempotency_key: String::new(),
             created_at: 0,
             updated_at: 0,
@@ -168,6 +171,17 @@ impl ProjectWizardService {
             ));
         }
 
+        if !(0..=20_000).contains(&draft.min_scene_expansion_characters) {
+            errors.push("每场景最低加料字数必须为 0～20000 的整数".to_owned());
+        }
+
+        if !(0..=20_000).contains(&draft.max_scene_expansion_characters) {
+            errors.push("每场景最高加料字数必须为 0～20000 的整数".to_owned());
+        } else if draft.max_scene_expansion_characters > 0
+            && draft.max_scene_expansion_characters < draft.min_scene_expansion_characters
+        {
+            errors.push("每场景最高加料字数不能低于最低加料字数".to_owned());
+        }
         let mut source_current_revision = None;
         let mut split_current_revision = None;
         if let (Some(source_id), Some(source_revision), Some(split_revision)) =
@@ -350,6 +364,8 @@ impl ProjectWizardService {
             "autoRetryCount": effective.auto_retry_count,
             "concurrency": effective.concurrency,
             "targetCharacters": effective.target_characters,
+            "minSceneExpansionCharacters": effective.min_scene_expansion_characters,
+            "maxSceneExpansionCharacters": effective.max_scene_expansion_characters,
             "sourceRevision": source_revision,
             "splitRevision": split_revision,
             // Keep modelId as the legacy alias for the rewrite role.  The
@@ -626,6 +642,8 @@ fn derive_idempotency_key(draft: &ProjectWizardDraft) -> String {
     );
     hasher.update(draft.concurrency.to_le_bytes());
     hasher.update(draft.target_characters.to_le_bytes());
+    hasher.update(draft.min_scene_expansion_characters.to_le_bytes());
+    hasher.update(draft.max_scene_expansion_characters.to_le_bytes());
     hasher
         .finalize()
         .iter()
@@ -664,6 +682,7 @@ mod tests {
     fn draft_round_trip_and_creation_are_idempotent() {
         let (_directory, storage, wizard, mut draft) = fixture();
         draft.project_name = "Snapshot book".to_owned();
+        draft.max_scene_expansion_characters = 700;
         wizard.save_draft(draft.clone()).expect("draft");
         let source = storage
             .ensure_wizard_source(draft.id)
@@ -710,6 +729,8 @@ mod tests {
         );
         let snapshot_config: serde_json::Value =
             serde_json::from_str(&created.snapshot.config_json).expect("snapshot config");
+        assert_eq!(snapshot_config["minSceneExpansionCharacters"], 150);
+        assert_eq!(snapshot_config["maxSceneExpansionCharacters"], 700);
         assert_eq!(snapshot_config["rewriteModelId"], model.id.to_string());
         assert_eq!(
             snapshot_config["summaryModelId"],

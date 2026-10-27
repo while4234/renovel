@@ -33,8 +33,8 @@ use uuid::Uuid;
 
 // Images add durable blob references. Older clients must reject this schema
 // instead of silently discarding assets or garbage-collecting their bytes.
-const SCHEMA_VERSION: i64 = 28;
-const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
+const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 29;
 mod chapter_index;
 mod model_image_capabilities;
 use model_image_capabilities::{
@@ -3452,6 +3452,12 @@ impl Storage {
                 quality_status: quality_status.to_owned(),
                 quality_config_changed: false,
                 quality_config_change_reason: None,
+                budget_snapshot_json: patch_set
+                    .budget
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(|error| StorageError::InvalidPipelineConfig(error.to_string()))?,
                 created_at,
             };
             transaction.execute(
@@ -3459,8 +3465,8 @@ impl Storage {
                 params![source_id.to_string(), source_revision, chapter_id],
             )?;
             transaction.execute(
-                "INSERT INTO rewrite_revisions(id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                params![revision.id.to_string(), revision.project_id.to_string(), revision.source_id.to_string(), revision.source_revision, revision.split_revision, revision.chapter_id, revision.source_hash, revision.plan_id, revision.input_hash, revision.publication_key, revision.patch_set_json, revision.result_blob_hash, revision.result_hash, revision.status, revision.quality_status, revision.quality_config_changed as i64, revision.quality_config_change_reason, revision.created_at],
+                "INSERT INTO rewrite_revisions(id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at, budget_snapshot_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                params![revision.id.to_string(), revision.project_id.to_string(), revision.source_id.to_string(), revision.source_revision, revision.split_revision, revision.chapter_id, revision.source_hash, revision.plan_id, revision.input_hash, revision.publication_key, revision.patch_set_json, revision.result_blob_hash, revision.result_hash, revision.status, revision.quality_status, revision.quality_config_changed as i64, revision.quality_config_change_reason, revision.created_at, revision.budget_snapshot_json],
             )?;
             transaction.execute(
                 "INSERT INTO rewrite_current(source_id, source_revision, chapter_id, revision_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source_id, source_revision, chapter_id) DO UPDATE SET revision_id = excluded.revision_id",
@@ -3483,7 +3489,7 @@ impl Storage {
     ) -> Result<Vec<RewriteRevision>, StorageError> {
         let connection = self.read_lock()?;
         let mut statement = connection.prepare(
-            "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at FROM rewrite_revisions WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3 ORDER BY created_at, id",
+            "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at, budget_snapshot_json FROM rewrite_revisions WHERE source_id = ?1 AND source_revision = ?2 AND chapter_id = ?3 ORDER BY created_at, id",
         )?;
         let rows = statement.query_map(
             params![source_id.to_string(), source_revision, chapter_id],
@@ -3503,7 +3509,7 @@ impl Storage {
     ) -> Result<Vec<RewriteRevision>, StorageError> {
         let connection = self.read_lock()?;
         let mut statement = connection.prepare(
-            "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, '' AS patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND r.status = 'current' ORDER BY r.chapter_id",
+            "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, '' AS patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at, r.budget_snapshot_json FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND r.status = 'current' ORDER BY r.chapter_id",
         )?;
         let rows = statement.query_map(
             params![source_id.to_string(), source_revision],
@@ -3522,7 +3528,7 @@ impl Storage {
         let connection = self.read_lock()?;
         connection
             .query_row(
-                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3 AND r.status = 'current'",
+                "SELECT r.id, r.project_id, r.source_id, r.source_revision, r.split_revision, r.chapter_id, r.source_hash, r.plan_id, r.input_hash, r.publication_key, r.patch_set_json, r.result_blob_hash, r.result_hash, r.status, r.quality_status, r.quality_config_changed, r.quality_config_change_reason, r.created_at, r.budget_snapshot_json FROM rewrite_current c JOIN rewrite_revisions r ON r.id = c.revision_id WHERE c.source_id = ?1 AND c.source_revision = ?2 AND c.chapter_id = ?3 AND r.status = 'current'",
                 params![source_id.to_string(), source_revision, chapter_id],
                 rewrite_revision_from_row,
             )
@@ -3570,7 +3576,7 @@ impl Storage {
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
         let revision = transaction
             .query_row(
-                "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at FROM rewrite_revisions WHERE id = ?1 AND source_id = ?2 AND source_revision = ?3 AND chapter_id = ?4",
+                "SELECT id, project_id, source_id, source_revision, split_revision, chapter_id, source_hash, plan_id, input_hash, publication_key, patch_set_json, result_blob_hash, result_hash, status, quality_status, quality_config_changed, quality_config_change_reason, created_at, budget_snapshot_json FROM rewrite_revisions WHERE id = ?1 AND source_id = ?2 AND source_revision = ?3 AND chapter_id = ?4",
                 params![revision_id.to_string(), source_id.to_string(), source_revision, chapter_id],
                 rewrite_revision_from_row,
             )
@@ -9070,6 +9076,23 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                     [now()],
                 )?;
             }
+            let has_rewrite_table: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='rewrite_revisions')", [], |row| row.get(0),
+            )?;
+            if has_rewrite_table {
+                let has_budget_column: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('rewrite_revisions') WHERE name='budget_snapshot_json')", [], |row| row.get(0),
+                )?;
+                if !has_budget_column {
+                    transaction.execute_batch(
+                        "ALTER TABLE rewrite_revisions ADD COLUMN budget_snapshot_json TEXT;",
+                    )?;
+                }
+            }
+            transaction.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(29, ?1)",
+                [now()],
+            )?;
             // Repair reservations left by earlier versions after history cleanup
             // or explicit abandonment, including already-migrated databases.
             illustrations::reconcile_reviewed_batch_scenes(&transaction, None)?;
@@ -9718,6 +9741,7 @@ fn rewrite_revision_from_row(row: &Row<'_>) -> rusqlite::Result<RewriteRevision>
         quality_status: row.get(14)?,
         quality_config_changed: row.get::<_, i64>(15)? != 0,
         quality_config_change_reason: row.get(16)?,
+        budget_snapshot_json: row.get(18)?,
         created_at: row.get(17)?,
     })
 }
@@ -12967,6 +12991,19 @@ mod tests {
         };
         let result = "标题\n扩写🙂\n结尾\n";
         let patch_set = PatchSet {
+            budget: Some(renovel_domain::RewriteBudgetSnapshot {
+                version: 1,
+                requested_target_delta: 300,
+                min_scene_expansion_characters: 500,
+                max_scene_expansion_characters: 0,
+                effective_target_delta: 500,
+                source: "single_scene".to_owned(),
+                windows: vec![renovel_domain::RewriteWindowBudget {
+                    window_id: "w1".to_owned(),
+                    allocated_target_delta: 300,
+                    target_delta: 500,
+                }],
+            }),
             plan_id: "plan-1".to_owned(),
             chapter_id: "chapter-1".to_owned(),
             source_hash: source_hash.clone(),
@@ -12991,6 +13028,14 @@ mod tests {
                 "passed",
             )
             .expect("first publication");
+        let stored_budget: renovel_domain::RewriteBudgetSnapshot =
+            serde_json::from_str(first.budget_snapshot_json.as_deref().unwrap()).unwrap();
+        assert_eq!(stored_budget, patch_set.budget.clone().unwrap());
+        let compact = storage
+            .list_current_rewrite_revisions(source.id, source_revision.revision)
+            .unwrap();
+        assert_eq!(compact[0].budget_snapshot_json, first.budget_snapshot_json);
+
         assert_eq!(
             storage
                 .current_rewrite_revision(source.id, 1, "chapter-1")
@@ -13116,6 +13161,7 @@ mod tests {
         let mut revisions = Vec::new();
         for chapter_id in ["chapter-0", "chapter-1"] {
             let patch_set = PatchSet {
+                budget: None,
                 plan_id: chapter_id.to_owned(),
                 chapter_id: chapter_id.to_owned(),
                 source_hash: source_revision.working_blob_hash.clone(),

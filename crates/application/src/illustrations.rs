@@ -4142,6 +4142,7 @@ mod tests {
         let publish = |replacement: &str, key: &str| {
             let result = format!("{}{}{}", &original[..start], replacement, &original[end..]);
             let patch_set = PatchSet {
+                budget: None,
                 plan_id: key.into(),
                 chapter_id: scene.source.chapter_id.clone(),
                 source_hash: book_hash.clone(),

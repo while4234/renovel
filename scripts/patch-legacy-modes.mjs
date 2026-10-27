@@ -13,7 +13,13 @@ async function patchAsset(fileName, patches) {
     const completedRevisions = Array.isArray(patch.alreadyPatched)
       ? patch.alreadyPatched
       : [patch.alreadyPatched].filter(Boolean);
-    if (source.includes(patch.replacement) || completedRevisions.some(revision => source.includes(revision))) continue;
+    // Recognize retry/export patches after the companion budget field was inserted.
+    const priorShape = source
+      .replaceAll(/,o\.maxSceneExpansionCharacters=(?:i\.project\.maxSceneExpansionCharacters\?\?0|0)/g, "")
+      .replaceAll(/maxSceneExpansionCharacters:(?:0|o\.maxSceneExpansionCharacters|i\.maxSceneExpansionCharacters),/g, "")
+      .replaceAll(/,o\.minSceneExpansionCharacters=(?:i\.project\.minSceneExpansionCharacters\?\?150|150)/g, "")
+      .replaceAll(/minSceneExpansionCharacters:(?:150|o\.minSceneExpansionCharacters|i\.minSceneExpansionCharacters),/g, "");
+    if (priorShape.includes(patch.replacement) || completedRevisions.some(revision => priorShape.includes(revision))) continue;
     if (!source.includes(patch.original)) {
       throw new Error(`legacy asset is not at the expected revision (${fileName}: ${patch.name})`);
     }
@@ -327,7 +333,7 @@ await patchAsset("ProjectEditDialog-HBPVTwhR.js", [
   },
   {
     name: "project target character hint",
-    alreadyPatched: "范围：300-20000",
+    alreadyPatched: ["范围：300-20000", "每章进入改写时，由模型将这笔新增字数预算分配给该章参与改写的场景。"],
     original: "范围：1000-20000",
     replacement: "范围：300-20000",
   },
@@ -354,7 +360,7 @@ await patchAsset("Wizard-DMWAeO_F.js", [
   },
   {
     name: "wizard target character hint",
-    alreadyPatched: "范围：300-20000",
+    alreadyPatched: ["范围：300-20000", "每章进入改写时，由模型将这笔新增字数预算分配给该章参与改写的场景。"],
     original: "范围：1000-20000",
     replacement: "范围：300-20000",
   },

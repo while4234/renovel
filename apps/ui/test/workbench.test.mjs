@@ -1019,3 +1019,25 @@ test("merge export uses one configured format and reconciles fallback statistics
   assert.match(wizard, /value:b\.formData\.exportFormat\|\|\"txt\"/);
   assert.match(patch, /count original fallback chapters/);
 });
+
+test("legacy wizard and chapter projection preserve explicit scene budgets", async () => {
+  const source = await read("apps/ui/public/workbench/assets/project-CxYZdS6r.js");
+  const method = source.slice(source.indexOf("async createProject(r){"), source.indexOf(",async parseProjectBook(r){"));
+  let sent;
+  const store = runInNewContext(`({${method}})`, { a: value => value, o: async (command, args) => { sent = args.data; return { success: true, data: { id: "budget-project" } }; } });
+  store.projects = []; store.parseProjectBook = async () => {};
+  for (const minimum of [0, 150, 375]) {
+    await store.createProject({ minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: minimum === 0 ? 0 : 700, expandWordCount: 1000 });
+    assert.equal(sent.minSceneExpansionCharacters, minimum);
+    assert.equal(sent.maxSceneExpansionCharacters, minimum === 0 ? 0 : 700);
+  }
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const start = progress.indexOf('$=S(()=>{if(!f.value)return null;') + '$=S('.length;
+  const callback = progress.slice(start, progress.indexOf('),g=S(', start));
+  const budget = { version: 1, effectiveTargetDelta: 1500, windows: [] };
+  const project = { currentChapters: [{ id: "chapter", rewriteBudget: budget }] };
+  const select = runInNewContext(`(${callback})`, { f: { value: "chapter" }, h: { value: false }, m: project });
+  assert.equal(select().rewriteBudget, budget);
+  project.currentChapters[0] = { id: "chapter", rewriteBudget: { ...budget, effectiveTargetDelta: 1650 } };
+  assert.equal(select().rewriteBudget.effectiveTargetDelta, 1650);
+});

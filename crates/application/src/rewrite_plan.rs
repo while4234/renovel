@@ -184,6 +184,7 @@ pub fn build_rewrite_plan(request: RewritePlanRequest) -> Result<RewritePlan, Re
             .join("|")
     ));
     Ok(RewritePlan {
+        budget: None,
         plan_id,
         source_revision: request.source_revision,
         split_revision: request.split_revision,
@@ -610,12 +611,6 @@ fn allocate_target(target: usize, weights: &[usize]) -> Result<Vec<usize>, Rewri
     if weights.is_empty() {
         return Ok(Vec::new());
     }
-    if target < weights.len() {
-        return Err(RewritePlanError::TargetUnachievable(format!(
-            "target {target} cannot give each of {} windows a positive budget",
-            weights.len()
-        )));
-    }
     let total_weight: u128 = weights.iter().map(|weight| *weight as u128).sum();
     if total_weight == 0 {
         return Err(RewritePlanError::TargetUnachievable(
@@ -625,7 +620,8 @@ fn allocate_target(target: usize, weights: &[usize]) -> Result<Vec<usize>, Rewri
     // Reserve one character for every executable window. The remaining
     // budget is allocated proportionally and rounded by largest remainder,
     // so every window is actionable and the chapter total stays exact.
-    let distributable = target - weights.len();
+    let minimum = usize::from(target >= weights.len());
+    let distributable = target - minimum * weights.len();
     let target_u128 = distributable as u128;
     let mut result = Vec::with_capacity(weights.len());
     let mut remainders = Vec::with_capacity(weights.len());
@@ -634,7 +630,7 @@ fn allocate_target(target: usize, weights: &[usize]) -> Result<Vec<usize>, Rewri
         let numerator = target_u128.saturating_mul(*weight as u128);
         let base = (numerator / total_weight) as usize;
         allocated = allocated.saturating_add(base);
-        result.push(base.saturating_add(1));
+        result.push(base.saturating_add(minimum));
         remainders.push((numerator % total_weight, index));
     }
     let remaining = distributable.saturating_sub(allocated);
@@ -685,6 +681,7 @@ fn skipped_plan(
 ) -> Result<RewritePlan, RewritePlanError> {
     let plan_id = digest(format!("{}|skipped|{}", input_hash, request.source_hash));
     Ok(RewritePlan {
+        budget: None,
         plan_id,
         source_revision: request.source_revision,
         split_revision: request.split_revision,
@@ -902,13 +899,18 @@ mod tests {
     }
 
     #[test]
-    fn target_smaller_than_window_count_is_rejected() {
+    fn small_targets_can_leave_zero_for_the_later_floor() {
         let (mut request, _) = setup();
         request.target_delta = 1;
-        assert!(matches!(
-            build_rewrite_plan(request),
-            Err(RewritePlanError::TargetUnachievable(message)) if message.contains("positive budget")
-        ));
+        let plan = build_rewrite_plan(request).unwrap();
+        assert_eq!(
+            plan.windows
+                .iter()
+                .map(|window| window.target_delta)
+                .sum::<usize>(),
+            1
+        );
+        assert!(plan.windows.iter().any(|window| window.target_delta == 0));
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApprovedSceneSetResponse,
   RewritePlan,
+  RewriteAllocationResponse,
   RewritePublicationResponse,
   RewritePublicationRequest,
   RewriteQualityResponse,
@@ -117,7 +118,7 @@ function readRewriteAllocation(plan: RewritePlan, windows: RewritePlan["windows"
       const budget = rawBudget && typeof rawBudget === "object" && !Array.isArray(rawBudget) ? rawBudget as JsonRecord : {};
       const windowId = typeof budget.windowId === "string" ? budget.windowId : "";
       const targetDelta = typeof budget.targetDelta === "number" ? budget.targetDelta : -1;
-      if (!known.has(windowId) || local.has(windowId) || seen.has(windowId) || !Number.isInteger(targetDelta) || targetDelta <= 0) throw new Error(`场景字数规划窗口无效：${windowId}`);
+      if (!known.has(windowId) || local.has(windowId) || seen.has(windowId) || !Number.isInteger(targetDelta) || targetDelta < 0) throw new Error(`场景字数规划窗口无效：${windowId}`);
       local.add(windowId); seen.add(windowId); total += targetDelta;
       return { windowId, targetDelta };
     });
@@ -542,13 +543,15 @@ export function Workbench({ projectId }: { projectId: string }) {
     try {
       setBusy(true); setError("");
       const approved = { ...payload.approvedSceneSet, scenes: payload.approvedSceneSet.scenes.filter((scene) => scene.chapterId === chapter.id) };
-      const response = await requestJson<{ plan: RewritePlan }>("/api/rewrite/plan", { method: "POST", body: JSON.stringify({ sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, sourceHash: payload.source.hash, targetDelta: payload.snapshot.targetCharacters, approvedSceneSet: approved, chapters: [{ chapterId: chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }], rules: approved.categoryRules.map((rule) => ({ id: rule.id, name: rule.name, rule: rule.rule, enabled: rule.enabled })), fixedFacts: {}, contextChars: 200, maxInputTokens: 12000, maxOutputTokens: 16000, tokenLimit: 16000 }) });
+      const response = await requestJson<{ plan: RewritePlan }>("/api/rewrite/plan", { method: "POST", body: JSON.stringify({ sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, sourceHash: payload.source.hash, targetDelta: payload.snapshot.targetCharacters, approvedSceneSet: approved, chapters: [{ chapterId: chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }], rules: approved.categoryRules.map((rule) => ({ id: rule.id, name: rule.name, rule: rule.rule, enabled: rule.enabled })), fixedFacts: {}, contextChars: 200, maxInputTokens: 12000, maxOutputTokens: 0, tokenLimit: 0 }) });
       const generated = new Map<string, string>();
       if (!response.plan.skipped && response.plan.windows.length) {
         const runId = newId();
         let groups: RewriteAllocationGroup[] = response.plan.windows.map((window) => ({ windowIds: [window.windowId], budgets: [{ windowId: window.windowId, targetDelta: window.targetDelta }] }));
-        if (response.plan.windows.length > 1) {
-          const allocation = await requestJson<{ groups?: unknown[] }>("/api/rewrite/allocate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: response.plan, chapters: [{ chapterId: chapter.id, title: chapter.title ?? chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
+        if (response.plan.windows.length > 0) {
+          const allocation = await requestJson<RewriteAllocationResponse>("/api/rewrite/allocate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: response.plan, chapters: [{ chapterId: chapter.id, title: chapter.title ?? chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
+          if (!allocation.plan?.budget) throw new Error("字数分配缺少最终预算，请更新服务端后重试");
+          response.plan = allocation.plan;
           groups = readRewriteAllocation(response.plan, response.plan.windows, allocation);
         }
         const windowsById = new Map(response.plan.windows.map((window) => [window.windowId, window]));
@@ -559,13 +562,16 @@ export function Workbench({ projectId }: { projectId: string }) {
             if (!window) throw new Error(`场景字数规划引用了未知窗口：${windowId}`);
             return { ...window, targetDelta: budgets.get(windowId) ?? window.targetDelta };
           });
+          for (const window of groupWindows.filter((window) => window.targetDelta === 0)) generated.set(window.windowId, window.originalText);
+          const executableWindows = groupWindows.filter((window) => window.targetDelta > 0);
+          if (!executableWindows.length) continue;
           const groupTarget = group.budgets.reduce((sum, budget) => sum + budget.targetDelta, 0);
           const groupPlan: RewritePlan = {
             ...response.plan,
             planId: `${response.plan.planId}:${runId}:group:${groupIndex}`,
             targetDelta: groupTarget,
             totalTargetDelta: groupTarget,
-            windows: groupWindows,
+            windows: executableWindows,
           };
           const generatedResponse = await requestJson<{ replacements: Array<{ windowId: string; replacement: string }> }>("/api/rewrite/generate", { method: "POST", body: JSON.stringify({ projectId, sourceId: payload.snapshot.sourceId, sourceRevision: payload.snapshot.sourceRevision, splitRevision: payload.snapshot.splitRevision, plan: groupPlan, chapters: [{ chapterId: chapter.id, title: chapter.title ?? chapter.id, text: chapter.text, protectedRanges: [], precedingContext: "", followingContext: "" }] }) });
           for (const replacement of generatedResponse.replacements) generated.set(replacement.windowId, replacement.replacement);
@@ -573,7 +579,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       }
       setPlans((current) => ({ ...current, [chapter.id]: response.plan }));
       setDrafts((current) => ({ ...current, [chapter.id]: Object.fromEntries(response.plan.windows.map((window) => [window.windowId, generated.get(window.windowId) ?? window.originalText])) }));
-      setNotice(response.plan.skipped ? "当前章节没有可执行场景。" : `已冻结 ${response.plan.windows.length} 个改写窗口，并生成了模型候选。`);
+      setNotice(response.plan.skipped ? "当前章节没有可执行场景。" : `已完成 ${response.plan.windows.length} 个场景；原计划 ${response.plan.budget?.requestedTargetDelta ?? response.plan.targetDelta} 字／保底后 ${response.plan.totalTargetDelta} 字。`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "无法建立改写计划"); } finally { setBusy(false); }
   };
   const publish = async (lane: "initial" | "technical_failure" | "quality_repair") => {

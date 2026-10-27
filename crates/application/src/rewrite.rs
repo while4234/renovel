@@ -294,6 +294,7 @@ pub fn build_patch_set(
         }
         let hash = sha256_hex(chapter.text.as_bytes());
         return Ok(PatchSet {
+            budget: plan.budget.clone(),
             plan_id: plan.plan_id.clone(),
             chapter_id: chapter.chapter_id.clone(),
             source_hash: plan.source_hash.clone(),
@@ -401,9 +402,15 @@ pub fn build_patch_sets_with_tolerance(
         }
         let result = apply_patch_set(chapter.text.as_str(), &patches)?;
         validate_candidate_structure(chapter.text.as_str(), &result, &patches)?;
-        let quality_status =
-            quality_status_for_candidate(chapter, &result, target_delta, tolerance);
+        let quality_status = quality_status_for_candidate(
+            chapter,
+            &result,
+            target_delta,
+            tolerance,
+            plan.budget.is_some(),
+        );
         patch_sets.push(PatchSet {
+            budget: plan.budget.clone(),
             plan_id: plan.plan_id.clone(),
             chapter_id,
             source_hash: plan.source_hash.clone(),
@@ -628,13 +635,12 @@ fn quality_status_for_candidate(
     result: &str,
     target_delta: usize,
     tolerance: QualityTolerance,
+    finalized_budget: bool,
 ) -> String {
     // PR-14 unit fixtures intentionally use tiny synthetic targets.  Keep
     // those plans structurally valid while applying the PR-15 quality gate
-    // only to the product range (300..=20000).
-    if !(crate::rewrite_quality::MIN_TARGET_DELTA..=crate::rewrite_quality::MAX_TARGET_DELTA)
-        .contains(&target_delta)
-    {
+    // to product targets, including effective budgets above the input limit.
+    if target_delta < crate::rewrite_quality::MIN_TARGET_DELTA && !finalized_budget {
         return QualityStatus::Unchecked.as_str().to_owned();
     }
     evaluate_quality_with_tolerance(chapter.text.as_str(), result, target_delta, tolerance)
@@ -977,9 +983,8 @@ impl RewriteService {
                     .map(|window| window.target_delta)
                     .sum::<usize>();
                 let result_text = apply_patch_set(chapter.text.as_str(), &patch_set.patches)?;
-                let evaluation = if (crate::rewrite_quality::MIN_TARGET_DELTA
-                    ..=crate::rewrite_quality::MAX_TARGET_DELTA)
-                    .contains(&target_delta)
+                let evaluation = if request.plan.budget.is_some()
+                    || target_delta >= crate::rewrite_quality::MIN_TARGET_DELTA
                 {
                     evaluate_quality_with_tolerance(
                         chapter.text.as_str(),
@@ -1211,6 +1216,7 @@ mod tests {
             input_hash: "input".to_owned(),
         };
         let plan = RewritePlan {
+            budget: None,
             plan_id: "plan-1".to_owned(),
             source_revision: 1,
             split_revision: 1,

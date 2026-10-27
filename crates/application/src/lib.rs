@@ -43,6 +43,11 @@ pub use rewrite::{
     validate_patch_set, validate_replacement,
 };
 pub use rewrite_plan::{RewritePlanError, RewritePlanService, build_rewrite_plan};
+mod rewrite_budget;
+pub use rewrite_budget::{
+    REWRITE_BUDGET_VERSION, finalize_rewrite_budget, max_scene_expansion_characters,
+    min_scene_expansion_characters, validate_scene_expansion_limits,
+};
 pub use rewrite_quality::{
     ChapterExecutionStatus, ChapterRetryState, DEFAULT_TOLERANCE_PERCENT,
     MAX_QUALITY_REPAIR_ROUNDS, MAX_TARGET_DELTA, MIN_TARGET_DELTA, QUALITY_METRIC_VERSION,

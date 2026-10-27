@@ -247,6 +247,39 @@ impl SettingsService {
             "summaryTemplateSnapshotId".to_owned(),
             Value::String(summary_template_snapshot.id.to_string()),
         );
+        let minimum = strategy
+            .get("minSceneExpansionCharacters")
+            .or_else(|| config_object.get("minSceneExpansionCharacters"))
+            .cloned()
+            .unwrap_or_else(|| Value::from(150));
+        if !minimum.as_u64().is_some_and(|value| value <= 20_000) {
+            return Err(SettingsError::InvalidJson {
+                group: "strategy".to_owned(),
+                message: "每场景最低加料字数必须为 0～20000 的整数".to_owned(),
+            });
+        }
+        let maximum = strategy
+            .get("maxSceneExpansionCharacters")
+            .or_else(|| config_object.get("maxSceneExpansionCharacters"))
+            .cloned()
+            .unwrap_or_else(|| Value::from(0));
+        let maximum_value = maximum
+            .as_u64()
+            .filter(|value| *value <= 20_000)
+            .ok_or_else(|| SettingsError::InvalidJson {
+                group: "strategy".to_owned(),
+                message: "每场景最高加料字数必须为 0～20000 的整数".to_owned(),
+            })?;
+        crate::rewrite_budget::validate_scene_expansion_limits(
+            minimum.as_u64().unwrap() as usize,
+            maximum_value as usize,
+        )
+        .map_err(|message| SettingsError::InvalidJson {
+            group: "strategy".to_owned(),
+            message,
+        })?;
+        config_object.insert("minSceneExpansionCharacters".to_owned(), minimum);
+        config_object.insert("maxSceneExpansionCharacters".to_owned(), maximum);
         snapshot.config_json =
             serde_json::to_string(&config).map_err(|error| SettingsError::InvalidJson {
                 group: "config".to_owned(),
@@ -423,6 +456,44 @@ impl SettingsService {
         let base = parse_group("base", &payload.base_json)?;
         let base_json = canonical_template_json(&self.storage, base)?;
         let strategy = parse_group("strategy", &payload.strategy_json)?;
+        if strategy
+            .get("minSceneExpansionCharacters")
+            .is_some_and(|value| !value.as_u64().is_some_and(|value| value <= 20_000))
+        {
+            return Err(SettingsError::InvalidJson {
+                group: "strategy".to_owned(),
+                message: "每场景最低加料字数必须为 0～20000 的整数".to_owned(),
+            });
+        }
+        let mut limits: Value = match self.storage.get_project_snapshot(project_id) {
+            Ok(snapshot) => parse_group("config", &snapshot.config_json)?,
+            Err(StorageError::NotFound { .. }) => serde_json::json!({}),
+            Err(error) => return Err(error.into()),
+        };
+        for key in ["minSceneExpansionCharacters", "maxSceneExpansionCharacters"] {
+            if let Some(value) = strategy.get(key) {
+                limits[key] = value.clone();
+            }
+        }
+        let limits_json = limits.to_string();
+        let minimum = crate::rewrite_budget::min_scene_expansion_characters(&limits_json).map_err(
+            |message| SettingsError::InvalidJson {
+                group: "strategy".to_owned(),
+                message,
+            },
+        )?;
+        let maximum = crate::rewrite_budget::max_scene_expansion_characters(&limits_json).map_err(
+            |message| SettingsError::InvalidJson {
+                group: "strategy".to_owned(),
+                message,
+            },
+        )?;
+        crate::rewrite_budget::validate_scene_expansion_limits(minimum, maximum).map_err(
+            |message| SettingsError::InvalidJson {
+                group: "strategy".to_owned(),
+                message,
+            },
+        )?;
         if let Some(retry_count) = strategy
             .get("autoRetryCount")
             .or_else(|| strategy.get("auto_retry_count"))
@@ -434,7 +505,6 @@ impl SettingsService {
                 message: "autoRetryCount must be between 0 and 10".to_owned(),
             });
         }
-        let _ = project_id; // retained in the signature for future project-scoped validation
         Ok(ProjectSettingsPayload {
             expected_revision: payload.expected_revision,
             base_json,
@@ -954,10 +1024,10 @@ fn dependencies_for_field(field: &str) -> &'static [&'static str] {
         | "strategy.timeout"
         | "strategy.timeoutSeconds" => &[],
         "base.targetCharacters"
-        | "base.tolerancePercent"
         | "strategy.targetCharacters"
-        | "strategy.tolerancePercent"
-        | "strategy.target" => &["quality"],
+        | "strategy.minSceneExpansionCharacters"
+        | "strategy.maxSceneExpansionCharacters" => &["rewrite_plan", "quality"],
+        "base.tolerancePercent" | "strategy.tolerancePercent" | "strategy.target" => &["quality"],
         "strategy.generalRules" | "strategy.categoryRules" | "strategy.rewriteRules" => {
             &["rewrite_plan", "rewrite_output", "quality"]
         }
@@ -1061,7 +1131,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn target_only_change_invalidates_quality_only() {
+    fn target_change_invalidates_allocation_and_quality() {
         let directory = TempDir::new().expect("directory");
         let storage =
             Arc::new(Storage::open_in_memory(directory.path().join("blobs")).expect("storage"));
@@ -1086,8 +1156,50 @@ mod tests {
                 .iter()
                 .map(|impact| impact.kind.as_str())
                 .collect::<Vec<_>>(),
-            vec!["quality"]
+            vec!["quality", "rewrite_plan"]
         );
+    }
+
+    #[test]
+    fn scene_limits_validate_and_persist_without_invalidating_identification() {
+        let directory = TempDir::new().unwrap();
+        let storage = Arc::new(Storage::open_in_memory(directory.path().join("blobs")).unwrap());
+        let project = storage.create_project("limits").unwrap();
+        let service = SettingsService::new(storage);
+        let settings = service.get(project.id).unwrap();
+        let mut payload = ProjectSettingsPayload {
+            expected_revision: settings.revision,
+            base_json: settings.base_json,
+            ai_json: settings.ai_json,
+            strategy_json:
+                r#"{"minSceneExpansionCharacters":150,"maxSceneExpansionCharacters":700}"#
+                    .to_owned(),
+            config_json: settings.config_json,
+        };
+        let preview = service.preview(project.id, &payload).unwrap();
+        assert_eq!(
+            preview
+                .impacts
+                .iter()
+                .map(|impact| impact.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["quality", "rewrite_plan"]
+        );
+        for invalid in [
+            r#"{"maxSceneExpansionCharacters":149}"#,
+            r#"{"maxSceneExpansionCharacters":700.5}"#,
+            r#"{"maxSceneExpansionCharacters":-1}"#,
+        ] {
+            payload.strategy_json = invalid.to_owned();
+            assert!(service.preview(project.id, &payload).is_err());
+        }
+        payload.strategy_json =
+            r#"{"minSceneExpansionCharacters":0,"maxSceneExpansionCharacters":0}"#.to_owned();
+        service.save(project.id, &payload).unwrap();
+        let saved: Value =
+            serde_json::from_str(&service.get(project.id).unwrap().strategy_json).unwrap();
+        assert_eq!(saved["minSceneExpansionCharacters"], 0);
+        assert_eq!(saved["maxSceneExpansionCharacters"], 0);
     }
 
     #[test]
@@ -1095,7 +1207,11 @@ mod tests {
         let cases = [
             ("base.timeout", Vec::<&str>::new()),
             ("base.concurrency", Vec::<&str>::new()),
-            ("strategy.targetCharacters", vec!["quality"]),
+            ("strategy.targetCharacters", vec!["rewrite_plan", "quality"]),
+            (
+                "strategy.minSceneExpansionCharacters",
+                vec!["rewrite_plan", "quality"],
+            ),
             (
                 "strategy.generalRules",
                 vec!["rewrite_plan", "rewrite_output", "quality"],

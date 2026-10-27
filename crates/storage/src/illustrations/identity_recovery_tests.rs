@@ -180,7 +180,7 @@ fn schema27_restores_false_redirects_and_proven_assets_without_rewriting_jobs() 
         .unwrap();
     drop(storage);
     let repaired = Storage::open(root.path().join("book.db"), root.path().join("blobs")).unwrap();
-    assert_eq!(repaired.schema_version().unwrap(), 28);
+    assert_eq!(repaired.schema_version().unwrap(), 29);
     let characters = repaired.list_illustration_characters(project).unwrap();
     assert_eq!(
         characters.len(),

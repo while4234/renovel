@@ -300,27 +300,36 @@ function parseRewriteAllocation(plan: Record<string, unknown>, windows: Record<s
       const windowId = stringValue(budget.windowId);
       const targetDelta = numberValue(budget.targetDelta, -1);
       if (!known.has(windowId) || local.has(windowId) || seen.has(windowId)) throw new Error(`场景字数规划包含重复或未知窗口：${windowId}`);
-      if (!Number.isInteger(targetDelta) || targetDelta <= 0) throw new Error(`场景字数规划窗口 ${windowId} 的预算无效`);
+      if (!Number.isInteger(targetDelta) || targetDelta < 0) throw new Error(`场景字数规划窗口 ${windowId} 的预算无效`);
       local.add(windowId); seen.add(windowId);
     });
-    // The provider may choose a grouping, but the deterministic plan owns
-    // every numeric budget. Rebind the returned group to those source-bound
-    // values so a model switch cannot change the chapter allocation.
-    const budgets = ids.map((windowId) => ({
-      windowId,
-      targetDelta: numberValue(known.get(windowId)?.targetDelta, -1),
-    }));
-    if (budgets.some((budget) => !Number.isInteger(budget.targetDelta) || budget.targetDelta <= 0)) {
-      throw new Error("场景字数规划缺少确定性的窗口预算");
-    }
+    const budgets = rawBudgets.map((budget) => ({ windowId: stringValue(budget.windowId), targetDelta: numberValue(budget.targetDelta, -1) }));
     if (local.size !== ids.length || ids.some((windowId) => !local.has(windowId))) throw new Error(`场景字数规划第 ${index + 1} 组未覆盖自身窗口`);
     return { windowIds: ids, budgets };
   });
   if (seen.size !== windows.length) throw new Error("场景字数规划没有覆盖全部已批准窗口");
   const target = numberValue(plan.totalTargetDelta ?? plan.targetDelta, 0);
-  const deterministicTotal = windows.reduce((sum, window) => sum + numberValue(window.targetDelta, 0), 0);
-  if (deterministicTotal !== target) throw new Error(`确定性窗口预算 ${deterministicTotal} 与章节目标 ${target} 不一致`);
+  const total = groups.flatMap((group) => group.budgets).reduce((sum, budget) => sum + budget.targetDelta, 0);
+  if (total !== target) throw new Error(`最终场景预算 ${total} 与章节预算 ${target} 不一致`);
   return groups;
+}
+
+function rewriteBudgetMatches(plan: Record<string, unknown>, target: number, minimum: number, maximum: number): boolean {
+  const budget = record(plan.budget);
+  return budget.version === 2 && budget.requestedTargetDelta === target && budget.minSceneExpansionCharacters === minimum && budget.maxSceneExpansionCharacters === maximum;
+}
+
+function readFinalRewritePlan(initial: Record<string, unknown>, payload: unknown, target: number, minimum: number, maximum: number): Record<string, unknown> {
+  const plan = record(record(payload).plan);
+  if (!rewriteBudgetMatches(plan, target, minimum, maximum)) throw new Error("字数分配缺少有效的最终预算，请更新服务端后重试");
+  const initialWindows = new Map((Array.isArray(initial.windows) ? initial.windows : []).map(record).map((window) => [stringValue(window.windowId), window]));
+  const windows = (Array.isArray(plan.windows) ? plan.windows : []).map(record);
+  if (windows.length !== initialWindows.size || windows.some((window) => {
+    const original = initialWindows.get(stringValue(window.windowId));
+    return !original || window.expectedOriginalHash !== original.expectedOriginalHash || window.startByte !== original.startByte || window.endByte !== original.endByte;
+  })) throw new Error("字数分配改变了原文场景范围");
+  parseRewriteAllocation(plan, windows, payload);
+  return plan;
 }
 
 function utf8RangeText(text: string, startValue: unknown, endValue: unknown): string {
@@ -530,6 +539,8 @@ type ProjectSettingsPatch = {
   preserveExplicitRolesOnLegacyModel?: boolean;
   concurrency?: number;
   targetCharacters?: number;
+  minSceneExpansionCharacters?: number;
+  maxSceneExpansionCharacters?: number;
   autoRetryCount?: number;
   exportFormat?: "txt" | "epub";
   templateDocument?: Record<string, unknown>;
@@ -577,6 +588,8 @@ async function writeProjectSettings(
   }
   if (Number.isFinite(patch.concurrency)) strategy.concurrency = patch.concurrency;
   if (Number.isFinite(patch.targetCharacters)) strategy.targetCharacters = patch.targetCharacters;
+  if (patch.minSceneExpansionCharacters !== undefined) strategy.minSceneExpansionCharacters = patch.minSceneExpansionCharacters;
+  if (patch.maxSceneExpansionCharacters !== undefined) strategy.maxSceneExpansionCharacters = patch.maxSceneExpansionCharacters;
   if (Number.isFinite(patch.autoRetryCount)) strategy.autoRetryCount = Math.max(0, Math.min(10, Number(patch.autoRetryCount)));
   if (Array.isArray(patch.summarySkipChapterIds)) {
     strategy.summarySkipChapterIds = [...new Set(patch.summarySkipChapterIds.map((chapterId) => stringValue(chapterId).trim()).filter(Boolean))].sort();
@@ -733,6 +746,8 @@ function legacyProject(
     // frozen project values visible so its quality badge and progress panel
     // use the same target that the rewrite bridge sends to the server.
     expandWordCount: targetCharacters,
+    minSceneExpansionCharacters: numberValue(strategy.minSceneExpansionCharacters ?? effectiveConfig.minSceneExpansionCharacters, 150),
+    maxSceneExpansionCharacters: numberValue(strategy.maxSceneExpansionCharacters ?? effectiveConfig.maxSceneExpansionCharacters, 0),
     concurrency,
     bookMetadata: metadata ?? { title: stringValue(project.name), totalChapters: 0, totalWords: 0 },
     snapshot: snapshot ?? null,
@@ -1174,6 +1189,7 @@ function legacyChapter(
     rewrittenContent: rewriteTextAvailable || text !== original ? text : null,
     qualityStatus: qualityStatus || null,
     qualityWarning: qualityShortfall,
+    rewriteBudget: record(qualityEvaluation.budget),
     qualityConfigChanged,
     qualityConfigChangeReason: qualityConfigChangeReason || null,
     qualityMetricVersion: qualityMetric,
@@ -1713,6 +1729,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     replacements: Map<string, string>;
     sceneGenerationContexts: Map<string, string>;
     retryCounts: Map<string, number>;
+    sceneBudgets?: Map<string, number>;
   };
   type DurableRewriteCheckpoint = {
     chapterId: string;
@@ -1768,6 +1785,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         source: record(parsed.source),
         split: record(parsed.split),
         targetCharacters,
+        minSceneExpansionCharacters: numberValue(parsed.minSceneExpansionCharacters, -1),
+        maxSceneExpansionCharacters: numberValue(parsed.maxSceneExpansionCharacters, -1),
+        budgetVersion: numberValue(parsed.budgetVersion, 0),
         chapter: record(parsed.chapter),
         scenes,
       });
@@ -1883,6 +1903,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           ...(Array.isArray(item.windows) ? { windows: item.windows.map(record) } : {}),
           ...(Array.isArray(item.allocationGroups) ? { allocationGroups: item.allocationGroups.map(record) as RewriteAllocationGroup[] } : {}),
           replacements,
+          sceneBudgets: new Map(Array.isArray(item.sceneBudgets) ? item.sceneBudgets as Array<[string, number]> : (Array.isArray(item.windows) ? item.windows.map(record).map((window) => [stringValue(window.windowId), numberValue(window.targetDelta, -1)] as [string, number]) : [])),
           sceneGenerationContexts,
           retryCounts,
         });
@@ -1924,6 +1945,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         plan: attempt.plan,
         windows: attempt.windows,
         allocationGroups: attempt.allocationGroups,
+        sceneBudgets: [...(attempt.sceneBudgets?.entries() ?? [])],
         replacements: [...attempt.replacements.entries()],
         sceneGenerationContexts: [...attempt.sceneGenerationContexts.entries()],
         retryCounts: [...attempt.retryCounts.entries()],
@@ -2017,7 +2039,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const outcome = rewriteChapterOutcomes.get(projectId)?.get(stringValue(chapter.id));
     if (!outcome) return chapter;
     const stageStatus = { ...record(chapter.stageStatus), 4: { ...record(record(chapter.stageStatus)[4]), ...outcome } };
-    return { ...chapter, stageStatus };
+    return { ...chapter, stageStatus, ...(outcome.budget ? { rewriteBudget: outcome.budget } : {}) };
   };
   const resetRunningRewriteChapters = (projectId: string): void => {
     const outcomes = rewriteChapterOutcomes.get(projectId);
@@ -2348,6 +2370,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))),
         concurrency: Math.max(1, numberValue(draft.concurrency, 3)),
         targetCharacters: Math.max(300, numberValue(draft.expandWordCount, 1000)),
+        minSceneExpansionCharacters: draft.minSceneExpansionCharacters ?? 150, maxSceneExpansionCharacters: draft.maxSceneExpansionCharacters ?? 0,
         idempotencyKey: stringValue(draft.idempotencyKey, `renovel-${state.draftId}`),
         createdAt: 0,
         updatedAt: 0,
@@ -2363,7 +2386,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (!file) throw new Error("所选文件已失效，请重新选择原文文件");
     await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
       method: "PUT",
-      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, summaryModelId: null, rewriteModelId: null, templateId: null, templateRevision: null, mode: "semi_automatic", autoRetryCount: 3, concurrency: 3, targetCharacters: 1000, idempotencyKey: `renovel-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
+      body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, summaryModelId: null, rewriteModelId: null, templateId: null, templateRevision: null, mode: "semi_automatic", autoRetryCount: 3, concurrency: 3, targetCharacters: 1000, minSceneExpansionCharacters: 150, maxSceneExpansionCharacters: 0, idempotencyKey: `renovel-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
     });
     const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source`, {
       method: "POST",
@@ -3460,11 +3483,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // template document; keep that alias while persisting both roles.
           const projectTemplateDocument = rewriteTemplateDocument;
            const mode = normalizeProcessingMode(data.mode ?? data.defaultMode);
-           const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId: rewriteModelId, summaryModelId, rewriteModelId, templateId: rewriteTemplate.id, templateRevision: rewriteTemplate.currentRevision, summaryTemplateId: summaryTemplate.id, summaryTemplateRevision: summaryTemplate.currentRevision, rewriteTemplateId: rewriteTemplate.id, rewriteTemplateRevision: rewriteTemplate.currentRevision, mode, autoRetryCount: Math.max(0, Math.min(10, numberValue(data.autoRetryCount, 3))), concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), idempotencyKey: `renovel-${state.draftId}` };
+           const draft = { projectName: stringValue(data.name, source.displayName), parsedTitle: stringValue(record(data.metadata).title, stringValue(data.name)), parsedAuthor: record(data.metadata).author ?? null, detectedEncoding: "UTF-8", sourceId: source.sourceId, sourceRevision: source.sourceRevision, splitRevision: source.splitRevision, modelId: rewriteModelId, summaryModelId, rewriteModelId, templateId: rewriteTemplate.id, templateRevision: rewriteTemplate.currentRevision, summaryTemplateId: summaryTemplate.id, summaryTemplateRevision: summaryTemplate.currentRevision, rewriteTemplateId: rewriteTemplate.id, rewriteTemplateRevision: rewriteTemplate.currentRevision, mode, autoRetryCount: Math.max(0, Math.min(10, numberValue(data.autoRetryCount, 3))), concurrency: numberValue(data.concurrency, 3), expandWordCount: numberValue(data.expandWordCount, 1000), minSceneExpansionCharacters: data.minSceneExpansionCharacters ?? 150, maxSceneExpansionCharacters: data.maxSceneExpansionCharacters ?? 0, idempotencyKey: `renovel-${state.draftId}` };
           await saveDraft(draft);
-          const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: stringValue(draft.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))), concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
+          const validation = await options.requestJson<{ valid?: boolean; errors?: string[] }>("/api/project-wizard/validate", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: stringValue(draft.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))), concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, minSceneExpansionCharacters: draft.minSceneExpansionCharacters ?? 150, maxSceneExpansionCharacters: draft.maxSceneExpansionCharacters ?? 0, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           if (!validation.valid) throw new Error((validation.errors ?? []).join("; ") || "项目配置校验失败");
-          const created = await options.requestJson<{ project?: unknown; snapshot?: unknown }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: stringValue(draft.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))), concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
+          const created = await options.requestJson<{ project?: unknown; snapshot?: unknown }>("/api/project-wizard/create", { method: "POST", body: JSON.stringify({ id: state.draftId, step: 6, projectName: draft.projectName, parsedTitle: draft.parsedTitle, parsedAuthor: draft.parsedAuthor, detectedEncoding: draft.detectedEncoding, sourceId: draft.sourceId, sourceRevision: draft.sourceRevision, splitRevision: draft.splitRevision, modelId: draft.modelId, summaryModelId: draft.summaryModelId, rewriteModelId: draft.rewriteModelId, templateId: draft.templateId, templateRevision: draft.templateRevision, summaryTemplateId: draft.summaryTemplateId, summaryTemplateRevision: draft.summaryTemplateRevision, rewriteTemplateId: draft.rewriteTemplateId, rewriteTemplateRevision: draft.rewriteTemplateRevision, mode: stringValue(draft.mode, "semi_automatic"), autoRetryCount: Math.max(0, Math.min(10, numberValue(draft.autoRetryCount, 3))), concurrency: draft.concurrency, targetCharacters: draft.expandWordCount, minSceneExpansionCharacters: draft.minSceneExpansionCharacters ?? 150, maxSceneExpansionCharacters: draft.maxSceneExpansionCharacters ?? 0, idempotencyKey: draft.idempotencyKey, createdAt: 0, updatedAt: 0, revision: 0 }) });
           const project = legacyProject(record(created.project), record(created.snapshot), record(data.metadata));
           const projectId = stringValue(project.id);
           if (!projectId) throw new Error("项目创建响应缺少项目 ID");
@@ -3535,6 +3558,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             summaryTemplateRevision: Number.isFinite(selectedSummaryTemplateRevision) ? selectedSummaryTemplateRevision : undefined,
             concurrency: numberValue(data.concurrency, NaN),
             targetCharacters: numberValue(data.expandWordCount, NaN),
+            minSceneExpansionCharacters: data.minSceneExpansionCharacters === undefined ? undefined : numberValue(data.minSceneExpansionCharacters, NaN),
+            maxSceneExpansionCharacters: data.maxSceneExpansionCharacters === undefined ? undefined : numberValue(data.maxSceneExpansionCharacters, NaN),
             autoRetryCount: numberValue(data.autoRetryCount, NaN),
             exportFormat: data.exportFormat === undefined ? undefined : normalizeExportFormat(data.exportFormat),
             templateDocument: nextRewriteDocument,
@@ -6699,6 +6724,17 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         ...(Number.isFinite(numberValue(contextRecord.templateRevision, Number.NaN)) ? { templateRevision: numberValue(contextRecord.templateRevision) } : {}),
         ...(error !== undefined ? { error: { message: error instanceof Error ? error.message : String(error) } } : {}),
       };
+      const prior = durableRewriteCheckpoints.get(projectId)?.get(durableCheckpointKey(chapterId, kind, windowId));
+      if (prior && ["succeeded", "completed", "published", "valid", "reused"].includes(prior.status)) {
+        const changed = kind === "allocation"
+          ? stableJson(record(prior.allocation).budget ?? prior.allocation) !== stableJson(record(allocation).budget ?? allocation)
+          : numberValue(prior.generationContext?.targetDelta, -1) !== numberValue(contextRecord.targetDelta, -1);
+        if (changed) {
+          const query = new URLSearchParams({ projectId, sourceId, sourceRevision: String(sourceRevision), splitRevision: String(splitRevision), chapterId, windowId, kind });
+          await request(`/api/rewrite/checkpoints?${query.toString()}`, { method: "DELETE" });
+          durableRewriteCheckpoints.get(projectId)?.delete(durableCheckpointKey(chapterId, kind, windowId));
+        }
+      }
       try {
         const response = await request<{ checkpoint?: unknown }>("/api/rewrite/checkpoints", {
           method: "POST",
@@ -6733,61 +6769,42 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     ): void => {
       const checkpoints = durableRewriteCheckpoints.get(projectId);
       if (!checkpoints) return;
-      const windowIds = new Set(windows.map((window) => stringValue(window.windowId)));
       const windowsById = new Map(windows.map((window) => [stringValue(window.windowId), window]));
-      const checkpointMatchesCurrentWindows = (checkpoint: DurableRewriteCheckpoint): boolean => {
-        // A model/template switch can legitimately refresh the approved-scene
-        // DTO and change its structural fingerprint while leaving the
-        // source-bound windows untouched. The checkpoint query is already
-        // scoped to the same source/split revision, so use window identity and
-        // original hash as the safe fallback instead of discarding successful
-        // scene products and their allocation.
-        if (checkpoint.kind === "scene") {
-          const window = windowsById.get(checkpoint.windowId);
-          const expected = stringValue(window?.expectedOriginalHash ?? window?.expected_original_hash);
-          return Boolean(window && expected && checkpoint.expectedOriginalHash === expected);
+      const currentBinding = record(parseJson(binding));
+      const oldAllocation = checkpoints.get(durableCheckpointKey(chapterId, "allocation", "__allocation__"));
+      const savedAllocation = record(oldAllocation?.allocation);
+      const oldGroups = Array.isArray(oldAllocation?.allocation) ? oldAllocation.allocation : savedAllocation.groups;
+      const oldBudgets = new Map<string, number>();
+      for (const group of Array.isArray(oldGroups) ? oldGroups.map(record) : []) {
+        for (const budget of Array.isArray(group.budgets) ? group.budgets.map(record) : []) {
+          oldBudgets.set(stringValue(budget.windowId), numberValue(budget.targetDelta, -1));
         }
-        if (checkpoint.kind !== "allocation" || checkpoint.allocation === undefined) return false;
-        try {
-          const groups = Array.isArray(checkpoint.allocation)
-            ? checkpoint.allocation
-            : record(checkpoint.allocation).groups;
-          const allocationIds = new Set(
-            (Array.isArray(groups) ? groups : [])
-              .flatMap((group) => {
-                const item = record(group);
-                return Array.isArray(item.windowIds) ? item.windowIds.map((value) => stringValue(value)) : [];
-              })
-              .filter(Boolean),
-          );
-          return allocationIds.size === windowIds.size
-            && [...windowIds].every((windowId) => allocationIds.has(windowId));
-        } catch {
-          return false;
-        }
-      };
+      }
+      attempt.sceneBudgets ??= new Map();
       for (const checkpoint of checkpoints.values()) {
-        if (checkpoint.chapterId !== chapterId
-          || (!rewriteBindingsMatch(checkpoint.structuralFingerprint, binding)
-            && !checkpointMatchesCurrentWindows(checkpoint))
-          || !["succeeded", "completed", "published", "valid", "reused"].includes(checkpoint.status)) continue;
-        if (checkpoint.kind === "allocation" && checkpoint.allocation !== undefined) {
+        if (checkpoint.chapterId !== chapterId || !["succeeded", "completed", "published", "valid", "reused"].includes(checkpoint.status)) continue;
+        if (checkpoint.kind === "allocation") {
           try {
-            const groups = Array.isArray(checkpoint.allocation)
-              ? checkpoint.allocation
-              : record(checkpoint.allocation).groups;
-            if (Array.isArray(groups)) attempt.allocationGroups = groups.map(record) as RewriteAllocationGroup[];
-          } catch {
-            // Ignore a malformed optional allocation checkpoint.
-          }
+            const finalPlan = readFinalRewritePlan({ windows }, savedAllocation, numberValue(currentBinding.targetCharacters), numberValue(currentBinding.minSceneExpansionCharacters, 150), numberValue(currentBinding.maxSceneExpansionCharacters, 0));
+            // Source/split scope is fixed by the query; source-bound windows and
+            // the budget policy must still agree after a model/template switch.
+            attempt.plan = finalPlan;
+            attempt.windows = (Array.isArray(finalPlan.windows) ? finalPlan.windows : []).map(record);
+            attempt.allocationGroups = parseRewriteAllocation(finalPlan, attempt.windows, savedAllocation);
+          } catch { /* Legacy allocation is evidence for old scenes, never a current final plan. */ }
           continue;
         }
-        if (checkpoint.kind === "scene" && checkpoint.replacement && windowIds.has(checkpoint.windowId)) {
+        const window = windowsById.get(checkpoint.windowId);
+        const expected = stringValue(window?.expectedOriginalHash ?? window?.expected_original_hash);
+        const oldTarget = numberValue(checkpoint.generationContext?.targetDelta, oldBudgets.get(checkpoint.windowId) ?? -1);
+        if (window && expected && checkpoint.expectedOriginalHash === expected && checkpoint.replacement && Number.isInteger(oldTarget) && oldTarget >= 0) {
           attempt.replacements.set(checkpoint.windowId, checkpoint.replacement);
+          attempt.sceneBudgets.set(checkpoint.windowId, oldTarget);
           attempt.sceneGenerationContexts.set(checkpoint.windowId, JSON.stringify(checkpoint.generationContext ?? {}));
         }
       }
     };
+
     const isPublishedRewriteFence = (chapterId: string): boolean => {
       if (!execution.automatic || !chapterId) return false;
       // Resume outcomes are browser-local hints. They can survive a provider
@@ -7139,6 +7156,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const approved = await request<{ set?: unknown }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`);
       const approvedSet = record(approved.set);
       const targetCharacters = Math.max(300, Math.min(20_000, numberValue(snapshot.targetCharacters ?? snapshot.target_characters, 1000)));
+      const minSceneExpansionCharacters = numberValue(parseJson(snapshot.configJson ?? snapshot.config_json).minSceneExpansionCharacters, 150);
+      const maxSceneExpansionCharacters = numberValue(parseJson(snapshot.configJson ?? snapshot.config_json).maxSceneExpansionCharacters, 0);
       // The deterministic planner returns the same id for the same source and
       // scenes. Add a run nonce before publication so a cancelled run's
       // server-side fence cannot poison the next retry of the same chapter.
@@ -7229,6 +7248,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           source,
           split,
           targetCharacters,
+          minSceneExpansionCharacters,
+          maxSceneExpansionCharacters,
+          budgetVersion: 2,
           chapter: chapterPayload(chapter),
           scenes: chapterScenes.map((scene) => ({
             id: stringValue(scene.id),
@@ -7237,7 +7259,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           })),
         }));
         const cachedAttempt = chapterAttempts.get(chapterId);
-        if (cachedAttempt && rewriteBindingsMatch(cachedAttempt.binding, binding) && cachedAttempt.plan && cachedAttempt.windows?.length) {
+        if (cachedAttempt && rewriteBindingsMatch(cachedAttempt.binding, binding) && cachedAttempt.plan && rewriteBudgetMatches(cachedAttempt.plan, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters) && cachedAttempt.windows?.length) {
           cachedAttempt.binding = binding;
           cachedAttempt.generationContext = generationContext;
           cachedAttempt.sceneGenerationContexts ??= new Map();
@@ -7283,7 +7305,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               fixedFacts: {},
               contextChars: 1200,
               maxInputTokens: 12000,
-              maxOutputTokens: 12000,
+              // Output capacity is checked after the model allocation and scene limits.
+              maxOutputTokens: 0,
             }),
           });
           ensureActive();
@@ -7323,14 +7346,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           plan,
           windows,
           replacements: reusableAttempt ? reusableAttempt.replacements : new Map(),
+          sceneBudgets: reusableAttempt?.sceneBudgets ?? new Map((reusableAttempt?.windows ?? []).map((window) => [stringValue(window.windowId), numberValue(window.targetDelta, -1)])),
           sceneGenerationContexts: reusableAttempt
             ? (reusableAttempt.sceneGenerationContexts ?? new Map())
             : new Map(),
           retryCounts: reusableAttempt
             ? (reusableAttempt.retryCounts ?? new Map())
             : new Map(),
-          ...(reusableAttempt?.allocationGroups
-            ? { allocationGroups: reusableAttempt.allocationGroups }
+          ...(reusableAttempt?.allocationGroups && rewriteBindingsMatch(reusableAttempt.binding, binding) && rewriteBudgetMatches(record(reusableAttempt.plan), targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters)
+            ? { allocationGroups: reusableAttempt.allocationGroups, plan: reusableAttempt.plan, windows: reusableAttempt.windows }
             : {}),
         });
         const resumedAttempt = chapterAttempts.get(chapterId);
@@ -7338,7 +7362,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         persistRewriteResumeState(projectId);
         setRewriteTaskLog(chapterId, chapterTitle, "allocation", "字数分配", "completed", "", false);
         emitPlanTaskProgress();
-        return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan, windows, binding, generationContext };
+        return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan: resumedAttempt?.plan ?? plan, windows: resumedAttempt?.windows ?? windows, binding, generationContext };
       };
       // Plan chapters on demand. The previous eager loop made Start wait for
       // every chapter's deterministic plan before the first scene could use
@@ -7460,12 +7484,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       };
       const runJob = async (job: typeof jobs[number]): Promise<void> => {
           ensureActive();
-          const childPlanId = `${stringValue(job.plan.planId)}:${rewriteRunNonce}:${job.chapterId}`;
-          const childPlan: Record<string, unknown> = {
+          let childPlanId = `${stringValue(job.plan.planId)}:${rewriteRunNonce}:${job.chapterId}`;
+          let childPlan: Record<string, unknown> = {
             ...job.plan,
             planId: childPlanId,
           };
-          const chapterTarget = numberValue(childPlan.targetDelta);
+          let chapterTarget = numberValue(childPlan.targetDelta);
           const windowCount = job.windows.length;
           let chapterAdmissionReleased = false;
           const releaseChapterAdmission = (): void => {
@@ -7517,16 +7541,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // plan remains the publication contract; provider output never
             // receives authority over coordinates or source text.
             let allocationGroups = attempt.allocationGroups ?? defaultRewriteAllocation(childPlan, job.windows);
-            if (!attempt.allocationGroups && job.windows.length > 1) {
+            if (!attempt.allocationGroups || !rewriteBudgetMatches(childPlan, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters)) {
               const allocationPlanId = `${childPlanId}:allocation`;
               execution.planIds.add(allocationPlanId);
               setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "queued");
               emitProgress();
               let allocationAdmittedAt = 0;
+              const allocateRequest: typeof rewriteModelRequest = job.windows.length > 1 ? rewriteModelRequest : async (operation, onAdmitted, onReleased) => {
+                onAdmitted?.();
+                try { return await operation(); } finally { onReleased?.(); }
+              };
               try {
                 try {
                   allocationGroups = await retryAutomatic("allocation", async () => {
-                    const allocation = await rewriteModelRequest(
+                    const allocation = await allocateRequest(
                       () => keepRunningTaskVisible(
                         () => request<Record<string, unknown>>("/api/rewrite/allocate", {
                           method: "POST",
@@ -7543,7 +7571,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                       ),
                       () => {
                         allocationAdmittedAt = Date.now();
-                        setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "running");
+                        setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "running", "", job.windows.length > 1);
                         emitProgress();
                       },
                       () => {
@@ -7556,6 +7584,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                         emitProgress();
                       },
                     );
+                    childPlan = readFinalRewritePlan(childPlan, allocation, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters);
+                    childPlanId = stringValue(childPlan.planId);
+                    execution.planIds.add(childPlanId);
+                    chapterTarget = numberValue(childPlan.totalTargetDelta);
+                    job.windows = (Array.isArray(childPlan.windows) ? childPlan.windows : []).map(record);
                     return parseRewriteAllocation(childPlan, job.windows, allocation);
                   }, { chapterId: job.chapterId });
                   ensureActive();
@@ -7588,6 +7621,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               }
             }
             attempt.allocationGroups = allocationGroups;
+            attempt.plan = childPlan;
+            attempt.windows = job.windows;
+            attempt.sceneBudgets ??= new Map();
+            const budgetSnapshot = record(childPlan.budget);
+            const budgetLabel = `原计划 ${targetCharacters} 字／调整后 ${chapterTarget} 字${budgetSnapshot.source === "deterministic_fallback" ? " · 本地回退分配" : ""}`;
+            setRewriteTaskLog(job.chapterId, job.title, "allocation", `字数分配 · ${budgetLabel}`, "completed");
+            projectOutcomes.set(job.chapterId, { status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, budget: budgetSnapshot });
+            executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", targetCharacters: chapterTarget, budget: budgetSnapshot });
             persistRewriteResumeState(projectId);
             await persistDurableRewriteCheckpoint({
               source,
@@ -7598,7 +7639,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               status: "succeeded",
               retryCount: attempt.retryCounts.get("allocation") ?? 0,
               structuralFingerprint: binding,
-              allocation: allocationGroups,
+              allocation: { groups: allocationGroups, plan: childPlan, budget: budgetSnapshot },
               generationContext: record(parseJson(attempt.generationContext ?? "{}")),
             });
             const windowsById = new Map<string, Record<string, unknown>>(
@@ -7619,7 +7660,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               ensureActive();
               const windowId = stringValue(window.windowId);
               const sceneTaskId = `scene:${windowId}`;
-              const sceneTaskName = `场景改写${sceneIndex + 1}`;
+              const finalTarget = numberValue(window.targetDelta);
+              const rawBudget = (Array.isArray(budgetSnapshot.windows) ? budgetSnapshot.windows : []).map(record).find((item) => item.windowId === windowId);
+              const sceneTaskName = `场景改写${sceneIndex + 1} · ${finalTarget}字${numberValue(rawBudget?.allocatedTargetDelta, finalTarget) < finalTarget ? "（保底）" : ""}`;
+              if (attempt.sceneBudgets?.get(windowId) !== finalTarget) {
+                sceneResults.delete(windowId);
+                attempt.sceneGenerationContexts.delete(windowId);
+              }
               const cached = sceneResults.get(windowId);
               if (cached) {
                 setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "reused", windowId);
@@ -7633,6 +7680,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 });
                 emitProgress();
                 return cached;
+              }
+              if (finalTarget === 0) {
+                const original = stringValue(window.originalText);
+                sceneResults.set(windowId, original);
+                attempt.sceneBudgets?.set(windowId, 0);
+                setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "completed", "保留原文", false);
+                return original;
               }
               const scenePlanId = `${childPlanId}:scene:${sceneIndex}`;
               const scenePlan: Record<string, unknown> = {
@@ -7697,6 +7751,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 }, { chapterId: job.chapterId, windowId });
                 ensureActive();
                 sceneResults.set(windowId, result);
+                attempt.sceneBudgets?.set(windowId, finalTarget);
                 attempt.sceneGenerationContexts.set(windowId, attempt.generationContext ?? "");
                 persistRewriteResumeState(projectId);
                 await persistDurableRewriteCheckpoint({
@@ -7710,7 +7765,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                   structuralFingerprint: binding,
                   replacement: result,
                   expectedOriginalHash: stringValue(window.expectedOriginalHash ?? window.expected_original_hash),
-                  generationContext: record(parseJson(attempt.generationContext ?? "{}")),
+                  generationContext: { ...record(parseJson(attempt.generationContext ?? "{}")), targetDelta: finalTarget, budgetVersion: 1 },
                 });
                 setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "completed", windowId);
                 executionEmit("pipeline-scene-status", {
@@ -7742,7 +7797,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                   retryCount: attempt.retryCounts.get(`scene:${windowId}`) ?? 0,
                   structuralFingerprint: binding,
                   expectedOriginalHash: stringValue(window.expectedOriginalHash ?? window.expected_original_hash),
-                  generationContext: record(parseJson(attempt.generationContext ?? "{}")),
+                  generationContext: { ...record(parseJson(attempt.generationContext ?? "{}")), targetDelta: finalTarget, budgetVersion: 1 },
                   error,
                 });
                 setRewriteTaskLog(job.chapterId, job.title, sceneTaskId, sceneTaskName, "error", windowId);
@@ -7837,9 +7892,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
             if (qualityStatus === "too_short") qualityWarnings += 1;
             completedCount += 1;
-            projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
+            projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, budget: childPlan.budget, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
             persistRewriteResumeState(projectId);
-            executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });
+            executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, budget: childPlan.budget, qualityStatus: qualityStatus || undefined, actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0), rewriteMode: "window_patch" });
             // Scene rows explain an in-flight chapter and failed-chapter
             // retries. Once the whole chapter is published successfully,
             // remove its transient rows so the footer no longer reports a

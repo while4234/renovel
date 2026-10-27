@@ -1045,6 +1045,8 @@ struct RewriteAllocationModelResponse {
 #[serde(rename_all = "camelCase")]
 struct RewriteAllocationResponse {
     groups: Vec<RewriteAllocationGroup>,
+    plan: RewritePlan,
+    budget: Option<renovel_domain::RewriteBudgetSnapshot>,
 }
 
 /// Generation carries the immutable chapter contract plus the read-only
@@ -1173,10 +1175,10 @@ const RENOVEL_REWRITE_OUTPUT_OVERRIDE: &str = r#"【reNovel 输出协议覆盖�
 /// This protocol is intentionally short and adult-neutral.  It is injected by
 /// the application only for multi-window chapters; editable templates remain
 /// the source of style and content rules.
-const REWRITE_ALLOCATION_CORE: &str = r#"本次只做改写规划，不写正文。仅对已批准窗口分组：重叠、端点相接且属于同一连续事件的窗口才可合并，其余保持独立。窗口预算已经由本地 source-bound 规划器按原文非空字素权重确定，模型不得重新分配、修改或合并预算；只需原样返回每个窗口的预算。每个 windowId 必须恰好出现一次，每个预算必须为正整数。"#;
+const REWRITE_ALLOCATION_CORE: &str = r#"本次只做章节字数分配，不写正文。根据章节总结、识别依据和场景内容，为每个已批准窗口分配新增字数。所有窗口初始预算之和必须等于本章计划总数，预算为非负整数。不要自行应用每场景上下限，程序会在分配完成后统一调整。只可将属于同一连续事件且重叠或相接的窗口分组；分组不合并窗口预算，每个 windowId 恰好出现一次。"#;
 
-const RENOVEL_ALLOCATION_OUTPUT_OVERRIDE: &str = r#"【reNovel 分组协议覆盖】
-targetDelta 是调用方已经冻结的预算。请逐字复制每个窗口给出的 targetDelta，只决定 groups/windowIds 的分组；不得为了分组而改变任何 targetDelta，不得省略窗口。"#;
+const RENOVEL_ALLOCATION_OUTPUT_OVERRIDE: &str = r#"【reNovel 字数分配协议】
+返回 groups/windowIds/budgets；targetDelta 是模型为该窗口分配的初始新增字数，允许为零，所有窗口的总和必须等于本章计划总数。不得改变窗口身份、坐标或原文。"#;
 
 /// Plan multi-window chapters with one short provider call.  The response is
 /// validated against the immutable deterministic plan before the UI can use
@@ -1185,15 +1187,6 @@ async fn allocate_rewrite(
     State(state): State<AppState>,
     Json(request): Json<RewriteAllocationRequest>,
 ) -> Response {
-    if request.plan.windows.len() <= 1 {
-        return (
-            StatusCode::OK,
-            Json(RewriteAllocationResponse {
-                groups: default_rewrite_allocation(&request.plan),
-            }),
-        )
-            .into_response();
-    }
     let Some(wizard) = state.service.wizard() else {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -1224,6 +1217,14 @@ async fn allocate_rewrite(
             Json(json!({"error": "rewrite request does not match the project snapshot"})),
         )
             .into_response();
+    }
+    if request.plan.windows.len() <= 1 {
+        return finalized_allocation_response(
+            &request.plan,
+            default_rewrite_allocation(&request.plan),
+            &snapshot,
+            "single_scene",
+        );
     }
     // Scene grouping/budget allocation belongs to the summary model role;
     // only the subsequent replacement call uses the rewrite role.
@@ -1287,18 +1288,19 @@ async fn allocate_rewrite(
         &model_name,
         protocol,
     );
-    let parts = match rewrite_model_parts(&request.plan, &request.chapters) {
-        Ok(parts) => parts,
-        Err(error) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
-        }
-    };
+    // Allocation owns the whole chapter budget, even when generation later
+    // partitions its context. Never allocate the same chapter in separate calls.
+    let parts = vec![RewriteModelPart {
+        plan: request.plan.clone(),
+        chapters: request.chapters.clone(),
+    }];
     let allocation_plan_id = format!("{}:allocation", request.plan.plan_id);
     let generation = match state.rewrite_requests.begin(&allocation_plan_id) {
         Ok(generation) => generation,
         Err(error) => return (StatusCode::CONFLICT, Json(json!({"error": error}))).into_response(),
     };
     let mut groups = Vec::new();
+    let mut allocation_source = "model";
     for part in parts {
         let system_prompt = append_system_prompt_after(
             rewrite_allocation_system_prompt(&template, &part.plan),
@@ -1323,31 +1325,101 @@ async fn allocate_rewrite(
             Ok(response) => response,
             Err(error) => return provider_error_response(error).into_response(),
         };
-        // Grouping is an optimization: the source-bound plan already owns
-        // every window and its immutable budget.  A provider can therefore
-        // never invalidate the rewrite itself by returning incomplete JSON or
-        // omitting a window from this optional grouping response.  Keep the
-        // strict validator for valid model output, but fall back to one
-        // deterministic group per window when the model response is malformed.
-        // This preserves the frozen budget and lets automatic mode continue
-        // after a transient/partial provider response.
-        let part_groups = match normalize_or_default_rewrite_allocation(
-            &part.plan,
-            &part.chapters,
-            &response.text,
-        ) {
-            Ok(groups) => groups,
-            Err(error) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": format!("rewrite allocation plan is invalid: {error}")})),
-                )
-                    .into_response();
-            }
-        };
+        let part_groups =
+            match parse_rewrite_allocation_response(&response.text).and_then(|response| {
+                normalize_rewrite_allocation(&part.plan, &part.chapters, &response)
+            }) {
+                Ok(groups) => groups,
+                Err(_) => {
+                    allocation_source = "deterministic_fallback";
+                    match normalize_rewrite_allocation(
+                        &part.plan,
+                        &part.chapters,
+                        &RewriteAllocationModelResponse {
+                            groups: default_rewrite_allocation(&part.plan),
+                        },
+                    ) {
+                        Ok(groups) => groups,
+                        Err(error) => {
+                            return (StatusCode::BAD_REQUEST, Json(json!({"error": error})))
+                                .into_response();
+                        }
+                    }
+                }
+            };
         groups.extend(part_groups);
     }
-    (StatusCode::OK, Json(RewriteAllocationResponse { groups })).into_response()
+    finalized_allocation_response(&request.plan, groups, &snapshot, allocation_source)
+}
+
+fn finalized_allocation_response(
+    plan: &RewritePlan,
+    mut groups: Vec<RewriteAllocationGroup>,
+    snapshot: &ProjectSnapshot,
+    source: &str,
+) -> Response {
+    let minimum = match runtime_core::min_scene_expansion_characters(&snapshot.config_json) {
+        Ok(value) => value,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+        }
+    };
+    let maximum = match runtime_core::max_scene_expansion_characters(&snapshot.config_json) {
+        Ok(value) => value,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+        }
+    };
+    let model_config = snapshot_role_model_config(snapshot, "rewrite")
+        .unwrap_or_else(|| snapshot.model_config_json.clone());
+    let model_config: serde_json::Value =
+        serde_json::from_str(&model_config).unwrap_or_else(|_| json!({}));
+    let max_output = model_config
+        .get("maxTokens")
+        .or_else(|| model_config.get("max_tokens"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(12000) as usize;
+    let allocations = groups
+        .iter()
+        .flat_map(|group| group.budgets.iter())
+        .map(|budget| (budget.window_id.clone(), budget.target_delta))
+        .collect();
+    let finalized = match runtime_core::finalize_rewrite_budget(
+        plan,
+        &allocations,
+        minimum,
+        maximum,
+        source,
+        max_output,
+    ) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": error})),
+            )
+                .into_response();
+        }
+    };
+    let targets = finalized
+        .windows
+        .iter()
+        .map(|window| (window.window_id.as_str(), window.target_delta))
+        .collect::<HashMap<_, _>>();
+    for group in &mut groups {
+        for budget in &mut group.budgets {
+            budget.target_delta = targets[budget.window_id.as_str()];
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(RewriteAllocationResponse {
+            groups,
+            budget: finalized.budget.clone(),
+            plan: finalized,
+        }),
+    )
+        .into_response()
 }
 
 /// Generate strict replacement text for a source-bound plan with the model
@@ -1458,6 +1530,13 @@ async fn generate_rewrite(
     // chapters must leave runtime threads available for progress and stop.
     let mut replacements = Vec::new();
     for part in parts {
+        if part.plan.total_target_delta > configured_max_tokens as usize {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": "场景最终新增目标超过当前模型输出容量"})),
+            )
+                .into_response();
+        }
         let system_prompt = append_system_prompt_after(
             rewrite_system_prompt(&template, &part.plan),
             &template.system_prompt_after,
@@ -1605,8 +1684,7 @@ fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationCh
                     .unwrap_or_else(|_| chapter.rewrite_reason.to_string())
             };
             format!(
-                "章节标题：{title}\n章节总结（只读）：\n{summary}\n场景识别结果（只读）：\n{reasons}\n章节完整原文（只读）：\n{}",
-                chapter.chapter.text
+                "章节标题：{title}\n章节总结（只读）：\n{summary}\n场景识别结果（只读）：\n{reasons}"
             )
         })
         .collect::<Vec<_>>()
@@ -1637,7 +1715,7 @@ fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationCh
         .collect::<Vec<_>>()
         .join("\n\n--- WINDOW ---\n\n");
     format!(
-        "这是一次只做规划的章节调用，不要写改写正文。\n\n本章总净增目标：{}\n\n## 章节上下文\n{}\n\n## 已批准窗口\n{}\n\n## 输出协议\n只输出合法 JSON，不要 Markdown 或解释：{{\"groups\":[{{\"windowIds\":[\"窗口 ID\"],\"budgets\":[{{\"windowId\":\"窗口 ID\",\"targetDelta\":整数}}]}}]}}。所有窗口 ID 必须恰好出现一次；每个 budgets 必须覆盖所属 group 的全部窗口；所有 targetDelta 必须为正整数且总和必须等于本章目标。",
+        "这是一次只做规划的章节调用，不要写改写正文。\n\n本章计划新增字数总预算：{}\n\n## 章节上下文\n{}\n\n## 已批准窗口\n{}\n\n## 输出协议\n只输出合法 JSON，不要 Markdown 或解释：{{\"groups\":[{{\"windowIds\":[\"窗口 ID\"],\"budgets\":[{{\"windowId\":\"窗口 ID\",\"targetDelta\":整数}}]}}]}}。所有窗口 ID 必须恰好出现一次；每个 budgets 必须覆盖所属 group 的全部窗口；所有 targetDelta 必须为非负整数且总和必须等于本章计划总数；不要自行应用场景上下限。",
         plan.total_target_delta, chapter_context, windows,
     )
 }
@@ -1741,9 +1819,6 @@ fn normalize_rewrite_allocation(
                     budget.window_id
                 ));
             }
-            if budget.target_delta == 0 {
-                return Err(format!("window {0} has zero budget", budget.window_id));
-            }
         }
         if budget_ids.len() != group_ids.len() {
             return Err("group budgets do not cover every window".to_owned());
@@ -1774,36 +1849,28 @@ fn normalize_rewrite_allocation(
         }
         normalized_groups.push(RewriteAllocationGroup {
             window_ids: group.window_ids.clone(),
-            // The model may suggest a grouping, but it never owns the
-            // numeric budget. Rebind every budget to the immutable planner
-            // value so changing models cannot change the chapter allocation.
-            budgets: group
-                .window_ids
-                .iter()
-                .map(|window_id| RewriteAllocationBudget {
-                    window_id: window_id.clone(),
-                    target_delta: known[window_id.as_str()].target_delta,
-                })
-                .collect(),
+            budgets: group.budgets.clone(),
         });
     }
     if seen_windows.len() != known.len() {
         return Err("allocation must cover every planned window exactly once".to_owned());
     }
-    let deterministic_total = plan
-        .windows
+    let allocated_total = response
+        .groups
         .iter()
-        .map(|window| window.target_delta)
-        .sum::<usize>();
-    if deterministic_total != plan.total_target_delta {
+        .flat_map(|group| &group.budgets)
+        .try_fold(0usize, |sum, budget| sum.checked_add(budget.target_delta))
+        .ok_or_else(|| "allocation total overflow".to_owned())?;
+    if allocated_total != plan.target_delta {
         return Err(format!(
-            "deterministic window budget {deterministic_total} does not match chapter target {}",
-            plan.total_target_delta,
+            "allocated total {allocated_total} does not match chapter target {}",
+            plan.target_delta
         ));
     }
     Ok(normalized_groups)
 }
 
+#[cfg(test)]
 fn normalize_or_default_rewrite_allocation(
     plan: &RewritePlan,
     chapters: &[RewriteGenerationChapter],
@@ -4368,15 +4435,22 @@ fn rewrite_quality_payload(
     revision: &renovel_domain::RewriteRevision,
     text: &str,
 ) -> serde_json::Value {
-    let target_delta = usize::try_from(snapshot.target_characters).unwrap_or_default();
+    let budget = revision
+        .budget_snapshot_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<renovel_domain::RewriteBudgetSnapshot>(json).ok());
+    let target_delta = budget
+        .as_ref()
+        .map(|budget| budget.effective_target_delta)
+        .unwrap_or_else(|| usize::try_from(snapshot.target_characters).unwrap_or_default());
     let persisted_status = revision.quality_status.trim();
     let measured = if matches!(
         QualityStatus::parse(persisted_status),
         Some(QualityStatus::NoSceneSkipped)
     ) {
         Some(evaluate_no_scene(original))
-    } else if (runtime_core::MIN_TARGET_DELTA..=runtime_core::MAX_TARGET_DELTA)
-        .contains(&target_delta)
+    } else if (budget.is_some() && target_delta > 0)
+        || target_delta >= runtime_core::MIN_TARGET_DELTA
     {
         evaluate_quality(original, text, target_delta).ok()
     } else {
@@ -4425,6 +4499,7 @@ fn rewrite_quality_payload(
             .unwrap_or(target_delta),
         "status": status,
         "measuredStatus": measured_status,
+        "budget": budget,
         "configChanged": revision.quality_config_changed,
         "configChangeReason": revision.quality_config_change_reason,
         "exportAllowed": measured
@@ -7113,6 +7188,7 @@ mod tests {
             })
             .collect();
         RewritePlan {
+            budget: None,
             plan_id: "prompt-plan".to_owned(),
             source_revision: 1,
             split_revision: 1,
@@ -7305,8 +7381,8 @@ mod tests {
         assert!(prompt.contains("window-0"));
         assert!(prompt.contains("window-1"));
         assert!(prompt.contains("targetDelta"));
-        assert!(system.contains("预算已经由本地 source-bound 规划器"));
-        assert!(system.contains("逐字复制每个窗口给出的 targetDelta"));
+        assert!(system.contains("为每个已批准窗口分配新增字数"));
+        assert!(system.contains("不要自行应用每场景上下限"));
     }
 
     #[test]
@@ -7348,8 +7424,8 @@ mod tests {
         };
         let normalized =
             normalize_rewrite_allocation(&plan, &chapters, &adjacent).expect("adjacent allocation");
-        assert_eq!(normalized[0].budgets[0].target_delta, 10);
-        assert_eq!(normalized[0].budgets[1].target_delta, 10);
+        assert_eq!(normalized[0].budgets[0].target_delta, 12);
+        assert_eq!(normalized[0].budgets[1].target_delta, 8);
         plan.windows[1].start_byte = 8;
         let gap = normalize_rewrite_allocation(&plan, &chapters, &adjacent);
         assert!(gap.is_err());
@@ -7529,6 +7605,7 @@ mod tests {
             result_hash: "result".to_owned(),
             status: "current".to_owned(),
             quality_status: "passed".to_owned(),
+            budget_snapshot_json: None,
             quality_config_changed: true,
             quality_config_change_reason: Some("rewrite model changed".to_owned()),
             created_at: 0,
@@ -7545,6 +7622,37 @@ mod tests {
         assert_eq!(payload["measuredStatus"], "passed");
         assert_eq!(payload["configChanged"], true);
         assert_eq!(payload["configChangeReason"], "rewrite model changed");
+        let mut budget_revision = revision.clone();
+        budget_revision.budget_snapshot_json = Some(
+            serde_json::to_string(&renovel_domain::RewriteBudgetSnapshot {
+                version: 1,
+                requested_target_delta: 1000,
+                min_scene_expansion_characters: 150,
+                max_scene_expansion_characters: 0,
+                effective_target_delta: 1500,
+                source: "model".to_owned(),
+                windows: vec![],
+            })
+            .unwrap(),
+        );
+        let mut changed_snapshot = snapshot.clone();
+        changed_snapshot.target_characters = 9000;
+        let reopened = rewrite_quality_payload(
+            &changed_snapshot,
+            &original,
+            &budget_revision,
+            &format!("{}{}", original, "增".repeat(1400)),
+        );
+        assert_eq!(reopened["targetDelta"], 1500);
+        assert_eq!(reopened["lowerBound"], 1350);
+        assert_eq!(reopened["measuredStatus"], "passed");
+        let short = rewrite_quality_payload(
+            &changed_snapshot,
+            &original,
+            &budget_revision,
+            &format!("{}{}", original, "增".repeat(1200)),
+        );
+        assert_eq!(short["measuredStatus"], "too_short");
     }
 
     #[tokio::test]
@@ -8287,6 +8395,7 @@ mod tests {
         let rewritten_text = "Chapter 1\nrewritten\n";
         let rewritten_source_hash = source_revision.working_blob_hash.clone();
         let rewritten_patch_set = PatchSet {
+            budget: None,
             plan_id: "workspace-rewrite-plan".to_owned(),
             chapter_id: "chapter-0".to_owned(),
             source_hash: rewritten_source_hash.clone(),
@@ -9835,6 +9944,189 @@ mod tests {
             .await
             .expect("delete response");
         assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        provider_task.abort();
+    }
+    fn compatibility_plan() -> RewritePlan {
+        let mut plan = prompt_test_plan(&["cat_a", "cat_z"]);
+        plan.target_delta = 1000;
+        plan.total_target_delta = 1000;
+        for (index, window) in plan.windows.iter_mut().enumerate() {
+            window.target_delta = [100, 900][index];
+            window.start_byte = index * 12;
+            window.end_byte = index * 12 + 12;
+            window
+                .fixed_facts
+                .insert("时间".to_owned(), "上午".to_owned());
+        }
+        plan
+    }
+    async fn budget_test_post(
+        app: &Router,
+        path: &str,
+        body: serde_json::Value,
+    ) -> serde_json::Value {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(status.is_success(), "{path}: {status} {body}");
+        body
+    }
+
+    /// The golden messages were generated with the renderer from e2957ec.
+    /// Exercise the real HTTP provider transport, including template loading,
+    /// allocation and generation, rather than just comparing helper strings.
+    /// Both zero disables the clamps, not the new model-allocation algorithm.
+    #[tokio::test]
+    async fn scene_limits_preserve_legacy_generation_rules_on_the_provider_wire() {
+        use std::sync::Mutex;
+        let requests = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured = Arc::clone(&requests);
+        let provider = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+            let captured = Arc::clone(&captured);
+            async move {
+                let prompt = body["messages"].as_array().unwrap().iter()
+                    .find(|message| message["role"] == "user").unwrap()["content"].as_str().unwrap();
+                let content = if prompt.contains("只做规划的章节调用") {
+                    json!({"groups":[
+                        {"windowIds":["window-0"],"budgets":[{"windowId":"window-0","targetDelta":800}]},
+                        {"windowIds":["window-1"],"budgets":[{"windowId":"window-1","targetDelta":200}]}
+                    ]})
+                } else {
+                    let id = if prompt.contains("窗口 ID：window-0") { "window-0" } else { "window-1" };
+                    json!({"replacements":[{"windowId":id,"replacement":"保留原文事实的中性改写内容"}]})
+                };
+                captured.lock().unwrap().push(body);
+                Json(json!({"choices":[{"message":{"content":content.to_string()}}]}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let provider_task = tokio::spawn(async move {
+            axum::serve(listener, provider).await.unwrap();
+        });
+        let directory = TempDir::new().unwrap();
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .unwrap(),
+        );
+        let fixture = storage
+            .create_project("neutral compatibility fixture")
+            .unwrap();
+        let source = storage.create_source(fixture.id).unwrap();
+        storage
+            .append_source_revision(source.id, 0, "原文窗口原文窗口".as_bytes(), "UTF-8")
+            .unwrap();
+        storage
+            .append_split_revision(
+                source.id,
+                1,
+                "compatibility-split",
+                "{}",
+                br#"{"nodes":[]}"#,
+                1,
+                1,
+            )
+            .unwrap();
+        let (template, revision) = storage
+            .create_template_with_revision(
+                "Compatibility rules",
+                None,
+                &serde_json::to_vec(&prompt_test_template()).unwrap(),
+            )
+            .unwrap();
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+        let model = budget_test_post(&app, "/api/models", json!({
+            "provider":"openai-compatible", "modelId":"compatibility-model", "displayName":"Compatibility model",
+            "baseUrl":format!("http://{address}"), "allowInsecureHttp":true, "apiKey":"not-real",
+            "configJson":json!({"maxTokens":4096,"temperature":0.5}).to_string()
+        })).await;
+        let baseline: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("rewrite_legacy_prompt_fixture.json")).unwrap();
+        for (minimum, maximum, expected, source_name, allocation_calls) in [
+            (0, 0, [800, 200], "model", 1),
+            (150, 700, [700, 200], "model", 1),
+            (150, 0, [800, 200], "model", 1),
+        ] {
+            requests.lock().unwrap().clear();
+            let mut draft = runtime_core::ProjectWizardService::default_draft(uuid::Uuid::new_v4());
+            draft.project_name = format!("Compatibility {minimum}/{maximum}");
+            draft.step = 6;
+            draft.source_id = Some(source.id);
+            draft.source_revision = Some(1);
+            draft.split_revision = Some(1);
+            draft.model_id = Some(serde_json::from_value(model["model"]["id"].clone()).unwrap());
+            draft.template_id = Some(template.id);
+            draft.template_revision = Some(revision.revision);
+            draft.target_characters = 1000;
+            draft.min_scene_expansion_characters = minimum;
+            draft.max_scene_expansion_characters = maximum;
+            let created = budget_test_post(
+                &app,
+                "/api/project-wizard/create",
+                serde_json::to_value(draft).unwrap(),
+            )
+            .await;
+            let project_id = &created["project"]["id"];
+            let chapters = json!([{"chapterId":"chapter-4", "text":"原文窗口原文窗口", "protectedRanges":[], "precedingContext":"", "followingContext":"",
+                "title":"第四章", "summary":{"plot":"人物在上午讨论安排"},
+                "rewriteReason":{"scenes":[{"categoryId":"cat_a","evidence":"已审核证据"},{"categoryId":"cat_z","evidence":"已审核证据"}]}}]);
+            let allocation = budget_test_post(&app, "/api/rewrite/allocate", json!({
+                "projectId":project_id,"sourceId":source.id,"sourceRevision":1,"splitRevision":1,
+                "plan":compatibility_plan(),"chapters":chapters
+            })).await;
+            assert_eq!(allocation["budget"]["source"], source_name);
+            assert_eq!(requests.lock().unwrap().len(), allocation_calls);
+            for (index, target) in expected.iter().enumerate() {
+                let mut plan = allocation["plan"].clone();
+                plan["windows"] = json!([plan["windows"][index].clone()]);
+                plan["targetDelta"] = json!(target);
+                plan["totalTargetDelta"] = json!(target);
+                budget_test_post(&app, "/api/rewrite/generate", json!({
+                    "projectId":project_id,"sourceId":source.id,"sourceRevision":1,"splitRevision":1,
+                    "plan":plan,"chapters":chapters
+                })).await;
+                let old_target = [100, 900][index];
+                let expected_user = baseline[index]["user"]
+                    .as_str()
+                    .unwrap()
+                    .replace(
+                        &format!("必须至少达到 {old_target} 个"),
+                        &format!("必须至少达到 {target} 个"),
+                    )
+                    .replace(
+                        &format!("建议净增字符：{old_target}"),
+                        &format!("建议净增字符：{target}"),
+                    );
+                let captured = requests.lock().unwrap();
+                let request = captured.last().unwrap();
+                assert_eq!(
+                    request["messages"],
+                    json!([
+                        {"role":"system","content":baseline[index]["system"]},
+                        {"role":"user","content":expected_user}
+                    ]),
+                    "only numeric budgets may change; all project rules and context must remain identical"
+                );
+                assert_eq!(request["model"], "compatibility-model");
+                assert_eq!(request["max_tokens"], 4096);
+                assert_eq!(request["temperature"], 0.5);
+            }
+        }
         provider_task.abort();
     }
 }
