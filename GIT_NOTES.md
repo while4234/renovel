@@ -1,3 +1,10 @@
+# 2026-10-27 — Management page scrolling
+
+- Prompt/model defaults now use native, initially collapsed disclosure controls. Expanding them preserves selections and leaves the management page scrollable. Long prompt panes participate in page flow; phone rewrite columns stack and all three tabs remain reachable at 320px.
+- Added production-bundle browser regressions covering 12 viewports, 21 scenario rules, defaults open/closed, model details and reduced-height template dialogs. Targeted run: 10 passed, none skipped (including the existing template-catalog tests).
+- Source: `apps/ui/public/workbench/management.css`, `bridge.js`, versioned workbench entry, and UI tests. Native acceptance and final CI evidence will be recorded below after serial builds; no native pass is claimed yet.
+- Evidence root: `.codex/acceptance-image/20261027-prompt-scroll/` (ignored). No schema or existing prompt data changes.
+
 # 2026-10-27 — Asset status filters and scrolling headings
 
 - Implementation: `1d7310d` (`feat: filter project assets by portrait and insertion status`). Project asset library adds default-off `未设置主立绘` and `未插入正文` checkboxes. The portrait filter selects canonical characters with no primary portrait (all their versions, including redirected identities); the scene filter selects assets absent from current placements. Both compose with existing filters, restart at page 1/top and refresh after mutations; reopening defaults to all assets.

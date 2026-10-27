@@ -319,6 +319,17 @@
     return Number.isFinite(optionRevision) && optionRevision > 0 ? optionRevision : 0;
   }
 
+  function collapsibleDefaults(panel, heading) {
+    var details = document.createElement("details");
+    details.className = "renovel-default-settings";
+    var summary = document.createElement("summary");
+    summary.textContent = heading.textContent;
+    heading.remove();
+    details.appendChild(summary);
+    details.appendChild(panel);
+    return details;
+  }
+
   function templateInsertControls() {
     resetRoleSelectionsOnRouteChange();
     var dialog = projectDialog();
@@ -399,7 +410,7 @@
       actions.appendChild(status);
       panel.appendChild(actions);
     }
-    anchor.insertBefore(panel, anchor.firstChild || null);
+    anchor.insertBefore(management && !dialog ? collapsibleDefaults(panel, heading) : panel, anchor.firstChild || null);
     Promise.all([
       roleTemplateList(),
       dialog
@@ -495,7 +506,7 @@
     actions.appendChild(saveButton);
     actions.appendChild(status);
     panel.appendChild(actions);
-    management.insertBefore(panel, management.firstChild || null);
+    management.insertBefore(collapsibleDefaults(panel, heading), management.firstChild || null);
     Promise.all([roleModelList(), imageModelList(), loadGlobalDefaults()]).then(function (values) {
       var models = values[0] || [];
       var imageModels = values[1] || [];

@@ -1,0 +1,186 @@
+/* Management pages share a document scroller. Defaults and long prompt panes
+ * must contribute their height instead of consuming a fixed flex remainder.
+ * Explicit overrides also apply when Vue loads its scoped CSS after this file. */
+.content-container:has(:is(.prompt-management, .model-management)) {
+  overflow-y: auto;
+}
+
+.content-container :is(.prompt-management, .model-management),
+.content-container:has(:is(.prompt-management, .model-management)) :is(.mgmt-page, .mgmt-inner, .mgmt-body, .mgmt-sidebar, .mgmt-main, .mgmt-panel, .mgmt-panel__body, .main, .detail, .detail-content, .editor) {
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow: visible !important;
+  min-width: 0;
+  flex: none;
+}
+
+.content-container:has(:is(.prompt-management, .model-management)) .mgmt-body {
+  grid-template-columns: 224px minmax(0, 1fr) !important;
+  grid-template-rows: auto !important;
+  gap: 16px;
+  align-items: start;
+}
+
+.content-container:has(:is(.prompt-management, .model-management)) .mgmt-sidebar .side {
+  height: auto;
+}
+
+.content-container:has(:is(.prompt-management, .model-management)) .side-list {
+  flex: none;
+  max-height: 480px;
+  max-height: max(180px, calc(100dvh - 320px));
+  overflow-y: auto;
+}
+
+.content-container:has(:is(.prompt-management, .model-management)) :is(.tpl-item, .model-item) {
+  flex-shrink: 0;
+}
+
+.renovel-default-settings {
+  flex: none;
+  min-width: 0;
+  margin: 12px 24px 0;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--text-primary);
+}
+
+.renovel-default-settings > summary {
+  padding: 12px;
+  min-height: 44px;
+  box-sizing: border-box;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.renovel-default-settings > summary:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+
+.renovel-default-settings > :is(.renovel-template-default-panel, .renovel-model-default-panel) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+.renovel-default-settings .renovel-model-role-field {
+  min-width: 0;
+  margin: 0 !important;
+}
+
+.renovel-default-settings select {
+  width: 100%;
+  min-width: 0;
+}
+
+.renovel-default-settings > div > div {
+  grid-column: 1 / -1;
+}
+
+.prompt-management .pm-tabs,
+.prompt-management .pm-tabs :is(.arco-tabs-content, .arco-tabs-content-list, .arco-tabs-content-item, .arco-tabs-pane, .pane, .prompt-breakthrough-editor, .prompt-rewrite-editor, .rewrite-grid, .prompt-category-list, .scenario-list) {
+  position: static !important;
+  height: auto !important;
+  min-height: 0 !important;
+  overflow: visible !important;
+  flex: none;
+}
+
+.prompt-management .pm-tabs .arco-tabs-content-item:not(.arco-tabs-content-item-active) {
+  display: none !important;
+}
+
+.prompt-management .pm-tabs .arco-tabs-content-list {
+  display: block !important;
+  transform: none !important;
+  margin-left: 0 !important;
+}
+
+.prompt-management .pm-tabs :is(.arco-tabs-content-list, .arco-tabs-content-item) {
+  width: 100% !important;
+}
+
+.prompt-management .rewrite-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+  align-items: start;
+}
+
+.prompt-management :is(.rewrite-section, .scenario-item, .editor-head, .head-left) {
+  min-width: 0;
+}
+
+.content-container .prompt-management .pm-tabs .code-textarea {
+  height: 320px;
+  min-height: 220px;
+  flex: none !important;
+  resize: vertical !important;
+}
+
+.content-container .prompt-management .pm-tabs .code-textarea.small {
+  height: 140px;
+  min-height: 100px;
+}
+
+.prompt-management :is(.scenario-name, .warning-banner, .section-tip) {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .renovel-default-settings { margin: 12px 12px 0; }
+
+  .content-container:has(:is(.prompt-management, .model-management)) .mgmt-body {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .content-container:has(:is(.prompt-management, .model-management)) .side-list {
+    max-height: 180px;
+  }
+
+  .prompt-management .rewrite-grid { grid-template-columns: minmax(0, 1fr) !important; }
+  .prompt-management .editor-head { flex-wrap: wrap; }
+  .prompt-management .head-right { margin-left: auto; }
+  .prompt-management .pm-tabs .arco-tabs-tab { padding-inline: 8px; }
+  .prompt-management .mgmt-page { padding: 12px !important; }
+  .prompt-management .mgmt-main .mgmt-panel__body--main { padding: 12px !important; }
+}
+
+@media (max-width: 540px) {
+  .prompt-management .pm-tabs .arco-tabs-nav-tab-list {
+    display: flex;
+    width: 100%;
+    transform: none !important;
+  }
+  .prompt-management .pm-tabs .arco-tabs-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0 !important;
+    padding-inline: 2px !important;
+    height: 44px;
+  }
+  .prompt-management .pm-tabs .tab-label { gap: 4px; }
+  .prompt-management .pm-tabs .arco-tabs-nav-button { display: none; }
+}
+
+/* New/import template dialogs remain operable with an on-screen keyboard. */
+.arco-modal-wrapper:has(.mgmt-dialog) {
+  padding: 8px;
+}
+
+.mgmt-dialog.arco-modal {
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 16px);
+  display: flex;
+  flex-direction: column;
+}
+
+.mgmt-dialog :is(.arco-modal-header, .arco-modal-footer) { flex-shrink: 0; }
+.mgmt-dialog .arco-modal-body { min-height: 0; overflow-y: auto; }
+.mgmt-dialog .arco-input-wrapper { min-height: 44px; align-items: center; }

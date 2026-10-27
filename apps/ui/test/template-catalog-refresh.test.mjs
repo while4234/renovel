@@ -80,6 +80,7 @@ async function fixture(t, { holdDefaults = false } = {}) {
   const frame = page.frame({ name: 'workbench' });
   await frame.addScriptTag({ content: bridgeSource });
   await frame.addScriptTag({ content: directParentInvoke });
+  await frame.locator('.renovel-default-settings summary').click();
   await frame.locator('.renovel-template-default-panel').waitFor();
   if (!holdDefaults) await frame.waitForFunction(() => document.querySelectorAll('[data-template-ready="true"]').length === 3);
   const invoke = (command, args) => frame.evaluate(([command, args]) => window.invokeLegacy(command, args), [command, args]);
