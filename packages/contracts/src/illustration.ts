@@ -2,6 +2,62 @@
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+export interface CharacterMergeStart {
+  requestId: string;
+  minimumAppearancePercent?: number;
+}
+
+export interface CharacterMergeSelection {
+  sourceCharacterIds: Array<string>;
+}
+
+export interface CharacterMergeReviewEvidence {
+  characterName: string;
+  chapterOrder: number;
+  chapterId: string;
+  description: string;
+}
+
+export interface CharacterMergeAlias {
+  source: IllustrationCharacter;
+  reason: string;
+  evidence: Array<CharacterMergeReviewEvidence>;
+  selected: boolean;
+}
+
+export interface CharacterMergeGroup {
+  id: string;
+  target: IllustrationCharacter;
+  aliases: Array<CharacterMergeAlias>;
+}
+
+export interface CharacterMergeAnalysisView {
+  id: string;
+  projectId: string;
+  revision: number;
+  status: "running" | "paused" | "failed" | "cancelled" | "ready" | "applied";
+  stage: string;
+  modelName: string;
+  modelId: string;
+  modelRevision: number;
+  characterCount: number;
+  completedBatches: number;
+  totalBatches: number;
+  suggestionCount: number;
+  appliedCount: number;
+  errorMessage: string | null;
+  inputTokenLimit: number;
+  maxInputTokens: number;
+  tokenizer: string;
+  groups: Array<CharacterMergeGroup>;
+  minimumAppearancePercent: number;
+  projectCharacterCount: number;
+}
+
+export interface CharacterMergeAnalysisResponse {
+  analysis: CharacterMergeAnalysisView | null;
+}
+
 export interface ImageHistoryDeleteSelection {
   projectId: string;
   jobId: string;
@@ -1018,6 +1074,67 @@ export interface ImageProfileSource {
 }
 
 export interface IllustrationHttpContract {
+  "GET /api/projects/{projectId}/illustrations/character-merge-analyses": {
+    path: {
+  projectId: string;
+};
+    query: never;
+    request: never;
+    response: CharacterMergeAnalysisResponse;
+  };
+  "POST /api/projects/{projectId}/illustrations/character-merge-analyses": {
+    path: {
+  projectId: string;
+};
+    query: never;
+    request: CharacterMergeStart;
+    response: CharacterMergeAnalysisResponse;
+  };
+  "GET /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}": {
+    path: {
+  projectId: string;
+  analysisId: string;
+};
+    query: never;
+    request: never;
+    response: CharacterMergeAnalysisResponse;
+  };
+  "POST /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}/resume": {
+    path: {
+  projectId: string;
+  analysisId: string;
+};
+    query: never;
+    request: never;
+    response: CharacterMergeAnalysisResponse;
+  };
+  "POST /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}/cancel": {
+    path: {
+  projectId: string;
+  analysisId: string;
+};
+    query: never;
+    request: never;
+    response: CharacterMergeAnalysisResponse;
+  };
+  "PUT /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}/selection": {
+    path: {
+  projectId: string;
+  analysisId: string;
+};
+    query: never;
+    request: CharacterMergeSelection;
+    response: CharacterMergeAnalysisResponse;
+  };
+  "POST /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}/apply": {
+    path: {
+  projectId: string;
+  analysisId: string;
+};
+    query: never;
+    request: CharacterMergeSelection;
+    response: CharacterMergeAnalysisResponse;
+  };
   "POST /api/illustration-jobs/delete": {
     path: never;
     query: never;

@@ -5,6 +5,255 @@
   "x-contract-version": "illustration.v1",
   "description": "Request and response definitions for native, Android, and web illustration clients. Model IDs are explicit; image jobs are never automatically retried.",
   "$defs": {
+    "CharacterMergeStart": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "minimumAppearancePercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 5
+        }
+      },
+      "required": [
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterMergeSelection": {
+      "type": "object",
+      "properties": {
+        "sourceCharacterIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "sourceCharacterIds"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterMergeReviewEvidence": {
+      "type": "object",
+      "properties": {
+        "characterName": {
+          "type": "string"
+        },
+        "chapterOrder": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chapterId": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "characterName",
+        "chapterOrder",
+        "chapterId",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterMergeAlias": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/IllustrationCharacter"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CharacterMergeReviewEvidence"
+          }
+        },
+        "selected": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "reason",
+        "evidence",
+        "selected"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterMergeGroup": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "target": {
+          "$ref": "#/$defs/IllustrationCharacter"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CharacterMergeAlias"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "target",
+        "aliases"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterMergeAnalysisView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "paused",
+            "failed",
+            "cancelled",
+            "ready",
+            "applied"
+          ]
+        },
+        "stage": {
+          "type": "string"
+        },
+        "modelName": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "modelRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "characterCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completedBatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totalBatches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suggestionCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "appliedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errorMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputTokenLimit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxInputTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokenizer": {
+          "type": "string"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CharacterMergeGroup"
+          }
+        },
+        "minimumAppearancePercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "projectCharacterCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "revision",
+        "status",
+        "stage",
+        "modelName",
+        "modelId",
+        "modelRevision",
+        "characterCount",
+        "completedBatches",
+        "totalBatches",
+        "suggestionCount",
+        "appliedCount",
+        "errorMessage",
+        "inputTokenLimit",
+        "maxInputTokens",
+        "tokenizer",
+        "groups",
+        "minimumAppearancePercent",
+        "projectCharacterCount"
+      ],
+      "additionalProperties": false
+    },
+    "CharacterMergeAnalysisResponse": {
+      "type": "object",
+      "properties": {
+        "analysis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CharacterMergeAnalysisView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "analysis"
+      ],
+      "additionalProperties": false
+    },
     "ImageHistoryDeleteSelection": {
       "type": "object",
       "properties": {
@@ -4509,6 +4758,61 @@
     }
   },
   "x-http-operations": {
+    "GET /api/projects/{projectId}/illustrations/character-merge-analyses": {
+      "handler": "latest",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/CharacterMergeAnalysisResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/character-merge-analyses": {
+      "handler": "start",
+      "request": {
+        "$ref": "#/$defs/CharacterMergeStart"
+      },
+      "response": {
+        "$ref": "#/$defs/CharacterMergeAnalysisResponse"
+      }
+    },
+    "GET /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}": {
+      "handler": "get_analysis",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/CharacterMergeAnalysisResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}/resume": {
+      "handler": "resume",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/CharacterMergeAnalysisResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}/cancel": {
+      "handler": "cancel",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/CharacterMergeAnalysisResponse"
+      }
+    },
+    "PUT /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}/selection": {
+      "handler": "select",
+      "request": {
+        "$ref": "#/$defs/CharacterMergeSelection"
+      },
+      "response": {
+        "$ref": "#/$defs/CharacterMergeAnalysisResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/character-merge-analyses/{analysisId}/apply": {
+      "handler": "apply",
+      "request": {
+        "$ref": "#/$defs/CharacterMergeSelection"
+      },
+      "response": {
+        "$ref": "#/$defs/CharacterMergeAnalysisResponse"
+      }
+    },
     "POST /api/illustration-jobs/delete": {
       "handler": "delete_job_history",
       "request": {

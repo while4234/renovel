@@ -85,53 +85,72 @@ impl Storage {
         expected_source_revision: i64,
         expected_target_revision: i64,
     ) -> Result<(), StorageError> {
-        if source == target {
-            return Err(invalid("ILLUSTRATION_CONFLICT: 不能把角色合并到自己"));
-        }
         let mut connection = self.lock()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let read = |id: EntityId| -> Result<(i64, i64, String, String, bool), StorageError> {
-            transaction.query_row("SELECT c.revision,(SELECT COUNT(*) FROM illustration_character_occurrences o WHERE o.character_id=c.id),c.name,c.aliases_json,c.user_edited FROM illustration_characters c WHERE c.project_id=?1 AND c.id=?2",
-                params![project.to_string(),id.to_string()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).optional()?.ok_or_else(|| missing("character",id))
-        };
-        let from = read(source)?;
-        let to = read(target)?;
-        if from.0 != expected_source_revision || to.0 != expected_target_revision {
-            return Err(invalid(
-                "ILLUSTRATION_CONFLICT: 角色资料已变化，请刷新后重新确认合并",
-            ));
-        }
-        if to.1 < from.1 {
-            return Err(invalid(
-                "ILLUSTRATION_CONFLICT: 只能合并到出现概率大于或等于当前角色的目标",
-            ));
-        }
-        record_manual_merge(&transaction, project, source, target)?;
-        let mut aliases = decode::<Vec<String>>(&to.3)?;
-        aliases.extend(decode::<Vec<String>>(&from.3)?);
-        aliases.push(from.2);
-        aliases.retain(|name| normalize_character_name(name) != normalize_character_name(&to.2));
-        aliases.sort();
-        aliases.dedup();
-        merge_character_identity(&transaction, project, target, source)?;
-        // The displayed automatic description is one first observation. A
-        // user-edited description is an explicit override and remains intact.
-        let first: Option<String> = if !to.4 {
-            transaction.query_row("SELECT description FROM illustration_character_occurrences WHERE character_id=?1 AND trim(description)<>'' ORDER BY chapter_order,chapter_id LIMIT 1",
-                [target.to_string()], |row| row.get(0)).optional()?
-        } else {
-            None
-        };
-        transaction.execute("UPDATE illustration_characters SET aliases_json=?1,description=COALESCE(?2,description),first_chapter_order=COALESCE((SELECT MIN(chapter_order) FROM illustration_character_occurrences WHERE character_id=?3),first_chapter_order),revision=revision+1 WHERE id=?3",
-            params![encode(&aliases)?,first,target.to_string()])?;
-        transaction.execute(
-            "DELETE FROM illustration_character_index_cache WHERE project_id=?1",
-            [project.to_string()],
+        merge_character_in_transaction(
+            &transaction,
+            project,
+            source,
+            target,
+            expected_source_revision,
+            expected_target_revision,
         )?;
         transaction.commit()?;
         Ok(())
     }
+}
+
+pub(super) fn merge_character_in_transaction(
+    transaction: &Connection,
+    project: EntityId,
+    source: EntityId,
+    target: EntityId,
+    expected_source_revision: i64,
+    expected_target_revision: i64,
+) -> Result<(), StorageError> {
+    if source == target {
+        return Err(invalid("ILLUSTRATION_CONFLICT: 不能把角色合并到自己"));
+    }
+    let read = |id: EntityId| -> Result<(i64, i64, String, String, bool), StorageError> {
+        transaction.query_row("SELECT c.revision,(SELECT COUNT(*) FROM illustration_character_occurrences o WHERE o.character_id=c.id),c.name,c.aliases_json,c.user_edited FROM illustration_characters c WHERE c.project_id=?1 AND c.id=?2",
+                params![project.to_string(),id.to_string()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).optional()?.ok_or_else(|| missing("character",id))
+    };
+    let from = read(source)?;
+    let to = read(target)?;
+    if from.0 != expected_source_revision || to.0 != expected_target_revision {
+        return Err(invalid(
+            "ILLUSTRATION_CONFLICT: 角色资料已变化，请刷新后重新确认合并",
+        ));
+    }
+    if to.1 < from.1 {
+        return Err(invalid(
+            "ILLUSTRATION_CONFLICT: 只能合并到出现概率大于或等于当前角色的目标",
+        ));
+    }
+    record_manual_merge(&transaction, project, source, target)?;
+    let mut aliases = decode::<Vec<String>>(&to.3)?;
+    aliases.extend(decode::<Vec<String>>(&from.3)?);
+    aliases.push(from.2);
+    aliases.retain(|name| normalize_character_name(name) != normalize_character_name(&to.2));
+    aliases.sort();
+    aliases.dedup();
+    merge_character_identity(&transaction, project, target, source)?;
+    // The displayed automatic description is one first observation. A
+    // user-edited description is an explicit override and remains intact.
+    let first: Option<String> = if !to.4 {
+        transaction.query_row("SELECT description FROM illustration_character_occurrences WHERE character_id=?1 AND trim(description)<>'' ORDER BY chapter_order,chapter_id LIMIT 1",
+                [target.to_string()], |row| row.get(0)).optional()?
+    } else {
+        None
+    };
+    transaction.execute("UPDATE illustration_characters SET aliases_json=?1,description=COALESCE(?2,description),first_chapter_order=COALESCE((SELECT MIN(chapter_order) FROM illustration_character_occurrences WHERE character_id=?3),first_chapter_order),revision=revision+1 WHERE id=?3",
+            params![encode(&aliases)?,first,target.to_string()])?;
+    // The transaction already moves occurrences and records the confirmed edge.
+    // Source summaries did not change, so a valid index remains valid. Forcing a
+    // rebuild here can reparse legacy summaries under newer naming rules and
+    // create unrelated records immediately after a reviewed merge.
+    Ok(())
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

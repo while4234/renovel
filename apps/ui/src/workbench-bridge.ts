@@ -1,3 +1,4 @@
+import { DEFAULT_SUMMARY_PROMPT } from "./default-summary-prompt";
 import { createWorkbenchReadCache } from "./workbench-read-cache";
 import { createIllustrationBridge } from "./illustration-bridge";
 import { illustrationReaderHtml } from "./illustration-reader";
@@ -407,7 +408,7 @@ function baseTemplate(name: string, templateId = id()): Record<string, unknown> 
     revision: 1,
     systemPrompt: SAFE_SYSTEM_PROMPT,
     systemPromptAfter: "",
-    summaryPrompt: "请用事实性、可核对的 JSON 总结章节中的人物、事件和情节，不要补写原文没有的信息。",
+    summaryPrompt: DEFAULT_SUMMARY_PROMPT,
     identification: {
       categories: [{
         id: "literary_scene",

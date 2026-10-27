@@ -7,6 +7,7 @@
 
 mod image_capabilities;
 mod images;
+pub mod token_budget;
 
 pub use image_capabilities::{
     ImageCapability, ImageSizePreset, filter_image_models, image_capability,

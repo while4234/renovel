@@ -88,6 +88,14 @@ pub(crate) fn reconcile_character_identities(
                 has_primary: false,
             }),
     );
+    let mut name_chapters = HashMap::<String, HashSet<&str>>::new();
+    for observation in observations {
+        let identity = parse_character_identity(&observation.name, &observation.description);
+        name_chapters
+            .entry(normalize_character_name(&identity.name))
+            .or_default()
+            .insert(&observation.chapter_id);
+    }
     let mut parents = (0..nodes.len()).collect::<Vec<_>>();
     let mut owners = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
@@ -161,7 +169,11 @@ pub(crate) fn reconcile_character_identities(
                 .map(|index| &nodes[*index])
                 .min_by_key(|node| {
                     (
-                        node.identity.aliases.is_empty(),
+                        std::cmp::Reverse(
+                            name_chapters
+                                .get(&normalize_character_name(&node.identity.name))
+                                .map_or(0, HashSet::len),
+                        ),
                         node.order,
                         normalize_character_name(&node.identity.name),
                     )

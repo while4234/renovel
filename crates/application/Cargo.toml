@@ -9,6 +9,7 @@ license.workspace = true
 runtime-contracts = { path = "../contracts" }
 renovel-domain = { path = "../domain" }
 renovel-storage = { path = "../storage" }
+renovel-providers = { path = "../providers" }
 renovel-text = { path = "../text" }
 tokio-util.workspace = true
 tokio.workspace = true

@@ -13,10 +13,12 @@ use serde_json::Value;
 mod batch_execution;
 mod categories;
 mod character_batches;
+mod smart_merge;
 use batch_execution::BatchWorkItem;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(smart_merge::routes())
         .route("/api/illustration-capabilities", get(capabilities))
         .route("/api/illustration-jobs", get(global_jobs))
         .route("/api/illustration-jobs/delete", post(delete_job_history))

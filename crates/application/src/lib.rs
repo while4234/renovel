@@ -7,6 +7,7 @@ use runtime_contracts::{
     CONTRACT_VERSION, HealthResponse, HostKind, RuntimePort, RuntimeResponse, SERVICE_NAME,
 };
 
+pub mod character_merging;
 mod export;
 pub mod illustrations;
 mod pipeline;
@@ -118,6 +119,7 @@ impl RuntimeService {
     pub fn with_storage(host: HostKind, storage: Arc<Storage>) -> Self {
         let _ = storage.recover_image_jobs();
         let _ = storage.recover_illustration_prompt_tasks();
+        let _ = storage.recover_character_merge_analyses();
         // Fence summary workers before resuming pipeline runs.  A force-stop
         // can persist a running summary alongside an interrupted pipeline;
         // clearing that summary marker first prevents the pipeline restart

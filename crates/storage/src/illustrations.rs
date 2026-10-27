@@ -8,6 +8,7 @@ use std::{collections::HashMap, io};
 
 mod batch_history;
 pub(super) mod character_batches;
+pub(super) mod character_merges;
 pub(super) use batch_history::reconcile_reviewed_batch_scenes;
 #[cfg(test)]
 pub(super) mod concurrency_tests;

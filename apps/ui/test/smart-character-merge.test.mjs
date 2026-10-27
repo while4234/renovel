@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { build } from 'esbuild';
+import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+const root=fileURLToPath(new URL('../../..',import.meta.url));
+const require=createRequire(import.meta.url);
+let chromium;
+try {({chromium}=require(process.env.RENOVEL_PLAYWRIGHT_MODULE || 'playwright'));} catch(error) {if(process.env.RENOVEL_PLAYWRIGHT_MODULE)throw error;}
+const fixture=`
+import React from 'react';import {createRoot} from 'react-dom/client';
+import {SmartCharacterMergeDialog,filterMergeGroups} from './apps/ui/src/illustrations/smart-character-merge';
+const actor=(id,name,n)=>({id,projectId:'project',name,aliases:[],description:'相同身份的明确记载',appearanceChapters:n,summarizedChapters:20,appearanceProbability:n/20,firstChapterOrder:0,revision:1});
+const state={calls:[],merged:0,closed:0};
+state.run={id:'run',status:'ready',groups:[{id:'main',target:actor('main','主角色',10),aliases:[{source:actor('alias-a','别名甲',2),reason:'两个称呼对应同一人',evidence:[],selected:true},{source:actor('alias-b','别名乙',1),reason:'明确自称',evidence:[],selected:true}]},{id:'independent',target:actor('independent','独立角色',4),aliases:[]}],characterCount:4,projectCharacterCount:4,minimumAppearancePercent:0,suggestionCount:2,modelName:'默认总结模型',appliedCount:0};
+const client={path:(project,suffix)=>suffix,request:async(method,path,body)=>{state.calls.push({method,path,body});if(path.endsWith('/selection')){if(state.failNextSelection){state.failNextSelection=false;throw new Error('temporary save failure');}for(const g of state.run.groups)for(const a of g.aliases)a.selected=body.sourceCharacterIds.includes(a.source.id);}if(path.endsWith('/apply')){state.run.status='applied';state.run.appliedCount=body.sourceCharacterIds.length;}return {analysis:structuredClone(state.run)};}};
+window.fixture=state;window.filterMergeGroups=filterMergeGroups;
+const characters=state.run.groups.flatMap(g=>[g.target,...g.aliases.map(a=>a.source)]);
+const render=()=>createRoot(document.getElementById('app')).render(<SmartCharacterMergeDialog projectId='project' characters={characters} client={client} onMerged={async()=>{state.merged++}} onClose={()=>{state.closed++}}/>);
+render();`;
+const bundle=await build({absWorkingDir:root,stdin:{contents:fixture,loader:'tsx',resolveDir:root},bundle:true,platform:'browser',format:'iife',write:false,define:{'process.env.NODE_ENV':'"production"'}});
+
+test('review defaults every alias on, persists exclusion and applies only selected sources',{skip:!chromium},async t=>{
+ const browser=await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:390,height:844}});
+ const errors=[];page.on('pageerror',error=>errors.push(error.message));t.after(()=>assert.deepEqual(errors,[]));
+ await page.route('http://127.0.0.1:32139/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><body style="margin:0"><div class="renovel-illustrations" style="inset:0"><div class="ri-overlay-content"><button>后台</button></div><div id="app"></div></div></body></html>'}));
+ await page.goto('http://127.0.0.1:32139/');
+ const css=(await readFile(new URL('../src/illustrations/styles.css',import.meta.url),'utf8')).replace(/@import[^;]+;/g,'')+'\n'+await readFile(new URL('../src/illustrations/smart-character-merge.css',import.meta.url),'utf8');
+ await page.addStyleTag({content:css});await page.addScriptTag({content:bundle.outputFiles[0].text});
+ const minimum=page.getByRole('spinbutton',{name:'出现率下限（%）'});
+ await minimum.waitFor();assert.equal(await minimum.inputValue(),'5');
+ await page.getByText('本次参与 4 / 4 条角色。',{exact:true}).waitFor();
+ await minimum.fill('6');await page.getByText('本次参与 3 / 4 条角色。',{exact:true}).waitFor();
+ await minimum.fill('101');assert.equal(await page.getByRole('button',{name:'开始分析',exact:true}).isDisabled(),true);
+ await minimum.fill('');assert.equal(await page.getByRole('button',{name:'开始分析',exact:true}).isDisabled(),true);
+ await minimum.fill('0');await page.getByText('本次参与 4 / 4 条角色。',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'开始分析',exact:true}).click();
+ await page.getByRole('button',{name:'确认合并 2 个别名',exact:true}).waitFor();
+ assert.equal(await page.getByRole('checkbox',{name:/合并 别名/}).count(),2);
+ assert.equal(await page.getByText('独立角色',{exact:true}).count(),1);
+ await page.evaluate(()=>{window.fixture.failNextSelection=true;});
+ await page.getByRole('checkbox',{name:'合并 别名乙 到 主角色',exact:true}).uncheck();
+ await page.getByText(/勾选保存失败/).waitFor();
+ await page.getByRole('button',{name:'重新配置',exact:true}).click();
+ await page.getByRole('button',{name:'关闭',exact:true}).click();
+ await page.waitForFunction(()=>window.fixture.closed===1);
+ assert.equal(await page.evaluate(()=>window.fixture.run.groups[0].aliases[1].selected),false);
+ await page.getByRole('button',{name:'查看已有分析',exact:true}).click();
+ await page.getByRole('button',{name:'确认合并 1 个别名',exact:true}).click();
+ await page.getByText('已合并 1 个别名。下方保留本次审查记录。').waitFor();
+ const state=await page.evaluate(()=>window.fixture);
+ assert.equal(state.calls.find(c=>c.method==='POST'&&c.path==='/character-merge-analyses').body.minimumAppearancePercent,0);
+ assert.deepEqual(state.calls.find(c=>c.path.endsWith('/apply')).body.sourceCharacterIds,['alias-a']);assert.equal(state.merged,1);
+ assert.deepEqual(state.calls.find(c=>c.path.endsWith('/selection')).body.sourceCharacterIds,['alias-a']);
+ assert.equal(await page.evaluate(()=>window.filterMergeGroups(window.fixture.run.groups,'别名甲',true).length),1);
+ assert.equal(await page.evaluate(()=>window.filterMergeGroups(window.fixture.run.groups,'独立角色',true).length),0);
+ assert.equal(await page.locator('.ri-overlay-content').getAttribute('inert'),'');
+ const overflow=await page.locator('.ri-smart-merge-modal').evaluate(e=>e.scrollWidth>e.clientWidth+1);assert.equal(overflow,false);
+});

@@ -2375,6 +2375,59 @@ mod tests {
         assert_eq!(service.asset_bytes(project, cover.id).unwrap(), png());
     }
     #[test]
+    fn confirmed_merge_keeps_the_source_index_valid_across_refresh_and_reopen() {
+        let (dir, storage, service, project, _, _) = fixture();
+        let characters = service.character_index(project).unwrap();
+        let target = characters.iter().find(|c| c.name == "甲").unwrap();
+        let source = characters.iter().find(|c| c.name == "乙").unwrap();
+        let signature = storage
+            .illustration_character_index_signature(project)
+            .unwrap();
+        let split = storage.get_source_for_project(project).unwrap();
+        let split = storage
+            .get_split_revision(split.id, split.current_split_revision)
+            .unwrap();
+        let blob = dir.path().join("blobs").join(split.node_blob_hash);
+        // Confirming identities must not need to re-read unchanged source text.
+        std::fs::rename(&blob, blob.with_extension("held")).unwrap();
+        service
+            .merge_character(
+                project,
+                source.id,
+                CharacterMergeRequest {
+                    target_character_id: target.id,
+                    expected_source_revision: source.revision,
+                    expected_target_revision: target.revision,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            storage
+                .illustration_character_index_signature(project)
+                .unwrap(),
+            signature
+        );
+        assert_eq!(service.refresh_characters(project).unwrap().total, 6);
+        let merged = service
+            .character_index(project)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == target.id)
+            .unwrap();
+        assert_eq!(merged.appearance_chapters, 2);
+        assert!(merged.aliases.contains(&source.name));
+        let reopened =
+            Arc::new(Storage::open(dir.path().join("book.db"), dir.path().join("blobs")).unwrap());
+        assert_eq!(
+            IllustrationService::new(reopened)
+                .refresh_characters(project)
+                .unwrap()
+                .total,
+            6
+        );
+    }
+
+    #[test]
     fn character_index_cache_survives_reopen_and_invalidates_for_new_summaries() {
         let (dir, storage, service, project, _, _) = fixture();
         let baseline = storage
@@ -2574,12 +2627,19 @@ mod tests {
             )
             .unwrap();
         service.refresh_characters(project).unwrap();
-        let character = service
-            .character_index(project)
-            .unwrap()
-            .into_iter()
-            .find(|character| character.name == "甲")
+        let characters = service.character_index(project).unwrap();
+        // Unlabeled qualifiers are retained as identity distinctions. Select
+        // this chapter's qualified record, not the separate bare-name record.
+        let character = characters
+            .iter()
+            .find(|character| character.name == "甲(男,与乙一同旅行)")
             .unwrap();
+        assert!(
+            characters
+                .iter()
+                .any(|other| other.name == "甲" && other.id != character.id)
+        );
+        assert_eq!(character.appearance_chapters, 1);
         assert!(
             !character
                 .aliases

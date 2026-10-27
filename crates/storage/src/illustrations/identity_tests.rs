@@ -80,10 +80,10 @@ fn assert_occurrence_foreign_keys(storage: &Storage) {
 fn schema_26_merges_legacy_libraries_without_rewriting_frozen_history_and_completes_old_job() {
     let (directory, storage, project) = fixture();
     let names = [
-        "梵真诀（路人一）",
+        "梵真诀（别名路人一）",
         "路人一",
         "梵真诀",
-        "梵真诀 / 路人一",
+        "梵真诀（又名路人一）",
         "梵真诀（化名“路人一”）",
         "梵真诀（化名路人一）",
     ];
@@ -399,7 +399,7 @@ fn exact_names_and_explicit_aliases_merge_but_occupations_and_similar_names_stay
         .refresh_illustration_characters(project, &observations, 2)
         .unwrap();
     let characters = storage.list_illustration_characters(project).unwrap();
-    assert_eq!(characters.len(), 6);
+    assert_eq!(characters.len(), 8);
     let hero = characters.iter().find(|c| c.name == "梵真诀").unwrap();
     assert_eq!(hero.appearance_chapters, 2);
     assert!(hero.aliases.iter().any(|name| name == "路人一"));
@@ -408,7 +408,10 @@ fn exact_names_and_explicit_aliases_merge_but_occupations_and_similar_names_stay
         2
     );
     assert!(characters.iter().any(|c| c.name == "医生"));
-    let stranger = characters.iter().find(|c| c.name == "陌生人").unwrap();
+    let stranger = characters
+        .iter()
+        .find(|c| c.name == "陌生人(短发)")
+        .unwrap();
     assert!(!stranger.aliases.iter().any(|name| name == "短发"));
     storage
         .refresh_illustration_characters(project, &observations, 2)
@@ -420,12 +423,40 @@ fn exact_names_and_explicit_aliases_merge_but_occupations_and_similar_names_stay
 }
 
 #[test]
+fn automatic_canonical_name_uses_distinct_chapters_and_survives_refresh() {
+    let (_directory, storage, project) = fixture();
+    let mut observations = (0..8)
+        .map(|_| observe("旧名（别名常用名）", 0))
+        .chain((1..4).map(|chapter| observe("常用名", chapter)))
+        .collect::<Vec<_>>();
+    storage
+        .refresh_illustration_characters(project, &observations, 4)
+        .unwrap();
+    let characters = storage.list_illustration_characters(project).unwrap();
+    assert_eq!(characters.len(), 1);
+    assert_eq!(characters[0].name, "常用名");
+    assert_eq!(characters[0].aliases, vec!["旧名"]);
+    assert_eq!(characters[0].appearance_chapters, 4);
+
+    // Repeated rows in one chapter must not outweigh a name used across chapters.
+    // A later index refresh must also keep the existing character ID.
+    observations.reverse();
+    storage
+        .refresh_illustration_characters(project, &observations, 4)
+        .unwrap();
+    let refreshed = storage.list_illustration_characters(project).unwrap();
+    assert_eq!(refreshed[0].id, characters[0].id);
+    assert_eq!(refreshed[0].name, "常用名");
+    assert_eq!(refreshed[0].appearance_chapters, 4);
+}
+
+#[test]
 fn redirect_sync_rejects_legacy_overwrites_mislabeled_tables_and_invalid_targets() {
     let (_directory, storage, project) = fixture();
     let keeper = old_character(&storage, project, "Hero", true);
     let old = old_character(&storage, project, "Mask", false);
     storage
-        .refresh_illustration_characters(project, &[observe("Hero / Mask", 0)], 1)
+        .refresh_illustration_characters(project, &[observe("Hero（别名Mask）", 0)], 1)
         .unwrap();
     assert_eq!(
         storage
@@ -502,7 +533,7 @@ fn explicit_primary_clear_survives_a_merge_and_redirect_chains_remain_flat() {
         .set_character_primary_portrait(project, first, None)
         .unwrap();
     storage
-        .refresh_illustration_characters(project, &[observe("First / Second", 0)], 1)
+        .refresh_illustration_characters(project, &[observe("First（别名Second）", 0)], 1)
         .unwrap();
     let first_record = storage
         .list_illustration_characters(project)
@@ -518,7 +549,7 @@ fn explicit_primary_clear_survives_a_merge_and_redirect_chains_remain_flat() {
         .refresh_illustration_characters(
             project,
             &[
-                observe("First / Second", 0),
+                observe("First（别名Second）", 0),
                 observe("Third", 0),
                 observe("Third", 1),
             ],
@@ -551,7 +582,7 @@ fn already_schema26_open_repairs_redirected_occurrences_before_sync_without_refr
         .store_image_asset(&image_request(project, obsolete), b"original portrait")
         .unwrap();
     storage
-        .refresh_illustration_characters(project, &[observe("Hero / Mask", 0)], 2)
+        .refresh_illustration_characters(project, &[observe("Hero（别名Mask）", 0)], 2)
         .unwrap();
     let before_asset = storage.get_image_asset(project, portrait.id).unwrap();
     let before_redirects = storage.illustration_character_redirects(project).unwrap();

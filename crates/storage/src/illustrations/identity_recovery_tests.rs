@@ -92,7 +92,7 @@ fn relationship_descriptions_shared_aliases_and_unlabeled_parentheses_stay_separ
     assert!(
         first
             .iter()
-            .find(|c| c.name == "慕芊芊")
+            .find(|c| c.name == "慕芊芊(女,孤儿,与梵真诀关系亲近,梵真诀)")
             .unwrap()
             .description
             .contains("关系亲近")
@@ -126,7 +126,11 @@ fn schema27_restores_false_redirects_and_proven_assets_without_rewriting_jobs() 
         .unwrap();
     let characters = storage.list_illustration_characters(project).unwrap();
     let hero = characters.iter().find(|c| c.name == "梵真诀").unwrap().id;
-    let other = characters.iter().find(|c| c.name == "慕芊芊").unwrap().id;
+    let other = characters
+        .iter()
+        .find(|c| c.name == "慕芊芊(女,孤儿,与梵真诀关系亲近)")
+        .unwrap()
+        .id;
     let hero_image = storage
         .store_image_asset(&image(project, hero), b"hero original bytes")
         .unwrap();
@@ -588,7 +592,10 @@ fn schema27_rebuilds_missing_people_and_first_descriptions_from_actual_summary_r
     assert_eq!(hero_record.description, "第一章的青衣描述");
     assert_eq!(hero_record.appearance_chapters, 2);
     assert_eq!(hero_record.summarized_chapters, 2);
-    let other = people.iter().find(|c| c.name == "慕芊芊").unwrap();
+    let other = people
+        .iter()
+        .find(|c| c.name == "慕芊芊(女,孤儿,与梵真诀关系亲近)")
+        .unwrap();
     assert_eq!(other.description, "第一章的白裙描述");
     assert_eq!(other.appearance_chapters, 1);
     assert!(

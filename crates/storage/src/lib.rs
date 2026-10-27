@@ -2369,6 +2369,12 @@ impl Storage {
                 "ILLUSTRATION_PROJECT_BUSY: {image_jobs} image job(s) and {prompt_tasks} prompt task(s) must finish or be cancelled before project deletion; explicitly abandon unknown image outcomes"
             )));
         }
+        let active_merges: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM character_merge_analyses WHERE project_id=?1 AND status='running')", [&project_key], |row|row.get(0))?;
+        if active_merges {
+            return Err(StorageError::InvalidPipelineConfig(
+                "ILLUSTRATION_PROJECT_BUSY: 请先取消角色合并分析再删除项目".into(),
+            ));
+        }
         let wizard_draft_id: Option<String> = transaction
             .query_row(
                 "SELECT draft_id FROM wizard_sources WHERE project_id = ?1",
@@ -9017,6 +9023,7 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
             transaction.execute_batch(illustrations::MIGRATION_24)?;
             illustrations::character_batches::ensure_schema(&transaction)?;
             illustration_prompt_tasks::ensure_schema(&transaction)?;
+            illustrations::character_merges::ensure_schema(&transaction)?;
             transaction.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (24, ?1)",
                 [now()],

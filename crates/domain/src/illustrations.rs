@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod identity;
+mod merging;
 pub use identity::{
     CharacterIdentity, normalize_character_name, parse_character_identity, split_character_summary,
 };
+pub use merging::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

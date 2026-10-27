@@ -120,7 +120,7 @@ export async function checkIllustrationContracts(root) {
   const domain = await readFile(path.join(root, "crates/domain/src/illustrations.rs"), "utf8");
   const tasks = await readFile(path.join(root, "crates/storage/src/illustration_prompt_tasks.rs"), "utf8");
   checkRustFields(schema, `${domain}\n${tasks}`);
-  const featureRoutes = routeOperations(await readFile(path.join(root, "apps/server/src/illustrations.rs"), "utf8"));
+  const featureRoutes = routeOperations((await Promise.all(["apps/server/src/illustrations.rs", "apps/server/src/illustrations/smart_merge.rs"].map(file => readFile(path.join(root, file), "utf8")))).join("\n"));
   for (const [operation, handler] of featureRoutes) assert.equal(schema["x-http-operations"][operation]?.handler, handler, `Public contract missing route ${operation}`);
   const modelRoutes = routeOperations(await readFile(path.join(root, "apps/server/src/lib.rs"), "utf8"));
   for (const [operation, definition] of Object.entries(schema["x-http-operations"])) {

@@ -135,6 +135,7 @@ fn named_alias(value: &str, explicitly_labeled: bool) -> Option<String> {
         || ["关系", "亲近", "不是", "并非", "疑似", "可能", "身份行动"]
             .iter()
             .any(|word| value.contains(word))
+        || ROLE_ANNOTATIONS.contains(&value.as_str())
         || (!explicitly_labeled && ROLE_ANNOTATIONS.iter().any(|role| value.ends_with(role)))
     {
         return None;
@@ -179,12 +180,8 @@ fn labeled_alias(value: &str) -> Option<String> {
 /// clauses in its description. Occupation annotations do not create identities.
 pub fn parse_character_identity(name: &str, description: &str) -> CharacterIdentity {
     let normalized = width_normalized(name);
-    let parts = normalized
-        .split('/')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>();
-    let head = parts.first().copied().unwrap_or(normalized.trim());
+    // A slash can separate distinct people; only explicit alias declarations link them.
+    let head = normalized.trim();
     let (base, annotation) = if head.ends_with(')') {
         head.split_once('(')
             .map(|(base, rest)| (base, Some(&rest[..rest.len() - 1])))
@@ -192,7 +189,11 @@ pub fn parse_character_identity(name: &str, description: &str) -> CharacterIdent
     } else {
         (head, None)
     };
-    let name = clean(base);
+    // Unlabeled qualifiers can distinguish homonyms (e.g. 李明（甲城）).
+    let strip_annotation = annotation.is_some_and(|value| {
+        labeled_alias(value).is_some() || ROLE_ANNOTATIONS.contains(&value.trim())
+    });
+    let name = clean(if strip_annotation { base } else { head });
     let mut aliases = Vec::new();
     let mut parenthetical_aliases = Vec::new();
     if let Some(annotation) = annotation {
@@ -204,12 +205,6 @@ pub fn parse_character_identity(name: &str, description: &str) -> CharacterIdent
             parenthetical_aliases.push(alias);
         }
     }
-    aliases.extend(
-        parts
-            .iter()
-            .skip(1)
-            .filter_map(|part| named_alias(part, false)),
-    );
     // Only a leading self-contained alias declaration has a known subject.
     // Splitting arbitrary prose at commas discards subject/negation context.
     let first_clause = description
@@ -243,10 +238,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ambiguous_separators_qualifiers_and_generic_aliases_remain_distinct() {
+        for name in ["张三/李四", "李明（甲城）", "李明（乙城）", "甲（乙）"] {
+            let parsed = parse_character_identity(name, "");
+            assert_eq!(parsed.name, width_normalized(name));
+            assert!(parsed.aliases.is_empty());
+        }
+        assert!(
+            parse_character_identity("张三", "别名医生")
+                .aliases
+                .is_empty()
+        );
+        assert!(
+            parse_character_identity("张三（别名医生）", "")
+                .aliases
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn explicit_summary_alias_spellings_share_one_identity() {
         for value in [
-            "梵真诀（路人一）",
-            "梵真诀 / 路人一",
             "梵真诀（化名“路人一”）",
             "梵真诀（化名路人一）",
             "梵真诀（别名：路人一）",
