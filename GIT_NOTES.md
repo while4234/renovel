@@ -1,3 +1,11 @@
+# 2026-10-27 — Character intelligent merge design
+
+- Documentation-only design in `docs/character-intelligent-merge-plan.md`: reuse canonical character IDs, chapter occurrences, redirects and manual decisions; add task-level run/batch/proposal records, input-token batching, global candidate retrieval, cross-batch review and one atomic selected merge.
+- User-directed scope: future new-project character extraction improves through the actual default summary template and fallback prompt only. No retrospective summary cleanup, character eligibility gates or elaborate narrator registry. First-person narration defaults to one project-level identity; dialogue speakers remain distinct. Manual long aliases are retained history, not proof of extraction corruption.
+- Eight isolated probes executed current production Rust code: three conservative protections behaved as intended; four ambiguous identity inputs reproduced automatic merging risks; one probe confirmed current canonical naming does not prioritize frequency. These are audit observations, not acceptance of an implementation. Probe files and private real-project selection metadata remain ignored under `.codex/tmp/character-merge-audit-20261027/`.
+- Validation: full `npm.cmd run check:ci` passed (lint/typecheck/contracts, UI313 passed/118 optional browser skips, skin25 passed, Rust487 passed/1 existing ignored/0 failed, server/UI build). Source audit baseline is a92b1cf. No native builds, installed UI acceptance, real provider calls or production data mutations occurred; no package hashes or new screenshots exist for this design-only change. Prior accepted packages remain unchanged. Exact documentation delivery SHA and terminal CI receipt are recorded after push in ignored `.codex/tmp/character-merge-audit-20261027/delivery.json`; optional browser skips are not native acceptance.
+- Rollback scope: reverting this documentation commit affects only the plan, handoff and these notes; it does not alter runtime behavior or stored user projects.
+
 # 2026-10-27 — Management page scrolling
 
 - Prompt/model defaults now use native, initially collapsed disclosure controls. Expanding them preserves selections and leaves the management page scrollable. Long prompt panes participate in page flow; phone rewrite columns stack and all three tabs remain reachable at 320px.
