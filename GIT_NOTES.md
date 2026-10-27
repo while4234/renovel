@@ -4,6 +4,7 @@
 - Added production-bundle browser regressions covering 12 viewports, 21 scenario rules, defaults open/closed, model details and reduced-height template dialogs. Targeted run: 10 passed, none skipped (including the existing template-catalog tests).
 - Source: `apps/ui/public/workbench/management.css`, `bridge.js`, versioned workbench entry, and UI tests. Native acceptance and final CI evidence will be recorded below after serial builds; no native pass is claimed yet.
 - Evidence root: `.codex/acceptance-image/20261027-prompt-scroll/` (ignored). No schema or existing prompt data changes.
+- Native Android inspection caught the dialog class living on Arco's container rather than its inner modal. Corrected both selector forms and added a viewport/visible-footer assertion; targeted dialog regression passes. Final packages are being rebuilt for this correction.
 
 # 2026-10-27 — Asset status filters and scrolling headings
 

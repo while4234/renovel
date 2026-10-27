@@ -112,6 +112,8 @@ test('model defaults and details plus prompt creation dialog remain reachable in
   for (const [width, height] of [[320,280],[844,390],[960,640]]) {
     await page.setViewportSize({ width, height });
     await frame.getByRole('button', { name: '新建模板', exact: true }).first().click();
+    const bounds = await frame.locator('.mgmt-dialog .arco-modal:visible').evaluate(el => ({ height: el.getBoundingClientRect().height, limit: innerHeight - 16, footerBottom: el.querySelector('.arco-modal-footer').getBoundingClientRect().bottom, viewport: innerHeight }));
+    assert.ok(bounds.height <= bounds.limit + 1 && bounds.footerBottom <= bounds.viewport, `${width}: dialog and actions fit the viewport: ${JSON.stringify(bounds)}`);
     await reachable(frame.locator('.mgmt-dialog .arco-input-wrapper'), `${width} dialog input`);
     await reachable(frame.getByRole('button', { name: '立即创建', exact: true }), `${width} dialog action`);
     await frame.getByRole('button', { name: '取消', exact: true }).click();

@@ -170,10 +170,12 @@
 }
 
 /* New/import template dialogs remain operable with an on-screen keyboard. */
+.mgmt-dialog .arco-modal-wrapper,
 .arco-modal-wrapper:has(.mgmt-dialog) {
   padding: 8px;
 }
 
+.mgmt-dialog .arco-modal,
 .mgmt-dialog.arco-modal {
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 16px);
