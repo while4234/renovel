@@ -1807,7 +1807,7 @@
   function sceneAnnotationRequestIsCurrent(request) {
     if (!request || request.sequence !== sceneAnnotationRequestSequence || isMergeOutputView()) return false;
     var prose = document.querySelector(".prose-content");
-    var titleElement = document.querySelector(".chapter-title");
+    var titleElement = document.querySelector(".stage-main-view .chapter-title");
     if (prose !== request.prose || currentProjectId() !== request.projectId || !titleElement) return false;
     var selection = sceneAnnotationSelection(titleElement);
     var expectedChapterId = request.chapterId || request.resolvedChapterId;
@@ -1840,7 +1840,7 @@
       removeSceneDecorations(prose);
       return;
     }
-    var titleElement = document.querySelector(".chapter-title");
+    var titleElement = document.querySelector(".stage-main-view .chapter-title");
     var projectId = currentProjectId();
     if (!prose || !titleElement || !projectId) return;
     var selection = sceneAnnotationSelection(titleElement);
@@ -1885,7 +1885,9 @@
       var chapterId = sceneChapterId(chapter);
       var resolvedChapterId = requestedChapterId || chapterId;
       request.resolvedChapterId = resolvedChapterId;
-      if (resolvedChapterId && resolvedChapterId !== requestedChapterId) key = projectId + "|" + resolvedChapterId;
+      // Keep the selection key used to start this request. A title-only
+      // renderer still has no chapter ID on the next observer pass; changing
+      // the key after lookup would make our own panel insertion reload it.
       var initialReason = chapter && chapter.rewriteReason;
       var initialMarkers = initialReason && Array.isArray(initialReason.markers) ? initialReason.markers : [];
       if (!initialMarkers.length && chapter && chapter.id) {

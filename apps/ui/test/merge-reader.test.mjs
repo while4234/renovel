@@ -61,7 +61,7 @@ function readerNavigationSource(mergeSource, bridge) {
   return combined.slice(start, start + 7000);
 }
 
-function createAnnotationFixture({ activeChapterId = "chapter-0", titleText = "第1章", chapters, sourceByChapter, pendingProject = false } = {}) {
+function createAnnotationFixture({ activeChapterId = "chapter-0", titleText = "第1章", navigationTitleText = titleText, chapters, sourceByChapter, pendingProject = false } = {}) {
   const calls = [];
   const classNames = new WeakMap();
   const element = (text = "") => {
@@ -133,6 +133,7 @@ function createAnnotationFixture({ activeChapterId = "chapter-0", titleText = "�
   prose.querySelectorAll = (selector) => selector === "p" ? paragraphs : [];
   parent.appendChild(prose);
   const title = element(titleText);
+  const navigationTitle = element(navigationTitleText);
   const stageMain = element();
   const activeItem = element();
   activeItem.setAttribute("data-chapter-id", activeChapterId);
@@ -142,7 +143,8 @@ function createAnnotationFixture({ activeChapterId = "chapter-0", titleText = "�
     body,
     querySelector(selector) {
       if (selector === ".prose-content") return prose;
-      if (selector === ".chapter-title") return title;
+      if (selector === ".stage-main-view .chapter-title") return title;
+      if (selector === ".chapter-title") return navigationTitle;
       if (selector === ".stage-main-view") return stageMain;
       if (selector.startsWith(".chapter-navigation")) return activeItem;
       return null;
@@ -261,7 +263,7 @@ test("compact chapter annotations display quotes and match UTF-8 ranges after hy
   prose.querySelectorAll = () => paragraphs;
   const title = element("第1章 地图🙂");
   const document = {
-    querySelector: (selector) => selector === ".prose-content" ? prose : selector === ".chapter-title" ? title : null,
+    querySelector: (selector) => selector === ".prose-content" ? prose : selector === ".stage-main-view .chapter-title" ? title : null,
     createElement: () => element(),
   };
   const context = {
@@ -333,6 +335,40 @@ test("scene annotations select the active chapter id and filter mixed marker pay
   assert.equal(panel.children[1].children[0].textContent, "B场景");
   assert.equal(panel.children[1].children[1].textContent, "B正文");
 });
+
+for (const hasMarkers of [true, false]) {
+  test(`title-selected scene annotations stay settled across observer passes (${hasMarkers ? "with" : "without"} markers)`, async () => {
+    const bridge = await read("apps/ui/public/workbench/bridge.js");
+    const fixture = createAnnotationFixture({
+      // The rewrite result selects its first chapter without a navigation
+      // click. It exposes a title but no active chapter ID in the DOM.
+      activeChapterId: "",
+      titleText: "第一章 地图",
+      navigationTitleText: "当前导航页上的其他章节",
+      chapters: [{
+        id: "chapter-a",
+        title: "第一章 地图",
+        rewriteReason: { markers: hasMarkers ? [{ categoryName: "地图", source: { startQuote: "整理地图。" } }] : [] },
+      }],
+      sourceByChapter: { "chapter-a": "整理地图。" },
+    });
+    const helpers = bridge.slice(bridge.indexOf("function plain("), bridge.indexOf("function addSceneAnnotations("));
+    runInNewContext(`${helpers}\n${annotationHookSource(bridge)}\nglobalThis.refreshAnnotations = addSceneAnnotations;`, fixture.context);
+    fixture.context.refreshAnnotations();
+    await new Promise((resolve) => setImmediate(resolve));
+    const settledCalls = fixture.calls.length;
+    const settledPanel = fixture.parent.querySelectorAll(".renovel-scene-annotations")[0];
+    assert.equal(Boolean(settledPanel), hasMarkers);
+
+    for (let pass = 0; pass < 5; pass += 1) {
+      fixture.context.refreshAnnotations();
+      // Assert before the response: even a brief removal moves the reader.
+      assert.equal(fixture.parent.querySelectorAll(".renovel-scene-annotations")[0], settledPanel);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(fixture.calls.length, settledCalls, "unchanged selection must not reload on DOM mutations");
+  });
+}
 
 test("late scene annotation responses cannot repopulate a previously selected chapter", async () => {
   const bridge = await read("apps/ui/public/workbench/bridge.js");

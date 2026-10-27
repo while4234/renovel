@@ -9,6 +9,63 @@ let chromium;
 try { ({chromium}=require(process.env.RENOVEL_PLAYWRIGHT_MODULE||"playwright")); }
 catch(error) { if(process.env.RENOVEL_PLAYWRIGHT_MODULE)throw error; }
 
+test("title-only annotations settle after their own DOM mutations and survive unrelated updates", {skip:!chromium}, async t => {
+  const source = await readFile(new URL('../public/workbench/bridge.js', import.meta.url), 'utf8');
+  const browser = await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:844}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setContent(`<nav class="chapter-navigation"><div class="chapter-title">其他章节</div></nav>
+    <main class="stage-main-view"><h2 class="chapter-title">第一章 地图</h2><div><div class="prose-content"><p>整理地图。</p></div></div></main>`);
+  // Exercise the production observer, scheduler, selection and async renderer
+  // together. Requests resolve later so a repeated cleanup is visibly observable.
+  const start = source.indexOf('function installSceneAnnotationStyles()');
+  const end = source.lastIndexOf('})();');
+  assert.ok(start > 0 && end > start);
+  await page.addScriptTag({content:`(() => {
+    const location = {hash:'#/progress/test-project'}, roleText = element => element?.textContent || '';
+    window.annotationRequests = [];
+    const bridge = () => ({invoke:async (command,args) => {
+      window.annotationRequests.push({command,args});
+      await new Promise(resolve => setTimeout(resolve,40));
+      return {success:true,data:command==='get_project'?{chapters:[
+        {id:'chapter-a',title:'第一章 地图',rewriteReason:{markers:[{categoryName:'地图',source:{startQuote:'整理地图。'}}]}},
+        {id:'chapter-b',title:'第二章 等候',rewriteReason:{markers:[{categoryName:'等候',source:{startQuote:'门外等候。'}}]}}
+      ]}:{content:args.id==='chapter-b'?'门外等候。':'整理地图。'}};
+    }});
+    ${source.slice(start,end)}
+  })();`});
+  await page.locator('.renovel-scene-annotations').waitFor();
+  await page.evaluate(() => {
+    window.retainedPanel = document.querySelector('.renovel-scene-annotations');
+    window.panelRemovals = 0;
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const node of record.removedNodes) {
+        if (node === window.retainedPanel) window.panelRemovals += 1;
+      }
+    });
+    observer.observe(document.querySelector('.stage-main-view'), {childList:true,subtree:true});
+  });
+  for (let pass = 0; pass < 4; pass += 1) {
+    await page.evaluate(() => document.body.append(document.createElement('span')));
+    await page.waitForTimeout(300);
+  }
+  assert.deepEqual(await page.evaluate(() => ({
+    retained:document.querySelector('.renovel-scene-annotations')===window.retainedPanel,
+    removals:window.panelRemovals,
+    calls:window.annotationRequests.map(request=>request.command),
+  })), {retained:true,removals:0,calls:['get_project','get_chapter_original_content']});
+  await page.evaluate(() => {
+    document.querySelector('.stage-main-view .chapter-title').textContent = '第二章 等候';
+    document.querySelector('.prose-content').innerHTML = '<p>门外等候。</p>';
+  });
+  await page.waitForFunction(() => document.querySelector('.renovel-scene-annotation-tag')?.textContent === '等候');
+  assert.equal(await page.locator('.renovel-scene-annotation-text').innerText(), '门外等候。');
+  assert.equal(await page.locator('.renovel-scene-annotations').count(), 1);
+  assert.deepEqual(errors, []);
+});
+
 test("legacy merge renderer mounts text and illustrations after async loading and chapter changes",{skip:!chromium},async t=>{
   const runtime=await readFile(new URL('../public/workbench/assets/index-BgQ00rP4.js',import.meta.url),'utf8');
   const mount=runtime.indexOf('const Gr=pp(XT)');
@@ -58,7 +115,7 @@ test("legacy merge renderer mounts text and illustrations after async loading an
 
 test("legacy chapter navigation fallback keeps illustration order and replaces prior content", {skip:!chromium}, async t => {
   const bridge = await readFile(new URL('../public/workbench/bridge.js', import.meta.url), 'utf8');
-  const start = bridge.indexOf('function mergeReaderRenderContent(');
+  const start = bridge.indexOf('function currentProjectId(');
   const end = bridge.indexOf('function mergeReaderLoadChapter(', start);
   assert.ok(start > 0 && end > start);
   const browser = await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
@@ -66,9 +123,9 @@ test("legacy chapter navigation fallback keeps illustration order and replaces p
   const page = await browser.newPage();
   await page.setContent('<div class="stage-main-view"><h2 class="chapter-title"></h2><span class="source-tag"></span><div class="prose-content">旧章</div></div>');
   await page.addScriptTag({content:`
-    const isMergeOutputView=()=>true,mergeReaderDisplayText=data=>data.content,
-      mergeReaderChapterTitle=chapter=>chapter.title,mergeReaderChapterId=chapter=>chapter.id,
-      mergeReaderContentState={},removeSceneDecorations=()=>{},mergeReaderAfterChapterChange=()=>{},syncMergeReader=()=>{};
+    const parentWindow=window,roleText=element=>element?.textContent||'',syncMergeReader=()=>{};
+    // Load the production reader state and helpers as one unit, including
+    // chapter order and saved-progress handling used by the fallback renderer.
     ${bridge.slice(start,end)}
     window.renderFallback=mergeReaderRenderContent;
   `});
@@ -80,6 +137,7 @@ test("legacy chapter navigation fallback keeps illustration order and replaces p
   assert.equal(await page.locator('.prose-content').innerText(),'新章正文');
   assert.equal(await page.locator('figure,.renovel-illustration-warning').count(),0);
   assert.equal(await page.locator('.source-tag').innerText(),'AI改写');
+  assert.equal(await page.locator('.stage-main-view').getAttribute('data-renovel-reader-chapter-id'),'chapter-3');
 });
 
 test("merged reader removes only a confirmed placement, retries failure, and prevents duplicate deletion", {skip:!chromium}, async t => {
