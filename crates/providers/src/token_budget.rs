@@ -1,8 +1,10 @@
 //! Count complete text requests before dispatch, including a framing reserve.
 use crate::ProviderRequest;
 
-pub const CHARACTER_MERGE_INPUT_LIMIT: usize = 10_000;
-pub const CHARACTER_MERGE_PACK_LIMIT: usize = 8_500;
+/// Leave 15% for retry instructions and provider accounting differences.
+pub fn character_merge_pack_limit(input_token_limit: usize) -> usize {
+    input_token_limit / 100 * 85 + input_token_limit % 100 * 85 / 100
+}
 
 /// This OAuth route adds a Codex instruction envelope outside our messages.
 /// Installed-provider receipts measured 4,185–4,237 extra tokens; reserve 5,000
@@ -66,6 +68,23 @@ pub fn count_request(request: &ProviderRequest) -> usize {
 mod tests {
     use super::*;
     use crate::{Message, MessageRole};
+
+    #[test]
+    fn packing_margin_rounds_down_without_overflow() {
+        for (limit, expected) in [
+            (1, 0),
+            (99, 84),
+            (10_000, 8_500),
+            (50_000, 42_500),
+            (100_000, 85_000),
+        ] {
+            assert_eq!(character_merge_pack_limit(limit), expected);
+        }
+        assert_eq!(
+            character_merge_pack_limit(usize::MAX) as u128,
+            usize::MAX as u128 * 85 / 100
+        );
+    }
 
     #[test]
     fn routed_model_counts_cjk_and_literal_special_tokens_without_panicking() {

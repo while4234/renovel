@@ -399,6 +399,7 @@ mod tests {
             model_revision: 1,
             model_name: "summary model".into(),
             tokenizer: "o200k_base".into(),
+            input_token_limit: 50_000,
             minimum_appearance_percent: 0.0,
             project_character_count: cards.len(),
             source_signature: store
@@ -459,9 +460,11 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("projectCharacterCount");
+        legacy.as_object_mut().unwrap().remove("inputTokenLimit");
         let legacy: CharacterMergeAnalysis = serde_json::from_value(legacy).unwrap();
         assert_eq!(legacy.minimum_appearance_percent, 0.0);
         assert_eq!(legacy.project_character_count, 0);
+        assert_eq!(legacy.input_token_limit, 10_000);
     }
 
     #[test]
@@ -638,6 +641,7 @@ mod tests {
     #[test]
     fn restart_pauses_work_and_preserves_completed_batches() {
         let (directory, store, mut run) = fixture();
+        run.input_token_limit = 100_000;
         run.status = "running".into();
         run.batches.push(CharacterMergeBatch {
             stage: "discover".into(),
@@ -663,5 +667,8 @@ mod tests {
             .unwrap();
         assert_eq!(recovered.status, "paused");
         assert_eq!(recovered.batches[0].status, "completed");
+        assert_eq!(recovered.input_token_limit, 100_000);
+        assert_eq!(recovered.model_id, run.model_id);
+        assert_eq!(recovered.model_revision, run.model_revision);
     }
 }

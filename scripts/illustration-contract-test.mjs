@@ -128,6 +128,17 @@ export async function checkIllustrationContracts(root) {
     assert.equal(routes.get(operation), definition.handler, `Contract route not implemented: ${operation}`);
   }
   const uuid = "00000000-0000-4000-8000-000000000001";
+  assert.equal(schema.$defs.CharacterMergeStart.properties.inputTokenLimit.default, 50000);
+  assert(validateIllustrationValue(schema, "CharacterMergeStart", { requestId: "explicit", modelId: uuid }));
+  assert(validateIllustrationValue(schema, "CharacterMergeStart", { requestId: "default", modelId: null }));
+  assert(!validateIllustrationValue(schema, "CharacterMergeStart", { requestId: "invalid", modelId: "bad-id" }));
+  assert(validateIllustrationValue(schema, "CharacterMergeStart", { requestId: "legacy-client" }));
+  for (const inputTokenLimit of [10000, 50000, 100000, Number.MAX_SAFE_INTEGER]) {
+    assert(validateIllustrationValue(schema, "CharacterMergeStart", { requestId: "new-client", inputTokenLimit }));
+  }
+  for (const inputTokenLimit of [null, "50000", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert(!validateIllustrationValue(schema, "CharacterMergeStart", { requestId: "new-client", inputTokenLimit }));
+  }
   const merge = { targetCharacterId: uuid, expectedSourceRevision: 1, expectedTargetRevision: 2 };
   assert(validateIllustrationValue(schema, "CharacterMergeRequest", merge));
   assert(!validateIllustrationValue(schema, "CharacterMergeRequest", { ...merge, expectedSourceRevision: 0 }));

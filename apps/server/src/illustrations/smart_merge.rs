@@ -1,11 +1,14 @@
 //! Long-running identity analysis; all publications are fenced by the saved draft.
 use super::*;
-use renovel_providers::token_budget::{CHARACTER_MERGE_INPUT_LIMIT, count_request, counter_name};
+use renovel_providers::token_budget::{count_request, counter_name};
 use runtime_core::character_merging::{
     canonical_pairs, cross_batch_pairs, discovery_batches, pair_batches, parse_edges,
-    request_for_batch, select_characters, split_batch,
+    request_for_batch, select_characters, split_batch, validate_input_token_limit,
 };
 use std::collections::{HashMap, HashSet};
+
+#[cfg(test)]
+mod tests;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -48,7 +51,7 @@ fn view(run: &CharacterMergeAnalysis) -> Value {
             }
         }
     }
-    json!({"id":run.id,"projectId":run.project_id,"revision":run.revision,"status":run.status,"stage":run.stage,"modelName":run.model_name,"modelId":run.model_id,"modelRevision":run.model_revision,"minimumAppearancePercent":run.minimum_appearance_percent,"projectCharacterCount":run.project_character_count.max(run.cards.len()),"characterCount":run.cards.len(),"completedBatches":run.batches.iter().filter(|b|b.status=="completed").count(),"totalBatches":run.batches.iter().filter(|b|b.status!="superseded").count(),"suggestionCount":run.proposals.len(),"appliedCount":run.applied_source_ids.len(),"errorMessage":run.error_message,"inputTokenLimit":CHARACTER_MERGE_INPUT_LIMIT,"maxInputTokens":run.batches.iter().map(|b|b.input_tokens).max().unwrap_or(0),"tokenizer":run.tokenizer,"groups":groups})
+    json!({"id":run.id,"projectId":run.project_id,"revision":run.revision,"status":run.status,"stage":run.stage,"modelName":run.model_name,"modelId":run.model_id,"modelRevision":run.model_revision,"minimumAppearancePercent":run.minimum_appearance_percent,"projectCharacterCount":run.project_character_count.max(run.cards.len()),"characterCount":run.cards.len(),"completedBatches":run.batches.iter().filter(|b|b.status=="completed").count(),"totalBatches":run.batches.iter().filter(|b|b.status!="superseded").count(),"suggestionCount":run.proposals.len(),"appliedCount":run.applied_source_ids.len(),"errorMessage":run.error_message,"inputTokenLimit":run.input_token_limit,"maxInputTokens":run.batches.iter().map(|b|b.input_tokens).max().unwrap_or(0),"tokenizer":run.tokenizer,"groups":groups})
 }
 
 fn default_model(store: &Storage) -> Result<renovel_storage::ModelRecord, String> {
@@ -78,8 +81,21 @@ fn default_model(store: &Storage) -> Result<renovel_storage::ModelRecord, String
     let record = store
         .get_model_record(id)
         .map_err(|_| "默认总结模型不存在，请重新设置。")?;
-    if record.model.provider == "custom_image" {
-        return Err("默认总结模型必须是文本模型。".into());
+    Ok(record)
+}
+
+fn selected_model(
+    store: &Storage,
+    model_id: Option<EntityId>,
+) -> Result<renovel_storage::ModelRecord, String> {
+    let record = match model_id {
+        Some(id) => store
+            .get_model_record(id)
+            .map_err(|_| "所选分析模型已删除或不存在，请重新选择。".to_string())?,
+        None => default_model(store)?,
+    };
+    if is_image_model(&record) {
+        return Err("请选择文本分析模型。".into());
     }
     Ok(record)
 }
@@ -106,6 +122,14 @@ struct Start {
     request_id: String,
     #[serde(default = "default_appearance_percent")]
     minimum_appearance_percent: f64,
+    #[serde(default = "default_input_token_limit")]
+    input_token_limit: usize,
+    #[serde(default)]
+    model_id: Option<EntityId>,
+}
+
+fn default_input_token_limit() -> usize {
+    DEFAULT_CHARACTER_MERGE_INPUT_LIMIT
 }
 
 fn default_appearance_percent() -> f64 {
@@ -120,12 +144,13 @@ async fn start(
     if request.request_id.is_empty() || request.request_id.len() > 160 {
         return Err(invalid("请求标识无效。"));
     }
+    validate_input_token_limit(request.input_token_limit).map_err(invalid)?;
     let store = storage(&state)?;
-    let record = default_model(&store).map_err(invalid)?;
+    let record = selected_model(&store, request.model_id).map_err(invalid)?;
     let client = provider_client_for_record_with_config(&record, &state.secrets, None)
         .map_err(|e| invalid(e.safe_summary()))?;
     if client.config().protocol == Protocol::OpenAiImages {
-        return Err(invalid("默认总结模型必须是文本模型。"));
+        return Err(invalid("请选择文本分析模型。"));
     }
     service(&state)?
         .refresh_characters(project)
@@ -152,6 +177,7 @@ async fn start(
         model_revision: record.model.revision,
         model_name: record.model.model_id.clone(),
         tokenizer: counter_name(&record.model.model_id).into(),
+        input_token_limit: request.input_token_limit,
         source_signature: signature,
         minimum_appearance_percent: request.minimum_appearance_percent,
         project_character_count,
@@ -215,6 +241,7 @@ async fn execute(
     mut run: CharacterMergeAnalysis,
     token: &CancellationToken,
 ) -> Result<(), String> {
+    validate_input_token_limit(run.input_token_limit)?;
     let store = state.service.wizard().ok_or("存储不可用")?.storage();
     let record = store
         .get_model_record(run.model_id)
@@ -230,9 +257,12 @@ async fn execute(
     if run.stage == "prepare" {
         let cards = run.cards.clone();
         let model = run.model_name.clone();
-        run.batches = tokio::task::spawn_blocking(move || discovery_batches(&cards, &model))
-            .await
-            .map_err(|e| e.to_string())??;
+        let input_token_limit = run.input_token_limit;
+        run.batches = tokio::task::spawn_blocking(move || {
+            discovery_batches(&cards, &model, input_token_limit)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         run.stage = "discover".into();
         store
             .save_character_merge_analysis(&mut run)
@@ -285,8 +315,13 @@ async fn execute(
         match run.stage.as_str() {
             "discover" => {
                 let pairs = cross_batch_pairs(&run.cards, &run.batches);
-                run.batches
-                    .extend(pair_batches(&run.cards, &pairs, &run.model_name, "cross")?);
+                run.batches.extend(pair_batches(
+                    &run.cards,
+                    &pairs,
+                    &run.model_name,
+                    "cross",
+                    run.input_token_limit,
+                )?);
                 run.stage = "cross".into();
             }
             "cross" => {
@@ -296,8 +331,13 @@ async fn execute(
                     .flat_map(|b| b.edges.clone())
                     .collect::<Vec<_>>();
                 let pairs = canonical_pairs(&run.cards, &edges);
-                run.batches
-                    .extend(pair_batches(&run.cards, &pairs, &run.model_name, "verify")?);
+                run.batches.extend(pair_batches(
+                    &run.cards,
+                    &pairs,
+                    &run.model_name,
+                    "verify",
+                    run.input_token_limit,
+                )?);
                 run.stage = "verify".into();
             }
             "verify" => {
@@ -355,11 +395,17 @@ async fn analyze_batch(
         );
         request.reasoning_effort = reasoning_effort_from_config(&record.model.config_json);
         batch.input_tokens = count_request(&request);
-        if batch.input_tokens > CHARACTER_MERGE_INPUT_LIMIT {
+        if batch.input_tokens > run.input_token_limit {
             return Some((
                 index,
                 batch,
-                Some(("完整模型输入超过10,000 token，已停止发送。".into(), false)),
+                Some((
+                    format!(
+                        "完整模型输入超过本次 {} token 上限，已停止发送。",
+                        run.input_token_limit
+                    ),
+                    false,
+                )),
             ));
         }
         batch.attempts += 1;
@@ -371,9 +417,19 @@ async fn analyze_batch(
         if output
             .usage
             .input_tokens
-            .is_some_and(|n| n > CHARACTER_MERGE_INPUT_LIMIT as u64)
+            .is_some_and(|n| n > run.input_token_limit as u64)
         {
-            return Some((index,batch,Some(("提供商报告输入超过10k，已停止分析；请核对模型代理附加的上下文。未执行角色合并。".into(),false))));
+            return Some((
+                index,
+                batch,
+                Some((
+                    format!(
+                        "提供商报告输入超过本次 {} token 上限，已停止分析；请核对模型代理附加的上下文。未执行角色合并。",
+                        run.input_token_limit
+                    ),
+                    false,
+                )),
+            ));
         }
         match parse_edges(&output.text, &run.cards, &batch) {
             Ok(edges) => {

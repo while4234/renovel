@@ -1,54 +1,52 @@
 # Project Handoff
 
-Last updated: 2026-10-27 23:33 Asia/Shanghai
+Last updated: 2026-10-28 01:22 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: ready_for_review
 
 ## Current Goal
-Fix the mobile rewrite-result screen repeatedly showing/hiding scene annotations, first reproducing the cause.
+Deliver configurable character-merge input budgets (default 50,000) and a per-task text-model selector defaulting to the summary model.
 
 ## Current Position
-The scene flicker fix, dual native builds/installations and native reading acceptance are complete. The HTTP fixture race is corrected and the fresh isolated full check:ci passed. Final pushed SHA and remote CI URL/conclusion are stored in the ignored delivery.json; cleanup.json records removal of the temporary worktree after successful verification.
+Implementation, targeted regressions, serial native builds/installations, both native UI matrices, full check:ci and post-native release:check are complete. The real 964-chapter/4,283-character task completed at 0%/50,000 with the default summary model. All 71 final suggestions were independently reviewed: 27 selected, 44 excluded or unconfirmed, saved and reopened in the installed UI. No new merge was applied. Commit/push and exact-commit remote CI remain.
 
 ## Recent Actions
-- Confirmed title-only cache identity changed from title to resolved ID. The panel's own insertion then retriggered the observer and cleared it again.
-- Old installed Android controlled title-only probe: 20 remove/add cycles and 40 annotation requests in 6 seconds; 186.75 px prose movement. Exact user handset not available.
-- Retained the request selection key, scoped both title lookups to the displayed stage, bumped bridge/host resource versions.
-- Initial remote CI at ff1f5d5 failed because an immediate mock completion released the project lock before the conflict assertion. The corrected HTTP test holds retry backoff, checks active state and cancels afterwards; 20 consecutive local repetitions passed.
-- Fixed old optional browser fixture to load production reader helpers without dropping assertions. Post-native reader/browser suite:18 passed,0 failed,0 skipped.
-- Native Windows saved-result reading, title-only mode, chapter switching, original/comparison and refresh/reopen passed; Android native display remained stable.
-- Reviewed22 screenshots with actual CSS/physical/DPR/insets. Five requested sizes per platform and four themes; restored Windows1280x800/custom and Android390x844/dark.
+- Added optional inputTokenLimit/modelId. New tasks default50,000; old snapshots missing the budget retain10,000. Task model ID/revision and budget survive resume/retry/restart.
+- All analysis stages pack complete requests at85%; removed24-character/20-pair caps. Recount every retry; output8192 and excerpts unchanged.
+- Production-planner comparison of identical4,283 real cards:10,000 ->104 discovery batches/max62 cards;50,000 ->8/max593. Both cover every card exactly once within85%.
+- Installed Windows restart retained8 completed batches, model/revision and50,000. Continued same task; format-error splitting exercised.
+- Provider timeout retained 16 completed batches; native resume finished 35 active batches (8 discovery/26 cross/1 verify), plus 10 superseded parents. Highest estimated input 42,522; reported 39,766. Native checkbox uncheck/recheck and reopening preserved the audited 27 choices.
+- Explicit Gemini/100,000 on an existing24-chapter/40-character project completed2 batches/2 suggestions.5% admitted8 cards. Close/reopen retained one unchecked choice and the task model/budget. Fresh configuration reset to default summary model/50,000.
+- Original projects, summaries, characters, occurrences, prior72 merges, global config and model records are unchanged. No new merge applied.
+- Preserved the concurrent scene-annotation fix and CI repair through aab1ccf; that task is done.
 
 ## Changed / Relevant Files
-- apps/ui/public/workbench/bridge.js: stable annotation selection key and displayed-title scope.
-- apps/ui/public/workbench/index.html and apps/ui/src/workbench-entry.ts:20261027-scene resource version.
-- apps/ui/test/merge-reader.test.mjs, merge-reader-ui.test.mjs, skin.test.mjs:regressions and entry assertions.
-- apps/server/src/lib.rs: test-only correction of the parallel HTTP lock fixture.
-- GIT_NOTES.md: validation, package SHA256, known layout limits and rollback scope.
-- .codex/acceptance-image/20261027-scene-flicker/: ignored native receipts, traces, screenshots and immutable packages.
+- crates/domain/src/illustrations/merging.rs; crates/providers/src/token_budget.rs; crates/application/src/character_merging.rs: defaults, legacy snapshots and full-input packing.
+- apps/server/src/illustrations/smart_merge.rs and smart_merge/tests.rs: selected saved text model and send/retry guards.
+- apps/ui/src/illustrations/smart-character-merge.*: model/token configuration and task display.
+- Contracts, generated bundle, application/storage/UI tests and cache-version assertions.
+- docs/character-intelligent-merge-plan.md; GIT_NOTES.md: final acceptance evidence and package SHA-256 values.
 
 ## Validation
-- Serial Windows installer, Android arm64 release and release:check -> passed; installed artifacts verified.
-- Final isolated check:ci with Node24.19.0 -> passed: UI315/120 optional browser skips; skin25; Rust501/1 existing ignored/0 failed; lint/typecheck/contracts/build.
-- Separate post-native regressions ->18 passed,0 failed,0 skipped.
-- HTTP lock regression ->20 consecutive passes; full CI rerun after this test-only correction. Native production source and accepted package hashes remain unchanged.
-- Android business functionality -> user-owned, not rerun. No new provider call or stored chapter edit.
-- APK SHA256:91fc3a2b8d72807185e69a2ea153c830ca969f56a1be42451d53755ffd2f3f43; full other hashes in GIT_NOTES.md and installed-hashes.json.
+- Serial desktop installer, Android arm64 release and release:check passed; both freshly installed artifacts launched.
+- 73 indexed native screenshots cover full config/review matrices and four themes; Android model picker, numeric IME and 320x280 scrolling passed. Windows 768 clamps to 944; restored 1280x800/custom and Android 390x844/dark. Temporary Android desktop-read bridge and task-owned reverse ports removed.
+- Targeted application6/provider3/storage5/server3 tests passed. Real Chrome regression1 passed/0 skipped, repeated after native acceptance.
+- Final check:ci passed: UI315 passed/120 optional browser skips, skin25 passed, Rust507 passed/1 existing ignored/0 failed, lint/typecheck/contracts/server/UI build. Separately Chrome regression1 passed/0 skipped; post-native release:check passed. First attempt failed on stale local-workspace Rust metadata; cleaned all local workspace dev artifacts and reran the complete gate, without changing source.
+- Installed APK matches package hash. Installed NSIS EXE differs from portable only by3 bundle-marker bytes (NSS versus UNK).
 
 ## Blockers / Risks
-- No blocking regression. Exact user's handset not connected; controlled equivalent state reproduced the same panel loop.
-- Pre-existing desktop944–1024 three-column layout compresses long quotes and clips some header/actions. This non-layout fix does not change that baseline.
-- Windows768 request clamps to944. Android emulator DPR1/top24/bottom24; local desktop read API used for layout only.
+- No implementation or acceptance blocker. The reviewed draft is saved without applying additional merges; the prior 72 confirmed merges remain byte-for-byte unchanged.
+- Model suggestions still require human review, especially mixed historical generic records. No whole-book accuracy/recall percentage is claimed. Android business functionality is user-owned.
+- Do not run Cargo from another checkout against the same target directory; this caused stale metadata collisions.
 
 ## Next Steps
-1. Install the immutable packages/renovel-arm64.apk on the user phone and check the original rewrite flow.
-2. If resuming before the delivery receipt is terminal, finish exact-head CI verification and remove the temporary worktree only after success.
-3. Follow up on pre-existing narrow desktop layout only as a separate requested change.
+1. Commit only intended changes and push origin/main without force.
+2. Monitor CI for that exact commit, repair any failures and record the terminal result.
+3. Record the implementation hash/CI in the documentation checkpoint; verify the final checkpoint CI and clean Git status before delivery.
 
 ## Notes For Next Session
-- Other character-merge work is active in the shared checkout; keep it out of this fix. Disposable isolated worktree: C:/Users/RondleLiu/.codex/worktrees/scene-annotation-ci/reNovel.
-- Evidence root:.codex/acceptance-image/20261027-scene-flicker/. native-image-index.json lists22 final states; acceptance-receipt.json separates controlled reproduction and actual native reading smoke.
-- Native resize API is ACL-denied. Sky system-menu resize observed11 px/arrow and1 px/Ctrl+arrow. Verify actual viewport. Native CDP surface capture avoids unrelated desktop occlusion.
-- All temporary title-only DOM changes restored/reloaded. Desktop installed package remains open; emulator app may be stopped after receipt capture. Model/provider settings unchanged.
-- watch-ci.py uses the configured Git credential helper for gh without printing credentials; inherited GITHUB_TOKEN is invalid. No subagents used.
+- Evidence: .codex/acceptance-image/20261027-character-merge-token-limit/ (ignored). acceptance-receipt.json, native-image-index.json, review-selection-receipt.json and data-preservation.json contain final observations. Source chapters/audit helpers remain ignored. Immutable packages and all SHA-256 values are in the receipt and GIT_NOTES.md.
+- Installed Windows is evidence-root/installed-windows/renovel-native.exe; CDP9367/current API11872. It shows the saved review draft. Android emulator-5556/CDP9377 is restored to its own backend, 390x844/DPR1/dark; no analysis is running.
+- Sky native resize: system menu,11px/arrow,1px/Ctrl+arrow. Pass refreshed Window explicitly to JS helpers after restart; old closures retain stale handles.
+- Existing watch-ci.py obtains gh credentials through the Git helper without printing them; inherited GITHUB_TOKEN is invalid. No subagents used.

@@ -3,6 +3,12 @@ use super::IllustrationCharacter;
 use crate::EntityId;
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_CHARACTER_MERGE_INPUT_LIMIT: usize = 50_000;
+
+fn legacy_input_token_limit() -> usize {
+    10_000
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterMergeEvidence {
@@ -52,6 +58,9 @@ pub struct CharacterMergeAnalysis {
     pub model_revision: i64,
     pub model_name: String,
     pub tokenizer: String,
+    /// Existing drafts must keep the budget used when their batches were created.
+    #[serde(default = "legacy_input_token_limit")]
+    pub input_token_limit: usize,
     pub source_signature: String,
     /// Missing fields in pre-configuration drafts mean an all-character snapshot.
     #[serde(default)]

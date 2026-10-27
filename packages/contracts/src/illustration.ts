@@ -5,6 +5,8 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 export interface CharacterMergeStart {
   requestId: string;
   minimumAppearancePercent?: number;
+  inputTokenLimit?: number;
+  modelId?: string | null;
 }
 
 export interface CharacterMergeSelection {

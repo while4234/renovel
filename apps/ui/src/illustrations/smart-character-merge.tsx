@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CharacterMergeAnalysisResponse, CharacterMergeAnalysisView, CharacterMergeGroup } from "@renovel/contracts/illustration";
-import type { IllustrationClient } from "./client";
+import { asRecord, type IllustrationClient } from "./client";
 import type { Character } from "./types";
 import { Notice, Pager } from "./components";
 import { useIllustrationModal } from "./use-illustration-modal";
@@ -22,17 +22,34 @@ export function SmartCharacterMergeDialog({ projectId, characters, client, onClo
   const [query, setQuery] = useState(""), [onlySuggestions, setOnlySuggestions] = useState(false), [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [configuring, setConfiguring] = useState(true), [minimumText, setMinimumText] = useState("5");
+  const [inputLimitText, setInputLimitText] = useState("50000");
+  const [modelId, setModelId] = useState("");
+  const [models, setModels] = useState<{ id: string; name: string }[] | null>(null);
+  const [modelError, setModelError] = useState("");
+  const inputTokenLimit = inputLimitText.trim() === "" ? NaN : Number(inputLimitText);
+  const validInputLimit = /^\d+$/.test(inputLimitText.trim()) && Number.isSafeInteger(inputTokenLimit) && inputTokenLimit > 0;
   const minimumPercent = minimumText.trim() === "" ? NaN : Number(minimumText);
   const validMinimum = Number.isFinite(minimumPercent) && minimumPercent >= 0 && minimumPercent <= 100;
   const eligibleCount = validMinimum ? characters.filter(character => minimumPercent === 0
     || (character.summarizedChapters > 0 && character.appearanceChapters * 100 >= minimumPercent * character.summarizedChapters)).length : 0;
   const dialog = useRef<HTMLElement>(null), requestId = useRef(crypto.randomUUID());
+  const requestIntent = useRef("");
   const selectionQueue = useRef<Promise<unknown>>(Promise.resolve()), submitting = useRef(false);
   const host = typeof document === "undefined" ? null : document.querySelector<HTMLElement>(".renovel-illustrations");
   const path = (suffix = "") => client.path(projectId, `/character-merge-analyses${suffix}`);
   const accept = (next: CharacterMergeAnalysisView | null) => {
     setRun(next); setSelected(new Set(next?.groups.flatMap(group => group.aliases.filter(alias => alias.selected).map(alias => alias.source.id)) ?? []));
   };
+  useEffect(() => {
+    let active = true;
+    void client.command<{ models?: unknown[] }>("list_ai_models").then(result => {
+      if (!active) return;
+      setModels((result.models ?? []).map(asRecord).filter(model => String(model.modelKind ?? model.model_kind ?? "").toLowerCase() !== "image"
+        && String(model.protocol ?? "").toLowerCase() !== "openai_images" && String(model.provider ?? "").toLowerCase() !== "custom_image")
+        .filter(model => model.id).map(model => ({ id: String(model.id), name: String(model.name ?? model.displayName ?? model.modelId ?? "未命名模型") })));
+    }).catch(reason => { if (active) { setModels([]); setModelError(`模型列表读取失败，可关闭重开重试，或使用默认总结模型：${String(reason.message ?? reason)}`); } });
+    return () => { active = false; };
+  }, [client]);
   useEffect(() => {
     let active = true;
     void client.request<CharacterMergeAnalysisResponse>("GET", client.path(projectId, "/character-merge-analyses"))
@@ -72,12 +89,16 @@ export function SmartCharacterMergeDialog({ projectId, characters, client, onClo
   useIllustrationModal(dialog, host, ".ri-overlay-content", close);
   const action = async (kind: "start" | "resume" | "cancel" | "apply") => {
     if (submitting.current) return;
-    if (kind === "start" && (!validMinimum || eligibleCount < 2)) return;
+    if (kind === "start" && (!validMinimum || !validInputLimit || models === null || eligibleCount < 2)) return;
     submitting.current = true; setBusy(true); setError("");
     try {
       await selectionQueue.current.catch(() => undefined);
+      if (kind === "start") {
+        const intent = JSON.stringify([minimumPercent, inputTokenLimit, modelId]);
+        if (requestIntent.current !== intent) { requestId.current = crypto.randomUUID(); requestIntent.current = intent; }
+      }
       const response = await client.request<CharacterMergeAnalysisResponse>("POST", kind === "start" ? path() : path(`/${run!.id}/${kind}`),
-        kind === "start" ? { requestId: requestId.current, minimumAppearancePercent: minimumPercent } : kind === "apply" ? { sourceCharacterIds: [...selected] } : undefined);
+        kind === "start" ? { requestId: requestId.current, minimumAppearancePercent: minimumPercent, inputTokenLimit, ...(modelId ? { modelId } : {}) } : kind === "apply" ? { sourceCharacterIds: [...selected] } : undefined);
       if (!response.analysis) throw new Error("服务尚未确认结果，请重新载入后核查。");
       accept(response.analysis); setPage(1); setConfiguring(false);
       if (kind === "start") requestId.current = crypto.randomUUID();
@@ -95,14 +116,19 @@ export function SmartCharacterMergeDialog({ projectId, characters, client, onClo
     <div className="ri-modal-content">
       <Notice error>{error || (!configuring ? run?.errorMessage : "")}</Notice>
       {loading ? <p role="status">正在读取分析记录…</p> : configuring ? <>
+        <label className="ri-field"><span>分析模型</span><select value={modelId} disabled={busy || models === null} onChange={event => setModelId(event.target.value)}><option value="">使用默认总结模型</option>{models?.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</select></label>
+        <Notice error>{modelError}</Notice>
         <label className="ri-field"><span>出现率下限（%）</span><input type="number" min="0" max="100" step="any" inputMode="decimal" value={minimumText} disabled={busy} onChange={event => setMinimumText(event.target.value)} /></label>
         <p>默认 5%，仅分析出现率大于等于所填数值的角色；主名和待合并别名都需达到此值。输入 0 分析全部角色。</p>
         <p role="status">{validMinimum ? `本次参与 ${eligibleCount} / ${characters.length} 条角色。` : "请输入 0 到 100 之间的出现率。"}</p>
         {validMinimum && eligibleCount < 2 ? <p>至少需要两条角色，请降低出现率。</p> : null}
-        <p>使用默认总结模型，每次输入最多 10,000 token。完成后逐行审查别名，再一次确认合并。</p>
+        <label className="ri-field"><span>每次输入 token 上限</span><input type="number" min="1" max={Number.MAX_SAFE_INTEGER} step="1" inputMode="numeric" value={inputLimitText} aria-invalid={!validInputLimit} aria-describedby="ri-smart-input-limit-hint" disabled={busy} onChange={event => setInputLimitText(event.target.value)} /></label>
+        <p id="ri-smart-input-limit-hint">默认 50,000 token，按此上限分批分析。请根据所选模型支持的容量调整。</p>
+        {!validInputLimit ? <p role="alert">请输入正整数，且不超过 9,007,199,254,740,991。</p> : null}
+        <p>模型仅用于本次分析。完成后逐行审查别名，再一次确认合并。</p>
         {run ? <p>{run.status === "running" ? "已有分析正在进行，可先查看进度。" : "已有分析记录，可返回查看或用新配置重新分析。"}</p> : null}
       </> : run ? <>
-        <p className="ri-hint">{run.characterCount} / {run.projectCharacterCount} 条角色 · {run.minimumAppearancePercent === 0 ? "全角色" : `出现率 ≥ ${run.minimumAppearancePercent}%`} · 模型：{run.modelName}</p>
+        <p className="ri-hint">{run.characterCount} / {run.projectCharacterCount} 条角色 · {run.minimumAppearancePercent === 0 ? "全角色" : `出现率 ≥ ${run.minimumAppearancePercent}%`} · 每次输入上限：{run.inputTokenLimit.toLocaleString("en-US")} token · 模型：{run.modelName}</p>
         {run.status === "running" ? <div role="status" className="ri-smart-progress"><strong>{stageLabels[run.stage] ?? "正在分析"}</strong><p>已完成 {run.completedBatches} / {run.totalBatches || "待计算"} 批。后续阶段会继续加入核对批次。</p><progress value={run.completedBatches} max={Math.max(1, run.totalBatches)} /><p>可关闭窗口，稍后回来审查。</p></div> : null}
         {run.status === "paused" || run.status === "failed" ? <p>已保存 {run.completedBatches} 个完成批次，可继续分析。</p> : null}
         {run.status === "cancelled" ? <p>分析已取消，可以重新开始。</p> : null}
@@ -129,7 +155,7 @@ export function SmartCharacterMergeDialog({ projectId, characters, client, onClo
     </div>
     <footer>{!loading && configuring ? <>
       {run ? <button type="button" disabled={busy} onClick={() => setConfiguring(false)}>查看已有分析</button> : null}
-      <button type="button" className="ri-primary" disabled={busy || !validMinimum || eligibleCount < 2 || run?.status === "running"} onClick={() => void action("start")}>开始分析</button>
+      <button type="button" className="ri-primary" disabled={busy || models === null || !validMinimum || !validInputLimit || eligibleCount < 2 || run?.status === "running"} onClick={() => void action("start")}>开始分析</button>
     </> : null}
       {!loading && !configuring && run?.status !== "running" ? <button type="button" disabled={busy} onClick={() => setConfiguring(true)}>重新配置</button> : null}
       {!configuring && run?.status === "running" ? <button type="button" disabled={busy} onClick={() => void action("cancel")}>取消分析</button> : null}

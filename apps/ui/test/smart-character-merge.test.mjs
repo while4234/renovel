@@ -14,8 +14,8 @@ import React from 'react';import {createRoot} from 'react-dom/client';
 import {SmartCharacterMergeDialog,filterMergeGroups} from './apps/ui/src/illustrations/smart-character-merge';
 const actor=(id,name,n)=>({id,projectId:'project',name,aliases:[],description:'相同身份的明确记载',appearanceChapters:n,summarizedChapters:20,appearanceProbability:n/20,firstChapterOrder:0,revision:1});
 const state={calls:[],merged:0,closed:0};
-state.run={id:'run',status:'ready',groups:[{id:'main',target:actor('main','主角色',10),aliases:[{source:actor('alias-a','别名甲',2),reason:'两个称呼对应同一人',evidence:[],selected:true},{source:actor('alias-b','别名乙',1),reason:'明确自称',evidence:[],selected:true}]},{id:'independent',target:actor('independent','独立角色',4),aliases:[]}],characterCount:4,projectCharacterCount:4,minimumAppearancePercent:0,suggestionCount:2,modelName:'默认总结模型',appliedCount:0};
-const client={path:(project,suffix)=>suffix,request:async(method,path,body)=>{state.calls.push({method,path,body});if(path.endsWith('/selection')){if(state.failNextSelection){state.failNextSelection=false;throw new Error('temporary save failure');}for(const g of state.run.groups)for(const a of g.aliases)a.selected=body.sourceCharacterIds.includes(a.source.id);}if(path.endsWith('/apply')){state.run.status='applied';state.run.appliedCount=body.sourceCharacterIds.length;}return {analysis:structuredClone(state.run)};}};
+state.run={id:'run',status:'ready',groups:[{id:'main',target:actor('main','主角色',10),aliases:[{source:actor('alias-a','别名甲',2),reason:'两个称呼对应同一人',evidence:[],selected:true},{source:actor('alias-b','别名乙',1),reason:'明确自称',evidence:[],selected:true}]},{id:'independent',target:actor('independent','独立角色',4),aliases:[]}],characterCount:4,projectCharacterCount:4,minimumAppearancePercent:0,inputTokenLimit:10000,suggestionCount:2,modelName:'默认总结模型',appliedCount:0};
+const client={command:async()=>({models:[{id:'other-model',name:'指定文本模型',provider:'openai-compatible'},{id:'image-model',name:'图片模型',provider:'custom_image'}]}),path:(project,suffix)=>suffix,request:async(method,path,body)=>{state.calls.push({method,path,body});if(method==='POST'&&path==='/character-merge-analyses')state.run.inputTokenLimit=body.inputTokenLimit;if(path.endsWith('/selection')){if(state.failNextSelection){state.failNextSelection=false;throw new Error('temporary save failure');}for(const g of state.run.groups)for(const a of g.aliases)a.selected=body.sourceCharacterIds.includes(a.source.id);}if(path.endsWith('/apply')){state.run.status='applied';state.run.appliedCount=body.sourceCharacterIds.length;}return {analysis:structuredClone(state.run)};}};
 window.fixture=state;window.filterMergeGroups=filterMergeGroups;
 const characters=state.run.groups.flatMap(g=>[g.target,...g.aliases.map(a=>a.source)]);
 const render=()=>createRoot(document.getElementById('app')).render(<SmartCharacterMergeDialog projectId='project' characters={characters} client={client} onMerged={async()=>{state.merged++}} onClose={()=>{state.closed++}}/>);
@@ -32,6 +32,22 @@ test('review defaults every alias on, persists exclusion and applies only select
  await page.addStyleTag({content:css});await page.addScriptTag({content:bundle.outputFiles[0].text});
  const minimum=page.getByRole('spinbutton',{name:'出现率下限（%）'});
  await minimum.waitFor();assert.equal(await minimum.inputValue(),'5');
+ const inputLimit=page.getByRole('spinbutton',{name:'每次输入 token 上限'});
+ assert.equal(await inputLimit.inputValue(),'50000');
+ const model=page.getByRole('combobox',{name:'分析模型'});
+ assert.equal(await model.inputValue(),'');
+ assert.equal(await model.locator('option').count(),2);
+ await page.getByRole('button',{name:'查看已有分析',exact:true}).click();
+ await page.getByText(/每次输入上限：10,000 token/).waitFor();
+ await page.getByRole('button',{name:'重新配置',exact:true}).click();
+ assert.equal(await inputLimit.inputValue(),'50000');
+ for(const invalid of ['', '0', '-1', '1.5', '9007199254740991.1', '9007199254740992']) {
+   await inputLimit.fill(invalid);
+   assert.equal(await page.getByRole('button',{name:'开始分析',exact:true}).isDisabled(),true);
+   await page.getByRole('alert').filter({hasText:'请输入正整数'}).waitFor();
+ }
+ await inputLimit.fill('100000');
+ await model.selectOption('other-model');
  await page.getByText('本次参与 4 / 4 条角色。',{exact:true}).waitFor();
  await minimum.fill('6');await page.getByText('本次参与 3 / 4 条角色。',{exact:true}).waitFor();
  await minimum.fill('101');assert.equal(await page.getByRole('button',{name:'开始分析',exact:true}).isDisabled(),true);
@@ -39,6 +55,7 @@ test('review defaults every alias on, persists exclusion and applies only select
  await minimum.fill('0');await page.getByText('本次参与 4 / 4 条角色。',{exact:true}).waitFor();
  await page.getByRole('button',{name:'开始分析',exact:true}).click();
  await page.getByRole('button',{name:'确认合并 2 个别名',exact:true}).waitFor();
+ await page.getByText(/每次输入上限：100,000 token/).waitFor();
  assert.equal(await page.getByRole('checkbox',{name:/合并 别名/}).count(),2);
  assert.equal(await page.getByText('独立角色',{exact:true}).count(),1);
  await page.evaluate(()=>{window.fixture.failNextSelection=true;});
@@ -53,6 +70,8 @@ test('review defaults every alias on, persists exclusion and applies only select
  await page.getByText('已合并 1 个别名。下方保留本次审查记录。').waitFor();
  const state=await page.evaluate(()=>window.fixture);
  assert.equal(state.calls.find(c=>c.method==='POST'&&c.path==='/character-merge-analyses').body.minimumAppearancePercent,0);
+ assert.equal(state.calls.find(c=>c.method==='POST'&&c.path==='/character-merge-analyses').body.inputTokenLimit,100000);
+ assert.equal(state.calls.find(c=>c.method==='POST'&&c.path==='/character-merge-analyses').body.modelId,'other-model');
  assert.deepEqual(state.calls.find(c=>c.path.endsWith('/apply')).body.sourceCharacterIds,['alias-a']);assert.equal(state.merged,1);
  assert.deepEqual(state.calls.find(c=>c.path.endsWith('/selection')).body.sourceCharacterIds,['alias-a']);
  assert.equal(await page.evaluate(()=>window.filterMergeGroups(window.fixture.run.groups,'别名甲',true).length),1);

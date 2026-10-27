@@ -3,12 +3,19 @@ use renovel_domain::{CharacterMergeBatch, CharacterMergeCard, CharacterMergeEdge
 use renovel_providers::{
     Message, MessageRole, ProviderRequest,
     token_budget::{
-        CHARACTER_MERGE_PACK_LIMIT, count_request, count_text, provider_context_reserve,
+        character_merge_pack_limit, count_request, count_text, provider_context_reserve,
     },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+pub fn validate_input_token_limit(limit: usize) -> Result<(), String> {
+    if limit == 0 || limit as u64 > 9_007_199_254_740_991 {
+        return Err("每次输入 token 上限必须是正整数，且不能超过 9,007,199,254,740,991。".into());
+    }
+    Ok(())
+}
 
 /// Both canonical candidates and alias sources must meet the same frozen threshold.
 pub fn select_characters(
@@ -71,12 +78,40 @@ pub fn request_for_batch(
     batch: &CharacterMergeBatch,
     model: &str,
 ) -> ProviderRequest {
+    request_for_characters(
+        batch,
+        model,
+        batch
+            .character_indices
+            .iter()
+            .map(|&i| card_value(i, &cards[i], model))
+            .collect(),
+    )
+}
+
+fn request_for_characters(
+    batch: &CharacterMergeBatch,
+    model: &str,
+    characters: Vec<Value>,
+) -> ProviderRequest {
     let instruction = if batch.stage == "verify" {
         "独立复核pairs内的每一对是否确为同一个人。target是程序按全组出现章节数选出的保留角色，这不代表身份已经确认。不要沿用先前的推测。对不充分、矛盾或不同人的关系不输出。输出的source/target必须严格与pairs的方向一致。"
     } else {
         "检查这些角色是否为同一个人的不同名字；它们来自同一本书，可能跨越不同章节。pairs不为空时只判断其中列出的组合；为空时比较本批角色。明显不同、群体或证据不足时保留独立。"
     };
-    ProviderRequest { model:model.into(), system:Some(SYSTEM.into()), messages:vec![Message {role:MessageRole::User,content:json!({"task":instruction,"pairs":batch.pairs,"characters":batch.character_indices.iter().map(|&i|card_value(i,&cards[i],model)).collect::<Vec<_>>()}).to_string()}],max_tokens:Some(8192),temperature:None,reasoning_effort:None,response_format:None }
+    ProviderRequest {
+        model: model.into(),
+        system: Some(SYSTEM.into()),
+        messages: vec![Message {
+            role: MessageRole::User,
+            content: json!({"task":instruction,"pairs":batch.pairs,"characters":characters})
+                .to_string(),
+        }],
+        max_tokens: Some(8192),
+        temperature: None,
+        reasoning_effort: None,
+        response_format: None,
+    }
 }
 
 fn batch(stage: &str) -> CharacterMergeBatch {
@@ -124,17 +159,32 @@ pub fn split_batch(original: &CharacterMergeBatch) -> Option<Vec<CharacterMergeB
     Some(children)
 }
 
-fn fits(cards: &[CharacterMergeCard], candidate: &mut CharacterMergeBatch, model: &str) -> bool {
-    candidate.input_tokens = count_request(&request_for_batch(cards, candidate, model));
-    candidate.input_tokens <= CHARACTER_MERGE_PACK_LIMIT
-        && candidate.character_indices.len() <= 24
-        && candidate.pairs.len() <= 20
+fn fits(
+    material: &[Value],
+    candidate: &mut CharacterMergeBatch,
+    model: &str,
+    input_token_limit: usize,
+) -> bool {
+    let characters = candidate
+        .character_indices
+        .iter()
+        .map(|&i| material[i].clone())
+        .collect();
+    candidate.input_tokens = count_request(&request_for_characters(candidate, model, characters));
+    candidate.input_tokens <= character_merge_pack_limit(input_token_limit)
 }
 
 pub fn discovery_batches(
     cards: &[CharacterMergeCard],
     model: &str,
+    input_token_limit: usize,
 ) -> Result<Vec<CharacterMergeBatch>, String> {
+    validate_input_token_limit(input_token_limit)?;
+    let material = cards
+        .iter()
+        .enumerate()
+        .map(|(i, card)| card_value(i, card, model))
+        .collect::<Vec<_>>();
     let mut indices = (0..cards.len()).collect::<Vec<_>>();
     indices.sort_by_key(|&i| renovel_domain::normalize_character_name(&cards[i].character.name));
     let mut result = Vec::new();
@@ -142,7 +192,7 @@ pub fn discovery_batches(
     for index in indices {
         let mut next = current.clone();
         next.character_indices.push(index);
-        if fits(cards, &mut next, model) {
+        if fits(&material, &mut next, model, input_token_limit) {
             current = next;
             continue;
         }
@@ -151,9 +201,9 @@ pub fn discovery_batches(
         }
         current = batch("discover");
         current.character_indices.push(index);
-        if !fits(cards, &mut current, model) {
+        if !fits(&material, &mut current, model, input_token_limit) {
             return Err(format!(
-                "角色「{}」的单条资料超过分析预算，请精简其过长描述或别名后重试。原资料未被截断。",
+                "角色「{}」的资料无法装入当前 {input_token_limit} token 上限的分析预算，请提高上限后重新分析。原资料未被修改。",
                 cards[index].character.name
             ));
         }
@@ -269,7 +319,14 @@ pub fn pair_batches(
     pairs: &[[usize; 2]],
     model: &str,
     stage: &str,
+    input_token_limit: usize,
 ) -> Result<Vec<CharacterMergeBatch>, String> {
+    validate_input_token_limit(input_token_limit)?;
+    let material = cards
+        .iter()
+        .enumerate()
+        .map(|(i, card)| card_value(i, card, model))
+        .collect::<Vec<_>>();
     let mut result = Vec::new();
     let mut current = batch(stage);
     for &pair in pairs {
@@ -280,7 +337,7 @@ pub fn pair_batches(
                 next.character_indices.push(index);
             }
         }
-        if fits(cards, &mut next, model) {
+        if fits(&material, &mut next, model, input_token_limit) {
             current = next;
             continue;
         }
@@ -290,10 +347,10 @@ pub fn pair_batches(
         current = batch(stage);
         current.pairs.push(pair);
         current.character_indices = pair.to_vec();
-        if !fits(cards, &mut current, model) {
-            return Err(
-                "一对角色的资料超过输入预算，原资料未被截断；请精简过长资料后重新分析。".into(),
-            );
+        if !fits(&material, &mut current, model, input_token_limit) {
+            return Err(format!(
+                "一对角色的资料无法装入当前 {input_token_limit} token 上限的分析预算，请提高上限后重新分析。原资料未被修改。"
+            ));
         }
     }
     if !current.pairs.is_empty() {

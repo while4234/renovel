@@ -55,9 +55,12 @@ fn complete_requests_are_bounded_and_every_identity_is_covered() {
         &"𠮷字和\"特殊符号\\以及长段资料。".repeat(3000),
         2,
     ));
-    for model in ["openai-codex-oauth:gpt-5.6-sol", "unknown-provider"] {
-        let batches = discovery_batches(&cards, model).unwrap();
-        assert!(batches.len() > 1);
+    for (model, limit) in [
+        ("openai-codex-oauth:gpt-5.6-sol", 10_000),
+        ("openai-codex-oauth:gpt-5.6-sol", 50_000),
+        ("unknown-provider", 100_000),
+    ] {
+        let batches = discovery_batches(&cards, model, limit).unwrap();
         let visited = batches
             .iter()
             .flat_map(|b| b.character_indices.clone())
@@ -66,16 +69,79 @@ fn complete_requests_are_bounded_and_every_identity_is_covered() {
         for batch in batches {
             assert!(
                 count_request(&request_for_batch(&cards, &batch, model))
-                    <= CHARACTER_MERGE_PACK_LIMIT
+                    <= character_merge_pack_limit(limit)
             );
         }
-        let pair = pair_batches(&cards, &[[0, 85]], model, "verify").unwrap();
+        let pair = pair_batches(&cards, &[[0, 85]], model, "verify", limit).unwrap();
         assert!(
             count_request(&request_for_batch(&cards, &pair[0], model))
-                <= CHARACTER_MERGE_PACK_LIMIT
+                <= character_merge_pack_limit(limit)
         );
     }
     assert!(cards[85].character.description.len() > 10_000);
+}
+
+#[test]
+fn larger_budgets_pack_more_characters_and_pairs_without_count_caps() {
+    let cards = (0..100)
+        .map(|i| {
+            card(
+                &format!("角色{i}"),
+                &"曾在白鹭街经营书店并向侦探提供线索。".repeat(30),
+                1,
+            )
+        })
+        .collect::<Vec<_>>();
+    let model = "openai-codex-oauth:gpt-5.6-sol";
+    let small = discovery_batches(&cards, model, 10_000).unwrap();
+    let large = discovery_batches(&cards, model, 50_000).unwrap();
+    assert!(large.len() < small.len());
+    assert!(
+        large
+            .iter()
+            .any(|b| b.character_indices.len() > 24 && b.input_tokens > 10_000)
+    );
+    let pairs = (1..100).map(|i| [i, 0]).collect::<Vec<_>>();
+    for stage in ["cross", "verify"] {
+        let small = pair_batches(&cards, &pairs, model, stage, 10_000).unwrap();
+        let large = pair_batches(&cards, &pairs, model, stage, 50_000).unwrap();
+        assert!(large.len() < small.len());
+        assert!(large.iter().any(|b| b.pairs.len() > 20));
+        assert_eq!(
+            large
+                .iter()
+                .flat_map(|b| b.pairs.clone())
+                .collect::<Vec<_>>(),
+            pairs
+        );
+        for batch in &large {
+            assert!(batch.input_tokens <= 42_500);
+            for child in split_batch(batch).unwrap_or_default() {
+                assert!(count_request(&request_for_batch(&cards, &child, model)) <= 42_500);
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_and_insufficient_budgets_fail_without_modifying_material() {
+    assert!(validate_input_token_limit(0).is_err());
+    if usize::BITS >= 64 {
+        assert!(validate_input_token_limit(9_007_199_254_740_992u64 as usize).is_err());
+        assert!(validate_input_token_limit(9_007_199_254_740_991u64 as usize).is_ok());
+    }
+    let cards = vec![card("甲", "资料", 1), card("乙", "资料", 1)];
+    assert!(
+        discovery_batches(&cards, "gpt-5", 1)
+            .unwrap_err()
+            .contains("1 token")
+    );
+    assert!(
+        pair_batches(&cards, &[[0, 1]], "gpt-5", "cross", 1)
+            .unwrap_err()
+            .contains("1 token")
+    );
+    assert_eq!(cards[0].character.description, "资料");
 }
 
 #[test]
@@ -105,7 +171,7 @@ fn canonical_is_most_frequent_and_verification_requires_direct_evidence() {
         canonical_pairs(&cards, &[edge(0, 2), edge(2, 1)]),
         vec![[2, 1], [0, 1]]
     );
-    let batches = pair_batches(&cards, &[[0, 1]], "gpt-5", "verify").unwrap();
+    let batches = pair_batches(&cards, &[[0, 1]], "gpt-5", "verify", 10_000).unwrap();
     assert!(
         parse_edges(
             &serde_json::json!({"same":[edge(0,1)]}).to_string(),
