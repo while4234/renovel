@@ -1,15 +1,15 @@
 # Project Handoff
 
-Last updated: 2026-10-27 22:03 Asia/Shanghai
+Last updated: 2026-10-27 22:22 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: in_progress
+Status: done
 
 ## Current Goal
 Deliver intelligent character merging through the default summary model with <=10,000 input tokens, durable cross-batch identity references, configurable appearance scope and atomic reviewed confirmation. Improve future default summaries without rewriting existing books.
 
 ## Current Position
-Implementation, final v6 installed Windows/Android acceptance and full local check:ci are complete. The qualified-character context fixture now selects the intentionally distinct record and retains all chapter/event preservation assertions. Commit/push and exact-commit CI are next.
+Implemented and delivered in `7713e7b` on origin/main. Final v6 installed Windows/Android acceptance and full local check:ci passed. Exact implementation CI completed successfully: https://github.com/while4234/renovel/actions/runs/40518329909. The final documentation checkpoint changes no production code; its pushed SHA/CI receipt is kept in ignored delivery.json.
 
 ## Recent Actions
 - Config opens first: default5%,0=all; user explicitly confirmed both canonical and alias records must meet the inclusive, unrounded threshold. Task scope is frozen and legacy drafts restore as0.
@@ -31,6 +31,7 @@ Implementation, final v6 installed Windows/Android acceptance and full local che
 - crates/application/src/illustrations.rs: refresh/reopen regression and qualified-character context fixture.
 
 ## Validation
+- Exact implementation remote CI: success for `7713e7b`; full lint/typecheck/contracts/tests/build passed.
 - Serial build:desktop:installer, build:android:release, release:check passed; v6 packages installed/launched on both targets.
 - Windows real-project function passed; Android native layouts passed, Android business-function acceptance remains user-owned.
 - Separate post-native real-Chrome UI regression:1 passed,0 skipped. Full UI suite:313 passed/119 optional browser skips; skin25 passed. Skips are not native acceptance.
@@ -38,14 +39,14 @@ Implementation, final v6 installed Windows/Android acceptance and full local che
 - Immutable packages/hashes: ignored packages-v6/SHA256.json. Installed Windows SHA2564360C34C15F050274F1B7E0E80A7227F087FDD4E6ED98023375089EC20CF3C56. Installed APK hash matches built APK.
 
 ## Blockers / Risks
-- No known validation blocker. Pending Git push and exact-commit remote CI.
+- No known delivery or validation blocker. Implementation CI passed; final documentation checkpoint uses the same tested source.
 - Model suggestions need review; bounded retrieval is not exhaustive all-pairs. Historical same-name records may mix different people; no retrospective demerge.
 - Real project has no image/scene assets: empty collections preserved; populated migration covered by unit tests, not this real run.
 - OAuth reserve is measured for the current route; future proxy changes require renewed accounting. Reported over-limit usage stops analysis.
 
 ## Next Steps
-1. Commit all intended files, push origin/main, run ignored watch-ci.py and inspect exact-commit terminal conclusion.
-2. Record delivery and report the real result, Android functional limit, package links and CI URL.
+1. No remaining feature implementation or desktop acceptance work. Android business-function testing remains user-owned.
+2. Consult ignored delivery.json for the final documentation checkpoint SHA/CI; implementation delivery receipt is retained separately as delivery-implementation.json.
 
 ## Notes For Next Session
 - User authorized full implementation and real-project merge. Do not rerun model analysis or change accepted choices. No subagents.
