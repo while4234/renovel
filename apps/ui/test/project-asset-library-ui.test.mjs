@@ -25,10 +25,16 @@ assets.push(...Array.from({length:13},(_,i)=>asset('cover-'+i,'cover',null,style
 assets.reverse();
 const scenes=Array.from({length:13},(_,i)=>({id:'scene-'+i,chapterOrder:Math.floor(i/8),source:{chapterId:'chapter-'+Math.floor(i/8)},evidence:'讨论地图',reviewRequired:false}));
 const data={projectName:'资产库验收',characters:{items:characters,page:1,pageSize:5,total:2,totalPages:1},characterIndex:characters,characterRedirects:{'old-actor':'actor-0'},scenes,assets,jobs:[],placements:[],cover:null,models:[]};
+for(const character of characters)character.primaryPortraitAssetId=window.fixtureSettings.primaryPortraits?.[character.id]??null;
+data.placements=(window.fixtureSettings.insertedAssets??[]).map(assetId=>({id:'placed-'+assetId,sceneId:assetId,assetId}));
 const client=new IllustrationClient(async(command,args)=>{
  if(command==='get_global_defaults')return {defaults:{}};
  if(command==='illustration_asset_url')return {url:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'};
  if(command==='illustration_release_asset_url')return {};
+ if(command==='illustration_request'&&args.method==='PUT'&&args.path.endsWith('/primary-portrait')) {
+   const character=characters.find(character=>args.path.includes('/characters/'+character.id+'/'));
+   character.primaryPortraitAssetId=args.body.assetId;return {character};
+ }
  if(command==='illustration_request'&&args.method==='POST'&&args.path.endsWith('/placements')) {
    if(window.fixtureSettings.failInsert)throw Error('测试插入失败');
    data.placements.push({id:'placement',sceneId:args.body.sceneId,assetId:args.body.assetId});return {};
@@ -129,12 +135,103 @@ test('portrait filters fit desktop, Android and reduced keyboard-height viewport
     });
     assert.equal(metrics.overflow, false, `${width}x${height}: no horizontal overflow`);
     assert.ok(metrics.contentHeight >= 44, `${width}x${height}: scrollable filters remain usable`);
-    for (const field of ['立绘风格', '搜索角色名']) {
+    for (const field of ['立绘风格', '搜索角色名', '未设置主立绘']) {
       const input = modal.getByLabel(field, { exact: true });
       await input.scrollIntoViewIfNeeded();
       const bounds = await input.boundingBox();
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width, `${field} fits at ${width}`);
       assert.equal(await input.evaluate(element => { const rect = element.getBoundingClientRect(); return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)); }), true, `${field} is not obscured at ${width}x${height}`);
+    }
+  }
+});
+
+test('missing-primary filter follows canonical characters, composes with style and refreshes after setting or clearing a primary', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t, { primaryPortraits: { 'actor-1': 'guide' } });
+  const checkbox = modal.getByRole('checkbox', { name: '未设置主立绘', exact: true });
+  const total = modal.locator('.ri-section-heading h3 span');
+  assert.equal(await checkbox.isChecked(), false);
+  assert.equal(await total.innerText(), '34');
+  await modal.getByRole('button', { name: '下一页', exact: true }).click();
+  await checkbox.check();
+  assert.equal(await total.innerText(), '33', 'all portraits of the unassigned canonical character remain, including redirected assets');
+  assert.match(await modal.locator('.ri-pager').innerText(), /1 \/ 6/);
+  assert.equal(await modal.locator(':scope > .ri-modal-content').evaluate(element => element.scrollTop), 0);
+  await modal.getByLabel('立绘风格', { exact: true }).selectOption('photorealistic');
+  assert.equal(await total.innerText(), '8');
+  await modal.getByRole('button', { name: '设为主立绘', exact: true }).first().click();
+  await modal.getByText('没有匹配的立绘', { exact: true }).waitFor();
+  assert.equal(await total.innerText(), '0', 'setting one primary removes every portrait belonging to that character');
+  assert.equal(await checkbox.isChecked(), true);
+  await checkbox.uncheck();
+  assert.equal(await total.innerText(), '9');
+  await modal.getByRole('button', { name: '取消主立绘', exact: true }).first().click();
+  await modal.getByRole('button', { name: '取消主立绘', exact: true }).waitFor({ state: 'hidden' });
+  await checkbox.check();
+  assert.equal(await total.innerText(), '8');
+  await modal.getByLabel('搜索角色名', { exact: true }).fill('向导');
+  await modal.getByText('没有匹配的立绘', { exact: true }).waitFor();
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('button', { name: '项目资产库', exact: true }).click();
+  assert.equal(await checkbox.isChecked(), false, 'reopening defaults to all portraits');
+  assert.equal(await total.innerText(), '34');
+});
+
+test('uninserted filter combines with chapters, resets pagination and removes confirmed insertions immediately', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t, { insertedAssets: ['scene-0', 'scene-9'] });
+  await modal.getByRole('tab', { name: /场景插画/ }).click();
+  const checkbox = modal.getByRole('checkbox', { name: '未插入正文', exact: true });
+  const total = modal.locator('.ri-section-heading h3 span');
+  assert.equal(await checkbox.isChecked(), false);
+  assert.equal(await total.innerText(), '13');
+  await modal.getByRole('button', { name: '下一页', exact: true }).click();
+  await checkbox.check();
+  assert.equal(await total.innerText(), '11');
+  assert.match(await modal.locator('.ri-pager').innerText(), /1 \/ 2/);
+  await modal.getByRole('combobox', { name: /^章节（按章节顺序）/ }).selectOption('chapter-0');
+  assert.equal(await total.innerText(), '7');
+  await modal.getByRole('button', { name: '下一页', exact: true }).click();
+  await modal.getByRole('button', { name: '插入正文', exact: true }).click();
+  await page.getByRole('dialog', { name: '确认插入位置', exact: true }).getByRole('button', { name: '确认插入正文', exact: true }).click();
+  await modal.waitFor();
+  assert.equal(await checkbox.isChecked(), true);
+  assert.equal(await total.innerText(), '6');
+  assert.equal(await modal.locator('.ri-pager').count(), 0, 'shrinking to one page hides pagination');
+  assert.equal(await modal.locator('.ri-asset').count(), 6, 'the remaining page is displayed');
+  assert.equal(await modal.getByRole('button', { name: '已插入', exact: true }).count(), 0);
+  await checkbox.uncheck();
+  assert.equal(await total.innerText(), '8');
+  assert.equal(await modal.getByRole('button', { name: '已插入', exact: true }).count(), 1);
+  await modal.getByRole('tab', { name: /封面/ }).click();
+  assert.equal(await modal.getByRole('checkbox').count(), 0);
+  assert.equal(await total.innerText(), '13');
+});
+
+test('fully inserted chapter shows a filter-specific empty state and unchecking restores all images', { skip: !chromium }, async t => {
+  const { modal } = await render(t, { insertedAssets: Array.from({ length: 8 }, (_, i) => 'scene-' + i) });
+  await modal.getByRole('tab', { name: /场景插画/ }).click();
+  await modal.getByRole('combobox', { name: /^章节（按章节顺序）/ }).selectOption('chapter-0');
+  await modal.getByRole('checkbox', { name: '未插入正文', exact: true }).check();
+  await modal.getByText('没有匹配的插画', { exact: true }).waitFor();
+  assert.equal(await modal.locator('.ri-pager').count(), 0);
+  await modal.getByRole('checkbox', { name: '未插入正文', exact: true }).uncheck();
+  assert.equal(await modal.locator('.ri-section-heading h3 span').innerText(), '8');
+});
+
+test('asset library headings scroll away instead of covering cards in regular and custom themes', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t);
+  for (const theme of ['light', 'custom']) {
+    await page.evaluate(theme => { document.documentElement.dataset.renovelThemeMode = theme; }, theme);
+    for (const [width, height] of [[390,844], [1280,800]]) {
+      await page.setViewportSize({ width, height });
+      for (const name of ['角色立绘', '场景插画']) {
+        await modal.getByRole('tab', { name: new RegExp(name) }).click();
+        const heading = modal.locator('.ri-section-heading');
+        assert.equal(await heading.evaluate(element => getComputedStyle(element).position), 'static');
+        await modal.locator('.ri-pager').scrollIntoViewIfNeeded();
+        const content = await modal.locator(':scope > .ri-modal-content').boundingBox();
+        const bounds = await heading.boundingBox();
+        assert.ok(bounds.y + bounds.height <= content.y, `${theme} ${name} ${width}: heading leaves the scrollport`);
+      }
     }
   }
 });
