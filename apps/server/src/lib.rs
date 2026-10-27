@@ -8931,10 +8931,12 @@ mod tests {
         );
         let project = storage.create_project("parallel-http").expect("project");
         let app = router_with_storage(RuntimeService::new(HostKind::Web), Arc::clone(&storage));
+        // Keep the automatic worker in retry backoff until this test cancels
+        // it. An immediate success can release the lock before the assertion.
         let same_request = serde_json::json!({
             "snapshotJson": "{}",
             "idempotencyKey": "parallel-run",
-            "tasks": [{"key": "one", "output": "ok"}]
+            "tasks": [{"key": "one", "output": "ok", "failAttempts": 1, "retryAfterSeconds": 3600}]
         });
         let make_request = |payload: serde_json::Value| {
             Request::builder()
@@ -8962,6 +8964,12 @@ mod tests {
         let right_json: serde_json::Value =
             serde_json::from_slice(&right_body).expect("right json");
         assert_eq!(left_json["run"]["id"], right_json["run"]["id"]);
+        let run_id: EntityId =
+            serde_json::from_value(left_json["run"]["id"].clone()).expect("run id");
+        assert_eq!(
+            storage.get_pipeline_run(run_id).expect("active run").status,
+            "running"
+        );
 
         let other = serde_json::json!({
             "snapshotJson": "{}",
@@ -8969,10 +8977,29 @@ mod tests {
             "tasks": [{"key": "two", "output": "ok"}]
         });
         let rejected = app
+            .clone()
             .oneshot(make_request(other))
             .await
             .expect("locked response");
         assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        let cancelled = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/runs/{run_id}/cancel"))
+                    .body(Body::empty())
+                    .expect("cancel request"),
+            )
+            .await
+            .expect("cancel response");
+        assert_eq!(cancelled.status(), StatusCode::OK);
+        assert_eq!(
+            storage
+                .get_pipeline_run(run_id)
+                .expect("cancelled run")
+                .status,
+            "cancelled"
+        );
     }
 
     #[tokio::test]

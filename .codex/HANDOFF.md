@@ -1,57 +1,54 @@
 # Project Handoff
 
-Last updated: 2026-10-27 22:22 Asia/Shanghai
+Last updated: 2026-10-27 23:33 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
 Status: done
 
 ## Current Goal
-Deliver intelligent character merging through the default summary model with <=10,000 input tokens, durable cross-batch identity references, configurable appearance scope and atomic reviewed confirmation. Improve future default summaries without rewriting existing books.
+Fix the mobile rewrite-result screen repeatedly showing/hiding scene annotations, first reproducing the cause.
 
 ## Current Position
-Implemented and delivered in `7713e7b` on origin/main. Final v6 installed Windows/Android acceptance and full local check:ci passed. Exact implementation CI completed successfully: https://github.com/while4234/renovel/actions/runs/40518329909. The final documentation checkpoint changes no production code; its pushed SHA/CI receipt is kept in ignored delivery.json.
+The scene flicker fix, dual native builds/installations and native reading acceptance are complete. The HTTP fixture race is corrected and the fresh isolated full check:ci passed. Final pushed SHA and remote CI URL/conclusion are stored in the ignored delivery.json; cleanup.json records removal of the temporary worktree after successful verification.
 
 ## Recent Actions
-- Config opens first: default5%,0=all; user explicitly confirmed both canonical and alias records must meet the inclusive, unrounded threshold. Task scope is frozen and legacy drafts restore as0.
-- Reused stable character IDs. Added bounded global candidate retrieval, direct canonical verification, durable checkpoints, three concurrent requests per wave, resume/cancel, saved selections and one transaction for confirmation.
-- Largest genuine project:964 summarized chapters/4,355 records,571 completed batches plus9 superseded parents, highest estimated input8,514/reported7,714. Reviewed all90 proposals against original chapters; accepted72 and excluded18.
-- Final installed desktop confirmation:72 sources into51 main records,4,355→4,283. Excluded18 and other4,232 untouched records match before-images. Names/aliases and chapter unions preserved. Native checkbox close/reopen, process restart, old-name search and idempotent retry passed.
-- Fixed merge invalidating an otherwise-valid summary index and reparsing legacy records under new rules. Restored only the acceptance operation and repeated on v6. Regression covers refresh/reopen; existing summary-change invalidation remains tested.
-- Actual default summary template and fallback updated. Genuine first-person3-chapter new-project test yields13/9/10 individual entries, narrator3/3 and important unnamed character retained. Original9 project snapshots and22,847 summary revisions unchanged.
-- Final v6 dual-native config/review matrices, four themes, evidence and actual Android IME passed.41 stable screenshot/metrics entries indexed. Android390x844/density160 and desktop original custom skin restored.
+- Confirmed title-only cache identity changed from title to resolved ID. The panel's own insertion then retriggered the observer and cleared it again.
+- Old installed Android controlled title-only probe: 20 remove/add cycles and 40 annotation requests in 6 seconds; 186.75 px prose movement. Exact user handset not available.
+- Retained the request selection key, scoped both title lookups to the displayed stage, bumped bridge/host resource versions.
+- Initial remote CI at ff1f5d5 failed because an immediate mock completion released the project lock before the conflict assertion. The corrected HTTP test holds retry backoff, checks active state and cancels afterwards; 20 consecutive local repetitions passed.
+- Fixed old optional browser fixture to load production reader helpers without dropping assertions. Post-native reader/browser suite:18 passed,0 failed,0 skipped.
+- Native Windows saved-result reading, title-only mode, chapter switching, original/comparison and refresh/reopen passed; Android native display remained stable.
+- Reviewed22 screenshots with actual CSS/physical/DPR/insets. Five requested sizes per platform and four themes; restored Windows1280x800/custom and Android390x844/dark.
 
 ## Changed / Relevant Files
-- docs/character-intelligent-merge-plan.md: as-built decisions and native accuracy evidence.
-- crates/application/src/character_merging.rs and character_merging/tests.rs: scoped snapshots, batches, retrieval and verification.
-- crates/providers/src/token_budget.rs: counters, complete request budgets and measured OAuth reserve.
-- crates/storage/src/illustrations/character_merges.rs and identity_recovery.rs: durable drafts, atomic apply, asset/scene semantics and retained valid index.
-- apps/server/src/illustrations/smart_merge.rs: lifecycle routes and background worker.
-- apps/ui/src/illustrations/smart-character-merge.tsx/.css: config/review/save/apply UI; tracked legacy bundles rebuilt.
-- apps/ui/src/default-summary-prompt.ts: future extraction prompt; runtime default template also updated.
-- crates/application/src/illustrations.rs: refresh/reopen regression and qualified-character context fixture.
+- apps/ui/public/workbench/bridge.js: stable annotation selection key and displayed-title scope.
+- apps/ui/public/workbench/index.html and apps/ui/src/workbench-entry.ts:20261027-scene resource version.
+- apps/ui/test/merge-reader.test.mjs, merge-reader-ui.test.mjs, skin.test.mjs:regressions and entry assertions.
+- apps/server/src/lib.rs: test-only correction of the parallel HTTP lock fixture.
+- GIT_NOTES.md: validation, package SHA256, known layout limits and rollback scope.
+- .codex/acceptance-image/20261027-scene-flicker/: ignored native receipts, traces, screenshots and immutable packages.
 
 ## Validation
-- Exact implementation remote CI: success for `7713e7b`; full lint/typecheck/contracts/tests/build passed.
-- Serial build:desktop:installer, build:android:release, release:check passed; v6 packages installed/launched on both targets.
-- Windows real-project function passed; Android native layouts passed, Android business-function acceptance remains user-owned.
-- Separate post-native real-Chrome UI regression:1 passed,0 skipped. Full UI suite:313 passed/119 optional browser skips; skin25 passed. Skips are not native acceptance.
-- Full check:ci passed: lint/typecheck/contracts, UI313/119 optional skips, skin25, Rust501 passed/1 existing ignored/0 failed, server/UI build. Targeted qualified-character context regression passed.
-- Immutable packages/hashes: ignored packages-v6/SHA256.json. Installed Windows SHA2564360C34C15F050274F1B7E0E80A7227F087FDD4E6ED98023375089EC20CF3C56. Installed APK hash matches built APK.
+- Serial Windows installer, Android arm64 release and release:check -> passed; installed artifacts verified.
+- Final isolated check:ci with Node24.19.0 -> passed: UI315/120 optional browser skips; skin25; Rust501/1 existing ignored/0 failed; lint/typecheck/contracts/build.
+- Separate post-native regressions ->18 passed,0 failed,0 skipped.
+- HTTP lock regression ->20 consecutive passes; full CI rerun after this test-only correction. Native production source and accepted package hashes remain unchanged.
+- Android business functionality -> user-owned, not rerun. No new provider call or stored chapter edit.
+- APK SHA256:91fc3a2b8d72807185e69a2ea153c830ca969f56a1be42451d53755ffd2f3f43; full other hashes in GIT_NOTES.md and installed-hashes.json.
 
 ## Blockers / Risks
-- No known delivery or validation blocker. Implementation CI passed; final documentation checkpoint uses the same tested source.
-- Model suggestions need review; bounded retrieval is not exhaustive all-pairs. Historical same-name records may mix different people; no retrospective demerge.
-- Real project has no image/scene assets: empty collections preserved; populated migration covered by unit tests, not this real run.
-- OAuth reserve is measured for the current route; future proxy changes require renewed accounting. Reported over-limit usage stops analysis.
+- No blocking regression. Exact user's handset not connected; controlled equivalent state reproduced the same panel loop.
+- Pre-existing desktop944–1024 three-column layout compresses long quotes and clips some header/actions. This non-layout fix does not change that baseline.
+- Windows768 request clamps to944. Android emulator DPR1/top24/bottom24; local desktop read API used for layout only.
 
 ## Next Steps
-1. No remaining feature implementation or desktop acceptance work. Android business-function testing remains user-owned.
-2. Consult ignored delivery.json for the final documentation checkpoint SHA/CI; implementation delivery receipt is retained separately as delivery-implementation.json.
+1. Install the immutable packages/renovel-arm64.apk on the user phone and check the original rewrite flow.
+2. If resuming before the delivery receipt is terminal, finish exact-head CI verification and remove the temporary worktree only after success.
+3. Follow up on pre-existing narrow desktop layout only as a separate requested change.
 
 ## Notes For Next Session
-- User authorized full implementation and real-project merge. Do not rerun model analysis or change accepted choices. No subagents.
-- Evidence root: .codex/acceptance-image/20261027-character-merge/. Runtime IDs, original text, provider outputs, backups and detailed audit remain ignored.
-- final-analysis-receipt.json, accuracy-decisions.json, post-merge-verification.json, post-restart-retry.json and original-project-integrity-final.json hold functional evidence. final-native-layout-index.json indexes41 stable states; Android uses the real desktop API via adb reverse for layout only.
-- Installed Windows package: evidence installed-windows/. CDP9367 API port changes on restart; native.py rediscovers it. Refresh Sky window objects after restart. Windows min CSS width944 prevents requested768.
-- Supplemental UI regression uses RENOVEL_PLAYWRIGHT_MODULE pointing at bundled dependencies/node/node_modules/playwright and RENOVEL_PLAYWRIGHT_CHANNEL=chrome.
-- gh inherited GITHUB_TOKEN is invalid. Ignored watch-ci.py securely uses Git credential helper into child GH_TOKEN; never print credentials. delivery.json records exact pushed SHA/terminal CI.
+- Other character-merge work is active in the shared checkout; keep it out of this fix. Disposable isolated worktree: C:/Users/RondleLiu/.codex/worktrees/scene-annotation-ci/reNovel.
+- Evidence root:.codex/acceptance-image/20261027-scene-flicker/. native-image-index.json lists22 final states; acceptance-receipt.json separates controlled reproduction and actual native reading smoke.
+- Native resize API is ACL-denied. Sky system-menu resize observed11 px/arrow and1 px/Ctrl+arrow. Verify actual viewport. Native CDP surface capture avoids unrelated desktop occlusion.
+- All temporary title-only DOM changes restored/reloaded. Desktop installed package remains open; emulator app may be stopped after receipt capture. Model/provider settings unchanged.
+- watch-ci.py uses the configured Git credential helper for gh without printing credentials; inherited GITHUB_TOKEN is invalid. No subagents used.
