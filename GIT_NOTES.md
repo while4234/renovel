@@ -1,3 +1,11 @@
+# 2026-10-28 — Backup disk-space maintenance
+
+- User requested cleanup of D-drive project backups. The reviewed deletion request was rejected before execution with only `blocked by policy`; zero files were deleted.
+- Applied transparent NTFS compression to 48 old offline database/WAL copies. Allocated size decreased by 5,189,010,992 bytes (4.833 GiB); all 48 SHA-256 hashes remained identical. All 1,415 protected recovery-copy hashes matched, and all 23,799 reviewed backup files remain present.
+- Two protected recovery databases passed SQLite quick_check. Three older October 7 standalone snapshots did not pass an additional immutable check, which ignores WAL; their bytes are unchanged. See `docs/maintenance/disk-cleanup-2026-10-28.md` for the exact scope and limits.
+- Local receipts: ignored `.codex/disk-cleanup-20261028/`. Source, current packages, application data and active build trees were not modified by this maintenance; product builds/tests were not needed. Concurrent listening/updater edits and staged changes remain owned by the other development window.
+- Maintenance record commit: resolve with `git log -1 --format="%h %s" -- docs/maintenance/disk-cleanup-2026-10-28.md`. Documentation is committed locally without pushing unrelated development work.
+
 # 2026-10-28 — Offline Chinese listening and voice/buffering improvements
 
 - Implementation: `85ed5db`. Windows/Android now share merged original/rewrite text, UTF-16 sentence locations and a persistent native listening session. Added player/read-along/mini-player, chapter/position controls, native speech/audio, model download/repair/verification, Android Media3 service and full/lite packages.
