@@ -7,8 +7,8 @@ async function load(file) {
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 }
 const selection = await load("batch-selection"), dimensions = await load("batch-dimensions");
-const row = (id, chapter, categoryId, extra = {}) => ({ scene: { id, categoryId, source: { chapterId: chapter }, reviewRequired: false }, locked: false, hasAsset: false, textToImageSelectable: true, imageToImageSelectable: true, eligibleCharacterIds: ["actor"], ...extra });
-const rules = (count = 2, priorityIds = ["dialogue", "conflict"]) => ({ count, priorityIds, templateId: "summary", skipIllustratedChapters: false });
+const row = (id, chapter, categoryId, extra = {}) => ({ scene: { id, categoryId, chapterOrder: chapter.charCodeAt(0) - 97, source: { chapterId: chapter }, reviewRequired: false }, locked: false, hasAsset: false, textToImageSelectable: true, imageToImageSelectable: true, eligibleCharacterIds: ["actor"], ...extra });
+const rules = (count = 2, priorityIds = ["dialogue", "conflict"]) => ({ count, maxTotal: 10, requiredCharacterIds: [], priorityIds, templateId: "summary", skipIllustratedChapters: false });
 
 test("chapter quotas fill priorities first, sample without replacement, and include chapters beyond pagination", () => {
   const rows = [row("a1", "a", "dialogue"), row("a2", "a", "dialogue"), row("a3", "a", "dialogue"), row("a4", "a", "conflict"),
@@ -35,12 +35,46 @@ test("count validation rejects fractional, empty, nonpositive and unsafe counts"
   assert.equal(selection.parseSceneCount(" 2 "), 2);
   assert.equal(selection.parseSceneCount("100000"), 100000);
   assert.throws(() => selection.selectRandomScenes([], "text_to_image", rules(0)));
+  for (const maxTotal of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => selection.selectRandomScenes([], "text_to_image", { ...rules(), maxTotal }), /本次最多生成图片数/);
+  }
+});
+
+test("total limit follows chapter order, preserves priority sampling and partially fills the final chapter", () => {
+  const rows = [row("c1", "c", "dialogue"), row("b1", "b", "other"), row("a1", "a", "dialogue"),
+    row("b2", "b", "conflict"), row("a2", "a", "dialogue"), row("b3", "b", "conflict"), row("a3", "a", "other")];
+  const settings = { ...rules(), maxTotal: 3 };
+  const result = selection.selectRandomScenes(rows, "text_to_image", settings, () => 0.999);
+  assert.deepEqual([...result.ids], ["a2", "a1", "b3"]);
+  assert.deepEqual(result.summary, { chapters: 2, scenes: 3, insufficient: 0, skipped: 0, illustrated: 0 });
+  assert.deepEqual(result.summary, selection.selectionSummary(rows, "text_to_image", settings));
+  assert.deepEqual(rows.map(r => r.scene.id), ["c1", "b1", "a1", "b2", "a2", "b3", "a3"]);
+  for (const maxTotal of [1, 2, 4, 10]) {
+    const chosen = selection.selectRandomScenes(rows, "text_to_image", { ...settings, maxTotal }, () => 0);
+    assert.equal(chosen.ids.size, Math.min(maxTotal, 5));
+    assert.equal(chosen.summary.scenes, chosen.ids.size);
+    assert.equal(chosen.summary.chapters, maxTotal <= 2 ? 1 : maxTotal <= 4 ? 2 : 3);
+  }
+});
+
+test("total budget skips unavailable and illustrated chapters without consuming slots or double-counting scenes", () => {
+  const rows = [row("a1", "a", "dialogue", { hasAsset: true }), row("a2", "a", "dialogue"),
+    row("b1", "b", "dialogue", { eligibleCharacterIds: [] }), row("c1", "c", "other"),
+    row("d1", "d", "dialogue"), row("d2", "d", "conflict"), row("e1", "e", "dialogue")];
+  const settings = { ...rules(), maxTotal: 3, skipIllustratedChapters: true };
+  const result = selection.selectRandomScenes([...rows, rows[3]], "image_to_image", settings, () => 0);
+  assert.deepEqual([...result.ids], ["c1", "d1", "d2"]);
+  assert.deepEqual(result.summary, { chapters: 2, scenes: 3, insufficient: 1, skipped: 1, illustrated: 1 });
+  assert.deepEqual(result.summary, selection.selectionSummary(rows, "image_to_image", settings));
+  const text = selection.selectRandomScenes(rows, "text_to_image", settings, () => 0);
+  assert.deepEqual([...text.ids], ["b1", "c1", "d1"]);
+  assert.equal(text.summary.insufficient, 2);
 });
 
 test("preference reconciliation follows stable category IDs and resets only priorities on template change", () => {
   const catalog = { templateId: "summary", categories: [{ id: "dialogue", name: "改名后的对话" }] };
   assert.deepEqual(selection.reconcileRandomRules(rules(), catalog).rules, rules(2, ["dialogue"]));
-  assert.deepEqual(selection.reconcileRandomRules(rules(), { ...catalog, templateId: "new" }).rules, { count: 2, priorityIds: [], templateId: "new", skipIllustratedChapters: false });
+  assert.deepEqual(selection.reconcileRandomRules({ ...rules(), maxTotal: 7, requiredCharacterIds: ["actor"] }, { ...catalog, templateId: "new" }).rules, { count: 2, maxTotal: 7, requiredCharacterIds: ["actor"], priorityIds: [], templateId: "new", skipIllustratedChapters: false });
   assert.equal(selection.reconcileRandomRules(rules(1, ["dialogue"]), catalog).notice, "");
 });
 
@@ -50,14 +84,22 @@ test("preferences remain project scoped and fall back to session storage", t => 
   t.after(() => { delete globalThis.localStorage; });
   selection.saveRandomRules("one", rules());
   assert.deepEqual(selection.loadRandomRules("one"), rules());
-  assert.deepEqual(selection.loadRandomRules("two"), { count: 1, priorityIds: [], templateId: null, skipIllustratedChapters: false });
+  assert.deepEqual(selection.loadRandomRules("two"), { count: 1, maxTotal: 10, requiredCharacterIds: [], priorityIds: [], templateId: null, skipIllustratedChapters: false });
   values.set("renovel.illustrations.random-selection.v1.legacy", JSON.stringify({ count: 2, priorityIds: [], templateId: "summary" }));
   assert.equal(selection.loadRandomRules("legacy").skipIllustratedChapters, false);
-  selection.saveRandomRules("one", { ...rules(), skipIllustratedChapters: true });
+  assert.equal(selection.loadRandomRules("legacy").maxTotal, 10);
+  assert.deepEqual(selection.loadRandomRules("legacy").requiredCharacterIds, []);
+  for (const maxTotal of [null, 0, -1, 1.5, "5", Number.MAX_SAFE_INTEGER + 1]) {
+    values.set("renovel.illustrations.random-selection.v1.invalid", JSON.stringify({ ...rules(), maxTotal }));
+    assert.equal(selection.loadRandomRules("invalid").maxTotal, 10);
+  }
+  selection.saveRandomRules("one", { ...rules(), maxTotal: 5, requiredCharacterIds: ["one", "two", "three"], skipIllustratedChapters: true });
   assert.equal(selection.loadRandomRules("one").skipIllustratedChapters, true);
+  assert.equal(selection.loadRandomRules("one").maxTotal, 5);
+  assert.deepEqual(selection.loadRandomRules("one").requiredCharacterIds, ["one", "two", "three"]);
   globalThis.localStorage = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } };
-  selection.saveRandomRules("restricted", rules(3));
-  assert.deepEqual(selection.loadRandomRules("restricted"), rules(3));
+  selection.saveRandomRules("restricted", { ...rules(3), maxTotal: 4 });
+  assert.deepEqual(selection.loadRandomRules("restricted"), { ...rules(3), maxTotal: 4 });
 });
 
 test("optional chapter exclusion checks every scene before filtering eligibility and keeps statistics separate", () => {
@@ -69,8 +111,42 @@ test("optional chapter exclusion checks every scene before filtering eligibility
     assert.equal(result.ids.has("valid"), false);
     assert.equal(result.ids.has("only"), true);
     assert.equal(result.summary.illustrated, 2);
-    assert.deepEqual(result.summary, selection.selectionSummary(rows, mode, 2, true));
+    assert.deepEqual(result.summary, selection.selectionSummary(rows, mode, { ...rules(), skipIllustratedChapters: true }));
   }
+});
+
+test("required characters must coexist in each scene across nonconsecutive chapters, with no fallback", () => {
+  const rows = Array.from({ length: 12 }, (_, index) => {
+    const chapter = String.fromCharCode(97 + index);
+    const base = row(`scene${index}`, chapter, index % 3 ? "other" : "dialogue");
+    return { ...base, scene: { ...base.scene, candidateCharacterIds: ["one", ...(index % 2 && index < 10 ? ["two"] : [])] } };
+  });
+  const settings = { ...rules(1), maxTotal: 5, requiredCharacterIds: ["one", "two"] };
+  for (const mode of ["text_to_image", "image_to_image"]) {
+    const result = selection.selectRandomScenes(rows, mode, settings, () => 0.5);
+    assert.deepEqual([...result.ids], ["scene1", "scene3", "scene5", "scene7", "scene9"]);
+    assert.equal(result.summary.chapters, 5);
+    assert.deepEqual(result.summary, selection.selectionSummary(rows, mode, settings));
+    assert.equal(selection.selectRandomScenes(rows, mode, { ...settings, maxTotal: 10 }).ids.size, 5);
+    assert.equal(selection.selectRandomScenes(rows, mode, { ...settings, requiredCharacterIds: ["one", "two", "missing"] }).ids.size, 0);
+  }
+  const sameChapter = rows.slice(0, 2).map((r, index) => ({ ...r, scene: { ...r.scene, source: { chapterId: "a" }, candidateCharacterIds: [index ? "two" : "one"] } }));
+  assert.equal(selection.selectRandomScenes(sameChapter, "text_to_image", settings).ids.size, 0, "chapter-wide co-occurrence is not scene co-occurrence");
+});
+
+test("required characters have no fixed count limit, and probability ranking is independent of input order", () => {
+  const characters = Array.from({ length: 30 }, (_, index) => ({ id: `actor${index}`, name: `人物${index}`, appearanceProbability: index / 30, firstChapterOrder: index }));
+  const sorted = selection.sortRequiredCharacters(characters);
+  assert.deepEqual(sorted.map(c => c.id), characters.map(c => c.id).reverse());
+  assert.equal(characters[0].id, "actor0");
+  const ties = [{ ...characters[0], appearanceProbability: 1, firstChapterOrder: 3 }, { ...characters[1], appearanceProbability: 1, firstChapterOrder: 1 }];
+  assert.equal(selection.sortRequiredCharacters(ties)[0].id, "actor1");
+  const settings = { ...rules(), requiredCharacterIds: characters.map(c => c.id) };
+  const base = row("group", "a", "dialogue");
+  assert.equal(selection.selectRandomScenes([{ ...base, scene: { ...base.scene, candidateCharacterIds: settings.requiredCharacterIds } }], "text_to_image", settings).ids.size, 1);
+  assert.equal(selection.selectRandomScenes([{ ...base, scene: { ...base.scene, candidateCharacterIds: settings.requiredCharacterIds.slice(1) } }], "text_to_image", settings).ids.size, 0);
+  assert.deepEqual(selection.missingRequiredCharacters(settings, characters), []);
+  assert.deepEqual(selection.missingRequiredCharacters(settings, characters.slice(1)), ["actor0"]);
 });
 
 test("participants retain valid manual choices and recover an empty selection from primary portraits", () => {

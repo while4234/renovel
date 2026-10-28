@@ -3,48 +3,46 @@
 Last updated: 2026-10-28 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done; 0.2.2 published and verified on GitHub and Gitee
+Status: in_progress; native acceptance and local gates complete, commit/CI/publication pending
 
 ## Current Goal
-Fix mobile prompt-page alignment and cramped header padding, audit other pages, and deliver 0.2.2 through GitHub and Gitee in-app updates. Record dual-source publication as a standing AGENTS.md requirement.
+Deliver0.2.3 scene random-selection total cap, unlimited required characters with scene-level AND, probability ordering, and persistent project preferences.
 
 ## Current Position
-Final production LITE0.2.2 is published to https://github.com/while4234/renovel-releases/releases/tag/v0.2.2 and https://gitee.com/RondleLiu/renovel-releases/releases/tag/v0.2.2. All8 attachments per source passed anonymous hashes; GitHub Windows/Android latest manifests resolve0.2.2 and Gitee stable discovery includesv0.2.2. Source commitb47e91af0580860fcfb876b6fcf89760aeedd65a is on origin/main and exact CI passed https://github.com/while4234/renovel/actions/runs/40657987618. Final documentation-checkpoint status is recorded in ignored delivery-final.json.
+Final signed production Windows and Android LITE packages are accepted and packaged. No stable0.2.3 release is published yet. Next: commit intended files, push origin/main, wait exact-commit CI, publish to both sources with --allow-android-ui-acceptance, then verify anonymous hashes/discovery and record final URLs.
 
 ## Recent Actions
-- Published both sources after local gates and exact-commit CI. Initial GitHub anonymous read hit ECONNRESET; the same resumable publication retry verified all files without replacing stable assets.
-- Shared management gutters align configuration transfer, defaults and content. Prompt/model headers have card padding and compact layouts keep title/actions left aligned through 900px; model sidebar padding is consistent.
-- Native acceptance found and fixed an existing 5vh modal margin that clipped the footer at 320x280. Wrapper padding now owns dialog margins.
-- Audited projects, sync, settings and image-task panels; no matching edge-padding issue found. No provider, model, template body or business logic changed.
-- AGENTS.md now requires every new native-package delivery to publish accepted signed production packages to both sources after local/remote gates, unless explicitly local-only.
-- Final Windows/Android builds were serial. Windows acceptance installer differs only in minimum window size/resize permission; production restored. Android emulator-ui omits speech only for local acceptance; normal production APK rebuilt afterward.
-- Windows signed 0.1.1 test baseline -> final 0.2.2 download/install/automatic restart passed. Final production search/clear, template selection, defaults toggle and typed new-template draft/cancel passed; nine templates and defaults retained identical fingerprints.
-- Retention cleanup removed 18 obsolete offline-listening package/install files (893588605 bytes), preserving screenshots/logs and latest three batches: management-spacing, template-image-update, app-update. Free bytes afterward: 56401510400 (cleanup-latest.json).
+- Total quota stops in chapter order and retains category priority/random sampling; role filters require all chosen roles in each scene without fallback.
+- Native acceptance found keyboard-focus remount and real localStorage exhaustion; fixed row identity and added independent IndexedDB settings. Legacy values migrate; failed reads/writes preserve selection and can retry.
+- All four native builds ran serially. Final frontend hash matches both installed targets; production Windows restored by signed baseline upgrade and Android production rebuilt after emulator UI.
+- Windows total2+2+1, two-role/five-chapter example, cancel/reopen/manual adjustments and actual restart passed. No real image generation was started.
+- Final Windows25/Android25 captures cover full size matrices, four themes,21 roles, native picker and low-height states. Android actual IME input visible; dismiss restores footer.
+- Windows signed0.1.1 ->0.2.3 upgrade passed;78 tables/3343 blobs/27 models/2 listening files retained identical fingerprints. Android final APK installer confirmation and cancel passed; emulator UI/default390x844 restored.
+- Owned test project/preferences removed; emulator original DB/themes restored; localhost debugging8796/9384/9385 and Android reverse removed; normal production desktop reopened and adbd non-root.
+- Retention cleanup removed12 old app-update packages, reclaimed307760835bytes; latest3 batches retained, free51867541504bytes.
 
 ## Changed / Relevant Files
-- apps/ui/public/workbench/management.css and index.html: shared spacing, compact alignment, low-height dialog margin and cache version.
-- AGENTS.md; version manifests/Cargo.lock/package-lock.json; docs/release/0.2.2.md; GIT_NOTES.md.
-- Evidence: .codex/acceptance-image/20261028-management-spacing (ignored). acceptance-receipt.json and validation-summary.json bind exact source and package hashes. artifacts/private/updates/0.2.2/local-receipt.json is the public attachment allowlist.
+- apps/ui/src/illustrations/batch-selection.ts; random-selection-dialog.tsx; random-rule-storage.ts; two batch-selection UI/algorithm tests.
+- Tracked illustrations.js, version manifests/locks, docs/release/0.2.3.md, GIT_NOTES.md, this handoff.
+- .codex/acceptance-image/20261028-scene-random-limit: acceptance-receipt.json, validation-summary.json, native matrices, restart/integrity/upgrade receipts, runtime-cleanup.json and logs. Ignored private evidence only.
+- artifacts/private/updates/0.2.3/local-receipt.json: exact8 public attachment allowlist and source digest; docs/app-updates.md publication workflow.
 
 ## Validation
-- check:ci passed: UI326 passed/120 optional browser skips, skin26, Rust531 passed/1 existing ignored/0 failed, lint/typecheck/contracts and server/UI build.
-- Explicit management browser regression: 3 passed/0 skipped across full size matrix. Browser checks do not replace native acceptance.
-- Final native Windows27 and Android27 captures: prompt/model five-size matrices, all four themes, 320x280 and390x844 new-template dialogs, and projects/sync/settings/image-task audits. Metrics record actual physical/CSS/DPR/safe-area; no injected prototype styles remain.
-- Installed frontend management CSS matches final source on both targets. Production Windows installer payload differs from portable only by Tauri's three-byte NSS/UNK bundle marker; windows-production-equivalence.json.
-- Android baseline verified the final production APK, opened system installer confirmation, cancel returned ready; final emulator UI build and390x844 restored. Phone business/speech and physical upgrade tests remain user-owned.
-- release:check and release:package passed. Production SHA256: NSIS e5997acf875be7d6a99e0f796bb143c52c1ef7742c790fc430fba75427fe5d01; APK72c68a2fdec493d415c269cea869a4354a5f674e46f7852836cb89944720ff2b; portableea98238edaeb0c475474fe4470b91d2599c4cb8c2bb4a624b41958f6fa8f1496.
-- SourceDigest40eba8191932be18b31f0a5c6ce3dd78010d189e3213f6c99762bba5d53992fa. Emulator-only APK0a471ff5c17db30ebd426d6392777c5463a27e886c0ea6707f8aeed8b6e5ec1b must not be published.
+- check:ci passed: UI330/126 optional browser skips, skin26, Rust531/1 existing ignored/0failed, lint/typecheck/contracts/server+UI build.
+- Explicit algorithm12 + browser11 passed,0 skipped. Final server release build, release:check and release:package passed.
+- SourceDigest a583338ba1e0dddc7ecf8c5b5f16fe262eec6c42d0de1407dd068739af5a3900.
+- NSIS557aeb11f037f8e1ac360c761e03f54d2b3077fe75a33f85b11ab6bdaf928909; APK8058e503aef753729f75ec445bdf423bfa73bed4b96716ce8630973c233c8934; portableecf70e5dfc887569999af4ffb18b5ffc0bd534f422be02c2e1984a9700164f97.
+- Windows installed/portable differ only in three-byte NSS/UNK bundle marker. Emulator-only APK519f7c259ebb97a587232f5bc2af124761074daac7150afa6d6d9472bd2294f1 must not be published.
 
 ## Blockers / Risks
-- No delivery blocker. Known production Android ONNX startup crash under x86 emulator ARM translation remains; emulator-ui validates non-speech native UI. Do not retry that known crash or ship disabled speech.
-- Temporary test server8796, desktop debug9384 and emulator forward9385/reverse8796 were closed. Production desktop reopened normally and a fresh native window was observed; runtime-cleanup.json.
+- No delivery blocker. Known production Android ONNX startup issue on x86 emulator remains; emulator-ui validates non-speech native UI. Phone business/speech and physical upgrade acceptance remain user-owned.
 
 ## Next Steps
-1. User checks Settings -> App update on the phone, chooses Gitee/GitHub/Auto, and installs0.2.2. Real-phone business/speech acceptance remains user-owned.
-2. Final documentation checkpoint/CI is recorded in delivery-final.json; runtime source digest and accepted packages are unchanged.
-3. Future native deliveries must use a higher version and follow the now-explicit dual-source AGENTS publication rule.
+1. Commit intended source/docs, push origin/main, wait exact CI terminal success.
+2. Set NODE_USE_ENV_PROXY=1 and run npm.cmd run release:publish -- .codex/acceptance-image/20261028-scene-random-limit/acceptance-receipt.json --allow-android-ui-acceptance.
+3. Record both release URLs, anonymous attachment verification and latest update discovery; final docs checkpoint/CI and dev-finish.
 
 ## Notes For Next Session
-- Load .codex/toolchains/env.ps1, prepend bundled node-v24.19.0-win-x64 and set CARGO_INCREMENTAL=0. Builds must remain serial; final production artifacts are already restored at normal paths.
-- Stable0.2.1 was previously verified on both sources; user confirmed physical phone0.2.0 ->0.2.1 installation. Never downgrade the phone or overwrite stable assets.
-- Clean native closure must finish before starting an installer. Use /S /UPDATE for repeated same-version acceptance installs; check installer exit and final frontend bytes. Wait for Android WebView readiness and asynchronous install-cancel state.
+- Load .codex/toolchains/env.ps1, prepend bundled node-v24.19.0-win-x64, set CARGO_INCREMENTAL=0. No builds remain necessary unless source changes.
+- Prior0.1.1 updater test baseline packages were intentionally removed by retention after final upgrade passed. Do not rerun baseline tests unless rebuilt. Test fixture project no longer exists.
+- Current installation remains under the retained management-spacing/installed-windows path; final0.2.3 production runs normally without debugging.

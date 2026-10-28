@@ -1,8 +1,16 @@
-import type { BatchSceneOption, GenerationMode, SceneCategoryCatalog } from "./types";
+import type { BatchSceneOption, CharacterIndexEntry, GenerationMode, SceneCategoryCatalog } from "./types";
 
-export interface RandomSelectionRules { count: number; priorityIds: string[]; templateId: string | null; skipIllustratedChapters: boolean }
+export interface RandomSelectionRules {
+  count: number;
+  maxTotal: number;
+  requiredCharacterIds: string[];
+  priorityIds: string[];
+  templateId: string | null;
+  skipIllustratedChapters: boolean;
+}
 export interface SelectionSummary { chapters: number; scenes: number; insufficient: number; skipped: number; illustrated: number }
 export const EMPTY_CATEGORY_CATALOG: SceneCategoryCatalog = { templateId: null, categories: [] };
+export const DEFAULT_RANDOM_MAX_TOTAL = 10;
 
 export function parseSceneCount(input: string): number | null {
   if (!/^\d+$/.test(input.trim())) return null;
@@ -15,30 +23,53 @@ export function isBatchSceneSelectable(row: BatchSceneOption, mode: GenerationMo
     && (mode === "image_to_image" ? row.imageToImageSelectable && row.eligibleCharacterIds.length > 0 : row.textToImageSelectable);
 }
 
-function chapterRows(rows: BatchSceneOption[], mode: GenerationMode, skipIllustratedChapters: boolean) {
+export function sortRequiredCharacters(characters: CharacterIndexEntry[]): CharacterIndexEntry[] {
+  return [...characters].sort((left, right) => right.appearanceProbability - left.appearanceProbability
+    || left.firstChapterOrder - right.firstChapterOrder || left.name.localeCompare(right.name, "zh-CN"));
+}
+
+export function missingRequiredCharacters(rules: RandomSelectionRules, characters: CharacterIndexEntry[]): string[] {
+  const ids = new Set(characters.map(character => character.id));
+  return rules.requiredCharacterIds.filter(id => !ids.has(id));
+}
+
+function chapterRows(rows: BatchSceneOption[], mode: GenerationMode, rules: RandomSelectionRules) {
   const chapters = new Map<string, BatchSceneOption[]>();
   const seen = new Set<string>();
-  for (const row of rows) {
+  for (const row of [...rows].sort((left, right) => left.scene.chapterOrder - right.scene.chapterOrder)) {
     const chapterId = row.scene.source.chapterId;
     if (!chapters.has(chapterId)) chapters.set(chapterId, []);
-    if (!seen.has(row.scene.id) && isBatchSceneSelectable(row, mode)) chapters.get(chapterId)!.push(row);
+    if (!seen.has(row.scene.id) && isBatchSceneSelectable(row, mode)
+      && rules.requiredCharacterIds.every(id => row.scene.candidateCharacterIds?.includes(id))) chapters.get(chapterId)!.push(row);
     seen.add(row.scene.id);
   }
-  const illustrated = new Set(rows.filter(row => skipIllustratedChapters && row.hasAsset).map(row => row.scene.source.chapterId));
+  const illustrated = new Set(rows.filter(row => rules.skipIllustratedChapters && row.hasAsset).map(row => row.scene.source.chapterId));
   for (const chapterId of illustrated) chapters.delete(chapterId);
   return { chapters, illustrated: illustrated.size };
 }
 
-export function selectionSummary(rows: BatchSceneOption[], mode: GenerationMode, count: number, skipIllustratedChapters = false): SelectionSummary {
-  const { chapters, illustrated } = chapterRows(rows, mode, skipIllustratedChapters);
-  const result: SelectionSummary = { chapters: 0, scenes: 0, insufficient: 0, skipped: 0, illustrated };
+function planSelection(rows: BatchSceneOption[], mode: GenerationMode, rules: RandomSelectionRules) {
+  const { count, maxTotal } = rules;
+  if (!Number.isSafeInteger(count) || count < 1) throw new Error("每章场景数量必须为正整数");
+  if (!Number.isSafeInteger(maxTotal) || maxTotal < 1) throw new Error("本次最多生成图片数必须为正整数");
+  const { chapters, illustrated } = chapterRows(rows, mode, rules);
+  const summary: SelectionSummary = { chapters: 0, scenes: 0, insufficient: 0, skipped: 0, illustrated };
+  const selections: { available: BatchSceneOption[]; count: number }[] = [];
   for (const available of chapters.values()) {
-    if (!available.length) { result.skipped++; continue; }
-    result.chapters++;
-    result.scenes += Math.min(count, available.length);
-    if (available.length < count) result.insufficient++;
+    if (summary.scenes >= maxTotal) break;
+    if (!available.length) { summary.skipped++; continue; }
+    const quota = Math.min(count, maxTotal - summary.scenes);
+    const selectedCount = Math.min(quota, available.length);
+    selections.push({ available, count: selectedCount });
+    summary.chapters++;
+    summary.scenes += selectedCount;
+    if (available.length < quota) summary.insufficient++;
   }
-  return result;
+  return { selections, summary };
+}
+
+export function selectionSummary(rows: BatchSceneOption[], mode: GenerationMode, rules: RandomSelectionRules): SelectionSummary {
+  return planSelection(rows, mode, rules).summary;
 }
 
 function sample(rows: BatchSceneOption[], count: number, random: () => number): BatchSceneOption[] {
@@ -51,10 +82,10 @@ function sample(rows: BatchSceneOption[], count: number, random: () => number): 
 }
 
 export function selectRandomScenes(rows: BatchSceneOption[], mode: GenerationMode, rules: RandomSelectionRules, random = Math.random): { ids: Set<string>; summary: SelectionSummary } {
-  if (!Number.isSafeInteger(rules.count) || rules.count < 1) throw new Error("每章场景数量必须为正整数");
+  const { selections, summary } = planSelection(rows, mode, rules);
   const ids = new Set<string>();
-  for (const available of chapterRows(rows, mode, rules.skipIllustratedChapters).chapters.values()) {
-    let remaining = Math.min(rules.count, available.length);
+  for (const { available, count } of selections) {
+    let remaining = count;
     for (const categoryId of [...new Set(rules.priorityIds), null]) {
       if (!remaining) break;
       const pool = available.filter(row => !ids.has(row.scene.id) && (categoryId === null || row.scene.categoryId === categoryId));
@@ -63,25 +94,31 @@ export function selectRandomScenes(rows: BatchSceneOption[], mode: GenerationMod
       remaining -= chosen.length;
     }
   }
-  return { ids, summary: selectionSummary(rows, mode, rules.count, rules.skipIllustratedChapters) };
+  return { ids, summary };
 }
 
 export function reconcileRandomRules(rules: RandomSelectionRules, catalog: SceneCategoryCatalog): { rules: RandomSelectionRules; notice: string } {
   const changedTemplate = rules.templateId !== catalog.templateId;
   const priorityIds = changedTemplate ? [] : [...new Set(rules.priorityIds)].filter(id => catalog.categories.some(category => category.id === id));
   return { rules: { ...rules, templateId: catalog.templateId, priorityIds }, notice: rules.priorityIds.length && changedTemplate
-    ? "总结模板已更换，已清空旧优先级，保留每章数量。"
+    ? "总结模板已更换，已清空旧优先级，保留每章数量和本次总数上限。"
     : priorityIds.length !== rules.priorityIds.length ? "已移除总结模板中不存在的优先类别。" : "" };
 }
 
 const sessionRules = new Map<string, RandomSelectionRules>();
 const preferenceKey = (projectId: string) => `renovel.illustrations.random-selection.v1.${projectId}`;
 export function loadRandomRules(projectId: string): RandomSelectionRules {
-  const fallback = sessionRules.get(projectId) ?? { count: 1, priorityIds: [], templateId: null, skipIllustratedChapters: false };
+  const fallback = sessionRules.get(projectId) ?? { count: 1, maxTotal: DEFAULT_RANDOM_MAX_TOTAL, requiredCharacterIds: [], priorityIds: [], templateId: null, skipIllustratedChapters: false };
+  try { return deserializeRandomRules(localStorage.getItem(preferenceKey(projectId)), fallback); }
+  catch { return fallback; }
+}
+export function deserializeRandomRules(serialized: string | null, fallback: RandomSelectionRules): RandomSelectionRules {
   try {
-    const value = JSON.parse(localStorage.getItem(preferenceKey(projectId)) ?? "null");
+    const value = JSON.parse(serialized ?? "null");
     if (!value || !Number.isSafeInteger(value.count) || value.count < 1 || !Array.isArray(value.priorityIds)) return fallback;
-    return { count: value.count, priorityIds: value.priorityIds.filter((id: unknown): id is string => typeof id === "string"), templateId: typeof value.templateId === "string" ? value.templateId : null, skipIllustratedChapters: value.skipIllustratedChapters === true };
+    return { count: value.count, maxTotal: Number.isSafeInteger(value.maxTotal) && value.maxTotal > 0 ? value.maxTotal : DEFAULT_RANDOM_MAX_TOTAL,
+      requiredCharacterIds: Array.isArray(value.requiredCharacterIds) ? [...new Set(value.requiredCharacterIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0))] as string[] : [],
+      priorityIds: value.priorityIds.filter((id: unknown): id is string => typeof id === "string"), templateId: typeof value.templateId === "string" ? value.templateId : null, skipIllustratedChapters: value.skipIllustratedChapters === true };
   } catch { return fallback; }
 }
 export function saveRandomRules(projectId: string, rules: RandomSelectionRules): void {
