@@ -72,6 +72,29 @@ class AppearanceArgs {
 
 @TauriPlugin
 class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activity) {
+    private val updateInstaller = UpdateInstaller(activity)
+
+    @Command
+    fun validateUpdatePackage(invoke: Invoke) {
+        val args = invoke.parseArgs(UpdatePackageArgs::class.java)
+        executor.execute {
+            try { updateInstaller.validate(args); invoke.resolve(JSObject()) }
+            catch (error: Exception) { invoke.reject(error.message ?: "更新包验证失败") }
+        }
+    }
+
+    @Command
+    fun installUpdatePackage(invoke: Invoke) {
+        val args = invoke.parseArgs(UpdatePackageArgs::class.java)
+        executor.execute {
+            try { updateInstaller.install(args); invoke.resolve(JSObject()) }
+            catch (error: Exception) { invoke.reject(error.message ?: "无法安装更新") }
+        }
+    }
+
+    @Command
+    fun getUpdateInstallStatus(invoke: Invoke) { invoke.resolve(updateInstaller.status()) }
+
     @Command
     fun openExternalSource(invoke: Invoke) {
         val uri = Uri.parse(invoke.parseArgs(UriArgs::class.java).uri)

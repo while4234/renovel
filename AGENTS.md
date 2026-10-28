@@ -35,6 +35,35 @@ repository.
   `docs/skin-system.md`, `README.md`, and `docs/release/README.md` remain
   authoritative for the exact commands and release evidence.
 
+### Android emulator acceptance (verified 2026-10-28)
+
+- The production arm64 APK crashes before UI startup on this machine's x86_64
+  API 35/37 emulator ARM translation, in `libonnxruntime.so` constructors.
+  Reinstalling the same APK or repeating emulator resets does not fix it.
+- For non-speech UI and Android-only bridge/permission/installer checks, use
+  `npm.cmd run build:android:ui-acceptance` after loading the normal toolchain.
+  This explicit `emulator-ui` Cargo feature removes Android speech-engine
+  references; the native library no longer loads sherpa/ONNX at startup.
+  It uses the same UI, bridge, package ID and Android signer. Install the APK
+  from the usual arm64 release output into the emulator, then launch it.
+- This is a **local acceptance build**, not a distributable package. It contains
+  `RENOVEL_EMULATOR_UI_ONLY`; release checks reject it. Preserve a clearly named
+  copy under the current acceptance batch, then rebuild the normal Android
+  release before packaging/publishing. Do not replace real users' speech runtime
+  or disable speech in production to accommodate the emulator.
+- Capture the full Android size matrix from this installed emulator build,
+  including actual screenshot/CSS viewport/DPR/safe-area values. Record the APK
+  hash and the speech-disabled feature explicitly. It validates non-speech
+  native UI and selected Android integration entry points; it does not prove
+  the production speech runtime or physical-phone upgrade behavior.
+- Functional business acceptance remains Windows-only on the project side;
+  the user tests phone functions and speech. Test Android-specific entry points
+  on the emulator only when the change requires them. If this documented build
+  also fails to launch, keep one fresh failure log and use the user-authorized
+  installed-desktop/browser Android viewport fallback. Record that fallback as
+  emulation, never as native Android acceptance; do not repeatedly retry the
+  known production ONNX crash or block Windows delivery on a phone connection.
+
 ## Validation and delivery
 
 - Run the relevant Rust, UI, contract, build, and release checks after the
@@ -69,6 +98,37 @@ repository.
 - Keep `check:ci` aligned with `.github/workflows/ci.yml`. Record actual gate
   results and any skipped browser checks in the handoff; never claim skipped
   browser tests as passing native acceptance.
+
+## Acceptance artifact retention
+
+- At the end of each delivery, and before a native build when disk space is
+  low, inspect `.codex/acceptance-image/` and clean obsolete package backups.
+  Keep the latest **three delivered build/version batches**, counting Windows
+  and Android artifacts from the same delivery as one batch. Older builds that
+  reuse a version number (historically `0.1.0`) are separate batches; do not keep
+  every historical package merely because its version string is the same.
+- Protect the active acceptance batch until it is complete, including any
+  old/new pair still needed for upgrade verification. Within retained batches,
+  prefer the final accepted packages over superseded rebuilds. Keep the full
+  first offline-listening distribution when it is one of the retained batches.
+- Remove only identified obsolete installers, APKs, portable binaries,
+  distribution archives, and their generated installation copies. Keep small
+  screenshots, hashes, receipts and logs as historical evidence. Do not delete
+  source, signing keys, toolchains, user databases, credentials, listening
+  models/progress, or another active task's files as part of this routine.
+- Inventory the candidates first, check that every resolved deletion target is
+  inside this project's `.codex/acceptance-image/`, and check that no running app
+  uses a targeted installation. Use native PowerShell file operations or a
+  repository cleanup tool with explicit containment checks; never broad-drive
+  deletion. Record retained batches, reclaimed bytes and free disk space in
+  the handoff. This is a delivery/low-space maintenance rule, not a scheduled
+  background task.
+- Run `powershell -File scripts/acceptance-cleanup.ps1` to preview the retained
+  batches and exact file list; after reviewing it, run the same command with
+  `-Apply`. The script keeps three batches and refuses cleanup of a running
+  acceptance installation. Its receipt is `cleanup-latest.json` in the ignored
+  evidence directory. Protect an active upgrade baseline manually if it falls
+  outside those three batches; do not delete it before its verification ends.
 
 ## Required release commands
 

@@ -3,6 +3,8 @@
 //! The storage API is intentionally independent from Tauri and HTTP. Both
 //! hosts can construct a [`Storage`] and call the same repository methods.
 
+mod app_updates;
+
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},

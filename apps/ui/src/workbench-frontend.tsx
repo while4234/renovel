@@ -2,6 +2,7 @@ import { useEffect, useRef, type MouseEvent } from "react";
 import { createWorkbenchBridge, type WorkbenchBridge } from "./workbench-bridge";
 import { isAndroidRuntime, isNativeRuntime, nativeInvoke } from "./native";
 import { workbenchEntry } from "./workbench-entry";
+import { listen } from "@tauri-apps/api/event";
 
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
 type AuthFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -17,6 +18,18 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
   const frameRef = useRef<HTMLIFrameElement>(null);
   const entryRef = useRef(workbenchEntry(window.location.hash));
   const bridgeRef = useRef<WorkbenchBridge | undefined>(undefined);
+  useEffect(() => {
+    if (!isNativeRuntime()) return;
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    void listen("app-update-state", event => {
+      frameRef.current?.contentWindow?.postMessage({ type: "renovel-app-update", status: event.payload }, window.location.origin);
+    }).then(stop => { if (disposed) stop(); else unsubscribe = stop; });
+    const timer = window.setTimeout(() => {
+      void bridgeRef.current?.invoke("app_update_check", { background: true });
+    }, 10_000);
+    return () => { disposed = true; unsubscribe?.(); window.clearTimeout(timer); };
+  }, []);
   useEffect(() => {
     if (!isAndroidRuntime() || !window.visualViewport) return;
     const viewport = window.visualViewport;

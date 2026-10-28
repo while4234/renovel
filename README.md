@@ -62,9 +62,20 @@ Start-Process .\target\release\renovel-native.exe
 ```
 
 The portable executable is `target/release/renovel-native.exe`; it does not
-need a Web server or a separate `127.0.0.1:5173` process. The optional
-`npm.cmd run build:desktop:installer` command attempts the WiX/NSIS installer
-bundle when the Windows packaging tools are available.
+need a Web server or a separate `127.0.0.1:5173` process. Distribution uses
+`npm.cmd run build:desktop:installer`, which creates a per-user NSIS installer
+and its updater signature. Retain the existing updater signing key.
+
+## In-app updates
+
+Windows x64 and Android arm64 check public GitHub Releases from **设置 → 应用更新**.
+Users install version 0.2.0 manually once, then download future versions inside
+the app. Windows installs and restarts; Android opens the system installer for
+confirmation. Existing books, settings and installed voice models are retained.
+Update packages are lightweight and exclude voice model weights.
+
+See [the updater implementation and release workflow](docs/app-updates.md) for
+version preparation, serial native builds, acceptance and publication commands.
 
 ## Neutral acceptance flow
 
@@ -114,7 +125,7 @@ npm.cmd run build:rust
 npm.cmd run release:check
 ```
 
-The bundle is written to `artifacts/private/renovel-0.1.0/` and contains the
+The bundle is written to `artifacts/private/renovel-<version>/` and contains the
 Windows Web server/UI, Windows desktop executable, and the available Android
 arm64 APK. It is intentionally ignored by Git. The command records the exact
 source commit, file sizes, and SHA-256 values without publishing or signing

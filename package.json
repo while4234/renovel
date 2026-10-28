@@ -1,6 +1,6 @@
 {
   "name": "renovel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "description": "Shared Rust runtime and cross-platform novel workspace",
@@ -39,9 +39,13 @@
     "build:android": "node scripts/native-build.mjs android",
     "build:android:release": "node scripts/native-build.mjs android",
     "build:android:debug": "node scripts/native-build.mjs android --debug",
+    "build:android:ui-acceptance": "node scripts/native-build.mjs android --ui-acceptance",
     "tauri": "tauri",
     "build:desktop:installer:full": "node scripts/native-build.mjs windows --full",
-    "build:android:release:full": "node scripts/native-build.mjs android --full"
+    "build:android:release:full": "node scripts/native-build.mjs android --full",
+    "release:prepare": "node scripts/update-release-prepare.mjs",
+    "release:package": "node scripts/update-release-package.mjs",
+    "release:publish": "node scripts/update-release-publish.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.1",

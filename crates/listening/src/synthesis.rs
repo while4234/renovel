@@ -14,14 +14,20 @@ use std::{
 
 static ENGINE_LOCK: Mutex<()> = Mutex::new(());
 pub struct Engine {
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(
+        target_os = "windows",
+        all(target_os = "android", not(feature = "emulator-ui"))
+    ))]
     inner: sherpa_onnx::OfflineTts,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 impl Engine {
     pub fn load(manifest: &TtsModelManifest, path: &Path) -> Result<Self, String> {
         let guard = ENGINE_LOCK.lock().map_err(|_| "语音引擎不可用")?;
-        #[cfg(any(target_os = "windows", target_os = "android"))]
+        #[cfg(any(
+            target_os = "windows",
+            all(target_os = "android", not(feature = "emulator-ui"))
+        ))]
         {
             use sherpa_onnx::*;
             let file = |name: &str| Some(path.join(name).to_string_lossy().into_owned());
@@ -71,10 +77,13 @@ impl Engine {
                 _guard: guard,
             })
         }
-        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        #[cfg(not(any(
+            target_os = "windows",
+            all(target_os = "android", not(feature = "emulator-ui"))
+        )))]
         {
             let _ = (manifest, path, guard);
-            Err("听书目前支持 Windows 和 Android 原生应用".into())
+            Err("此构建未启用语音引擎；安卓模拟器验收包仅用于非语音界面".into())
         }
     }
     pub fn generate(
@@ -85,7 +94,10 @@ impl Engine {
         generation: Arc<AtomicU64>,
         expected: u64,
     ) -> Result<(Vec<f32>, u32), String> {
-        #[cfg(any(target_os = "windows", target_os = "android"))]
+        #[cfg(any(
+            target_os = "windows",
+            all(target_os = "android", not(feature = "emulator-ui"))
+        ))]
         {
             let text = text.replace('\0', "");
             let config = sherpa_onnx::GenerationConfig {
@@ -110,7 +122,10 @@ impl Engine {
             }
             Ok((audio.samples().to_vec(), audio.sample_rate() as u32))
         }
-        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        #[cfg(not(any(
+            target_os = "windows",
+            all(target_os = "android", not(feature = "emulator-ui"))
+        )))]
         {
             let _ = (text, speaker, speed, generation, expected);
             Err("当前平台没有语音引擎".into())

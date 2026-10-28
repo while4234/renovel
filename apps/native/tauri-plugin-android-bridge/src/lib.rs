@@ -286,6 +286,63 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+#[derive(Deserialize)]
+pub struct UpdateInstallStatus {
+    pub state: String,
+    pub message: String,
+}
+
+pub fn host_update_status<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateInstallStatus, String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .update_status()
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        unavailable()
+    }
+}
+
+pub fn host_validate_update<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+    version: &str,
+    version_code: u64,
+    sha256: &str,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .update_package("validateUpdatePackage", path, version, version_code, sha256)
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, path, version, version_code, sha256);
+        unavailable()
+    }
+}
+
+pub fn host_install_update<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+    version: &str,
+    version_code: u64,
+    sha256: &str,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .update_package("installUpdatePackage", path, version, version_code, sha256)
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, path, version, version_code, sha256);
+        unavailable()
+    }
+}
+
 pub fn host_start_listening<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     #[cfg(target_os = "android")]
     return app

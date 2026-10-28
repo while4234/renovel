@@ -26,6 +26,29 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct MobileBridge<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> MobileBridge<R> {
+    pub fn update_package(
+        &self,
+        command: &str,
+        path: &str,
+        version: &str,
+        version_code: u64,
+        sha256: &str,
+    ) -> Result<(), BridgeError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                command,
+                serde_json::json!({
+                    "path":path,"version":version,"versionCode":version_code,"sha256":sha256
+                }),
+            )
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+    pub fn update_status(&self) -> Result<crate::UpdateInstallStatus, BridgeError> {
+        self.0
+            .run_mobile_plugin("getUpdateInstallStatus", serde_json::json!({}))
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
     pub fn open_external_source(&self, url: &str) -> Result<(), BridgeError> {
         self.0
             .run_mobile_plugin::<serde_json::Value>(

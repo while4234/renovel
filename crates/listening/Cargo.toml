@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Only for Android emulator UI acceptance; production packages must not enable it.
+emulator-ui = []
+
 [dependencies]
 runtime-contracts = { path = "../contracts" }
 runtime-core = { path = "../application" }

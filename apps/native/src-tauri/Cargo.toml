@@ -13,6 +13,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # Release builds must embed the compiled web assets instead of loading the
 # development server URL from `tauri.conf.json`.
 custom-protocol = ["tauri/custom-protocol"]
+update-test-source = []
+emulator-ui = ["renovel-listening/emulator-ui", "tauri/devtools"]
 
 [build-dependencies]
 tauri-build = { version = "2.3.0", features = [] }
@@ -35,6 +37,12 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 zeroize.workspace = true
+sha2.workspace = true
+semver = "1.0"
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-updater = "=2.14.0"
 
 [dev-dependencies]
 tempfile = "3.23.0"

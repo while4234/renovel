@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { digest, verifyNativeVoice, apkNativeLibrary } from "./listening-package.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const version = "0.1.0";
+const version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
 const strict = process.argv.includes("--strict");
 if (strict) {
   for (const platform of ["windows", "android"]) {

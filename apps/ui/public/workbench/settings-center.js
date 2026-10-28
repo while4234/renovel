@@ -120,7 +120,8 @@
     page.setAttribute("aria-labelledby", "renovel-settings-title");
     page.innerHTML = [
       '<div class="renovel-settings-shell">',
-      '<header class="renovel-settings-header"><div><p class="renovel-settings-eyebrow">工作空间 / 应用设置</p><h1 id="renovel-settings-title">外观与皮肤</h1><p>选择显示模式，或用本地图片生成桌面与手机皮肤。图片只保存在当前设备。</p></div><button type="button" class="renovel-settings-close" data-busy-control>返回项目</button></header>',
+      '<header class="renovel-settings-header"><div><p class="renovel-settings-eyebrow">工作空间 / 应用设置</p><h1 id="renovel-settings-title">应用设置</h1><p>管理应用更新、显示模式和本机皮肤。图片只保存在当前设备。</p></div><button type="button" class="renovel-settings-close" data-busy-control>返回项目</button></header>',
+      '<section class="renovel-settings-card renovel-app-update" aria-label="应用更新"></section>',
       '<section class="renovel-settings-card renovel-theme-mode-card" aria-labelledby="renovel-theme-mode-title"><div class="renovel-settings-card-heading"><div><h2 id="renovel-theme-mode-title">主题模式</h2><p>跟随系统会根据设备的明暗偏好自动切换。</p></div><div class="renovel-settings-feedback"><span class="renovel-settings-status" role="status" aria-live="polite" aria-atomic="true"></span><span class="renovel-settings-error" role="alert" aria-live="assertive"></span></div></div><div class="renovel-theme-modes" role="group" aria-label="主题模式"><button type="button" class="renovel-mode-button" data-mode="system" data-busy-control>跟随系统</button><button type="button" class="renovel-mode-button" data-mode="light" data-busy-control>日间模式</button><button type="button" class="renovel-mode-button" data-mode="dark" data-busy-control>夜间模式</button><button type="button" class="renovel-mode-button" data-mode="custom" data-busy-control>自定义皮肤</button></div><div class="renovel-custom-picker"><label for="renovel-custom-skin-select"><span>切换到已保存皮肤</span><select id="renovel-custom-skin-select" data-busy-control data-base-disabled="true" disabled><option value="">暂无已保存皮肤</option></select></label><button type="button" class="renovel-custom-apply" data-busy-control data-base-disabled="true" disabled>应用所选皮肤</button></div></section>',
       '<div class="renovel-settings-grid">',
       '<section class="renovel-settings-card renovel-skin-create-card" aria-labelledby="renovel-skin-editor-title"><div class="renovel-settings-card-heading"><div><h2 id="renovel-skin-editor-title">新增自定义皮肤</h2><p>同一焦点会生成 16:9 桌面图和 9:16 手机图。</p></div></div><p class="renovel-editor-mode" hidden></p><form class="renovel-settings-form" novalidate><label class="renovel-upload-field" for="renovel-skin-image"><span class="renovel-upload-title">选择或拖入图片</span><input id="renovel-skin-image" name="image" type="file" accept="image/png,image/jpeg,image/webp" data-busy-control><small class="renovel-upload-filename">PNG、JPEG、WebP，最大 10 MiB</small></label><div class="renovel-skin-previews" aria-label="真实裁剪预览"><div><span>电脑横屏 16:9</span><div class="renovel-skin-preview renovel-skin-preview-desktop" tabindex="0" role="group" aria-label="电脑端裁剪预览，可用方向键移动焦点，加减键缩放"><img alt="电脑端皮肤裁剪预览" draggable="false"></div></div><div><span>手机竖屏 9:16</span><div class="renovel-skin-preview renovel-skin-preview-mobile" tabindex="0" role="group" aria-label="手机端裁剪预览，可用方向键移动焦点，加减键缩放"><img alt="手机端皮肤裁剪预览" draggable="false"></div></div></div><label class="renovel-zoom-field" for="renovel-skin-zoom"><span>焦点缩放 <output class="renovel-skin-zoom-value" for="renovel-skin-zoom">1.00×</output></span><input id="renovel-skin-zoom" class="renovel-skin-zoom" name="scale" type="range" min="1" max="4" step="0.05" value="1" data-busy-control><small class="renovel-skin-focus-hint">拖动预览移动焦点；滚轮、双指或加减键缩放；方向键也可微调。</small></label><section class="renovel-local-preview" aria-labelledby="renovel-local-preview-title" hidden><div class="renovel-local-preview-heading"><strong id="renovel-local-preview-title">本地配色与可读性</strong><span class="renovel-local-tone"></span></div><div class="renovel-palette-swatches" aria-label="图片生成的配色"></div><div class="renovel-readability-preview"><strong>正文阅读预览</strong><p>这段文字用于检查背景、正文、弱化文字和强调色是否清晰。</p><button type="button" tabindex="-1">强调按钮</button></div></section><label for="renovel-skin-name"><span>皮肤名称</span><input id="renovel-skin-name" name="name" type="text" maxlength="60" autocomplete="off" placeholder="例如：海边黄昏" required data-busy-control></label><label for="renovel-skin-description"><span>描述（可选）</span><textarea id="renovel-skin-description" name="description" maxlength="120" rows="2" placeholder="记录这张图片的来源或用途" data-busy-control></textarea></label><div class="renovel-settings-actions"><button type="submit" name="action" value="apply" class="primary renovel-skin-save-apply" data-busy-control>保存并应用</button><button type="submit" name="action" value="save" class="secondary renovel-skin-save-only" data-busy-control>仅保存</button><button type="button" class="secondary renovel-skin-clear" data-busy-control>清空</button></div></form></section>',
@@ -128,6 +129,7 @@
       '</div>',
       '</div>',
     ].join("");
+    window.__RENOVEL_APP_UPDATES__?.mount(page.querySelector(".renovel-app-update"));
   }
 
   function bindPage(page) {
@@ -996,6 +998,9 @@
     runtimeUnsubscribe = null;
   }
 
+  window.addEventListener("renovel-before-update", function (event) {
+    if (editorFile) event.detail.errors.push("请先保存或清空正在编辑的皮肤，再安装更新");
+  });
   window.addEventListener("hashchange", route);
   window.addEventListener("renovel-route-change", route);
   window.addEventListener("resize", positionMount, { passive: true });

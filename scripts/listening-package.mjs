@@ -16,6 +16,7 @@ export async function voiceArchive(root) {
   writeFileSync(`${file}.tmp`, bytes); renameSync(`${file}.tmp`, file); return file;
 }
 export function verifyNativeVoice(root, binary, flavor) {
+  if (binary.includes(Buffer.from("RENOVEL_EMULATOR_UI_ONLY"))) throw new Error("Emulator UI acceptance builds cannot be used as release packages");
   const marker = Buffer.from(`RENOVEL_LISTENING_PACKAGE_${flavor.toUpperCase()}_V1`);
   if (binary.indexOf(marker) < 0) throw new Error(`Native package does not identify itself as ${flavor}`);
   const other = flavor === "full" ? "lite" : "full";

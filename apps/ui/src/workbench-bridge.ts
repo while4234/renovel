@@ -2896,6 +2896,25 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     try {
       const value = record(args);
       switch (command) {
+        case "app_update_prepare": {
+          if (!isNativeRuntime()) throw new Error("请在 Windows 或 Android 应用中更新");
+          const projects = new Set([...automaticExecutions.keys(), ...summaryExecutions.keys(), ...identificationExecutions.keys(), ...rewriteExecutions.keys()]);
+          if (projects.size && value.pause !== true) return result({ activeTasks: true });
+          for (const projectId of projects) {
+            const stopped = await invoke("cancel_pipeline", { projectId }) as LegacyResult;
+            if (!stopped?.success) throw new Error(stopped?.error?.message || "任务暂停失败，请稍后再安装");
+            flushRewriteResumeState(projectId);
+          }
+          return result({ activeTasks: false });
+        }
+        case "app_update_status":
+        case "app_update_check":
+        case "app_update_download":
+        case "app_update_cancel":
+        case "app_update_install": {
+          if (!isNativeRuntime()) throw new Error("请在 Windows 或 Android 应用中更新");
+          return result(await nativeInvoke(command, command === "app_update_check" ? { background: value.background === true } : {}));
+        }
         case "listening_reader_text": {
           const projectId = stringValue(value.projectId);
           const chapterId = stringValue(value.chapterId);

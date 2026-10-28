@@ -5,6 +5,7 @@ mod host_android;
 #[cfg(mobile)]
 use host_android as host;
 mod listening;
+mod updates;
 
 #[cfg(mobile)]
 use renovel_mobile_bridge::init as init_mobile_bridge;
@@ -473,11 +474,18 @@ async fn sync_revoke_device(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "emulator-ui")]
+    eprintln!(
+        "RENOVEL_EMULATOR_UI_ONLY: speech synthesis is disabled for Android emulator acceptance"
+    );
     let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(mobile)]
     let builder = builder.plugin(init_mobile_bridge());
     builder
         .setup(|app| {
+            app.manage(updates::UpdateManager::new(app)?);
             match NativeAppState::initialize(app) {
                 Ok(Some(state)) => {
                     app.manage(state);
@@ -509,6 +517,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            updates::app_update_status,
+            updates::app_update_check,
+            updates::app_update_download,
+            updates::app_update_cancel,
+            updates::app_update_install,
             listening::listening_command,
             listening::listening_snapshot,
             listening::listening_history,

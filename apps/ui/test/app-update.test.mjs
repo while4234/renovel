@@ -1,0 +1,45 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync, createHash, sign } from "node:crypto";
+import { androidVersionCode, manifests, verifyUpdaterSignature } from "../../../scripts/update-release-lib.mjs";
+import { verifyNativeVoice } from "../../../scripts/listening-package.mjs";
+
+function signed(bytes, version) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const keyId = Buffer.alloc(8, 7);
+  const rawKey = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+  const signature = sign(null, createHash("blake2b512").update(bytes).digest(), privateKey);
+  const comment = `timestamp:1\tfile:app.exe\tversion:${version}`;
+  const encodedKey = Buffer.from(`untrusted comment: test\n${Buffer.concat([Buffer.from("Ed"), keyId, rawKey]).toString("base64")}\n`).toString("base64");
+  const encodedSignature = Buffer.from(`untrusted comment: test\n${Buffer.concat([Buffer.from("ED"), keyId, signature]).toString("base64")}\ntrusted comment: ${comment}\n${sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey).toString("base64")}\n`).toString("base64");
+  return { publicKey: encodedKey, signature: encodedSignature };
+}
+
+test("release versions are stable, bounded and ordered numerically", () => {
+  assert.equal(androidVersionCode("0.2.0"), 2000);
+  assert.ok(androidVersionCode("0.10.0") > androidVersionCode("0.9.99"));
+  for (const version of ["0.2", "0.2.0-beta.1", "0.1000.0", "01.2.0", "9999.0.0"]) assert.throws(() => androidVersionCode(version));
+});
+
+test("speech-disabled emulator artifacts are rejected by production release checks", () => {
+  assert.throws(() => verifyNativeVoice(".", Buffer.from("RENOVEL_EMULATOR_UI_ONLY RENOVEL_LISTENING_PACKAGE_LITE_V1"), "lite"), /acceptance builds/);
+});
+
+test("both update manifests describe the same immutable release", () => {
+  const artifact = { name: "app.exe", size: 100, sha256: "a".repeat(64), signature: "signature" };
+  const value = manifests({ version: "0.2.0", notes: "改进", publishedAt: "2026-10-28T00:00:00Z", windows: artifact, android: { ...artifact, name: "app.apk" } });
+  assert.equal(value.windows.version, value.android.version);
+  assert.equal(value.android.versionCode, 2000);
+  assert.equal(value.android.appId, "com.while4234.renovel");
+  assert.match(value.windows.platforms["windows-x86_64"].url, /\/releases\/download\/v0\.2\.0\/app\.exe$/);
+  assert.throws(() => manifests({ version: "0.2.0", windows: { ...artifact, signature: "" }, android: artifact }));
+});
+
+test("release verification rejects tampering, wrong key and version substitution", () => {
+  const bytes = Buffer.from("neutral installer fixture");
+  const fixture = signed(bytes, "0.2.0");
+  assert.doesNotThrow(() => verifyUpdaterSignature(bytes, fixture.signature, fixture.publicKey, "0.2.0"));
+  assert.throws(() => verifyUpdaterSignature(Buffer.from("corrupt"), fixture.signature, fixture.publicKey, "0.2.0"));
+  assert.throws(() => verifyUpdaterSignature(bytes, fixture.signature, fixture.publicKey, "0.3.0"));
+  assert.throws(() => verifyUpdaterSignature(bytes, fixture.signature, signed(bytes, "0.2.0").publicKey, "0.2.0"));
+});

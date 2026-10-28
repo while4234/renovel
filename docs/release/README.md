@@ -1,4 +1,12 @@
-# RENovel 0.1.0 release evidence
+# RENovel release evidence
+
+## Current updater release workflow
+
+Version 0.2.0 adds signed Windows NSIS updates and Android system installation
+from the public `while4234/renovel-releases` repository. Follow
+[the application update guide](../app-updates.md) for the current build,
+acceptance, exact-commit CI, packaging and draft-publication gates.
+The older first-release evidence below is historical and does not replace those gates.
 
 ## Offline listening distribution policy
 
@@ -6,7 +14,7 @@ The first listening release ships a full Windows/Android package with the defaul
 
 Run `npm.cmd run release:check` from a Windows checkout after building the
 server, UI, native executable, and the available Android APK. The command
-writes an ignored bundle below `artifacts/private/renovel-0.1.0/` containing:
+writes an ignored bundle below `artifacts/private/renovel-<version>/` containing:
 
 - `web/renovel-server.exe` and the Vite `web/ui/` static files;
 - `windows-desktop/renovel-native.exe`;
@@ -36,9 +44,9 @@ npm.cmd run build:desktop
 ```
 
 This runs the UI build automatically and writes
-`target/release/renovel-native.exe`. The optional
-`npm.cmd run build:desktop:installer` command creates WiX/NSIS bundles when
-the local packaging tools are available.
+`target/release/renovel-native.exe`. Distribution uses
+`npm.cmd run build:desktop:installer` to create a per-user NSIS installation and
+a version-bound updater signature using the existing private signing key.
 
 The current first-release support decision is evidence-scoped:
 

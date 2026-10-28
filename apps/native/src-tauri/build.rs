@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=RENOVEL_UPDATE_TEST_BASE");
     println!("cargo:rerun-if-env-changed=RENOVEL_PACKAGE_FLAVOR");
     println!("cargo:rerun-if-env-changed=RENOVEL_BUNDLED_VOICE");
     let flavor = std::env::var("RENOVEL_PACKAGE_FLAVOR").unwrap_or_else(|_| "lite".into());
