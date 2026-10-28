@@ -68,7 +68,8 @@ and its updater signature. Retain the existing updater signing key.
 
 ## In-app updates
 
-Windows x64 and Android arm64 check public GitHub Releases from **设置 → 应用更新**.
+Windows x64 and Android arm64 check public releases from **设置 → 应用更新**.
+Choose Gitee (mainland China), GitHub, or automatic selection with Gitee first.
 Users install version 0.2.0 manually once, then download future versions inside
 the app. Windows installs and restarts; Android opens the system installer for
 confirmation. Existing books, settings and installed voice models are retained.

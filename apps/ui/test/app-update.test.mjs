@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createHash, sign } from "node:crypto";
-import { androidVersionCode, manifests, verifyUpdaterSignature } from "../../../scripts/update-release-lib.mjs";
+import { androidVersionCode, manifests, verifyUpdaterSignature, draftReleaseId } from "../../../scripts/update-release-lib.mjs";
 import { verifyNativeVoice } from "../../../scripts/listening-package.mjs";
+import { giteeAssetUrl, assertGiteeReleaseOrder } from "../../../scripts/update-release-gitee.mjs";
 
 function signed(bytes, version) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -25,6 +26,13 @@ test("speech-disabled emulator artifacts are rejected by production release chec
   assert.throws(() => verifyNativeVoice(".", Buffer.from("RENOVEL_EMULATOR_UI_ONLY RENOVEL_LISTENING_PACKAGE_LITE_V1"), "lite"), /acceptance builds/);
 });
 
+test("publication locates an authenticated draft by ID before its tag is public", () => {
+  assert.equal(draftReleaseId([{ id: 42, draft: true, tag_name: "v0.2.0" }], "v0.2.0"), 42);
+  for (const releases of [[], [{ id: 42, draft: true, tag_name: "v0.1.0" }], [{ id: 42, draft: false, tag_name: "v0.2.0" }], [{ id: "42", draft: true, tag_name: "v0.2.0" }]]) {
+    assert.throws(() => draftReleaseId(releases, "v0.2.0"), /draft release/);
+  }
+});
+
 test("both update manifests describe the same immutable release", () => {
   const artifact = { name: "app.exe", size: 100, sha256: "a".repeat(64), signature: "signature" };
   const value = manifests({ version: "0.2.0", notes: "改进", publishedAt: "2026-10-28T00:00:00Z", windows: artifact, android: { ...artifact, name: "app.apk" } });
@@ -32,7 +40,15 @@ test("both update manifests describe the same immutable release", () => {
   assert.equal(value.android.versionCode, 2000);
   assert.equal(value.android.appId, "com.while4234.renovel");
   assert.match(value.windows.platforms["windows-x86_64"].url, /\/releases\/download\/v0\.2\.0\/app\.exe$/);
+  assert.equal(value.windows.platforms["windows-x86_64"].mirrors.gitee, giteeAssetUrl("0.2.0", "app.exe"));
+  assert.equal(value.android.mirrors.gitee, giteeAssetUrl("0.2.0", "app.apk"));
   assert.throws(() => manifests({ version: "0.2.0", windows: { ...artifact, signature: "" }, android: artifact }));
+});
+
+test("Gitee publishing refuses downgrades and unsafe asset names", () => {
+  assert.doesNotThrow(() => assertGiteeReleaseOrder([{tag_name:"v0.3.0",prerelease:true},{tag_name:"v0.2.0",prerelease:false}], "0.2.0"));
+  assert.throws(() => assertGiteeReleaseOrder([{tag_name:"v0.10.0",prerelease:false}], "0.9.0"), /newer stable/);
+  for (const name of ["../secret", "app.exe?token=x", "https://evil.example/app.exe"]) assert.throws(() => giteeAssetUrl("0.2.0", name));
 });
 
 test("release verification rejects tampering, wrong key and version substitution", () => {

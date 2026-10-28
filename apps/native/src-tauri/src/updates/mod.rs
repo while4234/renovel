@@ -1,9 +1,11 @@
 mod manifest;
+mod sources;
 
 use crate::host::NativeAppState;
 use manifest::{Candidate, ReleaseInfo};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use sources::{Source, SourcePreference};
 use std::{
     fs,
     io::Write,
@@ -24,6 +26,8 @@ pub struct UpdateStatus {
     downloaded_bytes: u64,
     last_checked_at: u64,
     message: String,
+    source: SourcePreference,
+    active_source: Option<Source>,
 }
 
 struct Inner {
@@ -37,6 +41,7 @@ pub struct UpdateManager {
     operation: tokio::sync::Mutex<()>,
     cache: PathBuf,
     checked_file: PathBuf,
+    source_file: PathBuf,
 }
 
 impl UpdateManager {
@@ -47,6 +52,8 @@ impl UpdateManager {
         let settings = app.path().app_config_dir()?.join("app-updates");
         fs::create_dir_all(&cache)?;
         fs::create_dir_all(&settings)?;
+        let source_file = settings.join("source.json");
+        let source = SourcePreference::load(&source_file);
         let checked_file = settings.join("last-check");
         let last_checked_at = fs::read_to_string(&checked_file)
             .ok()
@@ -62,6 +69,8 @@ impl UpdateManager {
                     downloaded_bytes: 0,
                     last_checked_at,
                     message: String::new(),
+                    source,
+                    active_source: None,
                 },
                 candidate: None,
                 cancellation: None,
@@ -69,6 +78,7 @@ impl UpdateManager {
             operation: tokio::sync::Mutex::new(()),
             cache,
             checked_file,
+            source_file,
         })
     }
     fn snapshot(&self) -> UpdateStatus {
@@ -112,61 +122,6 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent("RENovel-Updater")
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let url = attempt.url();
-            if attempt.previous().len() > 5 {
-                return attempt.error("too many redirects");
-            }
-            if url.scheme() == "https"
-                && matches!(
-                    url.host_str(),
-                    Some(
-                        "github.com"
-                            | "release-assets.githubusercontent.com"
-                            | "objects.githubusercontent.com"
-                    )
-                )
-            {
-                attempt.follow()
-            } else {
-                attempt.error("untrusted update redirect")
-            }
-        }))
-        .build()
-        .map_err(|_| "无法初始化更新连接".into())
-}
-
-async fn fetch_manifest(url: &str) -> Result<serde_json::Value, String> {
-    let mut response = client()?
-        .get(url)
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|_| "无法连接 GitHub 更新服务，请检查网络后重试")?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err("暂未发布可用的更新信息".into());
-    }
-    if !response.status().is_success() {
-        return Err(format!(
-            "更新服务暂不可用（HTTP {}）",
-            response.status().as_u16()
-        ));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "更新信息下载中断")? {
-        if bytes.len() + chunk.len() > 256 * 1024 {
-            return Err("更新信息超过大小限制".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| "更新信息格式不正确，请稍后重试".into())
-}
-
 #[tauri::command]
 pub async fn app_update_status(app: tauri::AppHandle) -> Result<UpdateStatus, String> {
     let manager = app.state::<UpdateManager>();
@@ -186,6 +141,37 @@ pub async fn app_update_status(app: tauri::AppHandle) -> Result<UpdateStatus, St
 }
 
 #[tauri::command]
+pub async fn app_update_set_source(
+    app: tauri::AppHandle,
+    source: SourcePreference,
+) -> Result<UpdateStatus, String> {
+    let manager = app.state::<UpdateManager>();
+    let _operation = manager
+        .operation
+        .try_lock()
+        .map_err(|_| "更新操作正在进行，请稍候")?;
+    let status = manager.snapshot();
+    if status.state == "installing" {
+        return Err("安装期间不能切换更新源".into());
+    }
+    if status.source == source {
+        return Ok(status);
+    }
+    source.save(&manager.source_file)?;
+    fs::write(&manager.checked_file, "0").map_err(|_| "无法重置更新检查时间")?;
+    Ok(manager.change(&app, |inner| {
+        inner.status.source = source;
+        inner.status.active_source = None;
+        inner.status.last_checked_at = 0;
+        inner.status.downloaded_bytes = 0;
+        inner.status.release = None;
+        inner.status.state = "idle".into();
+        inner.status.message = "更新源已保存，请检查更新".into();
+        inner.candidate = None;
+    }))
+}
+
+#[tauri::command]
 pub async fn app_update_check(
     app: tauri::AppHandle,
     background: Option<bool>,
@@ -196,6 +182,9 @@ pub async fn app_update_check(
         .try_lock()
         .map_err(|_| "更新操作正在进行，请稍候")?;
     let status = manager.snapshot();
+    if status.state == "installing" {
+        return Err("安装期间不能检查或切换更新源".into());
+    }
     if status.platform == "unsupported" {
         return Err("此平台暂不支持应用内更新".into());
     }
@@ -212,8 +201,22 @@ pub async fn app_update_check(
         inner.status.message.clear();
     });
     let result = async {
-        let raw = fetch_manifest(&manifest::endpoint(&status.platform)).await?;
-        manifest::parse(raw, &status.platform, &status.current_version)
+        let mut failures = Vec::new();
+        for &source in status.source.sources() {
+            manager.change(&app, |inner| {
+                inner.status.active_source = Some(source);
+            });
+            let checked = async {
+                let raw = sources::fetch_manifest(source, &status.platform).await?;
+                manifest::parse(raw, &status.platform, &status.current_version, source)
+            }
+            .await;
+            match checked {
+                Ok(candidate) => return Ok(candidate),
+                Err(error) => failures.push(format!("{}：{}", source.label(), error)),
+            }
+        }
+        Err(failures.join("；"))
     }
     .await;
     match result {
@@ -308,21 +311,33 @@ fn verify_package(
     Ok(())
 }
 
-async fn transfer(
+enum TransferError {
+    Network(String),
+    Validation(String),
+}
+
+impl From<&str> for TransferError {
+    fn from(message: &str) -> Self {
+        Self::Validation(message.into())
+    }
+}
+
+async fn download_file(
     app: &tauri::AppHandle,
     manager: &UpdateManager,
     candidate: &Candidate,
-) -> Result<(), String> {
-    let mut response = client()?
+) -> Result<u64, TransferError> {
+    let mut response = sources::client(candidate.source)
+        .map_err(TransferError::Validation)?
         .get(candidate.url.clone())
         .send()
         .await
-        .map_err(|_| "无法下载更新，请检查网络后重试")?;
+        .map_err(|_| TransferError::Network("无法下载更新，请检查网络或切换更新源".into()))?;
     if !response.status().is_success() {
-        return Err(format!(
+        return Err(TransferError::Network(format!(
             "更新包下载失败（HTTP {}）",
             response.status().as_u16()
-        ));
+        )));
     }
     if response
         .content_length()
@@ -337,7 +352,7 @@ async fn transfer(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| "更新下载中断，可以重试")?
+        .map_err(|_| TransferError::Network("更新下载中断，可以重试".into()))?
     {
         downloaded += chunk.len() as u64;
         if downloaded > candidate.info.size {
@@ -352,8 +367,45 @@ async fn transfer(
     }
     file.sync_all().map_err(|_| "更新包保存失败")?;
     drop(file);
+    Ok(downloaded)
+}
+
+async fn transfer(
+    app: &tauri::AppHandle,
+    manager: &UpdateManager,
+    candidate: &Candidate,
+) -> Result<(), String> {
+    let mut candidate = candidate.clone();
+    let downloaded = match download_file(app, manager, &candidate).await {
+        Ok(bytes) => bytes,
+        Err(TransferError::Network(error))
+            if manager.snapshot().source == SourcePreference::Auto =>
+        {
+            let fallback = candidate
+                .from_source(candidate.source.other())
+                .map_err(|_| format!("{error}；备用源尚未提供此版本，请稍后重试"))?;
+            manager.change(app, |inner| {
+                inner.status.active_source = Some(fallback.source);
+                inner.status.downloaded_bytes = 0;
+                inner.status.message = format!(
+                    "{}下载失败，正在改用{}",
+                    candidate.source.label(),
+                    fallback.source.label()
+                );
+                inner.candidate = Some(fallback.clone());
+            });
+            candidate = fallback;
+            download_file(app, manager, &candidate)
+                .await
+                .map_err(|error| match error {
+                    TransferError::Network(message) | TransferError::Validation(message) => message,
+                })?
+        }
+        Err(TransferError::Network(message) | TransferError::Validation(message)) => {
+            return Err(message);
+        }
+    };
     let handle = app.clone();
-    let candidate = candidate.clone();
     let path = manager.cache.join("download.part");
     tauri::async_runtime::spawn_blocking(move || verify_package(&handle, &candidate, &path))
         .await
@@ -374,6 +426,9 @@ pub async fn app_update_download(app: tauri::AppHandle) -> Result<UpdateStatus, 
         .operation
         .try_lock()
         .map_err(|_| "更新操作正在进行，请稍候")?;
+    if manager.snapshot().state == "installing" {
+        return Err("安装期间不能下载更新".into());
+    }
     let candidate = manager.candidate()?;
     let cancellation = CancellationToken::new();
     manager.change(&app, |inner| {
@@ -479,7 +534,7 @@ mod tests {
         let raw = serde_json::json!({"version":"0.2.0","appId":"com.while4234.renovel","versionCode":2000,
             "url":"https://github.com/while4234/renovel-releases/releases/download/v0.2.0/app.apk",
             "size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(bytes))});
-        let candidate = manifest::parse(raw, "android-aarch64", "0.1.0")
+        let candidate = manifest::parse(raw, "android-aarch64", "0.1.0", Source::Github)
             .unwrap()
             .unwrap();
         assert!(verify_hash(bytes, &candidate).is_ok());

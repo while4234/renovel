@@ -518,6 +518,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             updates::app_update_status,
+            updates::app_update_set_source,
             updates::app_update_check,
             updates::app_update_download,
             updates::app_update_cancel,

@@ -2908,12 +2908,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result({ activeTasks: false });
         }
         case "app_update_status":
+        case "app_update_set_source":
         case "app_update_check":
         case "app_update_download":
         case "app_update_cancel":
         case "app_update_install": {
           if (!isNativeRuntime()) throw new Error("请在 Windows 或 Android 应用中更新");
-          return result(await nativeInvoke(command, command === "app_update_check" ? { background: value.background === true } : {}));
+          const args = command === "app_update_check" ? { background: value.background === true }
+            : command === "app_update_set_source" ? { source: value.source } : {};
+          return result(await nativeInvoke(command, args));
         }
         case "listening_reader_text": {
           const projectId = stringValue(value.projectId);

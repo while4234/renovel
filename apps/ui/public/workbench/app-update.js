@@ -44,6 +44,7 @@
     }
     if (!card) return;
     var focused = document.activeElement && document.activeElement.dataset.updateAction;
+    var sourceFocused = document.activeElement && document.activeElement.id === "renovel-update-source";
     card.replaceChildren();
     var heading = node("div", "", "renovel-update-heading");
     heading.append(node("h2", "应用更新"), node("span", state ? "当前版本 " + state.currentVersion : "读取版本中…", "renovel-update-current"));
@@ -54,6 +55,18 @@
       return;
     }
     var phase = state.state;
+    var sourceNames = { gitee: "Gitee 国内源", github: "GitHub", auto: "自动选择（优先国内源）" };
+    var sourceField = node("div", "", "renovel-update-source");
+    var sourceLabel = node("label", "更新源"); sourceLabel.htmlFor = "renovel-update-source";
+    var sourceSelect = node("select"); sourceSelect.id = "renovel-update-source";
+    ["auto", "gitee", "github"].forEach(function (value) {
+      var option = node("option", sourceNames[value]); option.value = value; sourceSelect.append(option);
+    });
+    sourceSelect.value = state.source || "auto";
+    sourceSelect.disabled = busy || ["checking", "downloading", "installing"].includes(phase);
+    sourceSelect.onchange = function () { void run("set_source", { source: sourceSelect.value }); };
+    sourceField.append(sourceLabel, sourceSelect); card.append(sourceField);
+    card.append(node("p", "自动模式优先使用国内源，网络失败时尝试 GitHub。" + (state.activeSource ? " 本次来源：" + sourceNames[state.activeSource] + "。" : ""), "renovel-update-hint"));
     var labels = { idle: "可手动检查新版本，也会每天自动检查一次。", checking: "正在检查更新…", up_to_date: "当前已是最新版本。",
       available: "发现新版本", downloading: "正在下载更新…", ready: "更新包已验证，可以安装。", installing: "正在进入安装流程…", failed: "更新暂未完成，可以重试。" };
     var message = node("p", labels[phase] || "", "renovel-update-status");
@@ -85,14 +98,20 @@
     }
     card.append(controls);
     if (focused) { var replacement = card.querySelector('[data-update-action="' + focused + '"]'); if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true }); }
+    else if (sourceFocused && !sourceSelect.disabled) sourceSelect.focus({ preventScroll: true });
   }
-  async function run(command) {
+  async function run(command, args) {
     if (busy && command !== "cancel") return;
     localError = "";
     busy = true;
     render();
     try {
       if (command === "refresh") await refresh();
+      else if (command === "set_source") {
+        needsPause = false;
+        setState(await invoke("app_update_set_source", args));
+        setState(await invoke("app_update_check", { background: false }));
+      }
       else if (command === "install") {
         var preparation = { errors: [], promises: [] };
         window.dispatchEvent(new CustomEvent("renovel-before-update", { detail: preparation }));

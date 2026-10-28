@@ -4,9 +4,16 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 export const repository = "while4234/renovel-releases";
+export const giteeRepository = "RondleLiu/renovel-releases";
 export const applicationId = "com.while4234.renovel";
 export const androidSigner = "9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7";
 export const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+
+export function draftReleaseId(releases, tag) {
+  const release = releases.find(item => item.tag_name === tag);
+  if (!release || release.draft !== true || !Number.isSafeInteger(release.id) || release.id < 1) throw new Error("Expected an uploaded draft release for this tag");
+  return release.id;
+}
 
 export function androidVersionCode(version) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) throw new Error("Use a stable major.minor.patch version");
@@ -31,15 +38,17 @@ export function verifyUpdaterSignature(bytes, signature, publicKey, version) {
 }
 
 export function manifests({ version, notes, publishedAt, windows, android }) {
+  androidVersionCode(version);
   const base = `https://github.com/${repository}/releases/download/v${version}/`;
+  const mirror = `https://gitee.com/${giteeRepository}/releases/download/v${version}/`;
   const common = { version, notes, pub_date: publishedAt };
   for (const artifact of [windows, android]) {
     if (!/^[\w.-]+$/.test(artifact.name) || artifact.size < 1 || artifact.size > 512 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new Error("Invalid release artifact");
   }
   if (!windows.signature) throw new Error("A Windows updater signature is required");
   return {
-    windows: { ...common, platforms: { "windows-x86_64": { url: base + windows.name, signature: windows.signature, size: windows.size, sha256: windows.sha256 } } },
-    android: { ...common, appId: applicationId, versionCode: androidVersionCode(version), url: base + android.name, size: android.size, sha256: android.sha256 },
+    windows: { ...common, platforms: { "windows-x86_64": { url: base + windows.name, mirrors: { gitee: mirror + windows.name }, signature: windows.signature, size: windows.size, sha256: windows.sha256 } } },
+    android: { ...common, appId: applicationId, versionCode: androidVersionCode(version), url: base + android.name, mirrors: { gitee: mirror + android.name }, size: android.size, sha256: android.sha256 },
   };
 }
 

@@ -2,7 +2,26 @@
 
 Windows x64 使用 Tauri updater 2.14；Android arm64 使用现有 Kotlin 桥接中的
 PackageInstaller。统一设置页通过受限原生命令调用更新器；Web 不开放安装能力。
-更新服务是公开的 `while4234/renovel-releases` Releases 附件，无需服务器或客户端令牌。
+更新服务是公开的 GitHub `while4234/renovel-releases` 和 Gitee
+`RondleLiu/renovel-releases` 发行版附件，无需服务器或客户端令牌。
+
+## 更新源
+
+设置页可选“自动选择（优先国内源）”“Gitee 国内源”“GitHub”，偏好保存在本机，重启后保留。
+自动模式先检查 Gitee，连接或清单读取失败后检查 GitHub。下载发生网络错误时，只重试
+同一清单里声明的另一来源，保持版本、大小、哈希和签名不变；校验失败直接拒绝安装。
+手动选择只使用指定来源。下载或安装期间不能切换；其他状态切换后清除旧检查结果并重新检查。
+
+Gitee 通过匿名发行版列表选择最新稳定版，再读取该版本的清单附件；预发布不会进入
+正式更新入口。两端共用相同清单和同一批签名安装包，清单含固定版本的 Gitee 附件地址。
+原生层限制仓库、版本路径和 HTTPS 跳转域名（Gitee 的附件跳转至 `foruda.gitee.com`）。
+前端只提交选项名称，不能指定自定义网址或本机安装路径。
+
+Gitee 官方免费附件额度为单附件100MB、单仓库附件总量1GB；当前轻量包约44MB/版。
+发布脚本限制单附件大小；接近仓库总配额时应审核旧版附件再清理，不自动删除已发布版本。
+国内源减少对 GitHub 网络的依赖，但可用性仍受运营商和 Gitee 服务状态影响。
+[额度说明](https://help.gitee.com/questions/Gitee产品配额说明)、
+[官方发行版 API](https://gitee.com/api/v5/swagger)。
 
 ## 用户流程
 
@@ -18,6 +37,15 @@ Android 再次核对实际包名、versionName、versionCode 和已安装 APK �
 数据库中的运行任务/锁，未停止的图片任务或尚在落盘的请求会阻止安装。
 未保存的皮肤编辑必须先保存或清空。
 
+### 本次手机升级验收
+
+为验证第一次应用内升级，另备 `Renovel_0.1.1_phone-update-test.apk` 作为测试起点：
+沿用现有包名和签名、保留正式语音运行库，只将版本设为0.1.1，使用真实公开更新源。
+手动覆盖安装一次后，在“设置 → 应用更新”选择 GitHub，检查并升级到正式0.2.0。
+它作为 GitHub 预发布附件提供，不进入稳定更新入口，也不是停用语音的模拟器验收包。
+若手机已经安装0.2.0或更高版本，直接保留当前版本，等下一版本测试；不要卸载数据或降级。
+真实手机的安装确认、重开后数据和语音功能由用户验证。
+
 ## 发布
 
 加载本机工具链后运行以下步骤。原有 Windows 更新私钥和 Android 签名密钥必须保留，
@@ -31,6 +59,8 @@ npm.cmd run build:android:release
 npm.cmd run check:ci
 npm.cmd run release:check
 npm.cmd run release:package -- docs/release/0.2.0.md
+# 本机首次发布时授权 Gitee（仅发布者需要）：
+npm.cmd run release:auth:gitee
 # 提交、推送并等待该提交 CI 成功后：
 npm.cmd run release:publish -- .codex/acceptance-image/<run>/acceptance-receipt.json
 ```
@@ -38,9 +68,16 @@ npm.cmd run release:publish -- .codex/acceptance-image/<run>/acceptance-receipt.
 `release:prepare` 同步根 npm、workspace 包、Cargo 和 Tauri 版本；Android versionCode
 采用 Tauri 的 major×1000000+minor×1000+patch，限制 minor/patch≤999。
 `release:package` 验证签名绑定版本、APK 证书和实际版本、LITE 标记，生成仅允许附件清单。
-`release:publish` 只使用本机 gh 登录凭据，忽略宿主传入的 GITHUB_TOKEN/GH_TOKEN；
-检查干净工作树、对应提交 CI、源码摘要和验收制品 SHA-256，先上传草稿，再发布最新版本。
-已发布版本不可覆盖；下载校验失败须调查，修复以更高版本发布。
+GitHub 发布使用本机 gh 登录凭据，忽略宿主传入的 GITHUB_TOKEN/GH_TOKEN。
+Gitee 使用仅授权发布仓库 projects 范围的仓库级令牌；授权命令隐藏输入，并用 Windows
+DPAPI 加密保存到当前用户的本机目录。发布脚本可另从 `GITEE_TOKEN` 环境变量读取，
+不打印令牌，也不将令牌加入源码或客户端。不要把令牌放在命令行参数或聊天中。
+
+`release:publish` 检查干净工作树、对应提交 CI、源码摘要和验收制品 SHA-256。
+先上传 GitHub 草稿及 Gitee 预发布，完整校验附件，再开放两边的稳定入口并匿名复核下载。
+Gitee 没有私密 Release 草稿：准备阶段附件公开，但预发布被客户端过滤。两站无法原子
+发布；若第二站发布失败，重新运行同一命令可继续，已发布附件必须与本机验收哈希一致，
+脚本不会覆盖稳定版本。修复安装包须使用更高版本。
 
 验收 JSON 必须包含 `sourceDigest`、`windowsSha256`、`androidSha256`，以及实际结果
 `windowsNative`、`androidNative`、`windowsUpgrade`、`checkCi`。发布要求四项为 `passed`。
@@ -72,6 +109,7 @@ Rust `update-test-source` feature 配合编译期 `RENOVEL_UPDATE_TEST_BASE` 仅
 ## 原生接口
 
 - `app_update_status`：当前版本/平台、状态、发布信息、已下载字节、检查时间和提示。
+- `app_update_set_source(source)`：只接受 auto/gitee/github，保存偏好并清除旧候选；忙碌时拒绝。
 - `app_update_check(background?)`：检查固定端点，保留仍有效的已下载包状态。
 - `app_update_download` / `app_update_cancel`：单任务下载、进度和取消，失败不留下可安装半包。
 - `app_update_install`：仅安装内存中已检查版本对应的固定缓存文件，重复校验并检查运行任务。

@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { digest, github, repository, sourceDigest, androidVersionCode } from "./update-release-lib.mjs";
+import { digest, github, repository, sourceDigest, androidVersionCode, draftReleaseId } from "./update-release-lib.mjs";
+import { giteeToken, prepareGiteeRelease, publishGiteeRelease, giteeAssetUrl, verifyAnonymousFile } from "./update-release-gitee.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
@@ -33,24 +34,36 @@ const runs = JSON.parse(github(["run", "list", "--repo", "while4234/renovel", "-
 if (!runs.some(run => run.headSha === head && run.status === "completed" && run.conclusion === "success")) throw new Error("The exact source commit must pass remote CI before publication");
 const existing = JSON.parse(github(["release", "list", "--repo", repository, "--json", "tagName,isDraft,isPrerelease", "--limit", "100"], root));
 const tag = `v${version}`;
-if (existing.some(release => release.tagName === tag && !release.isDraft)) throw new Error("This version is already published; publish a higher version instead of replacing files");
-for (const release of existing.filter(r => !r.isDraft && !r.isPrerelease && /^v\d+\.\d+\.\d+$/.test(r.tagName))) if (androidVersionCode(release.tagName.slice(1)) >= androidVersionCode(version)) throw new Error("Release must be newer than every published stable version");
+const alreadyPublished = existing.some(release => release.tagName === tag && !release.isDraft);
+if (existing.some(release => release.tagName === tag && release.isPrerelease)) throw new Error("The GitHub tag belongs to a preview release");
+for (const release of existing.filter(r => !r.isDraft && !r.isPrerelease && /^v\d+\.\d+\.\d+$/.test(r.tagName))) if (androidVersionCode(release.tagName.slice(1)) > androidVersionCode(version)) throw new Error("Release must not be older than a published stable version");
 for (const file of receipt.files) if (digest(readFileSync(path.join(output, file.name))) !== file.sha256) throw new Error(`Release asset changed: ${file.name}`);
+const token = giteeToken(root);
 if (!existing.some(release => release.tagName === tag)) github(["release", "create", tag, "--repo", repository, "--draft", "--title", `RENovel ${version}`, "--notes-file", path.join(output, "RELEASE_NOTES.md")], root);
-github(["release", "upload", tag, "--repo", repository, "--clobber", ...receipt.files.map(file => path.join(output, file.name))], root);
-const uploaded = JSON.parse(github(["api", `repos/${repository}/releases/tags/${tag}`], root));
+if (!alreadyPublished) github(["release", "upload", tag, "--repo", repository, "--clobber", ...receipt.files.map(file => path.join(output, file.name))], root);
+// GitHub's tag endpoint only resolves published releases. List authenticated
+// drafts, then verify by ID before making any release public.
+const releasePages = JSON.parse(github(["api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`], root));
+const releaseId = alreadyPublished ? releasePages.flat().find(release => release.tag_name === tag)?.id : draftReleaseId(releasePages.flat(), tag);
+const uploaded = JSON.parse(github(["api", `repos/${repository}/releases/${releaseId}`], root));
 for (const file of receipt.files) {
   const asset = uploaded.assets.find(asset => asset.name === file.name);
   if (!asset || asset.state !== "uploaded" || asset.digest !== `sha256:${file.sha256}`) throw new Error(`Uploaded asset failed verification: ${file.name}`);
 }
-github(["release", "edit", tag, "--repo", repository, "--draft=false", "--latest"], root);
+// Gitee has previews, not private release drafts. Upload and anonymously verify
+// every attachment while prerelease=true; clients explicitly ignore previews.
+const giteeRelease = await prepareGiteeRelease(token, receipt, output);
+if (!alreadyPublished) github(["release", "edit", tag, "--repo", repository, "--draft=false", "--latest"], root);
+await publishGiteeRelease(token, giteeRelease);
 for (const file of receipt.files) {
   const url = `https://github.com/${repository}/releases/download/${tag}/${file.name}`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
-  if (!response.ok || digest(Buffer.from(await response.arrayBuffer())) !== file.sha256) throw new Error(`Published download verification failed: ${file.name}`);
+  await verifyAnonymousFile(url, file.sha256, ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
+  await verifyAnonymousFile(giteeAssetUrl(version, file.name), file.sha256, ["gitee.com", "foruda.gitee.com"]);
 }
 for (const file of ["latest.json", "android-latest.json"]) {
   const response = await fetch(`https://github.com/${repository}/releases/latest/download/${file}`);
   if (!response.ok || (await response.json()).version !== version) throw new Error(`Latest endpoint does not resolve to ${version}`);
 }
-console.log(`Published and verified https://github.com/${repository}/releases/tag/${tag}`);
+const giteePublic = await fetch("https://gitee.com/api/v5/repos/RondleLiu/renovel-releases/releases?per_page=20", { signal: AbortSignal.timeout(30_000) });
+if (!giteePublic.ok || !(await giteePublic.json()).some(release => release.tag_name === tag && release.prerelease === false)) throw new Error("Gitee stable discovery endpoint does not contain the published release");
+console.log(`Published and verified GitHub and Gitee: ${tag}`);
