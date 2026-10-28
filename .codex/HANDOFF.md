@@ -3,13 +3,13 @@
 Last updated: 2026-10-28 Asia/Shanghai
 Project root: C:/Users/RondleLiu/.codex/worktrees/offline-listening/reNovel
 Branch: codex/offline-listening
-Status: in_progress
+Status: ready_for_review
 
 ## Current Goal
 Deliver offline Chinese listening and the user's follow-up fixes: external official links, useful voice choice, configurable ahead-of-play synthesis without visible queue statistics. First listening release FULL; later builds LITE unless explicitly requested full.
 
 ## Current Position
-Implementation and serial Windows/Android lightweight builds are complete. Final Windows package is installed and functional smoke passed. check:ci passed. Release server build and release:check passed; commit/push/exact-commit CI remain.
+Implementation and serial Windows/Android lightweight builds are complete. Final Windows package is installed and functional smoke passed. check:ci, release server build and release:check passed. Implementation commit:85ed5db. Exact delivery HEAD, push state and terminal CI result are maintained in the ignored delivery.json beside the acceptance receipt.
 
 ## Recent Actions
 - Single shared reader and native session, sherpa2.0.1, Android Media3 service, player/read-along, secure model management and full/lite packaging implemented.
@@ -37,9 +37,9 @@ Implementation and serial Windows/Android lightweight builds are complete. Final
 - The original D:/workspace/reNovel checkout has concurrent updater development. This worktree excludes it; do not overwrite or stage updater changes there. Shared toolchains are junctions; Cargo target is independent in the task-owned listening-isolated-target cache. No subagents used.
 
 ## Next Steps
-1. Review/stage only listening work in this worktree; all local gates passed.
-2. Update evidence/notes, commit and push HEAD to origin/main without force. Follow exact commit CI to terminal.
-3. Deliver final lightweight NSIS/APK and hashes; state the Android UI acceptance limit.
+1. Review delivery.json for exact delivered commit and CI conclusion.
+2. User-owned Android native UI/background/media/performance verification remains.
+3. Future releases default to lightweight packages; retain model/progress data and this task's isolated source until concurrent updater work is reconciled.
 
 ## Notes For Next Session
 - Source .codex/toolchains/env.ps1; prepend local node-v24.19.0-win-x64. Native builds must stay serial.
