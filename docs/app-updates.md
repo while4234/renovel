@@ -79,6 +79,11 @@ Gitee 没有私密 Release 草稿：准备阶段附件公开，但预发布被�
 发布；若第二站发布失败，重新运行同一命令可继续，已发布附件必须与本机验收哈希一致，
 脚本不会覆盖稳定版本。修复安装包须使用更高版本。
 
+若发布机器已经配置 `HTTP_PROXY` / `HTTPS_PROXY`，但 Node 下载 GitHub 附件仍超时，
+可在执行发布命令的终端设置 `$env:NODE_USE_ENV_PROXY='1'`，让 Node 使用现有代理环境。
+这只影响本机发布进程，不修改系统网络设置；重试发布会复核已发布文件，不覆盖稳定附件。
+本次已验证此恢复流程。[Node 官方说明](https://nodejs.org/api/cli.html)
+
 验收 JSON 必须包含 `sourceDigest`、`windowsSha256`、`androidSha256`，以及实际结果
 `windowsNative`、`androidNative`、`windowsUpgrade`、`checkCi`。发布要求四项为 `passed`。
 截图、尺寸/DPR/safe-area、测试步骤、日志和已知限制保存在同目录。只记录实际结果，
