@@ -9,6 +9,7 @@ members = [
   "crates/storage",
   "crates/text",
   "crates/templates",
+  "crates/listening",
   "apps/server",
   "apps/native/src-tauri",
   "apps/native/tauri-plugin-android-bridge",

@@ -1,52 +1,47 @@
 # Project Handoff
 
-Last updated: 2026-10-28 01:36 Asia/Shanghai
-Project root: D:/workspace/reNovel
-Branch: main
-Status: done
+Last updated: 2026-10-28 Asia/Shanghai
+Project root: C:/Users/RondleLiu/.codex/worktrees/offline-listening/reNovel
+Branch: codex/offline-listening
+Status: in_progress
 
 ## Current Goal
-Deliver configurable character-merge input budgets (default 50,000) and a per-task text-model selector defaulting to the summary model.
+Deliver offline Chinese listening and the user's follow-up fixes: external official links, useful voice choice, configurable ahead-of-play synthesis without visible queue statistics. First listening release FULL; later builds LITE unless explicitly requested full.
 
 ## Current Position
-Implementation, targeted regressions, serial native builds/installations, both native UI matrices, full check:ci and post-native release:check are complete. The real 964-chapter/4,283-character task completed at 0%/50,000 with the default summary model. All 71 final suggestions were independently reviewed: 27 selected, 44 excluded or unconfirmed, saved and reopened in the installed UI. No new merge was applied. Implementation `cefe662` is pushed and its exact-commit CI passed: https://github.com/while4234/renovel/actions/runs/40549682418. Final documentation checkpoint SHA/CI are recorded in ignored delivery.json.
+Implementation and serial Windows/Android lightweight builds are complete. Final Windows package is installed and functional smoke passed. check:ci passed. Release server build and release:check passed; commit/push/exact-commit CI remain.
 
 ## Recent Actions
-- Added optional inputTokenLimit/modelId. New tasks default50,000; old snapshots missing the budget retain10,000. Task model ID/revision and budget survive resume/retry/restart.
-- All analysis stages pack complete requests at85%; removed24-character/20-pair caps. Recount every retry; output8192 and excerpts unchanged.
-- Production-planner comparison of identical4,283 real cards:10,000 ->104 discovery batches/max62 cards;50,000 ->8/max593. Both cover every card exactly once within85%.
-- Installed Windows restart retained8 completed batches, model/revision and50,000. Continued same task; format-error splitting exercised.
-- Provider timeout retained 16 completed batches; native resume finished 35 active batches (8 discovery/26 cross/1 verify), plus 10 superseded parents. Highest estimated input 42,522; reported 39,766. Native checkbox uncheck/recheck and reopening preserved the audited 27 choices.
-- Explicit Gemini/100,000 on an existing24-chapter/40-character project completed2 batches/2 suggestions.5% admitted8 cards. Close/reopen retained one unchecked choice and the task model/budget. Fresh configuration reset to default summary model/50,000.
-- Original projects, summaries, characters, occurrences, prior72 merges, global config and model records are unchanged. No new merge applied.
-- Preserved the concurrent scene-annotation fix and CI repair through aab1ccf; that task is done.
+- Single shared reader and native session, sherpa2.0.1, Android Media3 service, player/read-along, secure model management and full/lite packaging implemented.
+- Prefetch 1–8 (default3), 28/56-grapheme fragments, same-model warm speaker switching, hidden diagnostics. Official-source links open the system browser. Kokoro chooser has official zf identities, same-text auditions, favorites, search and personal notes; no invented official style labels.
+- Fixed overlay sizing after desktop breakpoint transitions, preference storage failure handling and optional skin-cache quota failure. Android packaging now includes license notices and verifies their presence.
+- Windows: 47 screenshots across 5 native WebView2 CSS sizes, four themes and 320x280 dialogs; final installed UI hashes identical, two final package spot-check screenshots, repeated functional smoke passed. Additional phone-size captures are Windows-only supplemental evidence.
+- Windows full-to-lite upgrade preserved29 model/progress file hashes; restart stays idle and preserves prefetch. Default cold audio1.266s/native RSS increase145MiB; prior30-minute run completed without sampled buffering/errors. Kokoro warm speaker switch had0ms model reload.
+- User confirmed speech works on their phone and explicitly requested no more emulator speech tests. New Android UI screenshots and real-device background/media/performance tests remain unobserved here.
 
 ## Changed / Relevant Files
-- crates/domain/src/illustrations/merging.rs; crates/providers/src/token_budget.rs; crates/application/src/character_merging.rs: defaults, legacy snapshots and full-input packing.
-- apps/server/src/illustrations/smart_merge.rs and smart_merge/tests.rs: selected saved text model and send/retry guards.
-- apps/ui/src/illustrations/smart-character-merge.*: model/token configuration and task display.
-- Contracts, generated bundle, application/storage/UI tests and cache-version assertions.
-- docs/character-intelligent-merge-plan.md; GIT_NOTES.md: final acceptance evidence and package SHA-256 values.
+- crates/listening, crates/application/src/reader.rs, crates/contracts/src/listening.rs: core, shared text and contracts.
+- apps/native/src-tauri/src/listening*, tauri-plugin-android-bridge/ListeningService.kt: native hosts.
+- apps/ui/src/listening, contracts/tts-catalog.json, scripts/*listening*, scripts/native-build.mjs: UI/models/packages.
+- docs/offline-listening.md, AGENTS.md, docs/release/README.md, GIT_NOTES.md: policy, evidence and limits.
 
 ## Validation
-- Serial desktop installer, Android arm64 release and release:check passed; both freshly installed artifacts launched.
-- 73 indexed native screenshots cover full config/review matrices and four themes; Android model picker, numeric IME and 320x280 scrolling passed. Windows 768 clamps to 944; restored 1280x800/custom and Android 390x844/dark. Temporary Android desktop-read bridge and task-owned reverse ports removed.
-- Targeted application6/provider3/storage5/server3 tests passed. Real Chrome regression1 passed/0 skipped, repeated after native acceptance.
-- Final check:ci passed: UI315 passed/120 optional browser skips, skin25 passed, Rust507 passed/1 existing ignored/0 failed, lint/typecheck/contracts/server/UI build. Separately Chrome regression1 passed/0 skipped; post-native release:check passed. First attempt failed on stale local-workspace Rust metadata; cleaned all local workspace dev artifacts and reran the complete gate, without changing source.
-- Installed APK matches package hash. Installed NSIS EXE differs from portable only by3 bundle-marker bytes (NSS versus UNK).
+- Final serial desktop installer and Android arm64 release builds passed. Installed final Windows smoke and UI byte-equivalence passed.
+- Initial full check stopped on CRLF contract-file checkout differences; generate:contracts fixed it with no semantic diff. Rerun passed: UI320/120 optional browser skips, skin26, Rust521/1 existing ignored, zero failures, server/UI build.
+- No Android native-layout acceptance claimed. API35/37 ARM translation fails in ONNX initialization before UI; the user owns handset functional acceptance.
+- Evidence (ignored): D:/workspace/reNovel/.codex/acceptance-image/20261028-offline-listening/; acceptance-receipt.json, windows-final-screenshot-index.json, windows-delivery-functional-smoke.json, windows-delivery-ui-equivalence.json, packages/final-sha256.json.
+- Final LITE SHA256: portable `398e4b9872df95198a6f9649c26dca1141bc23717387ab9949857c51cb815eed`; NSIS `72542654669790614023f13d10b24ec5ce8e43b1f96af38df941861e99837631`; APK `f89910a61ec7d74073b5e3fef7acc24a1af113d66be67e4eb14d585789e52c0a`. Installed NSIS executable has a separate bundle-marker hash `3a75e9cc2d3a2763307ddc225cdc7bf94e8a9e1db80ec167e1e20dc31592930e`.
 
 ## Blockers / Risks
-- No implementation or acceptance blocker. The reviewed draft is saved without applying additional merges; the prior 72 confirmed merges remain byte-for-byte unchanged.
-- Model suggestions still require human review, especially mixed historical generic records. No whole-book accuracy/recall percentage is claimed. Android business functionality is user-owned.
-- Do not run Cargo from another checkout against the same target directory; this caused stale metadata collisions.
+- New Android native layout is unobserved. Do not relabel Windows phone-width screenshots or handset speech confirmation as Android layout acceptance.
+- The original D:/workspace/reNovel checkout has concurrent updater development. This worktree excludes it; do not overwrite or stage updater changes there. Shared toolchains are junctions; Cargo target is independent in the task-owned listening-isolated-target cache. No subagents used.
 
 ## Next Steps
-1. User can inspect the saved 27-selection draft in the installed Windows app; no additional merge was applied by this configuration task.
-2. Android business-function testing remains user-owned; layout and keyboard acceptance are complete.
-3. For future source changes, follow serial native builds and full check:ci before pushing; consult the final delivery receipt for the exact accepted head.
+1. Review/stage only listening work in this worktree; all local gates passed.
+2. Update evidence/notes, commit and push HEAD to origin/main without force. Follow exact commit CI to terminal.
+3. Deliver final lightweight NSIS/APK and hashes; state the Android UI acceptance limit.
 
 ## Notes For Next Session
-- Evidence: .codex/acceptance-image/20261027-character-merge-token-limit/ (ignored). acceptance-receipt.json, native-image-index.json, review-selection-receipt.json and data-preservation.json contain final observations. Source chapters/audit helpers remain ignored. Immutable packages and all SHA-256 values are in the receipt and GIT_NOTES.md.
-- Installed Windows is evidence-root/installed-windows/renovel-native.exe; CDP9367/current API11872. It shows the saved review draft. Android emulator-5556/CDP9377 is restored to its own backend, 390x844/DPR1/dark; no analysis is running.
-- Sky native resize: system menu,11px/arrow,1px/Ctrl+arrow. Pass refreshed Window explicitly to JS helpers after restart; old closures retain stale handles.
-- Existing watch-ci.py obtains gh credentials through the Git helper without printing them; inherited GITHUB_TOKEN is invalid. No subagents used.
+- Source .codex/toolchains/env.ps1; prepend local node-v24.19.0-win-x64. Native builds must stay serial.
+- Installed Windows app: evidence/installed-windows/renovel-native.exe, CDP9378. Uses existing app data; never change user manuscripts. Test favorites were removed and default prefetch3 restored.
+- Final package filenames: packages/windows-final-lite-setup.exe, windows-final-lite-portable.exe, android-final-lite.apk. Prior FULL verification packages also remain in evidence for upgrade provenance.

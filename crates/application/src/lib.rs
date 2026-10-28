@@ -11,6 +11,7 @@ pub mod character_merging;
 mod export;
 pub mod illustrations;
 mod pipeline;
+pub mod reader;
 mod remote;
 mod rewrite;
 mod rewrite_plan;

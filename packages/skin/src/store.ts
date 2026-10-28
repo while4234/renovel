@@ -472,8 +472,10 @@ function persistTokenSnapshot(storage: SkinStorage | null, skin: SkinRecord | nu
     }
     const snapshot: TokenSnapshot = { tokens: skin.tokens, tone: skin.tone, skinId: skin.id };
     storage.setItem(SKIN_TOKEN_SNAPSHOT_KEY, JSON.stringify(snapshot));
-  } catch (error) {
-    throw storeFailure("无法保存皮肤颜色快照", error);
+  } catch {
+    // This is only a startup paint cache. The authoritative skin and assets
+    // remain in IndexedDB; a full localStorage must not block reading them.
+    try { storage.removeItem(SKIN_TOKEN_SNAPSHOT_KEY); } catch { /* Storage may be unavailable. */ }
   }
 }
 

@@ -26,6 +26,21 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct MobileBridge<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> MobileBridge<R> {
+    pub fn open_external_source(&self, url: &str) -> Result<(), BridgeError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "openExternalSource",
+                serde_json::json!({"uri":url}),
+            )
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+    pub fn start_listening(&self) -> Result<(), BridgeError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("startListening", serde_json::json!({}))
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
     pub fn open_document(&self, mime_type: Option<&str>) -> Result<MobileDocument, BridgeError> {
         self.0
             .run_mobile_plugin(

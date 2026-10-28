@@ -339,3 +339,5 @@ if (process.argv.includes("--check")) {
 }
 
 await writeIllustrationContract(root, process.argv.includes("--check"));
+const { writeListeningContract } = await import("./listening-contract.mjs");
+await writeListeningContract(root, process.argv.includes("--check"));

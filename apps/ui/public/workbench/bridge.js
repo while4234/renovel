@@ -1740,6 +1740,50 @@
     mergeReaderRestoreLastChapter();
   }
 
+  // A small explicit navigation adapter for the independent native audio session.
+  // Reader navigation never sends pause/start commands or rewrites listening progress.
+  function installListeningReaderAdapter() {
+  window.__RENOVEL_READER__ = {
+    context: async function () {
+      if (!isMergeOutputView()) return null;
+      var projectId = await mergeReaderResolveProjectId();
+      if (!projectId) return null;
+      var chapters = await mergeReaderChapterOrder(projectId);
+      var stage = document.querySelector(".stage-main-view");
+      var title = roleText(stage && stage.querySelector(".chapter-title"));
+      var id = stage && stage.getAttribute("data-renovel-reader-chapter-id");
+      var identified = (chapters || []).find(function (chapter) { return mergeReaderChapterId(chapter) === id; });
+      if (identified && mergeReaderChapterTitle(identified) !== title) id = "";
+      var index = mergeReaderChapterOrderIndex(chapters, title, id);
+      return index < 0 ? null : { projectId: projectId, chapterId: mergeReaderChapterId(chapters[index]) };
+    },
+    open: async function (projectId, chapterId) {
+      if (currentProjectId() !== projectId) location.hash = "#/progress/" + encodeURIComponent(projectId);
+      for (var attempt = 0; attempt < 80; attempt++) {
+        var node = Array.prototype.find.call(document.querySelectorAll(".stage-node"), function (item) { return roleText(item.querySelector(".label-text")).indexOf("合并输出") >= 0; });
+        if (node && !node.classList.contains("is-active")) node.click();
+        if (node && isMergeOutputView() && currentProjectId() === projectId) break;
+        await new Promise(function (resolve) { setTimeout(resolve, 50); });
+      }
+      if (!isMergeOutputView() || currentProjectId() !== projectId) throw new Error("无法打开合并输出，请从项目中进入合并输出页");
+      var chapters = await mergeReaderChapterOrder(projectId);
+      var index = (chapters || []).findIndex(function (chapter) { return mergeReaderChapterId(chapter) === chapterId; });
+      if (index < 0) throw new Error("正在朗读的章节已不存在");
+      mergeReaderSelectChapter(index);
+      // Wait for the final delayed reader scroll reset before sentence positioning.
+      for (var wait = 0; wait < 100; wait++) {
+        await new Promise(function (resolve) { setTimeout(resolve, 50); });
+        var stage = document.querySelector(".stage-main-view");
+        if (stage && stage.getAttribute("data-renovel-reader-chapter-id") === chapterId && !mergeReaderContentState.loading) {
+          await new Promise(function (resolve) { setTimeout(resolve, 220); }); return;
+        }
+      }
+      throw new Error("章节加载超时，请重试");
+    }
+  };
+
+  }
+
   var sceneAnnotationRequestSequence = 0;
   var sceneAnnotationChapterClickInstalled = false;
 
@@ -2046,6 +2090,7 @@
       new MutationObserver(scheduleSceneAnnotations).observe(document.body, { childList: true, subtree: true });
       installSceneAnnotationChapterClicks();
       installMergeReaderChapterClicks();
+      installListeningReaderAdapter();
       window.addEventListener("hashchange", scheduleSceneAnnotations);
       scheduleSceneAnnotations();
       // The legacy Vue stage can replace the workbench root without emitting

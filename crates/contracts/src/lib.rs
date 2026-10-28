@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub mod listening;
 
 pub const CONTRACT_VERSION: &str = "runtime.v1";
 pub const SERVICE_NAME: &str = "renovel-runtime";

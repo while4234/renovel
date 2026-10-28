@@ -143,6 +143,39 @@ test("quota failures use an actionable storage error", async () => {
   );
 });
 
+test("a full optional token cache does not block loading or applying the saved IndexedDB skin", async () => {
+  const databaseName = uniqueDatabaseName("token-cache-quota");
+  const skin = legacySkin();
+  await seedLegacyDatabase(databaseName, skin);
+  const values = new MapStorage();
+  const selection = { schemaVersion: 1 as const, mode: "custom" as const, customSkinId: skin.id, updatedAt: 42 };
+  values.setItem(SKIN_SELECTION_KEY, JSON.stringify(selection));
+  values.setItem(SKIN_TOKEN_SNAPSHOT_KEY, "stale cache");
+  const storage: SkinStorage = {
+    getItem: key => values.getItem(key),
+    removeItem: key => values.removeItem(key),
+    setItem: (key, value) => {
+      if (key === SKIN_TOKEN_SNAPSHOT_KEY) throw new DOMException("quota", "QuotaExceededError");
+      values.setItem(key, value);
+    },
+  };
+  const events = new EventTarget();
+  let changes = 0;
+  events.addEventListener("renovel-skin-change", () => changes++);
+  const repository = new IndexedDbSkinRepository({ databaseName, indexedDbFactory: fakeIndexedDB, storage, eventTarget: events });
+  try {
+    assert.deepEqual(await repository.getSelection(), selection);
+    assert.equal(storage.getItem(SKIN_TOKEN_SNAPSHOT_KEY), null);
+    await repository.setSelection(selection);
+    assert.equal(changes, 1);
+    assert.equal(await (await repository.readAsset(skin.id, "desktop")).text(), "legacy-desktop");
+  } finally {
+    repository.close();
+    await Promise.resolve();
+    await deleteDatabase(databaseName);
+  }
+});
+
 test("IndexedDB quota failures are translated without touching a real browser database", async () => {
   const databaseName = uniqueDatabaseName("quota");
   const repository = new IndexedDbSkinRepository({

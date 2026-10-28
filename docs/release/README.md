@@ -1,5 +1,9 @@
 # RENovel 0.1.0 release evidence
 
+## Offline listening distribution policy
+
+The first listening release ships a full Windows/Android package with the default AISHELL3 voice model. All subsequent releases default to lightweight packages unless the user explicitly requests a full package. Lightweight packages retain the native speech engine but exclude model weights. Both variants preserve their application identity/signature and installed models in persistent application data across upgrades. Kokoro remains an optional download. Never infer a request for full packages from a missing local model.
+
 Run `npm.cmd run release:check` from a Windows checkout after building the
 server, UI, native executable, and the available Android APK. The command
 writes an ignored bundle below `artifacts/private/renovel-0.1.0/` containing:

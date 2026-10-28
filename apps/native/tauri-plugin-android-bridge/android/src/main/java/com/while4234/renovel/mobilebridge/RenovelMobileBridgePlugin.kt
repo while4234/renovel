@@ -72,6 +72,24 @@ class AppearanceArgs {
 
 @TauriPlugin
 class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activity) {
+    @Command
+    fun openExternalSource(invoke: Invoke) {
+        val uri = Uri.parse(invoke.parseArgs(UriArgs::class.java).uri)
+        if (uri.scheme != "https") { invoke.reject("只支持 HTTPS 官方来源"); return }
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+                invoke.resolve(JSObject())
+            } catch (error: Exception) { invoke.reject("无法打开系统浏览器：${error.message}") }
+        }
+    }
+    @Command
+    fun startListening(invoke: Invoke) {
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(activity, Intent(activity, ListeningService::class.java))
+            invoke.resolve(JSObject())
+        } catch (error: Exception) { invoke.reject("无法启动后台听书：${error.message}") }
+    }
     private val executor = Executors.newSingleThreadExecutor()
     private var syncMulticastLock: WifiManager.MulticastLock? = null
     private val memoryCallbacks = object : ComponentCallbacks2 {

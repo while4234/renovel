@@ -4,6 +4,7 @@ mod host;
 mod host_android;
 #[cfg(mobile)]
 use host_android as host;
+mod listening;
 
 #[cfg(mobile)]
 use renovel_mobile_bridge::init as init_mobile_bridge;
@@ -508,6 +509,13 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            listening::listening_command,
+            listening::listening_snapshot,
+            listening::listening_history,
+            listening::listening_models,
+            listening::listening_open_source,
+            listening::listening_model_action,
+            listening::listening_package,
             health,
             runtime,
             ingest_source,
@@ -558,6 +566,10 @@ pub fn run() {
                 && let Some(state) = app_handle.try_state::<NativeAppState>()
             {
                 state.lifecycle.mark_clean();
+                #[cfg(desktop)]
+                let _ = state
+                    .listening
+                    .command(renovel_listening::ListeningCommand::Stop);
             }
         });
 }

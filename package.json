@@ -34,12 +34,14 @@
     "build:rust": "node scripts/run-cargo.mjs build -p renovel-server",
     "build:ui": "npm --prefix apps/ui run build && node scripts/patch-android-release.mjs",
     "build": "npm run build:rust && npm run build:ui",
-    "build:desktop": "npx.cmd tauri build --config apps/native/src-tauri/tauri.conf.json --features custom-protocol --no-bundle --no-sign --ci",
-    "build:desktop:installer": "npx.cmd tauri build --config apps/native/src-tauri/tauri.conf.json --features custom-protocol --no-sign --ci",
-    "build:android": "node scripts/android-build.mjs",
-    "build:android:release": "node scripts/android-build.mjs",
-    "build:android:debug": "node scripts/android-build.mjs --debug",
-    "tauri": "tauri"
+    "build:desktop": "node scripts/native-build.mjs windows --no-bundle",
+    "build:desktop:installer": "node scripts/native-build.mjs windows",
+    "build:android": "node scripts/native-build.mjs android",
+    "build:android:release": "node scripts/native-build.mjs android",
+    "build:android:debug": "node scripts/native-build.mjs android --debug",
+    "tauri": "tauri",
+    "build:desktop:installer:full": "node scripts/native-build.mjs windows --full",
+    "build:android:release:full": "node scripts/native-build.mjs android --full"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.1",

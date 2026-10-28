@@ -24,9 +24,10 @@ async function syncUiAssets() {
   if (!await access(uiDist).then(() => true, () => false)) return;
   await mkdir(androidAssets, { recursive: true });
   // Tauri Android init copies the UI once. Subsequent builds reuse the
-  // generated project, so explicitly refresh the three UI-owned entries on
+  // generated project, so explicitly refresh the UI-owned entries on
   // every build; otherwise the APK can silently embed an older workbench.
-  for (const entry of ["index.html", "assets", "workbench"]) {
+  // Public runtime notices must be packaged on upgrades as well as fresh init.
+  for (const entry of ["index.html", "assets", "workbench", "licenses"]) {
     const source = path.join(uiDist, entry);
     const target = path.join(androidAssets, entry);
     await rm(target, { recursive: true, force: true });
@@ -127,6 +128,37 @@ const normalizeBuildType = (block) => {
 const debugBlock = normalizeBuildType(patched.slice(debugBlockStart, releaseBlockStart));
 const releaseBlockWithSigning = normalizeBuildType(patched.slice(releaseBlockStart, compileStart));
 patched = patched.slice(0, debugBlockStart) + debugBlock + releaseBlockWithSigning + patched.slice(compileStart);
+
+// sherpa's build script cannot discover Tauri's JNI directory from our nested
+// Cargo workspace. Copy the two runtime dependencies after each Rust build,
+// before AGP's existing mergeJniLibFolders dependency runs (also on clean builds).
+const speechStart = "// RENOVEL_SPEECH_RUNTIME_BEGIN";
+const speechEnd = "// RENOVEL_SPEECH_RUNTIME_END";
+const speechRuntime = `${speechStart}
+// Extract compressed native libraries to the app's library directory. This
+// also keeps lightweight downloads small while preserving 16 KiB ELF alignment.
+android { packaging { jniLibs.useLegacyPackaging = true } }
+for (profile in listOf("debug", "release")) {
+    val variant = profile.replaceFirstChar { it.uppercase() }
+    val speechCopy = tasks.register<Copy>("copyRenovelSpeech" + variant) {
+        dependsOn("rustBuildArm64" + variant)
+        from(file("../../../../../../target/aarch64-linux-android/" + profile))
+        include("libsherpa-onnx-c-api.so", "libonnxruntime.so")
+        into(file("src/main/jniLibs/arm64-v8a"))
+    }
+    tasks.matching { it.name == "mergeArm64" + variant + "JniLibFolders" || it.name == "mergeUniversal" + variant + "JniLibFolders" }.configureEach {
+        dependsOn(speechCopy)
+    }
+}
+${speechEnd}`;
+const existingSpeech = patched.indexOf(speechStart);
+if (existingSpeech >= 0) {
+  const end = patched.indexOf(speechEnd, existingSpeech);
+  if (end < existingSpeech) throw new Error("speech runtime Gradle block is incomplete");
+  patched = patched.slice(0, existingSpeech) + speechRuntime + patched.slice(end + speechEnd.length);
+} else {
+  patched += `\n${speechRuntime}\n`;
+}
 
 await writeFile(gradlePath, patched, "utf8");
 await installReleaseNetworkSecurity(path.dirname(gradlePath));

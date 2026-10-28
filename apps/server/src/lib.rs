@@ -3932,56 +3932,7 @@ fn load_chapter_reader(
     chapter_id: &str,
     include_original: bool,
 ) -> Result<serde_json::Value, renovel_storage::StorageError> {
-    let project = storage.get_project(project_id)?;
-    let snapshot = storage.get_project_snapshot(project_id)?;
-    let source_revision =
-        storage.get_source_revision(snapshot.source_id, snapshot.source_revision)?;
-    let split_revision = storage.get_split_revision(snapshot.source_id, snapshot.split_revision)?;
-    let index = storage.split_chapter_index(&split_revision.node_blob_hash)?;
-    let chapter = index
-        .iter()
-        .find(|chapter| chapter.id == chapter_id)
-        .ok_or_else(|| renovel_storage::StorageError::NotFound {
-            entity: "chapter",
-            id: chapter_id.to_owned(),
-        })?;
-    let current = storage
-        .current_rewrite_revision(snapshot.source_id, snapshot.source_revision, chapter_id)?
-        .filter(|revision| revision.split_revision == snapshot.split_revision);
-    let result_text = match current.as_ref() {
-        Some(revision) => storage.read_rewrite_revision_text(revision.id)?,
-        None => String::new(),
-    };
-    let use_result = !result_text.trim().is_empty();
-    let original = if include_original || !use_result {
-        storage.read_split_chapter_text(chapter)?
-    } else {
-        String::new()
-    };
-    let original_hash = &chapter.source_hash;
-    let display_text = if use_result { &result_text } else { &original };
-    let result_hash = current
-        .as_ref()
-        .map(|revision| revision.result_hash.clone());
-    Ok(json!({
-        "project": project,
-        "chapterId": chapter_id,
-        "title": chapter.title,
-        "source": if include_original { json!({"text": original, "hash": original_hash}) } else { serde_json::Value::Null },
-        "sourceHash": original_hash,
-        "result": current.as_ref().map(|revision| json!({
-            "hash": revision.result_hash,
-            "revisionId": revision.id,
-            "qualityStatus": revision.quality_status,
-        })),
-        "displayText": display_text,
-        "sourceType": if use_result { "rewrite" } else { "original" },
-        "wordCount": count_graphemes_non_whitespace(display_text),
-        "resultHash": result_hash,
-        "sourceRevision": source_revision.revision,
-        "splitRevision": split_revision.revision,
-        "textAvailable": true,
-    }))
+    runtime_core::reader::read_chapter(storage, project_id, chapter_id, include_original)
 }
 
 async fn project_workspace(

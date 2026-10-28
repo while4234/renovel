@@ -12,10 +12,19 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { digest, verifyNativeVoice, apkNativeLibrary } from "./listening-package.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const version = "0.1.0";
 const strict = process.argv.includes("--strict");
+if (strict) {
+  for (const platform of ["windows", "android"]) {
+    const receipt = JSON.parse(readFileSync(path.join(root, "target", `listening-package-${platform}.json`), "utf8"));
+    const bytes = readFileSync(path.join(root, receipt.artifact));
+    if (digest(bytes) !== receipt.sha256) throw new Error(`${platform} package changed since flavor verification`);
+    verifyNativeVoice(root, platform === "windows" ? bytes : apkNativeLibrary(bytes), receipt.flavor);
+  }
+}
 const output = path.resolve(
   process.env.PR24_RELEASE_DIR ?? path.join(root, "artifacts", "private", `renovel-${version}`),
 );

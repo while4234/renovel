@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/runtime.ts",
     "./quality": "./src/quality.ts",
-    "./illustration": "./src/illustration.ts"
+    "./illustration": "./src/illustration.ts",
+    "./listening": "./src/listening.ts"
   }
 }

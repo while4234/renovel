@@ -286,6 +286,32 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+pub fn host_start_listening<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .start_listening()
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        unavailable()
+    }
+}
+
+pub fn host_open_external_source<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .open_external_source(url)
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, url);
+        unavailable()
+    }
+}
+
 /// Native-host bootstrap adapters. They let the Rust server hydrate its
 /// process secret store before the local API starts, without exposing a
 /// credential through a WebView return value.

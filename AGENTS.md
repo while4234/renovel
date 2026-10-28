@@ -72,6 +72,11 @@ repository.
 
 ## Required release commands
 
+### Offline listening packages
+
+- The first offline-listening release includes the default AISHELL3 model. After that release, Windows and Android builds MUST default to lightweight packages without model weights. Build full packages only when the user explicitly requests them; missing local models are not authorization to change the variant.
+- Both variants include the speech runtime and share application identity/signing keys. Voice models and listening progress live in persistent application data, outside installation directories and WebView caches. Upgrades reuse them without downloading or overwriting them. Optional Kokoro models are installed separately.
+
 From a clean project checkout with `.codex/toolchains/env.ps1` loaded, run the
 following in order:
 

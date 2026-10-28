@@ -1,0 +1,1192 @@
+[
+  {
+    "id": "vits-icefall-zh-aishell3",
+    "name": "轻量中文女声",
+    "family": "vits",
+    "revision": "1",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-icefall-zh-aishell3.tar.bz2",
+    "sha256": "ab468db3a3308cdd861495e0db2f25d79418a0c00639f74944c7cdf5dd8c6ec1",
+    "downloadBytes": 31559701,
+    "installedBytes": 33000000,
+    "modelFile": "model.onnx",
+    "files": [
+      "model.onnx",
+      "tokens.txt",
+      "lexicon.txt",
+      "speakers.txt",
+      "date.fst",
+      "number.fst",
+      "phone.fst"
+    ],
+    "resourceTier": "轻量",
+    "license": "Apache-2.0",
+    "sourceUrl": "https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/vits.html#aishell3-chinese-multi-speaker-174-speakers",
+    "defaultSpeakerId": 57,
+    "voices": [
+      {
+        "id": 57,
+        "name": "轻量女声 · SSB0534",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "SSB0534",
+        "description": "AISHELL-3 官方元数据：女声、北方方言地区。应用默认音色。"
+      }
+    ]
+  },
+  {
+    "id": "kokoro-int8-multi-lang-v1_1",
+    "name": "Kokoro 中文女声 · INT8",
+    "family": "kokoro",
+    "revision": "1",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2",
+    "sha256": "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c",
+    "downloadBytes": 147052523,
+    "installedBytes": 220000000,
+    "modelFile": "model.int8.onnx",
+    "files": [
+      "model.int8.onnx",
+      "voices.bin",
+      "tokens.txt",
+      "lexicon-zh.txt",
+      "date-zh.fst",
+      "number-zh.fst",
+      "phone-zh.fst",
+      "dict/"
+    ],
+    "resourceTier": "中等",
+    "license": "Apache-2.0",
+    "sourceUrl": "https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html#kokoro-multi-lang-v1-1-chinese-english-103-speakers",
+    "defaultSpeakerId": 3,
+    "voices": [
+      {
+        "id": 3,
+        "name": "中文女声 01",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_001",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 4,
+        "name": "中文女声 02",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_002",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 5,
+        "name": "中文女声 03",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_003",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 6,
+        "name": "中文女声 04",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_004",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 7,
+        "name": "中文女声 05",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_005",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 8,
+        "name": "中文女声 06",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_006",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 9,
+        "name": "中文女声 07",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_007",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 10,
+        "name": "中文女声 08",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_008",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 11,
+        "name": "中文女声 09",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_017",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 12,
+        "name": "中文女声 10",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_018",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 13,
+        "name": "中文女声 11",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_019",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 14,
+        "name": "中文女声 12",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_021",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 15,
+        "name": "中文女声 13",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_022",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 16,
+        "name": "中文女声 14",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_023",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 17,
+        "name": "中文女声 15",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_024",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 18,
+        "name": "中文女声 16",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_026",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 19,
+        "name": "中文女声 17",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_027",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 20,
+        "name": "中文女声 18",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_028",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 21,
+        "name": "中文女声 19",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_032",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 22,
+        "name": "中文女声 20",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_036",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 23,
+        "name": "中文女声 21",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_038",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 24,
+        "name": "中文女声 22",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_039",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 25,
+        "name": "中文女声 23",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_040",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 26,
+        "name": "中文女声 24",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_042",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 27,
+        "name": "中文女声 25",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_043",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 28,
+        "name": "中文女声 26",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_044",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 29,
+        "name": "中文女声 27",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_046",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 30,
+        "name": "中文女声 28",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_047",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 31,
+        "name": "中文女声 29",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_048",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 32,
+        "name": "中文女声 30",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_049",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 33,
+        "name": "中文女声 31",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_051",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 34,
+        "name": "中文女声 32",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_059",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 35,
+        "name": "中文女声 33",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_060",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 36,
+        "name": "中文女声 34",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_067",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 37,
+        "name": "中文女声 35",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_070",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 38,
+        "name": "中文女声 36",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_071",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 39,
+        "name": "中文女声 37",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_072",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 40,
+        "name": "中文女声 38",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_073",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 41,
+        "name": "中文女声 39",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_074",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 42,
+        "name": "中文女声 40",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_075",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 43,
+        "name": "中文女声 41",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_076",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 44,
+        "name": "中文女声 42",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_077",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 45,
+        "name": "中文女声 43",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_078",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 46,
+        "name": "中文女声 44",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_079",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 47,
+        "name": "中文女声 45",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_083",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 48,
+        "name": "中文女声 46",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_084",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 49,
+        "name": "中文女声 47",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_085",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 50,
+        "name": "中文女声 48",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_086",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 51,
+        "name": "中文女声 49",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_087",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 52,
+        "name": "中文女声 50",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_088",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 53,
+        "name": "中文女声 51",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_090",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 54,
+        "name": "中文女声 52",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_092",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 55,
+        "name": "中文女声 53",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_093",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 56,
+        "name": "中文女声 54",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_094",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 57,
+        "name": "中文女声 55",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_099",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      }
+    ]
+  },
+  {
+    "id": "kokoro-multi-lang-v1_1",
+    "name": "Kokoro 中文女声 · 标准",
+    "family": "kokoro",
+    "revision": "1",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2",
+    "sha256": "b78e1ac42b852e839cceaafbe88f66806bf5860992d1d7b9a3f2ad1198427aed",
+    "downloadBytes": 364855331,
+    "installedBytes": 440000000,
+    "modelFile": "model.onnx",
+    "files": [
+      "model.onnx",
+      "voices.bin",
+      "tokens.txt",
+      "lexicon-zh.txt",
+      "date-zh.fst",
+      "number-zh.fst",
+      "phone-zh.fst",
+      "dict/"
+    ],
+    "resourceTier": "较高",
+    "license": "Apache-2.0",
+    "sourceUrl": "https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html#kokoro-multi-lang-v1-1-chinese-english-103-speakers",
+    "defaultSpeakerId": 3,
+    "voices": [
+      {
+        "id": 3,
+        "name": "中文女声 01",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_001",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 4,
+        "name": "中文女声 02",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_002",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 5,
+        "name": "中文女声 03",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_003",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 6,
+        "name": "中文女声 04",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_004",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 7,
+        "name": "中文女声 05",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_005",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 8,
+        "name": "中文女声 06",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_006",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 9,
+        "name": "中文女声 07",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_007",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 10,
+        "name": "中文女声 08",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_008",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 11,
+        "name": "中文女声 09",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_017",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 12,
+        "name": "中文女声 10",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_018",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 13,
+        "name": "中文女声 11",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_019",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 14,
+        "name": "中文女声 12",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_021",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 15,
+        "name": "中文女声 13",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_022",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 16,
+        "name": "中文女声 14",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_023",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 17,
+        "name": "中文女声 15",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_024",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 18,
+        "name": "中文女声 16",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_026",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 19,
+        "name": "中文女声 17",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_027",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 20,
+        "name": "中文女声 18",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_028",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 21,
+        "name": "中文女声 19",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_032",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 22,
+        "name": "中文女声 20",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_036",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 23,
+        "name": "中文女声 21",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_038",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 24,
+        "name": "中文女声 22",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_039",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 25,
+        "name": "中文女声 23",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_040",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 26,
+        "name": "中文女声 24",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_042",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 27,
+        "name": "中文女声 25",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_043",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 28,
+        "name": "中文女声 26",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_044",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 29,
+        "name": "中文女声 27",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_046",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 30,
+        "name": "中文女声 28",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_047",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 31,
+        "name": "中文女声 29",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_048",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 32,
+        "name": "中文女声 30",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_049",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 33,
+        "name": "中文女声 31",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_051",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 34,
+        "name": "中文女声 32",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_059",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 35,
+        "name": "中文女声 33",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_060",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 36,
+        "name": "中文女声 34",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_067",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 37,
+        "name": "中文女声 35",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_070",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 38,
+        "name": "中文女声 36",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_071",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 39,
+        "name": "中文女声 37",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_072",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 40,
+        "name": "中文女声 38",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_073",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 41,
+        "name": "中文女声 39",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_074",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 42,
+        "name": "中文女声 40",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_075",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 43,
+        "name": "中文女声 41",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_076",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 44,
+        "name": "中文女声 42",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_077",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 45,
+        "name": "中文女声 43",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_078",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 46,
+        "name": "中文女声 44",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_079",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 47,
+        "name": "中文女声 45",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_083",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 48,
+        "name": "中文女声 46",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_084",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 49,
+        "name": "中文女声 47",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_085",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 50,
+        "name": "中文女声 48",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_086",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 51,
+        "name": "中文女声 49",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_087",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 52,
+        "name": "中文女声 50",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_088",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 53,
+        "name": "中文女声 51",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_090",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 54,
+        "name": "中文女声 52",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_092",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 55,
+        "name": "中文女声 53",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_093",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 56,
+        "name": "中文女声 54",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_094",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      },
+      {
+        "id": 57,
+        "name": "中文女声 55",
+        "tags": [
+          "女声",
+          "普通话"
+        ],
+        "sourceName": "zf_099",
+        "description": "官方提供编号与样音，未提供单独的风格说明。"
+      }
+    ]
+  }
+]

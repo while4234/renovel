@@ -2896,6 +2896,21 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     try {
       const value = record(args);
       switch (command) {
+        case "listening_reader_text": {
+          const projectId = stringValue(value.projectId);
+          const chapterId = stringValue(value.chapterId);
+          const reader = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/chapters/${encodeURIComponent(chapterId)}/reader`);
+          return result({ text: reader.displayText, contentHash: reader.contentHash });
+        }
+        case "listening_command":
+        case "listening_snapshot":
+        case "listening_history":
+        case "listening_models":
+        case "listening_open_source":
+        case "listening_model_action": {
+          if (!isNativeRuntime()) throw new Error("离线听书需要 Windows 或 Android 原生应用");
+          return result(await nativeInvoke(command, value));
+        }
         case "illustration_request": {
           const response = await illustrationBridge.request(value);
           if (String(value.method ?? "GET").toUpperCase() !== "GET") readCache.invalidate();

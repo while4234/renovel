@@ -286,6 +286,7 @@ impl LifecycleState {
 }
 
 pub struct NativeAppState {
+    pub(crate) listening: Arc<renovel_listening::session::ListeningManager>,
     pub(crate) service: RuntimeService,
     pub(crate) lifecycle: Arc<LifecycleState>,
     api_base: String,
@@ -425,6 +426,8 @@ impl NativeAppState {
                 .map_err(|error| NativeHostError::Storage(error.to_string()))?;
         }
         let service = RuntimeService::with_storage(HostKind::Native, Arc::clone(&storage));
+        let listening = crate::listening::initialize(app, Arc::clone(&storage), data_dir.clone())
+            .map_err(NativeHostError::Storage)?;
         let secrets = Arc::new(PlatformSecretStore::default());
         let sync_identity_ref = renovel_server::sync_identity_reference(
             &storage
@@ -467,6 +470,7 @@ impl NativeAppState {
                 .await;
         });
         Ok(Some(Self {
+            listening,
             service,
             lifecycle: Arc::new(LifecycleState::new(marker, recovered_from_crash)),
             api_base: format!("http://{address}"),

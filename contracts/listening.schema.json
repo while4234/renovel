@@ -1,0 +1,558 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "listening.v1",
+  "$defs": {
+    "SpeechSentence": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer"
+        },
+        "startUtf16": {
+          "type": "integer"
+        },
+        "endUtf16": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "startUtf16",
+        "endUtf16",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "ListeningChapter": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "ListeningSnapshot": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer"
+        },
+        "sentenceIndex": {
+          "type": "integer"
+        },
+        "positionMs": {
+          "type": "integer"
+        },
+        "chapterIndex": {
+          "type": "integer"
+        },
+        "speakerId": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "chapterId": {
+          "type": "string"
+        },
+        "chapterTitle": {
+          "type": "string"
+        },
+        "sourceType": {
+          "type": "string"
+        },
+        "contentHash": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "sentences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SpeechSentence"
+          }
+        },
+        "chapters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ListeningChapter"
+          }
+        },
+        "speed": {
+          "type": "number"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "prefetchSegments": {
+          "type": "integer"
+        },
+        "buffer": {
+          "$ref": "#/$defs/ListeningBuffer"
+        }
+      },
+      "required": [
+        "generation",
+        "sentenceIndex",
+        "positionMs",
+        "chapterIndex",
+        "speakerId",
+        "state",
+        "projectId",
+        "projectName",
+        "chapterId",
+        "chapterTitle",
+        "sourceType",
+        "contentHash",
+        "modelId",
+        "sentences",
+        "chapters",
+        "speed",
+        "error",
+        "notice",
+        "preview",
+        "prefetchSegments",
+        "buffer"
+      ],
+      "additionalProperties": false
+    },
+    "TtsVoice": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sourceName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "tags",
+        "sourceName",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "TtsModelManifest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "modelFile": {
+          "type": "string"
+        },
+        "resourceTier": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "sourceUrl": {
+          "type": "string"
+        },
+        "downloadBytes": {
+          "type": "integer"
+        },
+        "installedBytes": {
+          "type": "integer"
+        },
+        "defaultSpeakerId": {
+          "type": "integer"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "voices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TtsVoice"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "family",
+        "revision",
+        "url",
+        "sha256",
+        "modelFile",
+        "resourceTier",
+        "license",
+        "sourceUrl",
+        "downloadBytes",
+        "installedBytes",
+        "defaultSpeakerId",
+        "files",
+        "voices"
+      ],
+      "additionalProperties": false
+    },
+    "TtsModelStatus": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/TtsModelManifest"
+        },
+        "state": {
+          "type": "string"
+        },
+        "receivedBytes": {
+          "type": "integer"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "manifest",
+        "state",
+        "receivedBytes",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "ListeningBookmark": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "chapterId": {
+          "type": "string"
+        },
+        "contentHash": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "offsetUtf16": {
+          "type": "integer"
+        },
+        "positionMs": {
+          "type": "integer"
+        },
+        "speakerId": {
+          "type": "integer"
+        },
+        "speed": {
+          "type": "number"
+        },
+        "prefetchSegments": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        }
+      },
+      "required": [
+        "projectId",
+        "chapterId",
+        "contentHash",
+        "modelId",
+        "offsetUtf16",
+        "positionMs",
+        "speakerId",
+        "speed"
+      ],
+      "additionalProperties": false
+    },
+    "ListeningCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "start"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "chapterId": {
+              "type": "string"
+            },
+            "offsetUtf16": {
+              "type": "integer"
+            },
+            "restore": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "projectId",
+            "chapterId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "seek"
+            },
+            "chapterId": {
+              "type": "string"
+            },
+            "offsetUtf16": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "chapterId",
+            "offsetUtf16"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "speed"
+            },
+            "speed": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "action",
+            "speed"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "voice"
+            },
+            "modelId": {
+              "type": "string"
+            },
+            "speakerId": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "modelId",
+            "speakerId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "preview"
+            },
+            "modelId": {
+              "type": "string"
+            },
+            "speakerId": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "modelId",
+            "speakerId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "pause"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "resume"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "stop"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "previous"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "next"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "prefetch"
+            },
+            "segments": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            }
+          },
+          "required": [
+            "action",
+            "segments"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ListeningBuffer": {
+      "type": "object",
+      "properties": {
+        "readySegments": {
+          "type": "integer"
+        },
+        "readyMs": {
+          "type": "integer"
+        },
+        "preparingCharacters": {
+          "type": "integer"
+        },
+        "waitMs": {
+          "type": "integer"
+        },
+        "lastSynthesisMs": {
+          "type": "integer"
+        },
+        "lastAudioMs": {
+          "type": "integer"
+        },
+        "lastModelLoadMs": {
+          "type": "integer"
+        },
+        "preparingChapterId": {
+          "type": "string"
+        },
+        "preparingSentence": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "readySegments",
+        "readyMs",
+        "preparingCharacters",
+        "waitMs",
+        "lastSynthesisMs",
+        "lastAudioMs",
+        "lastModelLoadMs",
+        "preparingChapterId",
+        "preparingSentence"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
