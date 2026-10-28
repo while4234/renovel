@@ -3,13 +3,13 @@
 Last updated: 2026-10-28 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: in_progress; 0.2.1 accepted locally, commit/CI/publication remaining
+Status: done; 0.2.1 published and verified, phone functional check remains user-owned
 
 ## Current Goal
 Rename every template-facing 系统破甲 label to 系统提示, diagnose the phone ngrok image failure using the installed desktop default model, and publish the accepted update for the user's phone check.
 
 ## Current Position
-Final production0.2.1 Windows/Android LITE packages are built and accepted. All local gates passed. No current changes are committed/published yet. The source started clean at4acd9815c18b910b2213f0df61deca79c524fc12; previous0.2.0 is public on GitHub and Gitee. New sourceDigest is1a7dc53f4e66ba621630ef6e2382c38aa987011df9598f1e4e92abf4d78c8509.
+Final production0.2.1 Windows/Android LITE packages are published to GitHub and Gitee. All8 attachments per source passed anonymous SHA256 checks; GitHub Windows/Android latest manifests resolve0.2.1 and Gitee stable discovery includesv0.2.1. The user was notified to check GitHub on the phone. Source commitcd5463b241e1dac8cb88890f1a317da9abf55070 is on origin/main; exact CI passed https://github.com/while4234/renovel/actions/runs/40648348926. Final documentation checkpoint/CI are recorded in ignored delivery-final.json. SourceDigest remains1a7dc53f4e66ba621630ef6e2382c38aa987011df9598f1e4e92abf4d78c8509.
 
 ## Recent Actions
 - Updated prompt management, project settings, new-project wizard, React editor/save notice and patch generators. Template bodies, model configuration and internal compatibility fields remain unchanged.
@@ -18,6 +18,7 @@ Final production0.2.1 Windows/Android LITE packages are built and accepted. All 
 - Ngrok evidence includes successful GPT generation243s and590KiB Seedream edit156s, plus incomplete roughly4MiB reference uploads; upstream ClientDisconnect occurs during body/multipart reading. This supports upload-path interruption, not proof of the exact screenshot job or whether phone/tunnel/proxy caused it. No network/provider code was changed.
 - Final builds were serial: Windows production, Android production, Windows size-acceptance config, Android emulator-ui. Production bytes/receipts restored to normal target paths after acceptance builds.
 - Windows signed0.1.1 -> final0.2.1 install/restart passed. Android same-signer baseline downloaded/verified final production0.2.1, opened native confirmation, then cancel returned ready. Final emulator-ui0.2.1 restored for layout;390x844 default restored.
+- Owned update test server8796, desktop debug9384 and Android forward9385/reverse8796 were closed. Production desktop reopened normally and its project page was observed; runtime-cleanup.json.
 - Retention cleanup deleted6 old package/install files,145,818,754bytes, and retained latest3 batches. Previously denied3 files in20261028-app-update remain protected; never reroute that deletion.
 
 ## Changed / Relevant Files
@@ -40,12 +41,12 @@ Final production0.2.1 Windows/Android LITE packages are built and accepted. All 
 - Some networks cannot reach GitHub reliably. Both public sources already work with existing local authorization; no new login is needed. Never print credentials.
 
 ## Next Steps
-1. Commit accepted source/docs to main, push origin/main and inspect exact CI terminal success.
-2. Publish with npm.cmd run release:publish -- .codex/acceptance-image/20261028-template-image-update/acceptance-receipt.json --allow-android-ui-acceptance. Set NODE_USE_ENV_PROXY=1 for this machine's existing proxy. Publisher validates8 anonymous assets per source and both latest manifests; never replace stable assets.
-3. Record publication/CI in delivery-final.json, update final handoff/Git notes, clean test runtime/forwards and reopen production desktop normally. Final phone functional check remains with user.
+1. User checks Settings -> App update -> GitHub on the phone, downloads0.2.1 and confirms the template labels. Do not ask for another manual installation or downgrade0.2.0.
+2. For ngrok failures, compare a single small reference-image upload on stable networking with service logs; verify unknown previous results before resubmitting. The exact failing hop remains unconfirmed.
+3. Future changes require a higher release version and the same serial builds/native acceptance/check:ci/clean commit/exact CI/publication gates. Never overwrite stable assets.
 
 ## Notes For Next Session
 - Load .codex/toolchains/env.ps1 and prepend .codex/toolchains/node-v24.19.0-win-x64; CARGO_INCREMENTAL=0 for full tests. Native builds must remain serial. Clear inherited invalid GITHUB_TOKEN/GH_TOKEN only in network child processes; CLI keyring works.
-- Public repositories: https://github.com/while4234/renovel-releases and https://gitee.com/RondleLiu/renovel-releases. Stable0.2.0 already delivered; target0.2.1 not yet published at this checkpoint. Do not downgrade/uninstall the user's phone.
-- Current production app: evidence-root/installed-windows/renovel-native.exe, CDP9384. Android emulator-5556 uses final UI build and forward9385; adb reverse8796 supports owned test source. HTTP helper PID82672 must be identity-checked before stopping. native.py/ui.py/native-matrix.py provide own-app development inspection only.
+- Public repositories: https://github.com/while4234/renovel-releases and https://gitee.com/RondleLiu/renovel-releases. Stable0.2.1 is published and verified on both sources. Do not downgrade/uninstall the user's phone.
+- Current production app: evidence-root/installed-windows/renovel-native.exe, relaunched normally with no debug listener. Android emulator-5556 retains final UI build at390x844; no owned forwarding/test service remains. native.py/ui.py/native-matrix.py are ignored own-app development helpers, not user release contents.
 - Keep screenshots/logs; clear only reviewed obsolete packages per AGENTS retention. Automatic approval previously rejected3 backup deletions with only “blocked by policy”; no files were deleted by that attempt and no alternate route is authorized.
