@@ -3,13 +3,13 @@
 Last updated: 2026-10-28 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: in_progress; native acceptance and local gates complete, commit/CI/publication pending
+Status: done;0.2.3 published and verified on GitHub and Gitee
 
 ## Current Goal
 Deliver0.2.3 scene random-selection total cap, unlimited required characters with scene-level AND, probability ordering, and persistent project preferences.
 
 ## Current Position
-Final signed production Windows and Android LITE packages are accepted and packaged. No stable0.2.3 release is published yet. Next: commit intended files, push origin/main, wait exact-commit CI, publish to both sources with --allow-android-ui-acceptance, then verify anonymous hashes/discovery and record final URLs.
+Final signed production Windows and Android LITE0.2.3 packages are published to https://github.com/while4234/renovel-releases/releases/tag/v0.2.3 and https://gitee.com/RondleLiu/renovel-releases/releases/tag/v0.2.3. All8 attachments per source passed anonymous SHA256 verification; both GitHub latest manifests resolve0.2.3 and Gitee stable discovery includesv0.2.3. Implementation129d3316f8c769f2fa1cf268aa4bc4245f0b77be is on origin/main; exact CI passed https://github.com/while4234/renovel/actions/runs/40693739393. Final documentation checkpoint/CI is tracked in ignored delivery-final.json; runtime source remains unchanged.
 
 ## Recent Actions
 - Total quota stops in chapter order and retains category priority/random sampling; role filters require all chosen roles in each scene without fallback.
@@ -38,9 +38,9 @@ Final signed production Windows and Android LITE packages are accepted and packa
 - No delivery blocker. Known production Android ONNX startup issue on x86 emulator remains; emulator-ui validates non-speech native UI. Phone business/speech and physical upgrade acceptance remain user-owned.
 
 ## Next Steps
-1. Commit intended source/docs, push origin/main, wait exact CI terminal success.
-2. Set NODE_USE_ENV_PROXY=1 and run npm.cmd run release:publish -- .codex/acceptance-image/20261028-scene-random-limit/acceptance-receipt.json --allow-android-ui-acceptance.
-3. Record both release URLs, anonymous attachment verification and latest update discovery; final docs checkpoint/CI and dev-finish.
+1. User can install0.2.3 from Settings -> App update using Gitee/GitHub/Auto; phone business/speech and physical upgrade remain user-owned.
+2. Final documentation checkpoint and terminal CI result are in delivery-final.json.
+3. Any further package fix requires a higher version; preserve signing identity and never publish emulator-only APKs.
 
 ## Notes For Next Session
 - Load .codex/toolchains/env.ps1, prepend bundled node-v24.19.0-win-x64, set CARGO_INCREMENTAL=0. No builds remain necessary unless source changes.
