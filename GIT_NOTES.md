@@ -1,4 +1,4 @@
-# 2026-10-29 — Background creation, portrait events and complete scene counts (0.2.4 accepted locally)
+# 2026-10-29 — Background creation, portrait events and complete scene counts (0.2.4 delivered)
 
 - Android creation now holds process-owned workflow/worker leases through a separate dataSync foreground service and partial wake lock, preserving the WebView scheduler during work. Covers summary/rewrite, single/batch images and smart merge. Settings exposes service, battery and notification state; listening remains separate.
 - Portrait progress/events show only this round's generation items;75 skipped portraits are hidden and9 generated items remain in native acceptance. Full-project current-revision category counts replace hydrated-page-only totals;7 fixture chapters show21 scenes. Pending chapters no longer count as kept-original; category display names load correctly.
@@ -6,7 +6,8 @@
 - check:ci passed: UI335 passed/126 optional browser skips, skin26, Rust533 passed/1 existing ignored/0failed. Explicit relevant browser/helper20/20 with0skips; targeted workflow61/61; compact workspace route1/1. release:check/release:package passed with final release server rebuilt.
 - Fixture records and credentials cleaned.77/78 original database tables unchanged; sync_meta logical metadata advanced.3340 blobs,27 voice-model files and2 listening files match originals. Android original DB/WAL/SHM restored with hashes,390x844 restored. Evidence: .codex/acceptance-image/20261028-background-creation.
 - Production NSIS SHA256 c6c9e05bb65eedb41dbaf5ca5e403a765a8d1d4178bd7557300cce1b6d7abdbe; APK38e584d18820fa52aae57a9f1db72dcc0c165cd41f1b90a6da8f9f60ad733a7a. UI-only APK af3c6e0f2a0257e2e4f365413253dac68ef7e203788e2b86fda6718dd5b6e0ed. Release sourceDigest ae7b233b61c4f55eaf4dbb0b2d8559892a25359a8c2aeb634515a04a63368d40.
-- Pending: source push/exact CI, dual publication/anonymous verification and retention cleanup. Android15+ dataSync time budget, Doze/vendor limits, force-stop/reboot remain explicit limits. No silent paid-task resubmission.
+- Delivered source commit bd1e2683fdc0cd04f61648db5576ba8cfadf7b90; exact CI passed https://github.com/while4234/renovel/actions/runs/40727434271. Stable release: https://github.com/while4234/renovel-releases/releases/tag/v0.2.4 and https://gitee.com/RondleLiu/renovel-releases/releases (tag v0.2.4, release1251021). Both sources verified all8 anonymous attachment hashes plus stable update discovery; installed production Gitee/GitHub/auto checks passed with the original preference restored. Final documentation commit/CI is recorded in ignored delivery-final.json.
+- Retention cleanup removed8 obsolete0.2.1 package files, reclaimed207087732 bytes and left32179216384 bytes free on D. Kept current background-creation, management-spacing and scene-random-limit batches; screenshots/logs retained. Task mock helpers and idle installer stopped. Android15+ dataSync time budget, Doze/vendor limits, force-stop/reboot remain explicit limits; no silent paid-task resubmission.
 
 # 2026-10-28 — Scene random selection and 0.2.3 delivery
 
