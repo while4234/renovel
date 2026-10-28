@@ -1,3 +1,14 @@
+# 2026-10-28 — Management spacing and 0.2.2 delivery
+
+- Unified prompt/model management configuration-transfer/default/content gutters and header/sidebar padding. Compact headers align left through900px; new-template dialogs reset the legacy5vh margins so footers fit320x280. Audited projects, sync, settings and image tasks; no same edge-padding defect. Cache key updated; source/template/provider data unchanged.
+- AGENTS.md now records the user's standing requirement: accepted higher-version production installers must publish to GitHub and Gitee after exact-commit CI, with anonymous hashes and stable phone update discovery verified. Source push alone is incomplete.
+- Final Windows27/Android27 native captures cover five sizes, four themes, low-height dialogs and other-page audit. Both installed frontends match final management CSS and no prototype styles remain. Android uses the documented speech-disabled emulator UI package only for local layout; production APK retains speech and original signing identity.
+- Signed Windows test-baseline0.1.1 -> final0.2.2 automatic upgrade/restart passed. Final production search, selection, defaults toggle and typed draft/cancel passed; nine templates and defaults retain identical fingerprints. Android verified final APK, entered installer confirmation, cancel returned ready, and final UI/default390x844 restored. Phone functionality/speech remains user-owned.
+- check:ci passed (UI326/120 optional browser skips,skin26,Rust531/1 existing ignored/0failed,lint/typecheck/contracts/server+UI build); explicit management browser regression3/0skips; release:check and release:package passed. Evidence is .codex/acceptance-image/20261028-management-spacing.
+- Production SHA256: NSIS e5997acf875be7d6a99e0f796bb143c52c1ef7742c790fc430fba75427fe5d01; APK72c68a2fdec493d415c269cea869a4354a5f674e46f7852836cb89944720ff2b; portableea98238edaeb0c475474fe4470b91d2599c4cb8c2bb4a624b41958f6fa8f1496. SourceDigest40eba8191932be18b31f0a5c6ce3dd78010d189e3213f6c99762bba5d53992fa. NSIS-installed executable has only the expected three-byte NSS versus UNK bundle-marker difference from portable.
+- Retention removed18 obsolete package/install files and reclaimed893588605bytes. Latest three batches retained: management-spacing, template-image-update, app-update; screenshots/logs remain. Generated packages/runtime data are not staged.
+- Source commit/exact CI and dual-source publication are pending; final delivery will be recorded below and in the batch's ignored delivery receipts.
+
 # 2026-10-28 — System prompt terminology and image-generation diagnosis (0.2.1)
 
 - All template-facing labels now use 系统提示 in prompt management, project settings, new-project wizard, the React editor and save notices. Patch generators and existing UI assertions are synchronized. Stored template bodies/fields and model configuration are unchanged.

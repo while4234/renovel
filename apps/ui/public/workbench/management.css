@@ -5,6 +5,45 @@
   overflow-y: auto;
 }
 
+/* The native transfer controls and defaults are siblings of the Vue page.
+ * Share its gutter and content width even when scoped route CSS loads later. */
+.content-container :is(.prompt-management, .model-management) {
+  --management-gutter: 24px;
+  --management-content-width: 1400px;
+}
+
+.content-container :is(.prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings) {
+  box-sizing: border-box;
+  width: min(calc(100% - 2 * var(--management-gutter)), var(--management-content-width));
+  margin: 12px auto 0 !important;
+}
+
+.content-container :is(.prompt-management, .model-management) .mgmt-page {
+  padding: var(--management-gutter) !important;
+}
+
+.content-container :is(.prompt-management, .model-management) .mgmt-inner {
+  width: 100%;
+  max-width: var(--management-content-width);
+  margin-inline: auto;
+}
+
+.content-container :is(.prompt-management, .model-management) .mgmt-header {
+  min-width: 0;
+  padding: 16px !important;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+
+.content-container :is(.prompt-management, .model-management) .mgmt-actions {
+  flex-wrap: wrap;
+}
+
+.content-container :is(.prompt-management, .model-management) .mgmt-sidebar .mgmt-panel__body {
+  padding: 12px !important;
+}
+
 .content-container :is(.prompt-management, .model-management),
 .content-container:has(:is(.prompt-management, .model-management)) :is(.mgmt-page, .mgmt-inner, .mgmt-body, .mgmt-sidebar, .mgmt-main, .mgmt-panel, .mgmt-panel__body, .main, .detail, .detail-content, .editor) {
   height: auto !important;
@@ -40,7 +79,6 @@
 .renovel-default-settings {
   flex: none;
   min-width: 0;
-  margin: 12px 24px 0;
   border: 1px solid var(--border-default);
   border-radius: 10px;
   background: var(--surface-1);
@@ -133,8 +171,24 @@
   overflow-wrap: anywhere;
 }
 
+@media (min-width: 901px) and (max-width: 1024px) {
+  .content-container :is(.prompt-management, .model-management) { --management-gutter: 16px; }
+}
+
 @media (max-width: 900px) {
-  .renovel-default-settings { margin: 12px 12px 0; }
+  .content-container :is(.prompt-management, .model-management) { --management-gutter: 12px; }
+
+  .content-container :is(.prompt-management, .model-management) .mgmt-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px !important;
+  }
+
+  .content-container :is(.prompt-management, .model-management) .mgmt-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
 
   .content-container:has(:is(.prompt-management, .model-management)) .mgmt-body {
     grid-template-columns: minmax(0, 1fr) !important;
@@ -148,7 +202,6 @@
   .prompt-management .editor-head { flex-wrap: wrap; }
   .prompt-management .head-right { margin-left: auto; }
   .prompt-management .pm-tabs .arco-tabs-tab { padding-inline: 8px; }
-  .prompt-management .mgmt-page { padding: 12px !important; }
   .prompt-management .mgmt-main .mgmt-panel__body--main { padding: 12px !important; }
 }
 
@@ -179,6 +232,9 @@
 .mgmt-dialog.arco-modal {
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 16px);
+  /* The wrapper owns the viewport gutter; the legacy 5vh modal margin would
+   * otherwise push its footer below a keyboard-reduced viewport. */
+  margin: 0 auto !important;
   display: flex;
   flex-direction: column;
 }

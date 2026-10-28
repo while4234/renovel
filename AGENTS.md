@@ -73,6 +73,18 @@ repository.
   cookies, tokens, or private runtime data in either file.
 - After final acceptance, commit all intended source, documentation, and rule
   changes and push the accepted commits to `origin/main`. Do not force-push.
+- Every delivery with new native installation packages must also publish the
+  accepted, signed production Windows and Android packages to **both GitHub
+  and Gitee** using `docs/app-updates.md`. Source push alone is not delivery.
+  This is standing authorization to complete dual-source publication after
+  native acceptance, `check:ci`, release checks, and the exact pushed commit's
+  CI pass, unless the user explicitly requests an unpublished/local-only build.
+- Use a higher release version; never overwrite stable release attachments.
+  Verify anonymous download hashes and stable update discovery on both sources
+  after publication so phone users can detect, download, and install the new
+  release through Settings -> App update. Record both release URLs, version,
+  manifest/package verification, and any remaining phone-owned testing in
+  `.codex/HANDOFF.md` and `GIT_NOTES.md`. Never publish emulator-only APKs.
 - Keep generated packages, databases, screenshots, logs, and test fixtures out
   of Git unless a tracked source file explicitly requires them.
 
