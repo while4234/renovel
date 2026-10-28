@@ -11,6 +11,9 @@
 
 - Delivered implementation cd5463b241e1dac8cb88890f1a317da9abf55070 on origin/main; exact CI passed https://github.com/while4234/renovel/actions/runs/40648348926. Stable0.2.1 is published on GitHub and Gitee; all8 attachments per source passed anonymous SHA256 checks, both GitHub latest manifests resolve0.2.1, and Gitee stable discovery includesv0.2.1. The final documentation checkpoint CI is tracked in ignored delivery-final.json; runtime source remains identical to the accepted release. Owned test server/debug ports/reverse were closed, and the production desktop was reopened normally.
 
+- Additional post-publication template-page review passed in light/dark/system/custom on both installed targets (four screenshots each). Original selections restored and the temporary emulator skin removed. windows-themes.json/android-themes.json supplement the unchanged core size matrices; no source/package changes.
+- Physical-phone acceptance update: the user confirmed0.2.0 ->0.2.1 installed successfully after an initial durable-task guard message; screenshots show Gitee download verification. This resolves the installation report without speculative code changes or a replacement baseline. Other phone business/speech tests are not newly claimed.
+
 # 2026-10-28 — Gitee mirror and selectable update sources
 
 - Added auto/Gitee/GitHub selection in the native updater and shared settings. Preference survives restart. Auto mode tries Gitee first and retries network downloads through the other declared mirror for the exact same version/hash/signature. Manual choice stays fixed; integrity failure rejects installation. HTTPS repository/redirect allowlists, preview filtering, single-operation guards and native-only install boundaries remain enforced.

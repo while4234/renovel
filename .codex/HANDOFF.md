@@ -3,13 +3,13 @@
 Last updated: 2026-10-28 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done; 0.2.1 published and verified, phone functional check remains user-owned
+Status: done; 0.2.1 published and verified, user confirmed physical-phone update success
 
 ## Current Goal
 Rename every template-facing 系统破甲 label to 系统提示, diagnose the phone ngrok image failure using the installed desktop default model, and publish the accepted update for the user's phone check.
 
 ## Current Position
-Final production0.2.1 Windows/Android LITE packages are published to GitHub and Gitee. All8 attachments per source passed anonymous SHA256 checks; GitHub Windows/Android latest manifests resolve0.2.1 and Gitee stable discovery includesv0.2.1. The user was notified to check GitHub on the phone. Source commitcd5463b241e1dac8cb88890f1a317da9abf55070 is on origin/main; exact CI passed https://github.com/while4234/renovel/actions/runs/40648348926. Final documentation checkpoint/CI are recorded in ignored delivery-final.json. SourceDigest remains1a7dc53f4e66ba621630ef6e2382c38aa987011df9598f1e4e92abf4d78c8509.
+Final production0.2.1 Windows/Android LITE packages are published to GitHub and Gitee. All8 attachments per source passed anonymous SHA256 checks; GitHub Windows/Android latest manifests resolve0.2.1 and Gitee stable discovery includesv0.2.1. The user confirmed successful physical-phone installation from0.2.0 to0.2.1; screenshots show the package downloaded and verified through Gitee. Source commitcd5463b241e1dac8cb88890f1a317da9abf55070 is on origin/main; exact CI passed https://github.com/while4234/renovel/actions/runs/40648348926. Final documentation checkpoint/CI are recorded in ignored delivery-final.json. SourceDigest remains1a7dc53f4e66ba621630ef6e2382c38aa987011df9598f1e4e92abf4d78c8509.
 
 ## Recent Actions
 - Updated prompt management, project settings, new-project wizard, React editor/save notice and patch generators. Template bodies, model configuration and internal compatibility fields remain unchanged.
@@ -30,8 +30,10 @@ Final production0.2.1 Windows/Android LITE packages are published to GitHub and 
 ## Validation
 - check:ci passed: UI326/120 optional browser skips,skin26,Rust531/1 existing ignored/0failed,lint/typecheck/contracts/server+UI build. Skips are not native acceptance.
 - release:check and release:package passed. Windows15 and Android18 final native captures cover all sizes, including320x280; all label hit tests/no-overflow checks passed. windows-matrix.json/android-matrix.json record actual screenshot/viewport/DPR/safe-area.
+- Additional four-theme template-page review passed on both installed targets (windows-themes.json/android-themes.json). Original custom Windows and dark Android selections restored; temporary Android skin removed; debug forwarding removed. No source or published package changed.
+- User phone report: first install attempt showed the durable-task guard, then the user confirmed “已经成功安装了没问题了”. No speculative recovery changes or replacement APK were made.
 - Windows template position/content hash smoke passed, clean lifecycle and portrait retained. Before/after fingerprints match78 tables,3339 blobs,27 model files and2 listening files. sources-windows-upgrade-result.json, windows-functional.json, persistence-result.json.
-- Android installer entry and cancel recovery passed; android-installer-confirmation.png and android-install-cancel.json. Physical-phone business/speech/upgrade testing is user-owned, specifically using GitHub.
+- Android installer entry and cancel recovery passed; android-installer-confirmation.png and android-install-cancel.json. The user has now confirmed the real-phone0.2.0 ->0.2.1 update succeeded (Gitee shown in screenshots). Other phone business/speech functionality remains user-owned.
 - SHA256 NSIS:af0999784db94dfac874c761840a13d5fbb21a858a962b157a171c2c659bde04; APK:1f6707110f9954aee9dd43b52423a6bf121861e1fc8345a3ecc5aa467b5cbf93; portable:43789aa826f9239b613f9e0c4c9910f42c40fedf8910ccc2a47bb4fe37a6f0b4.
 - Emulator-only APK5476bdec89b68944e5c795195887c8ca22f65133db5c266c266ddc0cd762a1c1 is never distributed. Publisher checks production speech runtime, signatures and absence of test-source/emulator markers.
 
@@ -41,7 +43,7 @@ Final production0.2.1 Windows/Android LITE packages are published to GitHub and 
 - Some networks cannot reach GitHub reliably. Both public sources already work with existing local authorization; no new login is needed. Never print credentials.
 
 ## Next Steps
-1. User checks Settings -> App update -> GitHub on the phone, downloads0.2.1 and confirms the template labels. Do not ask for another manual installation or downgrade0.2.0.
+1. No replacement baseline is needed: the user confirmed the real-phone update succeeded. Initial installation showed the durable-task guard; the subsequent success resolved that report without code changes. Keep this distinct from an Android installer incompatibility.
 2. For ngrok failures, compare a single small reference-image upload on stable networking with service logs; verify unknown previous results before resubmitting. The exact failing hop remains unconfirmed.
 3. Future changes require a higher release version and the same serial builds/native acceptance/check:ci/clean commit/exact CI/publication gates. Never overwrite stable assets.
 
