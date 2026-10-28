@@ -33,7 +33,7 @@ if (!asset.includes("breakthroughAfter")) {
   const start = asset.indexOf('s(E,{key:"breakthrough"}');
   const end = asset.indexOf('s(E,{key:"identify"}', start);
   if (start < 0 || end < 0) throw new Error("legacy system prompt tab anchor not found");
-  const systemTab = 's(E,{key:"breakthrough"},{title:i(()=>[a("span",pt,[s(r(Me),{size:14}),e[22]||(e[22]=n(" 系统破甲 ",-1))])]),default:i(()=>[a("div",vt,[a("div",{class:"prompt-part-label"},"前置系统提示词"),s(Ve,{modelValue:_.breakthrough,"onUpdate:modelValue":o=>_.breakthrough=o,onBlur:o=>de("breakthrough")},null,8,["modelValue"])]),a("div",vt,[a("div",{class:"prompt-part-label"},"后置系统提示词（上下文尾部）"),s(Ve,{modelValue:_.breakthroughAfter,"onUpdate:modelValue":o=>_.breakthroughAfter=o,onBlur:o=>de("breakthroughAfter")},null,8,["modelValue"])])]),_:1}),';
+  const systemTab = 's(E,{key:"breakthrough"},{title:i(()=>[a("span",pt,[s(r(Me),{size:14}),e[22]||(e[22]=n(" 系统提示 ",-1))])]),default:i(()=>[a("div",vt,[a("div",{class:"prompt-part-label"},"前置系统提示词"),s(Ve,{modelValue:_.breakthrough,"onUpdate:modelValue":o=>_.breakthrough=o,onBlur:o=>de("breakthrough")},null,8,["modelValue"])]),a("div",vt,[a("div",{class:"prompt-part-label"},"后置系统提示词（上下文尾部）"),s(Ve,{modelValue:_.breakthroughAfter,"onUpdate:modelValue":o=>_.breakthroughAfter=o,onBlur:o=>de("breakthroughAfter")},null,8,["modelValue"])])]),_:1}),';
   asset = asset.slice(0, start) + systemTab + asset.slice(end);
   writeFileSync(assetPath, asset);
 }
@@ -49,7 +49,7 @@ if (!asset.includes("systemPromptPart")) {
   const start = asset.indexOf('s(E,{key:"breakthrough"');
   const end = asset.indexOf('s(E,{key:"identify"', start);
   if (start < 0 || end < 0) throw new Error("legacy system prompt selector tab anchor not found");
-  const systemTab = 's(E,{key:"breakthrough"},{title:i(()=>[a("span",pt,[s(r(Me),{size:14}),e[22]||(e[22]=n(" 系统破甲 ",-1))])]),default:i(()=>[a("div",vt,[a("label",{class:"prompt-part-label",for:"legacy-system-prompt-part"},"系统提示词位置"),a("select",{id:"legacy-system-prompt-part",class:"prompt-part-select",value:systemPromptPart.value,onChange:o=>systemPromptPart.value=o.target.value},[a("option",{value:"before"},"前置系统提示词"),a("option",{value:"after"},"后置系统提示词（上下文尾部）")]),s(Ve,{modelValue:systemPromptPart.value==="after"?_.breakthroughAfter:_.breakthrough,"onUpdate:modelValue":o=>systemPromptPart.value==="after"?_.breakthroughAfter=o:_.breakthrough=o,onBlur:o=>de(systemPromptPart.value==="after"?"breakthroughAfter":"breakthrough")},null,8,["modelValue"])])]),_:1}),';
+  const systemTab = 's(E,{key:"breakthrough"},{title:i(()=>[a("span",pt,[s(r(Me),{size:14}),e[22]||(e[22]=n(" 系统提示 ",-1))])]),default:i(()=>[a("div",vt,[a("label",{class:"prompt-part-label",for:"legacy-system-prompt-part"},"系统提示词位置"),a("select",{id:"legacy-system-prompt-part",class:"prompt-part-select",value:systemPromptPart.value,onChange:o=>systemPromptPart.value=o.target.value},[a("option",{value:"before"},"前置系统提示词"),a("option",{value:"after"},"后置系统提示词（上下文尾部）")]),s(Ve,{modelValue:systemPromptPart.value==="after"?_.breakthroughAfter:_.breakthrough,"onUpdate:modelValue":o=>systemPromptPart.value==="after"?_.breakthroughAfter=o:_.breakthrough=o,onBlur:o=>de(systemPromptPart.value==="after"?"breakthroughAfter":"breakthrough")},null,8,["modelValue"])])]),_:1}),';
   asset = asset.slice(0, start) + systemTab + asset.slice(end);
   writeFileSync(assetPath, asset);
 }

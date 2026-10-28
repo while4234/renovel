@@ -619,7 +619,7 @@ function TemplatesPage() {
   const saveDocument = (document: TemplateDocumentState, revision: number) => {
     setDocumentState({ ...document, revision });
     setTemplates((current) => current.map((item) => item.id === document.id || item.id === selectedId ? { ...item, name: document.name, currentRevision: revision } : item));
-    setNotice("系统破甲、场景识别和改写规则已保存为新修订。");
+    setNotice("系统提示、场景识别和改写规则已保存为新修订。");
   };
   const remove = async () => {
     if (!selected || !window.confirm(`确定删除“${selected.name}”吗？已有项目快照仍会保留。`)) return;

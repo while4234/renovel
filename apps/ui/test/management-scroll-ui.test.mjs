@@ -73,7 +73,7 @@ test('production prompt page scrolls to the last rule with defaults open or clos
       await reachable(frame.locator('.scenario-item textarea').last(), `${width} last rule`);
       assert.equal(await frame.locator('.scenario-item').count(), 21);
       await reachable(frame.getByRole('button', { name: '保存全部', exact: true }), `${width} save`);
-      await frame.locator('.arco-tabs-tab').filter({ hasText: '系统破甲' }).click();
+      await frame.locator('.arco-tabs-tab').filter({ hasText: '系统提示' }).click();
       await frame.locator('.prompt-part-select').selectOption('after');
       await reachable(frame.locator('.prompt-breakthrough-editor textarea'), `${width} system after`);
       await frame.locator('.arco-tabs-tab').filter({ hasText: '场景识别' }).click();

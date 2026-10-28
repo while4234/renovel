@@ -3829,7 +3829,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "renovel-capabilities"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3839,7 +3839,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-domain"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3848,7 +3848,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-listening"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bzip2 0.6.1",
  "fs2",
@@ -3871,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-mobile-bridge"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3882,7 +3882,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-native"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "fs2",
@@ -3916,7 +3916,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-providers"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -3939,7 +3939,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "axum",
@@ -3970,7 +3970,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "renovel-capabilities",
@@ -3988,7 +3988,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-sync"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3999,7 +3999,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-templates"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "renovel-domain",
  "renovel-storage",
@@ -4012,7 +4012,7 @@ dependencies = [
 
 [[package]]
 name = "renovel-text"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "encoding_rs",
  "regex",
@@ -4159,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-contracts"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4167,7 +4167,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "renovel-domain",
  "renovel-providers",

@@ -371,7 +371,7 @@ test("prompt editor keeps tabs centered and textarea inside the editor height", 
   assert.match(mobileCss, /\.prompt-management \.code-textarea[\s\S]*min-height:\s*220px/);
 });
 
-test("Android project settings prompt dialog owns vertical touch scrolling", async () => {
+test("single-column project settings prompt dialog owns vertical scrolling", async () => {
   const mobileCss = await read("apps/ui/public/workbench/mobile.css");
   const dialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-D1P7b8u7.css");
 
@@ -452,7 +452,7 @@ test("native hosts bypass the Web authentication gate", async () => {
 test("template editor exposes the concrete rule tabs and save fields", async () => {
   const editor = await read("apps/ui/src/template-editor.tsx");
   assert.match(editor, /role="tablist"/);
-  assert.match(editor, /系统破甲/);
+  assert.match(editor, /系统提示/);
   assert.match(editor, /systemPromptAfter/);
   assert.match(editor, /前置系统提示词/);
   assert.match(editor, /后置系统提示词/);

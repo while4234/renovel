@@ -1390,14 +1390,14 @@
 }
 
 /*
- * Android project settings dialog
+ * Project settings in a single-column window
  *
- * ProjectEditDialog is a fixed desktop flex layout. At phone widths its
- * Desktop's nested fixed-height prompt tabs collapse below the template
- * selectors on phones. Keep the header/footer in view and make the whole
+ * Match ProjectEditDialog's 1100px single-column breakpoint. Its nested
+ * fixed-height prompt tabs otherwise collapse below the template selectors
+ * in small desktop windows too. Keep the header/footer in view and make the whole
  * body (navigation, templates and active prompt pane) one touch scroller.
  */
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   html:has(.custom-modal-overlay),
   body:has(.custom-modal-overlay) {
     overflow: hidden !important;
