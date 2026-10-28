@@ -123,6 +123,9 @@ test('single persistent delete is explicit, cancel is read-only, and reload keep
   assert.equal(await noticeStorage(page), null);
   await row(page, 'one').getByRole('button', { name: '删除通知', exact: true }).click();
   await confirmClear(page);
+  // Confirmation temporarily replaces the list; wait for the acknowledged
+  // deletion to close it before asserting which history rows remain.
+  await page.getByRole('alertdialog').waitFor({ state: 'detached' });
   await row(page, 'one').waitFor({ state: 'detached' });
   assert.equal(await row(page, 'two').count(), 1);
   assert.deepEqual(current().map(item => item.id), ['two'], 'server history removed only after acknowledgement');
@@ -137,7 +140,9 @@ test('single persistent delete is explicit, cancel is read-only, and reload keep
 });
 
 test('selection survives pagination, select-current-page only adds eligible rows, and deselect does not dismiss', { skip: !chromium }, async t => {
-  const jobs = [job('active', 'running'), ...Array.from({ length: 12 }, (_, i) => job(String(i + 1).padStart(2, '0')))];
+  // The timeline is chronological, including running jobs. Give this row a
+  // newer timestamp so this pagination fixture intentionally puts it first.
+  const jobs = [job('active', 'running', { createdAt: 102 }), ...Array.from({ length: 12 }, (_, i) => job(String(i + 1).padStart(2, '0')))];
   const { page, deletions } = await render(t, jobs);
   await openPanel(page);
   assert.equal(await row(page, 'active').getByRole('checkbox').isDisabled(), true);

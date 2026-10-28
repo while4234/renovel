@@ -404,3 +404,32 @@ pub fn host_set_credential<R: Runtime>(
         unavailable()
     }
 }
+
+pub fn host_creation_work<R: Runtime>(app: &AppHandle<R>, count: usize) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .creation_work(count)
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, count);
+        unavailable()
+    }
+}
+
+pub fn host_creation_action<R: Runtime>(
+    app: &AppHandle<R>,
+    command: &str,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .creation_action(command)
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, command);
+        unavailable()
+    }
+}

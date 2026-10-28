@@ -1,3 +1,4 @@
+import { generationProgress } from "./batch-progress";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { IllustrationBatchOverviewEntry, ImageJobOverviewEntry, ImageJobOverviewResponse } from "@renovel/contracts/illustration";
@@ -156,7 +157,7 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
   const activeCount = snapshot.jobs.filter(job => RUNNING_STATUSES.has(job.status)).length;
   const activeBatchCount = batchRows.filter(batch => ["queued", "running", "cancelling"].includes(batch.status)).length;
   const visibleJobs = snapshot.jobs;
-  const visibleBatches = batchRows;
+  const visibleBatches = batchRows.filter(batch => batch.purpose !== "character" || generationProgress(batch).total > 0);
   const orderedEvents = orderBackgroundEvents(visibleJobs, visibleBatches);
   const clearableJobs = visibleJobs.filter(canDismissJob);
   const clearableBatches = visibleBatches.filter(canDismissBatch);
@@ -263,7 +264,7 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
          {pageEvents.map(event => {
            if (event.kind === "batch") {
              const batch = event.value;
-             return <article key={`batch-${batch.id}`} data-batch-id={batch.id} className="ri-background-batch"><div className="ri-background-job-row"><label className="ri-background-checkbox" title={canDismissBatch(batch) ? "选择此通知" : "进行中的批量任务不可清理"}><input type="checkbox" disabled={!canDismissBatch(batch)} checked={selected.has(batchEventSignature(batch))} aria-label={`选择${batch.projectName || "未命名项目"}的一键生成通知`} onChange={event => setSelected(previous => { const next = new Set(previous), signature = batchEventSignature(batch); if (event.target.checked) next.add(signature); else next.delete(signature); return next; })} /></label><div className="ri-background-job-title"><strong>{batch.projectName || "未命名项目"} · {batch.purpose === "character" ? "角色立绘" : "场景插图"}一键生成</strong><span data-status={batch.status}>{BATCH_STATUS_LABELS[batch.status] ?? batch.status}</span></div></div><p>一键生成 · {new Date(batch.createdAt * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</p><p>已完成 {batch.succeeded} / {batch.total} {batch.purpose === "character" ? "项立绘" : "个场景"} · 失败 {batch.failed} · 取消 {batch.cancelled}{batch.purpose === "character" ? ` · 跳过 ${batch.skipped ?? 0}` : ""}</p><div className="ri-background-job-actions"><button type="button" onClick={() => openBatch(batch)}>{batch.purpose === "character" ? "查看角色立绘批次" : "查看批次场景"}</button><button type="button" className="ri-background-delete" disabled={!canDismissBatch(batch)} onClick={() => askClear("single", [], [batch])}>删除通知</button></div></article>;
+             return <article key={`batch-${batch.id}`} data-batch-id={batch.id} className="ri-background-batch"><div className="ri-background-job-row"><label className="ri-background-checkbox" title={canDismissBatch(batch) ? "选择此通知" : "进行中的批量任务不可清理"}><input type="checkbox" disabled={!canDismissBatch(batch)} checked={selected.has(batchEventSignature(batch))} aria-label={`选择${batch.projectName || "未命名项目"}的一键生成通知`} onChange={event => setSelected(previous => { const next = new Set(previous), signature = batchEventSignature(batch); if (event.target.checked) next.add(signature); else next.delete(signature); return next; })} /></label><div className="ri-background-job-title"><strong>{batch.projectName || "未命名项目"} · {batch.purpose === "character" ? "角色立绘" : "场景插图"}一键生成</strong><span data-status={batch.status}>{BATCH_STATUS_LABELS[batch.status] ?? batch.status}</span></div></div><p>一键生成 · {new Date(batch.createdAt * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</p><p>已完成 {batch.succeeded} / {generationProgress(batch).total} {batch.purpose === "character" ? "项立绘" : "个场景"} · 失败 {batch.failed} · 取消 {batch.cancelled}</p><div className="ri-background-job-actions"><button type="button" onClick={() => openBatch(batch)}>{batch.purpose === "character" ? "查看角色立绘批次" : "查看批次场景"}</button><button type="button" className="ri-background-delete" disabled={!canDismissBatch(batch)} onClick={() => askClear("single", [], [batch])}>删除通知</button></div></article>;
            }
            const job = event.value;
            return <article key={`job-${job.id}`} data-job-id={job.id}>

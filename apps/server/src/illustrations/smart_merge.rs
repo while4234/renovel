@@ -141,6 +141,7 @@ async fn start(
     Path(project): Path<EntityId>,
     Json(request): Json<Start>,
 ) -> ApiResult {
+    let _activity = state.background_work.begin().map_err(invalid)?;
     if request.request_id.is_empty() || request.request_id.len() > 160 {
         return Err(invalid("请求标识无效。"));
     }
@@ -447,6 +448,7 @@ async fn resume(
     State(state): State<AppState>,
     Path((project, id)): Path<(EntityId, EntityId)>,
 ) -> ApiResult {
+    let _activity = state.background_work.begin().map_err(invalid)?;
     let store = storage(&state)?;
     let mut run = store
         .character_merge_analysis(project, id)

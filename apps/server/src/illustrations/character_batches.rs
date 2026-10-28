@@ -104,6 +104,7 @@ pub(super) async fn create(
     project: EntityId,
     mut request: IllustrationBatchCreateRequest,
 ) -> ApiResult {
+    let _activity = state.background_work.begin().map_err(invalid)?;
     normalize_request(&mut request)?;
     let store = storage(&state)?;
     let hash = sha256_hex(&serde_json::to_vec(&request).map_err(|err| invalid(err.to_string()))?);

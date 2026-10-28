@@ -98,6 +98,7 @@
 .ri-batch-character-card small{color:var(--text-secondary);display:block}.ri-batch-character-card p{margin:5px 0;overflow-wrap:anywhere}
 .ri-batch-character-card input[type=checkbox]{flex:0 0 auto;accent-color:var(--accent-primary);margin-top:4px}
 .ri-batch-character-card .ri-field{margin:8px 0}.ri-batch-character-card select{width:100%;min-width:0;max-width:100%;text-overflow:ellipsis}
+.ri-character-batch-modal>header>button,.ri-character-batch-modal .ri-batch-scene-status article span{flex-shrink:0;white-space:nowrap}
 .ri-character-batch-modal>footer{flex-wrap:wrap;flex-shrink:0}.ri-character-batch-modal>footer>button{min-height:44px}
 .ri-batch-scene-status [data-status=skipped]{color:var(--text-secondary)}
 .ri-character-batch-content>.ri-notice,.ri-character-batch-content>.ri-hint{overflow-wrap:anywhere}

@@ -1404,3 +1404,32 @@ if (!hydratedProgress.includes(navigationWatcherReplacement)) {
   hydratedProgress = hydratedProgress.replace(legacyNavigationWatcher, navigationWatcherReplacement);
   await writeFile(assetPath, hydratedProgress, "utf8");
 }
+
+// Classification totals must include compact rows, not just the handful of
+// chapters whose full details have been opened in this WebView.
+{
+  let source = await readFile(assetPath, "utf8");
+  // The bridge exposes the category document directly; older bundles expected
+  // a categoryConfig wrapper. Accept both while preserving reactive loading.
+  const wrappedCategory = 'u.success&&u.data?.categoryConfig?r.value=u.data.categoryConfig';
+  if (source.includes(wrappedCategory)) {
+    source = source.replace(wrappedCategory, 'u.success&&u.data?r.value=u.data.categoryConfig||u.data');
+    await writeFile(assetPath, source, "utf8");
+  }
+  const marker = 'Bo=ie({__name:"StagePanelIdentify"';
+  const start = source.indexOf(marker), end = source.indexOf('}),zo=le(Bo', start);
+  if (start < 0 || end < 0) throw new Error("identify statistics panel missing");
+  let panel = source.slice(start, end);
+  if (!panel.includes('sceneStats=S(')) {
+    const counterStart = panel.indexOf('E=S(()=>{const t={};');
+    const counterEnd = panel.indexOf(';return(t,s)=>', counterStart);
+    if (counterStart < 0 || counterEnd < 0) throw new Error("identify category counter missing");
+    panel = panel.slice(0, counterStart) + 'categoryConfig=Lr(S(()=>r.currentProject?.id)),sceneStats=S(()=>identificationStatistics(r.currentChapters,id=>categoryConfig.getCategoryName(id))),E=S(()=>sceneStats.value.categories),kept=S(()=>r.currentChapters.filter(t=>!t.needsRewrite&&t.stageStatus?.[3]?.status===x.COMPLETED).length);q(()=>r.currentProject?.id,id=>{if(id)categoryConfig.loadCategoryConfig()},{immediate:!0})' + panel.slice(counterEnd);
+    panel = panel.replace('O(m.value-h.value)', 'O(kept.value)')
+      .replace('"待改写"', '"待改写章节"').replace('"保留原文"', '"保留原文章节"')
+      .replace('s[2]||(s[2]=e("div",{class:"section-label"},"识别分类",-1))', 'e("div",{class:"section-label","data-renovel-scene-total":""},"识别分类（"+O(sceneStats.value.total)+" 个场景）",1)');
+    source = source.slice(0, start) + panel + source.slice(end);
+    source = 'import {identificationStatistics} from "../identification-statistics.js";\n' + source;
+    await writeFile(assetPath, source, "utf8");
+  }
+}

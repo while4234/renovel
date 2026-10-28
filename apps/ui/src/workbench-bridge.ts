@@ -1,3 +1,4 @@
+import { beginCreationWorkflow } from "./background-creation";
 import { DEFAULT_SUMMARY_PROMPT } from "./default-summary-prompt";
 import { createWorkbenchReadCache } from "./workbench-read-cache";
 import { createIllustrationBridge } from "./illustration-bridge";
@@ -1222,6 +1223,7 @@ function legacyChapter(
     summary: Object.keys(summaryJson).length > 0 ? JSON.stringify(summaryJson) : null,
     identification: Object.keys(identificationJson).length > 0 ? identificationJson : null,
     rewriteReason: legacyRewriteReason,
+    sceneCategoryCounts: Array.isArray(chapter.sceneCategoryCounts) ? chapter.sceneCategoryCounts : undefined,
     stageStatus,
   };
 }
@@ -2893,9 +2895,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (commandHistory.length > 24) commandHistory.shift();
     lastError = "";
     let commandEpoch: number | undefined;
+    let releaseCreation: (() => Promise<void>) | undefined;
     try {
+      if (isAndroidRuntime()) releaseCreation = await beginCreationWorkflow(command);
       const value = record(args);
       switch (command) {
+        case "creation_background_status":
+          return result(isAndroidRuntime() ? await nativeInvoke("native_creation_status") : { supported: false });
+        case "creation_background_settings":
+          await nativeInvoke("native_creation_settings", { kind: stringValue(value.kind) });
+          return result(true);
         case "app_update_prepare": {
           if (!isNativeRuntime()) throw new Error("请在 Windows 或 Android 应用中更新");
           const projects = new Set([...automaticExecutions.keys(), ...summaryExecutions.keys(), ...identificationExecutions.keys(), ...rewriteExecutions.keys()]);
@@ -4637,6 +4646,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
       }
       return failure(error);
+    } finally {
+      try { await releaseCreation?.(); }
+      catch (error) { console.error("释放后台创作保护失败", error); }
     }
   };
 

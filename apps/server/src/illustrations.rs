@@ -632,6 +632,7 @@ async fn create_batch(
     Path(project_id): Path<EntityId>,
     Json(mut request): Json<IllustrationBatchCreateRequest>,
 ) -> ApiResult {
+    let _activity = state.background_work.begin().map_err(invalid)?;
     if request.purpose == "character" {
         return character_batches::create(state, project_id, request).await;
     }
@@ -1755,6 +1756,7 @@ async fn generate_prompt(
     Path(project_id): Path<EntityId>,
     Json(mut payload): Json<Value>,
 ) -> ApiResult {
+    let _activity = state.background_work.begin().map_err(invalid)?;
     payload["projectId"] = json!(project_id);
     let input: IllustrationInput =
         serde_json::from_value(payload.clone()).map_err(|err| invalid(err.to_string()))?;
@@ -2297,6 +2299,7 @@ async fn create_job(
     Path(project_id): Path<EntityId>,
     Json(mut payload): Json<Value>,
 ) -> ApiResult {
+    let _activity = state.background_work.begin().map_err(invalid)?;
     payload["projectId"] = json!(project_id);
     let mut request: ImageJobRequest =
         serde_json::from_value(payload).map_err(|err| invalid(err.to_string()))?;

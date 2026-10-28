@@ -1,6 +1,9 @@
 package com.while4234.renovel.mobilebridge
 
 import android.app.Activity
+import android.os.Build
+import android.provider.Settings
+import android.webkit.WebView
 import android.content.Context
 import android.content.ComponentCallbacks2
 import android.content.Intent
@@ -70,9 +73,50 @@ class AppearanceArgs {
     var background: String? = null
 }
 
+@InvokeArg
+class CreationWorkArgs { var count: Int = 0 }
+
 @TauriPlugin
 class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activity) {
     private val updateInstaller = UpdateInstaller(activity)
+
+    override fun load(webView: WebView) { CreationService.attach(webView) }
+
+    @Command
+    fun setCreationWork(invoke: Invoke) {
+        val count = invoke.parseArgs(CreationWorkArgs::class.java).count
+        activity.runOnUiThread {
+            CreationService.update(activity.applicationContext, count) { error ->
+                if (error == null) invoke.resolve(JSObject()) else invoke.reject(error)
+            }
+        }
+    }
+
+    @Command
+    fun creationStatus(invoke: Invoke) {
+        activity.runOnUiThread { invoke.resolve(CreationService.status(activity)) }
+    }
+
+    @Command
+    fun openCreationBatterySettings(invoke: Invoke) {
+        openCreationSettings(invoke, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+
+    @Command
+    fun openCreationNotificationSettings(invoke: Invoke) {
+        val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}"))
+        openCreationSettings(invoke, intent)
+    }
+
+    private fun openCreationSettings(invoke: Invoke, intent: Intent) {
+        activity.runOnUiThread {
+            try { activity.startActivity(intent); invoke.resolve(JSObject()) }
+            catch (error: Exception) { invoke.reject("无法打开系统设置：${error.message}") }
+        }
+    }
+
 
     @Command
     fun validateUpdatePackage(invoke: Invoke) {
@@ -350,9 +394,9 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
         }
     }
 
-    override fun onPause() = emitLifecycle("background")
-    override fun onResume() = emitLifecycle("foreground")
-    override fun onStop() = emitLifecycle("background")
+    override fun onPause() { emitLifecycle("background"); CreationService.backgrounded() }
+    override fun onResume() { emitLifecycle("foreground"); CreationService.resumed(activity.applicationContext) }
+    override fun onStop() { emitLifecycle("background"); CreationService.backgrounded() }
     override fun onDestroy() {
         syncMulticastLock?.takeIf { it.isHeld }?.release()
         syncMulticastLock = null

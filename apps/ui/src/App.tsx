@@ -255,7 +255,7 @@ function ConnectionCard({ state, runtime, onRetry }: { state: ConnectionState; r
   if (state === "unavailable") return <Card className="connection-card"><ErrorState title="运行时暂不可用" description="请确认本地 Web 服务已启动。连接恢复后可以继续使用工作台。" action={<Button variant="secondary" size="sm" onClick={onRetry}>重新连接</Button>} /></Card>;
   if (!runtime) return null;
   const remote = runtime.mode === "remote" || runtime.host === "web";
-  return <Card className="connection-card"><div className="card-heading"><div><p className="eyebrow">运行时状态</p><h2>{remote ? "远端服务已连接" : "本地服务已连接"}</h2><p className="field-hint">{remote ? "远端模式下任务在服务端持久执行；客户端退出不会停止任务。" : "移动端退到后台时会保存快照，回到前台后继续本地任务。"}</p></div><StatusBadge tone="success">在线</StatusBadge></div><dl className="runtime-details"><div><dt>宿主</dt><dd>{runtime.host === "web" ? "Web" : "桌面应用"}</dd></div><div><dt>运行模式</dt><dd>{remote ? "远端" : "本地"}</dd></div><div><dt>契约版本</dt><dd>{runtime.contractVersion}</dd></div><div><dt>能力</dt><dd>{runtime.capabilities.length ? runtime.capabilities.join("、") : "基础运行时"}</dd></div></dl></Card>;
+  return <Card className="connection-card"><div className="card-heading"><div><p className="eyebrow">运行时状态</p><h2>{remote ? "远端服务已连接" : "本地服务已连接"}</h2><p className="field-hint">{remote ? "远端模式下任务在服务端持久执行；客户端退出不会停止任务。" : "安卓创作任务支持熄屏后台运行，结果持续保存；系统限制可在设置中查看。"}</p></div><StatusBadge tone="success">在线</StatusBadge></div><dl className="runtime-details"><div><dt>宿主</dt><dd>{runtime.host === "web" ? "Web" : "桌面应用"}</dd></div><div><dt>运行模式</dt><dd>{remote ? "远端" : "本地"}</dd></div><div><dt>契约版本</dt><dd>{runtime.contractVersion}</dd></div><div><dt>能力</dt><dd>{runtime.capabilities.length ? runtime.capabilities.join("、") : "基础运行时"}</dd></div></dl></Card>;
 }
 
 function AuthForm({ mode, onComplete }: { mode: "initialize" | "login"; onComplete: () => void }) {
@@ -957,7 +957,7 @@ function AuthenticatedApp() {
     void listenMobileLifecycle((lifecycle) => {
       if (!active) return;
       void nativeInvoke("native_mobile_lifecycle", { lifecycle }).catch(() => undefined);
-      setMobileNotice(lifecycle === "background" ? "应用已进入后台；本地任务会保存快照并在回到前台后继续。" : lifecycle === "low_memory" ? "系统内存紧张；请先回到前台，已保存快照可用于恢复。" : "应用已回到前台，可以继续操作。" );
+      setMobileNotice(lifecycle === "background" ? "应用已进入后台；创作任务开启后台保护并持续保存结果。" : lifecycle === "low_memory" ? "系统内存紧张；请先回到前台，已保存快照可用于恢复。" : "应用已回到前台，可以继续操作。" );
     }).then((cleanup) => {
       if (active) unlisten = cleanup;
       else cleanup();

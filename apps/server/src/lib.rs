@@ -49,6 +49,8 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 mod auth;
+pub mod background_work;
+use background_work::{BackgroundWork, BackgroundWorkLease};
 mod illustration_prompts;
 #[cfg(test)]
 mod illustration_tests;
@@ -72,6 +74,7 @@ pub struct AppState {
     rewrite_requests: Arc<RewriteRequests>,
     illustration_requests: Arc<RewriteRequests>,
     sync: Option<Arc<sync::SyncCoordinator>>,
+    background_work: Arc<BackgroundWork>,
 }
 
 /// Connect the stop route to the provider transport, including cancellation
@@ -80,6 +83,7 @@ pub struct AppState {
 #[derive(Default)]
 struct RewriteRequests {
     tokens: Mutex<HashMap<String, CancellationToken>>,
+    background_work: Arc<BackgroundWork>,
 }
 
 impl RewriteRequests {
@@ -95,7 +99,15 @@ impl RewriteRequests {
             }
             Entry::Occupied(_) => return Err("rewrite generation already running"),
         };
+        let activity = match self.background_work.begin() {
+            Ok(activity) => activity,
+            Err(_) => {
+                tokens.remove(plan_id);
+                return Err("无法启动后台创作保护，请返回应用后重试");
+            }
+        };
         Ok(RewriteRequestGuard {
+            _activity: activity,
             requests: Arc::clone(self),
             plan_id: plan_id.to_owned(),
             token,
@@ -114,6 +126,7 @@ impl RewriteRequests {
 }
 
 struct RewriteRequestGuard {
+    _activity: BackgroundWorkLease,
     requests: Arc<RewriteRequests>,
     plan_id: String,
     token: CancellationToken,
@@ -140,6 +153,7 @@ impl AppState {
             rewrite_requests: Arc::new(RewriteRequests::default()),
             illustration_requests: Arc::new(RewriteRequests::default()),
             sync: None,
+            background_work: Arc::new(BackgroundWork::default()),
         }
     }
 
@@ -152,6 +166,7 @@ impl AppState {
             rewrite_requests: Arc::new(RewriteRequests::default()),
             illustration_requests: Arc::new(RewriteRequests::default()),
             sync: None,
+            background_work: Arc::new(BackgroundWork::default()),
         }
     }
 }
@@ -444,7 +459,30 @@ pub fn router_with_storage_and_secrets(
     storage: Arc<Storage>,
     secrets: Arc<PlatformSecretStore>,
 ) -> Router {
-    let state = AppState::new(RuntimeService::with_storage(service.host(), storage));
+    router_with_background_work(
+        service,
+        storage,
+        secrets,
+        Arc::new(BackgroundWork::default()),
+    )
+}
+
+pub fn router_with_background_work(
+    service: RuntimeService,
+    storage: Arc<Storage>,
+    secrets: Arc<PlatformSecretStore>,
+    background_work: Arc<BackgroundWork>,
+) -> Router {
+    let mut state = AppState::new(RuntimeService::with_storage(service.host(), storage));
+    state.background_work = Arc::clone(&background_work);
+    state.rewrite_requests = Arc::new(RewriteRequests {
+        background_work: Arc::clone(&background_work),
+        ..Default::default()
+    });
+    state.illustration_requests = Arc::new(RewriteRequests {
+        background_work,
+        ..Default::default()
+    });
     let sync = state
         .service
         .wizard()
@@ -3155,7 +3193,17 @@ async fn process_summary_run(
             Err(error) => return summary_error_response(error),
         }
     };
+    let activity = match state.background_work.begin() {
+        Ok(activity) => activity,
+        Err(error) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":error})),
+            );
+        }
+    };
     let result = tokio::task::spawn_blocking(move || {
+        let _activity = activity;
         service.run_stage_for_chapters(run_id, request.stage, &request.chapter_ids)
     })
     .await;
@@ -3845,7 +3893,17 @@ async fn regenerate_summary_chapter(
     let identification_only = retry_request.identification_only
         || retry_request.stage == Some(SummaryProcessStage::Identification);
     let summary_only = retry_request.stage == Some(SummaryProcessStage::Summary);
+    let activity = match state.background_work.begin() {
+        Ok(activity) => activity,
+        Err(error) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":error})),
+            );
+        }
+    };
     let result = tokio::task::spawn_blocking(move || {
+        let _activity = activity;
         if identification_only {
             service.retry_identification(run_id, &chapter_id)
         } else if summary_only {
@@ -4014,6 +4072,13 @@ fn build_project_workspace(
                     })
                     .and_then(|strategy| strategy.get("summarySkipChapterIds").cloned())
                     .unwrap_or_else(|| json!([]));
+                let scene_category_counts = match summary_run.as_ref() {
+                    Some(run) => match storage.summary_scene_category_counts(run.id) {
+                        Ok(counts) => counts,
+                        Err(error) => return storage_error_response(error),
+                    },
+                    None => HashMap::new(),
+                };
                 let approved_scene_set = summary_run
                     .as_ref()
                     .and_then(|run| storage.current_approved_scene_set(run.id).ok().flatten());
@@ -4272,6 +4337,8 @@ fn build_project_workspace(
                             // The workbench consumes this alias as
                             // the scene/marker input for stage 3.
                             "rewriteReason": identification_json,
+                            "sceneCategoryCounts": summary_by_chapter.get(chapter_id.as_str())
+                                .and_then(|task| scene_category_counts.get(&task.id)).cloned().unwrap_or_default(),
                             "summaryRevision": summary_revision,
                         })
                     })
@@ -8607,6 +8674,88 @@ mod tests {
             paged["pageInfo"]["completed"], 2,
             "split-stage progress must aggregate all pages"
         );
+        for (task, scenes) in [
+            (
+                &summary_tasks[0],
+                json!([{"source":{"categoryId":"dialogue"}}]),
+            ),
+            (
+                &summary_tasks[1],
+                json!([{"category_id":"dialogue"},{"categoryId":"action"}]),
+            ),
+        ] {
+            storage
+                .append_summary_revision(
+                    task.id,
+                    "succeeded",
+                    "succeeded",
+                    "succeeded",
+                    Some("{}"),
+                    Some(&json!({"scenes": scenes}).to_string()),
+                    None,
+                    None,
+                    true,
+                )
+                .unwrap();
+        }
+        let counts = storage
+            .summary_scene_category_counts(summary_run.id)
+            .unwrap();
+        assert_eq!(counts[&summary_tasks[0].id][0]["count"], 1);
+        assert_eq!(counts[&summary_tasks[1].id].len(), 2);
+        let counted = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/workspace?view=index",
+                        snapshot.project_id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let counted: serde_json::Value =
+            serde_json::from_slice(&to_bytes(counted.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            counted["chapters"][0]["sceneCategoryCounts"][0]["categoryId"],
+            "dialogue"
+        );
+        assert_eq!(
+            counted["chapters"][1]["sceneCategoryCounts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            counted["chapters"][1]["summary"]
+                .get("identificationJson")
+                .is_none()
+        );
+        storage
+            .append_summary_revision(
+                summary_tasks[0].id,
+                "succeeded",
+                "succeeded",
+                "succeeded",
+                Some("{}"),
+                Some(r#"{"scenes":[]}"#),
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        let replaced = storage
+            .summary_scene_category_counts(summary_run.id)
+            .unwrap();
+        assert!(
+            !replaced.contains_key(&summary_tasks[0].id),
+            "superseded scenes must not accumulate"
+        );
+        assert_eq!(replaced[&summary_tasks[1].id].len(), 2);
         for (chapter_id, query, expected, source_type) in [
             ("chapter-0", "", rewritten_text, "rewrite"),
             (

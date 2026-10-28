@@ -286,6 +286,7 @@ impl LifecycleState {
 }
 
 pub struct NativeAppState {
+    pub(crate) background_work: Arc<renovel_server::background_work::BackgroundWork>,
     pub(crate) listening: Arc<renovel_listening::session::ListeningManager>,
     pub(crate) service: RuntimeService,
     pub(crate) lifecycle: Arc<LifecycleState>,
@@ -456,10 +457,12 @@ impl NativeAppState {
             .map_err(|error| NativeHostError::Storage(error.to_string()))?;
         let shutdown = CancellationToken::new();
         let shutdown_signal = shutdown.clone();
-        let api_router = renovel_server::router_with_storage_and_secrets(
+        let background_work = Arc::new(renovel_server::background_work::BackgroundWork::default());
+        let api_router = renovel_server::router_with_background_work(
             service.clone(),
             storage,
             Arc::clone(&secrets),
+            Arc::clone(&background_work),
         );
         if let Ok(Some(identity)) = secrets.get_sync_secret(&sync_identity_ref) {
             let _ = set_credential(&sync_identity_ref, identity.as_str());
@@ -470,6 +473,7 @@ impl NativeAppState {
                 .await;
         });
         Ok(Some(Self {
+            background_work,
             listening,
             service,
             lifecycle: Arc::new(LifecycleState::new(marker, recovered_from_crash)),

@@ -26,6 +26,21 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct MobileBridge<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> MobileBridge<R> {
+    pub fn creation_work(&self, count: usize) -> Result<(), BridgeError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "setCreationWork",
+                serde_json::json!({"count":count}),
+            )
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+    pub fn creation_action(&self, command: &str) -> Result<serde_json::Value, BridgeError> {
+        self.0
+            .run_mobile_plugin(command, serde_json::json!({}))
+            .map_err(|e| BridgeError::Failed(e.to_string()))
+    }
+
     pub fn update_package(
         &self,
         command: &str,

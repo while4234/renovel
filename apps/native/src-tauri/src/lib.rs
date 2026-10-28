@@ -312,6 +312,57 @@ fn native_set_task_activity(state: State<'_, NativeAppState>, active: bool) {
 }
 
 #[tauri::command]
+async fn native_creation_begin(state: State<'_, NativeAppState>, id: String) -> Result<(), String> {
+    let work = state.background_work.clone();
+    tauri::async_runtime::spawn_blocking(move || work.begin_client(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn native_creation_end(state: State<'_, NativeAppState>, id: String) -> Result<(), String> {
+    let work = state.background_work.clone();
+    tauri::async_runtime::spawn_blocking(move || work.end_client(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn native_creation_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(move || {
+        renovel_mobile_bridge::host_creation_action(&app, "creationStatus")
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(serde_json::json!({"supported":false}))
+    }
+}
+
+#[tauri::command]
+async fn native_creation_settings(app: tauri::AppHandle, kind: String) -> Result<(), String> {
+    let command = match kind.as_str() {
+        "battery" => "openCreationBatterySettings",
+        "notifications" => "openCreationNotificationSettings",
+        _ => return Err("无效的后台设置".into()),
+    };
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(move || {
+        renovel_mobile_bridge::host_creation_action(&app, command).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, command);
+        Err("仅安卓支持此设置".into())
+    }
+}
+
+#[tauri::command]
 fn native_mobile_lifecycle(state: State<'_, NativeAppState>, lifecycle: String) {
     state.lifecycle.set_mobile_state(&lifecycle);
 }
@@ -557,6 +608,10 @@ pub fn run() {
             native_lifecycle_status,
             native_set_task_activity,
             native_mobile_lifecycle,
+            native_creation_begin,
+            native_creation_end,
+            native_creation_status,
+            native_creation_settings,
             native_confirm_close,
             native_cancel_close,
             native_credential_store_available,

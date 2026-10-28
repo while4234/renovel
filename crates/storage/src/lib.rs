@@ -4241,6 +4241,41 @@ impl Storage {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Count only each chapter's current identification revision, without
+    /// returning scene evidence or loading chapter bodies into the index.
+    pub fn summary_scene_category_counts(
+        &self,
+        run_id: EntityId,
+    ) -> Result<std::collections::HashMap<EntityId, Vec<serde_json::Value>>, StorageError> {
+        let connection = self.read_lock()?;
+        let mut statement = connection.prepare(
+            "SELECT c.id,
+                COALESCE(json_extract(s.value, '$.source.categoryId'), json_extract(s.value, '$.source.category_id'), json_extract(s.value, '$.categoryId'), json_extract(s.value, '$.category_id'), '') AS category_id,
+                COALESCE(json_extract(s.value, '$.categoryName'), json_extract(s.value, '$.category_name'), '') AS category_name,
+                COUNT(*)
+             FROM summary_chapters c JOIN summary_revisions r ON r.id = c.current_revision_id,
+                json_each(CASE WHEN json_valid(r.identification_json) THEN r.identification_json ELSE '{}' END, '$.scenes') s
+             WHERE c.run_id = ?1 AND s.type = 'object'
+             GROUP BY c.id, category_id, category_name",
+        )?;
+        let rows = statement.query_map([run_id.to_string()], |row| {
+            Ok((
+                parse_id_value(row.get(0)?)?,
+                serde_json::json!({
+                    "categoryId": row.get::<_, String>(1)?,
+                    "categoryName": row.get::<_, String>(2)?,
+                    "count": row.get::<_, i64>(3)?,
+                }),
+            ))
+        })?;
+        let mut counts = std::collections::HashMap::<EntityId, Vec<serde_json::Value>>::new();
+        for row in rows {
+            let (chapter, count) = row?;
+            counts.entry(chapter).or_default().push(count);
+        }
+        Ok(counts)
+    }
+
     pub fn get_summary_chapter(
         &self,
         task_id: EntityId,

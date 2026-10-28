@@ -3,7 +3,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application>
+        <service android:name="com.while4234.renovel.mobilebridge.CreationService"
+            android:foregroundServiceType="dataSync" android:exported="false" android:stopWithTask="false" />
         <receiver android:name="com.while4234.renovel.mobilebridge.UpdateInstallReceiver" android:exported="false" />
         <service android:name="com.while4234.renovel.mobilebridge.ListeningService"
             android:foregroundServiceType="mediaPlayback" android:exported="false" android:stopWithTask="false">

@@ -1,3 +1,4 @@
+import { generationProgress, generatedCharacterItems } from "./batch-progress";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { asRecord, type CreateCharacterBatchInput, type IllustrationClient } from "./client";
@@ -103,12 +104,13 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
   };
-  const items = batch?.characterItems ?? [], progressPages = Math.max(1, Math.ceil(items.length / 10)), currentProgressPage = Math.min(progressPage, progressPages);
+  const progress = batch ? generationProgress({ ...batch, purpose: "character" }) : null;
+  const items = generatedCharacterItems(batch), progressPages = Math.max(1, Math.ceil(items.length / 10)), currentProgressPage = Math.min(progressPage, progressPages);
   if (!host) return null;
   return <>{createPortal(<div className="ri-modal-mask ri-batch-modal-mask ri-character-batch-mask" role="dialog" aria-modal="true" aria-labelledby="ri-character-batch-title"><section className="ri-modal ri-batch-modal ri-character-batch-modal" ref={dialog}>
     <header><div><p className="ri-eyebrow">{projectName} · 角色立绘</p><h2 id="ri-character-batch-title">{batch ? "角色立绘生成进度" : "一键生成角色立绘"}</h2></div><button type="button" disabled={busy && !batch} onClick={onClose}>关闭</button></header>
     <div className="ri-modal-content ri-character-batch-content">
-      {batch ? <section className="ri-batch-progress"><div className="ri-batch-summary"><strong>已处理 {batch.succeeded + batch.failed + batch.cancelled + (batch.skipped ?? 0)} / {batch.total} 项</strong><span>{statusLabel(batch.status)}</span></div><p className="ri-hint">成功 {batch.succeeded} · 失败 {batch.failed} · 取消 {batch.cancelled} · 跳过 {batch.skipped ?? 0} · 剩余 {Math.max(0, batch.total - batch.succeeded - batch.failed - batch.cancelled - (batch.skipped ?? 0))}</p><p className="ri-hint">新图保存为角色立绘版本，主立绘由你手动选择。关闭窗口后后台继续运行。</p>
+      {batch ? <section className="ri-batch-progress"><div className="ri-batch-summary"><strong>已处理 {progress?.processed} / {progress?.total} 项</strong><span>{statusLabel(batch.status)}</span></div><p className="ri-hint">成功 {batch.succeeded} · 失败 {batch.failed} · 取消 {batch.cancelled} · 剩余 {progress?.remaining}</p><p className="ri-hint">仅展示本轮需要生成的角色立绘。新图保存为角色立绘版本，主立绘由你手动选择。关闭窗口后后台继续运行。</p>
         <div className="ri-batch-scene-status">{items.slice((currentProgressPage - 1) * 10, currentProgressPage * 10).map(item => <article key={item.id}><div><strong>{item.characterName} · {styleLabel(item.styleId ?? item.referenceStyleId)}</strong><span data-status={item.status}>{statusLabel(item.status)}</span></div><small>提示词 {item.promptAttempts} 次 · 生图 {item.imageAttempts} 次</small>{item.error ? <p className={item.status === "skipped" ? "ri-hint" : "ri-notice-error"}>{item.error}</p> : null}{item.assetId ? <button type="button" onClick={() => onOpenCharacter(item.characterId)}>查看角色立绘</button> : null}</article>)}</div>
         <Pager page={currentProgressPage} totalPages={progressPages} total={items.length} onChange={setProgressPage} showJump />
       </section> : loading ? <p role="status">正在读取角色和生成配置…</p> : options ? <>
