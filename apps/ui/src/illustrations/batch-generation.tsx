@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { IllustrationClient, CreateIllustrationBatchInput } from "./client";
 import { Pager } from "./components";
@@ -7,6 +7,7 @@ import type { IllustrationBatch, IllustrationBatchOptions, ImageModel, Generatio
 import { useBatchDimensions } from "./use-batch-dimensions";
 import { RandomSelectionDialog } from "./random-selection-dialog";
 import { isBatchSceneSelectable, sceneParticipants, type SelectionSummary } from "./batch-selection";
+import type { SceneAssetTarget } from "./batch-navigation";
 
 type CatalogOption = { id: string; name: string };
 const BATCH_CHAPTER_PAGE_SIZE = 5;
@@ -34,10 +35,12 @@ function statusLabel(status: string): string {
   return ({ queued: "等待中", prompting: "生成提示词", generating: "生成插图", placing: "插入正文", running: "批量生成中", cancelling: "正在取消", completed: "已完成", completed_with_failures: "部分失败", succeeded: "已完成", failed: "失败", cancelled: "已取消", unknown: "待核查", placement_pending: "插入待处理" } as Record<string, string>)[status] ?? status;
 }
 
-export function BatchGenerationDialog({ projectId, client, workspace, initialBatch, onClose, onStarted }: {
+export function BatchGenerationDialog({ projectId, client, workspace, initialBatch, onClose, onStarted, onOpenSceneAsset, restorePosition }: {
   projectId: string; client: IllustrationClient; workspace: { projectName?: string; scenes: Scene[]; models: ImageModel[] };
   initialBatch?: IllustrationBatch | null;
   onClose: () => void; onStarted: (batch: IllustrationBatch) => void;
+  onOpenSceneAsset?: (target: SceneAssetTarget) => Promise<void>;
+  restorePosition?: { scrollTop: number; sceneId: string };
 }) {
   const [options, setOptions] = useState<IllustrationBatchOptions | null>(null);
   const [templates, setTemplates] = useState<CatalogOption[]>([]);
@@ -59,6 +62,24 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
   const [chapterPage, setChapterPage] = useState(1);
   const [randomOpen, setRandomOpen] = useState(false);
   const [randomSummary, setRandomSummary] = useState<SelectionSummary | null>(null);
+  const progress = useRef<HTMLDivElement>(null);
+  const restored = useRef(false);
+  const openRequest = useRef(0);
+  const [openingAsset, setOpeningAsset] = useState("");
+  useEffect(() => () => { openRequest.current += 1; }, []);
+  useLayoutEffect(() => {
+    if (!batch || !restorePosition || !progress.current || restored.current) return;
+    restored.current = true;
+    progress.current.scrollTop = restorePosition.scrollTop;
+    progress.current.querySelector<HTMLButtonElement>(`button[data-scene-id="${CSS.escape(restorePosition.sceneId)}"]`)?.focus({ preventScroll: true });
+  }, [batch, restorePosition]);
+  const openAsset = async (target: Omit<SceneAssetTarget, "scrollTop">) => {
+    const request = ++openRequest.current;
+    setError(""); setOpeningAsset(target.assetId);
+    try { await onOpenSceneAsset?.({ ...target, scrollTop: progress.current?.scrollTop ?? 0 }); }
+    catch (reason) { if (request === openRequest.current) setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { if (request === openRequest.current) setOpeningAsset(""); }
+  };
   const dimensions = useBatchDimensions(client, imageModelId, !loading && !batch);
   const availableImageModels = useMemo(() => workspace.models.filter(model => mode === "image_to_image" ? Boolean(model.editModelId) : Boolean(model.generationModelId)), [mode, workspace.models]);
   const numberByScene = useMemo(() => sceneNumberMap(options?.scenes.map(row => row.scene) ?? workspace.scenes), [options, workspace.scenes]);
@@ -184,10 +205,11 @@ export function BatchGenerationDialog({ projectId, client, workspace, initialBat
   const body = <div className="ri-modal-mask ri-batch-modal-mask" role="dialog" aria-modal="true" aria-labelledby="ri-batch-title">
     <section className="ri-modal ri-batch-modal">
       <header><div><p className="ri-eyebrow">{workspace.projectName ? `${workspace.projectName} · 场景插图` : "场景插图"}</p><h2 id="ri-batch-title">{batch ? "一键生成进度" : "一键生成插图"}</h2></div><button type="button" onClick={onClose} disabled={busy && !batch}>关闭</button></header>
-      {batch ? <div className="ri-modal-content ri-batch-progress" aria-live="polite">
+      {batch ? <div ref={progress} className="ri-modal-content ri-batch-progress" aria-live="polite">
         <div className="ri-batch-summary"><strong>{batch.succeeded} / {batch.total} 个场景已完成</strong><span>{statusLabel(batch.status)}</span></div>
         <p className="ri-hint">成功场景会立即自动定位插入正文；关闭此窗口不会停止后台任务。</p>
-        <div className="ri-batch-scene-status">{batch.scenes.map(batchScene => { const option = options?.scenes.find(row => row.scene.id === batchScene.sceneId); const workspaceScene = workspace.scenes.find(scene => scene.id === batchScene.sceneId); const scene = option?.scene ?? workspaceScene; const label = scene ? sceneDisplayLabel(scene, numberByScene.get(scene.id) ?? 1) : `第${batchScene.chapterOrder + 1}章 场景分类待读取`; return <article key={batchScene.id}><div><strong>{label}</strong><span data-status={batchScene.status}>{statusLabel(batchScene.status)}</span></div><small>提示词 {batchScene.promptAttempts} 次 · 生图 {batchScene.imageAttempts} 次</small>{batchScene.error ? <p className="ri-notice-error">{batchScene.error}</p> : null}</article>; })}</div>
+        {error ? <p className="ri-notice-error" role="alert">{error}</p> : null}
+        <div className="ri-batch-scene-status">{batch.scenes.map(batchScene => { const option = options?.scenes.find(row => row.scene.id === batchScene.sceneId); const workspaceScene = workspace.scenes.find(scene => scene.id === batchScene.sceneId); const scene = option?.scene ?? workspaceScene; const label = scene ? sceneDisplayLabel(scene, numberByScene.get(scene.id) ?? 1) : `第${batchScene.chapterOrder + 1}章 场景分类待读取`; return <article key={batchScene.id}><div><strong>{label}</strong><span data-status={batchScene.status}>{statusLabel(batchScene.status)}</span></div><small>提示词 {batchScene.promptAttempts} 次 · 生图 {batchScene.imageAttempts} 次</small>{batchScene.error ? <p className="ri-notice-error">{batchScene.error}</p> : null}{batchScene.assetId && onOpenSceneAsset ? <button type="button" className="ri-view-scene-asset" data-scene-id={batchScene.sceneId} aria-busy={openingAsset === batchScene.assetId} onClick={() => void openAsset({ projectId, batchId: batch.id, chapterId: batchScene.chapterId, sceneId: batchScene.sceneId, assetId: batchScene.assetId! })}>{openingAsset === batchScene.assetId ? "正在定位…" : "查看插图"}</button> : null}</article>; })}</div>
         {batch.status === "running" || batch.status === "cancelling" || batch.status === "queued" ? <footer><button type="button" className="ri-danger" disabled={busy || batch.cancelRequested} onClick={() => void cancel()}>{batch.cancelRequested ? "正在取消…" : "取消批次"}</button></footer> : null}
       </div> : <div className="ri-modal-content ri-batch-content">
         {loading ? <p role="status">正在读取可生成场景…</p> : <>

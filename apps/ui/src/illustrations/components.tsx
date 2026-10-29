@@ -89,7 +89,7 @@ export function assetModelInfo(asset: ImageAsset, jobs: ImageJob[] = [], models:
   if (origin === "import" || provenance.imported === true) return { label: "来源：上传图片", title: "来源：上传图片" };
   return { label: "生图模型：未记录", title: "生图模型：未记录" };
 }
-export function AssetLibrary({ assets, client, jobs = [], models = [], selectedIds = [], onSelect, onApplyCover, onInsert, onRemove, onSaved, coverId, primaryPortraitId, isPrimaryPortrait, onSetPrimaryPortrait, heading, description, assetContext, isInserted, onPageChange, emptyState }: {
+export function AssetLibrary({ assets, client, jobs = [], models = [], selectedIds = [], onSelect, onApplyCover, onInsert, onRemove, onSaved, coverId, primaryPortraitId, isPrimaryPortrait, onSetPrimaryPortrait, heading, description, assetContext, isInserted, onPageChange, emptyState, focusTarget }: {
   assets: ImageAsset[]; client: IllustrationClient; jobs?: ImageJob[]; models?: ImageModel[]; selectedIds?: string[]; coverId?: string | null;
   onSelect?: (asset: ImageAsset) => void; onApplyCover?: (asset: ImageAsset) => Promise<void>;
   onInsert?: (asset: ImageAsset) => void; onRemove: (asset: ImageAsset) => Promise<void>; onSaved?: () => void;
@@ -97,6 +97,7 @@ export function AssetLibrary({ assets, client, jobs = [], models = [], selectedI
   onSetPrimaryPortrait?: (assetId: string | null, asset?: ImageAsset) => Promise<void>;
   heading?: string; description?: string; assetContext?: (asset: ImageAsset) => string | null; isInserted?: (asset: ImageAsset) => boolean;
   onPageChange?: () => void; emptyState?: { title: string; description: string };
+  focusTarget?: { assetId: string; requestId: number } | null;
 }) {
   const [page, setPage] = useState(1);
   const [preview, setPreview] = useState<ImageAsset | null>(null);
@@ -104,6 +105,9 @@ export function AssetLibrary({ assets, client, jobs = [], models = [], selectedI
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const actionPending = useRef(false);
+  const library = useRef<HTMLElement>(null);
+  const consumedFocus = useRef<number | null>(null);
+  const [highlightedAsset, setHighlightedAsset] = useState("");
   const pages = Math.max(1, Math.ceil(assets.length / 6));
   const current = Math.min(page, pages);
   const previousPage = useRef(current);
@@ -112,6 +116,29 @@ export function AssetLibrary({ assets, client, jobs = [], models = [], selectedI
     previousPage.current = current;
     onPageChange?.();
   }, [current, onPageChange]);
+  useEffect(() => {
+    if (!focusTarget || consumedFocus.current === focusTarget.requestId) return;
+    const index = assets.findIndex(asset => asset.id === focusTarget.assetId);
+    if (index < 0) return;
+    const targetPage = Math.floor(index / 6) + 1;
+    if (current !== targetPage) { setPage(targetPage); return; }
+    const card = library.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(focusTarget.assetId)}"]`);
+    if (!card) return;
+    // Run after the batch modal's passive cleanup removes inert. A layout
+    // effect's animation frame can run before that cleanup in native WebViews.
+    const frame = requestAnimationFrame(() => {
+      consumedFocus.current = focusTarget.requestId;
+      card.scrollIntoView({ block: "center", behavior: "instant" });
+      card.focus({ preventScroll: true });
+      setHighlightedAsset(focusTarget.assetId);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [assets, current, focusTarget]);
+  useEffect(() => {
+    if (!highlightedAsset) return;
+    const timer = window.setTimeout(() => setHighlightedAsset(""), 2400);
+    return () => window.clearTimeout(timer);
+  }, [highlightedAsset, focusTarget]);
   const perform = async (id: string, action: () => Promise<void>) => {
     if (actionPending.current) return;
     actionPending.current = true;
@@ -123,9 +150,9 @@ export function AssetLibrary({ assets, client, jobs = [], models = [], selectedI
     catch (reason) { throw new Error(assetDeletionError(reason)); }
     setPreview(currentPreview => currentPreview?.id === asset.id ? null : currentPreview);
   });
-  return <section className="ri-library" aria-label={heading ?? "图片资产库"}><div className="ri-section-heading"><h3>{heading ?? "资产库"} <span>{assets.length}</span></h3><p>{description ?? "原图按实际比例完整显示"}</p></div>
+  return <section ref={library} className="ri-library" aria-label={heading ?? "图片资产库"}><div className="ri-section-heading"><h3>{heading ?? "资产库"} <span>{assets.length}</span></h3><p>{description ?? "原图按实际比例完整显示"}</p></div>
     {!deleting ? <Notice error>{error}</Notice> : null}
-    {!assets.length ? <Empty title={emptyState?.title ?? "还没有图片资产"}>{emptyState?.description ?? "生成或上传后，图片会保存在当前项目中。"}</Empty> : <div className="ri-asset-grid">{assets.slice((current - 1) * 6, current * 6).map(asset => { const modelInfo = assetModelInfo(asset, jobs, models); return <article className={`ri-asset${selectedIds.includes(asset.id) ? " ri-selected" : ""}`} key={asset.id}>
+    {!assets.length ? <Empty title={emptyState?.title ?? "还没有图片资产"}>{emptyState?.description ?? "生成或上传后，图片会保存在当前项目中。"}</Empty> : <div className="ri-asset-grid">{assets.slice((current - 1) * 6, current * 6).map(asset => { const modelInfo = assetModelInfo(asset, jobs, models); return <article tabIndex={-1} data-asset-id={asset.id} className={`ri-asset${selectedIds.includes(asset.id) ? " ri-selected" : ""}${highlightedAsset === asset.id ? " ri-asset-located" : ""}`} key={asset.id}>
       <div className="ri-asset-preview"><AssetImage asset={asset} client={client} thumbnail label={`${styleLabel(asset.originStyleGroup)}生成图片`} /></div>
       <div className="ri-asset-meta"><strong>{styleLabel(asset.originStyleGroup)}</strong><span>{asset.width} × {asset.height}</span>{coverId === asset.id ? <span className="ri-badge">当前封面</span> : null}{primaryPortraitId === asset.id || isPrimaryPortrait?.(asset) ? <span className="ri-badge ri-primary-portrait-badge">主立绘</span> : null}{assetContext?.(asset) ? <span className="ri-asset-context">{assetContext(asset)}</span> : null}<span className="ri-asset-model" title={modelInfo.title}>{modelInfo.label}</span></div>
       <ImageSizeNotice asset={asset} />

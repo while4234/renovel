@@ -10,7 +10,7 @@ The older first-release evidence below is historical and does not replace those 
 
 ## Offline listening distribution policy
 
-The first listening release ships a full Windows/Android package with the default AISHELL3 voice model. All subsequent releases default to lightweight packages unless the user explicitly requests a full package. Lightweight packages retain the native speech engine but exclude model weights. Both variants preserve their application identity/signature and installed models in persistent application data across upgrades. Kokoro remains an optional download. Never infer a request for full packages from a missing local model.
+从 1.0.0 起，Windows 和 Android 正式安装包及应用内更新包统一使用轻量版本，不附带任何语音模型权重，保留完整原生语音运行库。首次启动不自动下载模型；需要听书时，用户在软件内“音色与模型”选择并下载。升级沿用应用身份和签名，保留持久数据目录中的模型及听书进度。不得因为本地模型缓存、环境变量或模型缺失而切换完整包；完整包和模拟器专用包均不得发布。
 
 Run `npm.cmd run release:check` from a Windows checkout after building the
 server, UI, native executable, and the available Android APK. The command

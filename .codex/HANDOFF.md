@@ -1,59 +1,52 @@
 # Project Handoff
 
-Last updated: 2026-10-29 00:55 Asia/Shanghai
+Last updated: 2026-10-29 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: in_progress
 
 ## Current Goal
-Deliver0.2.4 to GitHub and Gitee: Android screen-off creation, hide skipped portrait events, and full-project scene classification totals.
+Deliver RENovel 1.0.0 with target-only rewrite evidence, batch illustration navigation, Chinese documentation/native screenshots, 120-second music-only video and signed lightweight Windows/Android releases on GitHub and Gitee. README must show the video entry and both Android/Windows rewrite comparisons.
 
 ## Current Position
-0.2.4 is published and anonymously verified on GitHub and Gitee. Source commit bd1e2683fdc0cd04f61648db5576ba8cfadf7b90 passed exact CI. Windows production is installed; Android emulator has final speech-disabled UI build and original database restored at390x844. Final documentation commit/CI is recorded in ignored delivery-final.json; runtime source is unchanged.
+Code, Chinese README/eight guides/coverage ledger,29screenshots and final video complete locally. Final check:ci, native acceptance and release packaging passed with documented limits. No commit/publication yet; baseline ea22d4f. Acceptance receipt is ready; next commit/push/exact CI/publication.
 
 ## Recent Actions
-- Added process-owned worker/workflow leases and separate Android dataSync foreground service/partial wake lock; preserve WebView scheduling only while active. Existing listening service unchanged.
-- Added Android Settings background status/battery/notification entry points. Portrait lists/progress/events exclude skips while durable records remain.
-- Compact current-revision category counts now cover every chapter. Pending chapters no longer count as kept-original; category loader supports direct/wrapped documents.
-- Final production Windows/Android builds ran serially; production APK rebuilt after local emulator builds and retained speech. Final NSIS installed and reopened with correct results.
-- Published both stable sources; all8 files per source passed anonymous SHA256 checks. Installed Windows Gitee/GitHub/auto checks passed and original source preference was restored.
-- Removed own Windows fixture/model/template records and dummy credentials.77/78 database tables match original exactly; sync_meta logical metadata advanced during fixture operations. All3340 original blobs,27 model files and2 listening files match. Android original DB/WAL/SHM restored with hash verification.
+- Generation excludes whole-chapter recognition list; allocation and readonly chapter context retained. Real HTTP and long/empty evidence regressions pass.
+- Batch image navigation selects correct chapter/scene/asset pages, focuses/highlights and restores batch position. Native focus race fixed using passive effect.
+- Native secure writer persists incoming LAN model credentials. Android Keystore plus real connection after process restart passed.
+- Original safe three-chapter demo used actual text/image models; roles merged, portraits and referenced scenes generated. Real LAN protocol transfer via ADB forwarding and encrypted config import on both targets passed.
+- Original Windows model directory fully restored; all original model/blob hashes and original book listening progress preserved. QA changed listening preferences and added demo data; original books untouched.
+- README now starts with video poster/direct MP4 links. Final video11933597bytes,120s,1920x1080,30fps,H264/AAC,original instrumental/no narration; SHA25637c5bf4cc899270401e20ff05f6b55e8c8b63aad3fb14ec9faaefdeb598da2e6.
 
 ## Changed / Relevant Files
-- apps/server/src/background_work.rs and native mobile bridge CreationService.kt: activity/service lifecycle.
-- apps/ui/src/background-creation.ts, workbench-bridge.ts and public/workbench/background-creation.js: workflow lease and settings.
-- apps/ui/src/illustrations/{batch-progress.ts,character-batch-generation.tsx,background-jobs.tsx}: display only generated items.
-- crates/storage/src/lib.rs, apps/server/src/lib.rs, identification-statistics.js and patch-legacy-progress.mjs: full-project counts.
-- docs/platform/android.md; docs/release/0.2.4.md; version/lock files; GIT_NOTES.md.
-- Evidence: .codex/acceptance-image/20261028-background-creation; acceptance-receipt.json is ready for release:publish.
+- apps/server/src/lib.rs and prompt fixture; apps/ui/src/illustrations/* and navigation regression.
+- crates/providers/src/lib.rs, native host adapters: secure-store writer.
+- AGENTS.md, version manifests, README.md, docs/guide/, docs/images/, docs/promo/, scripts/render-intro.py.
+- scripts/release-promo.mjs/update-release-package.mjs: optional verified video; updater manifests remain package-only.
+- Evidence .codex/acceptance-image/20261029-v1-release; packages artifacts/private/updates/1.0.0.
 
 ## Validation
-- check:ci passed: UI335/461 passed,126 optional browser skips; skin26; Rust533 passed/1 existing ignored/0failed; lint/typecheck/contracts/server+UI build.
-- Explicit relevant browser/helper regressions20/20 passed,0skips. Earlier61 targeted workflow tests passed; workspace compact-count route test1/1 passed.
-- Installed Windows: full five-size portrait/statistics matrix and four themes; final production9/9 portraits with75 skips hidden,21 scenes, restart persistence. Upgrade0.2.3->0.2.4 preserved original data.
-- Android installed emulator UI: full five-size portraits/statistics/settings matrix and four themes. Physical PNG dimensions asserted against measured viewport/DPR; safe-area recorded.121.7s screen-off:9 portraits generated and8 sequential JS/native callbacks. Concurrent leases,20 rapid stop/start cycles, resource release and settings entries passed.
-- Final production APK signature/hash validated through older local baseline, system installer confirmation opened, cancel returned ready. Test-source baseline and speech-disabled builds are excluded from publication.
-- release:check and release:package passed; current release server rebuilt. artifacts/private/updates/0.2.4/local-receipt.json sourceDigest ae7b233b61c4f55eaf4dbb0b2d8559892a25359a8c2aeb634515a04a63368d40.
-- Production NSIS c6c9e05bb65eedb41dbaf5ca5e403a765a8d1d4178bd7557300cce1b6d7abdbe; APK38e584d18820fa52aae57a9f1db72dcc0c165cd41f1b90a6da8f9f60ad733a7a.
-- Local UI APK af3c6e0f2a0257e2e4f365413253dac68ef7e203788e2b86fda6718dd5b6e0ed. Native production EXE differs from portable only at standard Tauri UNK->NSS bundle marker.
-
-- Source CI: https://github.com/while4234/renovel/actions/runs/40727434271 -> success.
-- GitHub: https://github.com/while4234/renovel-releases/releases/tag/v0.2.4
-- Gitee: https://gitee.com/RondleLiu/renovel-releases/releases (stable tag v0.2.4, release1251021). The index is the verified web release page; tag routes redirect to source archives.
-- Cleanup retained20261028-background-creation,20261028-management-spacing,20261028-scene-random-limit. Removed8 obsolete0.2.1 package files, reclaimed207087732 bytes; free D32179216384 bytes. Task mock servers/idle hidden installer stopped.
+- Final check:ci: UI336pass/130optional browser skips, skin26pass, Rust536pass/1existing ignored/0fail. Explicit navigation+promo5/5pass,0skips; tests now registered in normal unit gate.
+- Windows final installed navigation/return, actual voice download/cancel/retry/repair/playback, restart/skin and data preservation passed.
+- Android native emulator-ui five sizes/four themes passed. Windows OS-size matrix constrained by native minimum; exact five CSS sizes supplemented in installed WebView and labeled overrides. Both compact320x280 dialogs passed. Android390x844 restored.
+- Final production APK verified and PackageInstaller confirmation observed from old signed0.2.3 emulator baseline. Cancel dismissed system dialog, but baseline stayed installing until restart; automatic cancel recovery NOT passed. Restart restored idle. Final1.0.0 emulator-ui restored390x844. Phone functions/speech/install behavior remain user-owned.
+- release:check/package passed. sourceDigest8df390b3bee776af5a0e56416072b98eb0f83d7e5176d7e49a9aae798d97bcad.
+- NSIS3898339d8b2f0294014a076239b68d8c91d02d62f0ebd2eb8a9078758017d38a; APKbac137a2dbc588fcf701ad36261718e7f3e5aa9f2e97c00b92502eabaa104b70; UI-only APKe9590a2c3f4ff294a3027481d0a0a856daf7b73414c941143cfb848bdce6518d.
+- Cleanup kept current,management-spacing,background-creation; removed6files/147555255bytes, free41255178240bytes. Historical screenshots/logs retained.
 
 ## Blockers / Risks
-- Production arm64 ONNX cannot launch under this x86 emulator; documented emulator-ui path validates non-speech UI/integration. Physical-phone business/speech/upgrade testing remains user-owned.
-- Android15+ dataSync quota, Doze and vendor power limits remain. Force-stop/reboot does not auto-resubmit paid requests; rewrite orchestration remains page-owned.
-- A Windows firewall prompt from exited Rust tests remains untouched; installation succeeded through the installer keyboard controls. No network permission was granted. Earlier silent-install automatic review rejection was respected; visible native installer used.
+- Production ONNX fails on x86 emulator; only speech-disabled UI build used there, never published. Both production packages retain runtime without model weights.
+- Heavy concurrent compilation/rendering during emulator startup caused FocusEvent ANR overlays even with responsive CDP DOM. Dismiss system overlay and inspect actual PNGs; old baseline also affected. Do not claim DOM success as clean native pixels.
+- All29public screenshots reviewed; final characters/batch-selection replacements show no system overlays. Manifest refreshed. Skin-applied remasked above iframe and video rerendered.
 
 ## Next Steps
-1. User updates the phone through Settings -> App update and tests long screen-off creation/business workflows and speech on the physical phone.
-2. For long background work, use Settings -> screen-off creation to review battery optimization and notification state; Android system limits remain.
-3. Final documentation commit CI is monitored before the response; its exact URL/conclusion are saved in delivery-final.json without another runtime change.
+1. Commit/push main and await exact CI; receipt is acceptance-receipt.json.
+2. Publish with --allow-android-ui-acceptance; verify all9attachments/stable discovery on both sources.
+3. Record URLs/CI, final docs commit and handoff; stop owned fixture server and finish development lessons.
 
 ## Notes For Next Session
-- Toolchain: load .codex/toolchains/env.ps1, prepend node-v24.19.0-win-x64; CARGO_INCREMENTAL=0. No more native builds needed unless production source changes.
-- Installed Windows path: .codex/acceptance-image/20261028-management-spacing/installed-windows. CDP9384, Android9385; use noDefaults:true. Windows final smoke helper fixture IDs are now cleaned; do not rerun fixture-dependent harnesses without reseeding.
-- Native acceptance controllers must run serially per device; never trust stale uiautomator XML after null-root output. Use fresh dump paths and live installer state.
-- publication-receipt.json, retention-cleanup.json and delivery-final.json hold final delivery metadata. Mock services and the accidental hidden installer have been stopped. Leave the unrelated firewall permission unchanged.
+- Toolchain env.ps1 + node-v24.19.0-win-x64, CARGO_INCREMENTAL=0. Native builds final; only test registration/docs changed afterward.
+- Installed Windows CDP9384; Android emulator-5556/CDP9385. session.mjs selects visible target. Native Windows uses @oai/sky, not cua.
+- Local update server8796 owned PID is saved; stop it after verification. No firewall changes; user cancelled Windows security prompt.
+- Demo353833ac-98d5-4e88-a743-29d2f3cb5230. Keep original long role aliases or summary refresh recreates duplicates. Android original skin is dark; safe demo custom skin remains saved.

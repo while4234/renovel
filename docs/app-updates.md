@@ -31,17 +31,19 @@ Windows 使用当前用户 NSIS 安装，安装前再次验签并绑定签名中
 Android 再次核对实际包名、versionName、versionCode 和已安装 APK 签名，申请未知来源
 授权后交给系统安装器。拒绝授权或取消安装不影响旧版，返回后可重试。
 
+从 1.0.0 起，Windows 与 Android 正式安装包及更新包均不附带语音模型权重，保留完整语音运行库。首次启动不下载模型，用户在听书的“音色与模型”中按需选择下载。
+
 下载为完整轻量包，失败后重新下载，不进行差分、断点续传或降级。
 小说、配置、凭据、皮肤和语音模型继续使用原有持久目录；更新缓存与数据分离。
 安装前暂停听书并同步保存进度。前端可请求暂停已有改写/总结；最终安装命令仍检查
 数据库中的运行任务/锁，未停止的图片任务或尚在落盘的请求会阻止安装。
 未保存的皮肤编辑必须先保存或清空。
 
-### 本次手机升级验收
+### 旧测试包与手机升级验收
 
 为验证第一次应用内升级，另备 `Renovel_0.1.1_phone-update-test.apk` 作为测试起点：
 沿用现有包名和签名、保留正式语音运行库，只将版本设为0.1.1，使用真实公开更新源。
-手动覆盖安装一次后，在“设置 → 应用更新”选择 GitHub，检查并升级到正式0.2.0。
+该测试包用于早期升级验收。现在直接保留已安装版本，在“设置 → 应用更新”检查当前正式版。
 它作为 GitHub 预发布附件提供，不进入稳定更新入口，也不是停用语音的模拟器验收包。
 若手机已经安装0.2.0或更高版本，直接保留当前版本，等下一版本测试；不要卸载数据或降级。
 真实手机的安装确认、重开后数据和语音功能由用户验证。
@@ -52,13 +54,13 @@ Android 再次核对实际包名、versionName、versionCode 和已安装 APK �
 不可为了重建机器而生成替代密钥。私钥不进入 Git、附件或日志；客户端仅携带公钥。
 
 ```powershell
-npm.cmd run release:prepare -- 0.2.0
+npm.cmd run release:prepare -- 1.0.0
 npm.cmd run build:desktop:installer
 npm.cmd run build:android:release
 # 安装并验收两端；Windows 完成旧版到新版升级测试
 npm.cmd run check:ci
 npm.cmd run release:check
-npm.cmd run release:package -- docs/release/0.2.0.md
+npm.cmd run release:package -- docs/release/1.0.0.md --promo-video .codex/acceptance-image/20261029-v1-release/promo/Renovel_1.0.0_intro_zh-CN.mp4
 # 本机首次发布时授权 Gitee（仅发布者需要）：
 npm.cmd run release:auth:gitee
 # 提交、推送并等待该提交 CI 成功后：
@@ -68,6 +70,7 @@ npm.cmd run release:publish -- .codex/acceptance-image/<run>/acceptance-receipt.
 `release:prepare` 同步根 npm、workspace 包、Cargo 和 Tauri 版本；Android versionCode
 采用 Tauri 的 major×1000000+minor×1000+patch，限制 minor/patch≤999。
 `release:package` 验证签名绑定版本、APK 证书和实际版本、LITE 标记，生成仅允许附件清单。
+可选 `--promo-video <mp4>` 添加不超过 80 MiB 的 MP4 宣传视频，纳入两站附件及 SHA-256 校验。视频不进入应用更新清单，客户端仅下载安装包。
 GitHub 发布使用本机 gh 登录凭据，忽略宿主传入的 GITHUB_TOKEN/GH_TOKEN。
 Gitee 使用仅授权发布仓库 projects 范围的仓库级令牌；授权命令隐藏输入，并用 Windows
 DPAPI 加密保存到当前用户的本机目录。发布脚本可另从 `GITEE_TOKEN` 环境变量读取，

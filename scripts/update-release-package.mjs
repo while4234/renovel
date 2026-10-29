@@ -4,12 +4,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { androidSigner, applicationId, androidVersionCode, digest, manifests, sourceDigest, verifyUpdaterSignature } from "./update-release-lib.mjs";
 import { apkNativeLibrary, verifyNativeVoice } from "./listening-package.mjs";
+import { promoVideoArgument, verifyPromoVideo } from "./release-promo.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const config = JSON.parse(readFileSync(path.join(root, "apps/native/src-tauri/tauri.conf.json"), "utf8"));
 const version = config.version;
 const notesFile = process.argv[2];
-if (!notesFile) throw new Error("Usage: npm run release:package -- <release-notes.md>");
+if (!notesFile) throw new Error("Usage: npm run release:package -- <release-notes.md> [--promo-video <mp4>]");
+const promoFile = promoVideoArgument(process.argv.slice(3));
+const promoBytes = promoFile ? verifyPromoVideo(promoFile) : null;
 const notes = readFileSync(path.resolve(root, notesFile), "utf8").trim();
 if (!notes || notes.length > 16000) throw new Error("Release notes must contain 1–16000 characters");
 if (JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version !== version) throw new Error("Package versions disagree");
@@ -47,6 +50,11 @@ writeFileSync(path.join(output, "THIRD_PARTY_NOTICES.txt"), [
 ].join("\n\n"));
 writeFileSync(path.join(output, "RELEASE_NOTES.md"), notes + "\n");
 const names = [windowsName, windowsName + ".sig", androidName, "latest.json", "android-latest.json", "THIRD_PARTY_NOTICES.txt", "RELEASE_NOTES.md"];
+if (promoBytes) {
+  const name = `Renovel_${version}_intro_zh-CN.mp4`;
+  writeFileSync(path.join(output, name), promoBytes);
+  names.push(name);
+}
 const files = names.map(name => ({ name, sha256: digest(readFileSync(path.join(output, name))) }));
 writeFileSync(path.join(output, "SHA256SUMS.txt"), files.map(f => `${f.sha256}  ${f.name}`).join("\n") + "\n");
 files.push({ name: "SHA256SUMS.txt", sha256: digest(readFileSync(path.join(output, "SHA256SUMS.txt"))) });

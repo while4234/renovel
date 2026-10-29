@@ -146,8 +146,9 @@ repository.
 
 ### Offline listening packages
 
-- The first offline-listening release includes the default AISHELL3 model. After that release, Windows and Android builds MUST default to lightweight packages without model weights. Build full packages only when the user explicitly requests them; missing local models are not authorization to change the variant.
-- Both variants include the speech runtime and share application identity/signing keys. Voice models and listening progress live in persistent application data, outside installation directories and WebView caches. Upgrades reuse them without downloading or overwriting them. Optional Kokoro models are installed separately.
+- 从 **1.0.0 起**，Windows 和 Android 的所有正式安装包及应用内更新包均使用轻量版本，不附带 AISHELL3、Kokoro 或其他语音模型权重。安装包保留完整语音运行库；需要听书的用户在软件内“音色与模型”自行选择、下载并安装模型。
+- 首次启动不得自动下载模型；首次听书缺少模型时打开模型选择入口。不得因本地存在模型缓存、环境变量或缺少模型而改变正式包类型。完整包命令只用于明确要求的本地专项验证，不得进入稳定发布流程；发布校验必须拒绝带模型权重的包及模拟器专用包。
+- 升级沿用原应用身份和签名。语音模型及听书进度保存在应用持久数据目录，不在安装目录或 WebView 缓存中；升级复用已有模型，不删除、覆盖或重复下载。
 
 From a clean project checkout with `.codex/toolchains/env.ps1` loaded, run the
 following in order:

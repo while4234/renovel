@@ -429,7 +429,12 @@ impl NativeAppState {
         let service = RuntimeService::with_storage(HostKind::Native, Arc::clone(&storage));
         let listening = crate::listening::initialize(app, Arc::clone(&storage), data_dir.clone())
             .map_err(NativeHostError::Storage)?;
-        let secrets = Arc::new(PlatformSecretStore::default());
+        let secrets = Arc::new(PlatformSecretStore::with_persistent_writer(
+            |reference, secret| {
+                set_credential(reference, secret)
+                    .map_err(|_| renovel_providers::SecretStoreError::Unavailable)
+            },
+        ));
         let sync_identity_ref = renovel_server::sync_identity_reference(
             &storage
                 .sync_device_id()

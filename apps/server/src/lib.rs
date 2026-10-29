@@ -1942,14 +1942,8 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
                 serde_json::to_string_pretty(&chapter.summary)
                     .unwrap_or_else(|_| chapter.summary.to_string())
             };
-            let reasons = if chapter.rewrite_reason.is_null() {
-                "（无场景识别结果）".to_owned()
-            } else {
-                serde_json::to_string_pretty(&chapter.rewrite_reason)
-                    .unwrap_or_else(|_| chapter.rewrite_reason.to_string())
-            };
             format!(
-                "章节标题：{title}\n章节总结（只读）：\n{summary}\n场景识别结果（只读）：\n{reasons}\n章节完整原文（只读全局上下文，窗口外必须原样保留）：\n{}",
+                "章节标题：{title}\n章节总结（只读）：\n{summary}\n章节完整原文（只读全局上下文，窗口外必须原样保留）：\n{}",
                 chapter.chapter.text
             )
         })
@@ -7484,6 +7478,44 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_context_uses_only_approved_target_evidence_even_for_long_parts() {
+        let mut plan = prompt_test_plan(&["cat_a"]);
+        let source = format!("原文窗口{}只读背景C", "甲。".repeat(8000));
+        plan.windows[0].category_ids.push("cat_z".to_owned());
+        plan.windows[0].approved_evidence = "A_APPROVED; B_APPROVED".to_owned();
+        let chapter = RewriteGenerationChapter {
+            chapter: RewriteChapter {
+                chapter_id: "chapter-4".to_owned(),
+                text: source,
+                protected_ranges: Vec::new(),
+                preceding_context: String::new(),
+                following_context: String::new(),
+            },
+            title: "第四章".to_owned(),
+            summary: json!({"plot":"背景事实C"}),
+            rewrite_reason: json!({"scenes":[{"evidence":"C_IDENTIFICATION_ONLY"}]}),
+        };
+        for evidence in ["A_APPROVED; B_APPROVED", ""] {
+            plan.windows[0].approved_evidence = evidence.to_owned();
+            for part in rewrite_model_parts(&plan, std::slice::from_ref(&chapter)).unwrap() {
+                let prompt = rewrite_prompt(&part.plan, &part.chapters);
+                assert!(prompt.contains("背景事实C"));
+                assert!(!prompt.contains("C_IDENTIFICATION_ONLY"));
+                assert!(!prompt.contains("场景识别结果（只读）"));
+                assert!(prompt.contains(if evidence.is_empty() {
+                    "（无已审核场景证据）"
+                } else {
+                    evidence
+                }));
+                let system = rewrite_system_prompt(&prompt_test_template(), &part.plan);
+                assert!(system.contains("CATEGORY A"));
+                assert!(system.contains("CATEGORY Z"));
+                assert!(!system.contains("UNUSED"));
+            }
+        }
+    }
+
+    #[test]
     fn rewrite_prompt_keeps_window_contract_and_chapter_context() {
         let plan = prompt_test_plan(&["cat_a"]);
         let chapter = RewriteGenerationChapter {
@@ -10111,7 +10143,7 @@ mod tests {
         body
     }
 
-    /// The golden messages were generated with the renderer from e2957ec.
+    /// The e2957ec golden messages omit the chapter-wide identification list as of 1.0.0.
     /// Exercise the real HTTP provider transport, including template loading,
     /// allocation and generation, rather than just comparing helper strings.
     /// Both zero disables the clamps, not the new model-allocation algorithm.
@@ -10211,13 +10243,18 @@ mod tests {
             let project_id = &created["project"]["id"];
             let chapters = json!([{"chapterId":"chapter-4", "text":"原文窗口原文窗口", "protectedRanges":[], "precedingContext":"", "followingContext":"",
                 "title":"第四章", "summary":{"plot":"人物在上午讨论安排"},
-                "rewriteReason":{"scenes":[{"categoryId":"cat_a","evidence":"已审核证据"},{"categoryId":"cat_z","evidence":"已审核证据"}]}}]);
+                "rewriteReason":{"scenes":[{"categoryId":"cat_a","evidence":"已审核证据"},{"categoryId":"cat_z","evidence":"已审核证据"},{"categoryId":"unused","evidence":"C_IDENTIFICATION_ONLY"}]}}]);
             let allocation = budget_test_post(&app, "/api/rewrite/allocate", json!({
                 "projectId":project_id,"sourceId":source.id,"sourceRevision":1,"splitRevision":1,
                 "plan":compatibility_plan(),"chapters":chapters
             })).await;
             assert_eq!(allocation["budget"]["source"], source_name);
             assert_eq!(requests.lock().unwrap().len(), allocation_calls);
+            assert!(
+                requests.lock().unwrap()[0]
+                    .to_string()
+                    .contains("C_IDENTIFICATION_ONLY")
+            );
             for (index, target) in expected.iter().enumerate() {
                 let mut plan = allocation["plan"].clone();
                 plan["windows"] = json!([plan["windows"][index].clone()]);
@@ -10241,6 +10278,8 @@ mod tests {
                     );
                 let captured = requests.lock().unwrap();
                 let request = captured.last().unwrap();
+                assert!(!request.to_string().contains("C_IDENTIFICATION_ONLY"));
+                assert!(!request.to_string().contains("UNUSED"));
                 assert_eq!(
                     request["messages"],
                     json!([

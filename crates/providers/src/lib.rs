@@ -370,14 +370,26 @@ pub trait SecretStore: Send + Sync {
     async fn delete(&self, reference: &str) -> Result<(), SecretStoreError>;
 }
 
-/// Process-scoped platform implementation used until native keychain plugins
-/// are wired by the desktop/mobile PRs. It intentionally has no disk fallback.
+type SecretWriter = dyn Fn(&str, &str) -> Result<(), SecretStoreError> + Send + Sync;
+
+/// Process cache with an optional native secure-store writer. The server-only
+/// default remains memory-only and never falls back to plaintext files.
 #[derive(Clone, Default)]
 pub struct PlatformSecretStore {
     values: Arc<RwLock<HashMap<String, Zeroizing<String>>>>,
+    writer: Option<Arc<SecretWriter>>,
 }
 
 impl PlatformSecretStore {
+    pub fn with_persistent_writer(
+        writer: impl Fn(&str, &str) -> Result<(), SecretStoreError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            writer: Some(Arc::new(writer)),
+            ..Self::default()
+        }
+    }
+
     /// Synchronous adapter used during native host bootstrap before an async
     /// runtime is available.  Values remain wrapped in `SecretValue` and are
     /// never included in a serializable model or sync manifest.
@@ -414,6 +426,11 @@ impl PlatformSecretStore {
 impl SecretStore for PlatformSecretStore {
     async fn put(&self, reference: &str, value: SecretValue) -> Result<(), SecretStoreError> {
         validate_secret_reference(reference)?;
+        // Incoming LAN model credentials also pass this boundary. Persist before
+        // reporting success so a restart cannot silently lose the transferred key.
+        if let Some(writer) = &self.writer {
+            writer(reference, value.as_str())?;
+        }
         let mut values = self
             .values
             .write()
@@ -1516,6 +1533,73 @@ mod tests {
             timeout_seconds: 2,
             revision: 1,
         }
+    }
+
+    #[tokio::test]
+    async fn native_secret_writer_preserves_received_credentials_across_cache_restart() {
+        let persisted = Arc::new(RwLock::new(HashMap::<String, String>::new()));
+        let destination = Arc::clone(&persisted);
+        let store = PlatformSecretStore::with_persistent_writer(move |reference, secret| {
+            destination
+                .write()
+                .unwrap()
+                .insert(reference.to_owned(), secret.to_owned());
+            Ok(())
+        });
+        store
+            .put("provider/synced", SecretValue::new("test-only-key"))
+            .await
+            .unwrap();
+        drop(store);
+        let restarted = PlatformSecretStore::default();
+        let received = persisted
+            .read()
+            .unwrap()
+            .get("provider/synced")
+            .cloned()
+            .unwrap();
+        restarted
+            .put_sync_secret("provider/synced", SecretValue::new(received))
+            .unwrap();
+        assert_eq!(
+            restarted
+                .get("provider/synced")
+                .await
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "test-only-key"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_secret_writer_failure_does_not_replace_the_previous_cached_key() {
+        let store =
+            PlatformSecretStore::with_persistent_writer(|_, _| Err(SecretStoreError::Unavailable));
+        store
+            .put_sync_secret("provider/synced", SecretValue::new("previous-test-key"))
+            .unwrap();
+        assert!(matches!(
+            store
+                .put("provider/synced", SecretValue::new("new-test-key"))
+                .await,
+            Err(SecretStoreError::Unavailable)
+        ));
+        assert_eq!(
+            store
+                .get("provider/synced")
+                .await
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "previous-test-key"
+        );
+        assert!(
+            store
+                .put("", SecretValue::new("test-only-key"))
+                .await
+                .is_err()
+        );
     }
 
     fn request() -> ProviderRequest {
