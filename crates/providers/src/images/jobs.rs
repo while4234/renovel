@@ -15,6 +15,13 @@ pub struct ImageJobsCapability {
     pub idempotency_retention_seconds: u64,
     pub result_retention_seconds: u64,
     pub models: Vec<ImageJobsModel>,
+    #[serde(default)]
+    pub limits: ImageJobsLimits,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImageJobsLimits {
+    pub upload_timeout_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +45,8 @@ pub struct ImageCheckpoint {
     pub stage: String,
     pub generation_state: String,
     pub create_attempts: u32,
+    pub create_attempt_limit: u32,
+    pub upload_timeout_seconds: u64,
     pub next_poll_seconds: u64,
     pub legacy_result_url: Option<String>,
     pub last_error: Option<ImageFailure>,
@@ -45,11 +54,52 @@ pub struct ImageCheckpoint {
     pub failures: Vec<ImageFailure>,
 }
 
+impl ImageCheckpoint {
+    /// Explicit user recovery grants another bounded upload budget, preserving
+    /// the original operation, total attempt count and idempotency deadline.
+    pub fn allow_manual_create_recovery(&mut self) {
+        self.create_attempt_limit = self
+            .create_attempt_limit
+            .max(self.create_attempts.saturating_add(3));
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn is_ai2api_endpoint(base_url: &str) -> bool {
+    let Ok(url) = Url::parse(base_url) else {
+        return false;
+    };
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path().trim_end_matches('/'), "" | "/v1")
+    {
+        return false;
+    }
+    if url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && matches!(
+            url.host_str(),
+            Some(
+                "reprise-gorgeous-undocked.ngrok-free.dev" | "stroller-robust-video.ngrok-free.dev"
+            )
+        )
+    {
+        return true;
+    }
+    matches!(url.scheme(), "http" | "https")
+        && url.port_or_known_default() == Some(8787)
+        && matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]" | "192.168.1.6" | "172.29.112.1")
+        )
 }
 
 fn failure(code: &str, stage: &str, state: &str, action: &str, timeout: u64) -> ImageError {
@@ -223,6 +273,12 @@ impl<S: SecretStore + 'static> ImageClient<S> {
         operation: &str,
         cancellation: &CancellationToken,
     ) -> Result<Option<ImageJobsCapability>, ImageError> {
+        let enabled = is_ai2api_endpoint(&self.config.base_url);
+        #[cfg(test)]
+        let enabled = enabled || self.allow_test_jobs;
+        if !enabled {
+            return Ok(None);
+        }
         let timeout = self.config.timeout_seconds.min(30);
         let secret = self.secret(cancellation).await?;
         let response = await_with_deadline(
@@ -465,11 +521,16 @@ impl<S: SecretStore + 'static> ImageClient<S> {
         }
         checkpoint.protocol = "jobs".into();
         checkpoint.instance_id = discovered.instance_id;
+        checkpoint.upload_timeout_seconds = discovered
+            .limits
+            .upload_timeout_seconds
+            .unwrap_or(600)
+            .clamp(30, 3600);
         if checkpoint.first_sent_at.is_none() {
             checkpoint.idempotency_retention_seconds = discovered.idempotency_retention_seconds;
         }
         persist(checkpoint)?;
-        let deadline = Instant::now() + self.config.timeout();
+        let mut deadline = Instant::now() + self.config.timeout();
         let mut failures = 0u32;
         loop {
             if cancellation.is_cancelled() || Instant::now() >= deadline {
@@ -497,6 +558,9 @@ impl<S: SecretStore + 'static> ImageClient<S> {
                     cancellation,
                 )
                 .await;
+            if !had_job && checkpoint.job_id.is_some() {
+                deadline = Instant::now() + self.config.timeout();
+            }
             checkpoint.diagnostics.push(json!({"stage":if had_job{"query_or_download"}else{"lookup_or_create"},"at":now(),
                 "elapsedMillis":started.elapsed().as_millis() as u64,"state":checkpoint.state,
                 "receivedBytes":response.as_ref().ok().and_then(|value|value.as_ref()).map(|result|result.images.iter().map(|image|image.bytes.len()).sum::<usize>())}));
@@ -528,6 +592,9 @@ impl<S: SecretStore + 'static> ImageClient<S> {
                             .map(|reference| reference.bytes.len())
                             .sum(),
                     );
+                    if checkpoint.job_id.is_none() && detail.generation_state == "not_started" {
+                        checkpoint.generation_state = "not_started".into();
+                    }
                     if let Some(seconds) = detail.retry_after_seconds {
                         checkpoint.next_poll_seconds = seconds;
                     }
@@ -545,6 +612,7 @@ impl<S: SecretStore + 'static> ImageClient<S> {
                             | "rejected"
                             | "generation_failed"
                             | "expired"
+                            | "retry_limit"
                     ) || matches!(checkpoint.state.as_str(), "unknown" | "failed" | "expired")
                     {
                         return Err(ImageError::Detailed(Box::new(detail)));
@@ -618,14 +686,22 @@ impl<S: SecretStore + 'static> ImageClient<S> {
         if job.is_none() {
             if checkpoint.first_sent_at.is_some_and(|first| {
                 now().saturating_sub(first) >= checkpoint.idempotency_retention_seconds
-            }) || checkpoint.create_attempts >= 3
-            {
+            }) {
                 return Err(failure(
                     "image_recovery_expired",
-                    "create",
+                    "recovery_guard",
                     "unknown",
                     "verify",
-                    query_timeout,
+                    0,
+                ));
+            }
+            if checkpoint.create_attempts >= checkpoint.create_attempt_limit.max(3) {
+                return Err(failure(
+                    "image_create_attempts_exhausted",
+                    "recovery_guard",
+                    &checkpoint.generation_state,
+                    "query_original",
+                    0,
                 ));
             }
             if checkpoint.create_attempts > 0 {
@@ -698,7 +774,9 @@ impl<S: SecretStore + 'static> ImageClient<S> {
                 self.job_json(
                     builder,
                     "create",
-                    self.config.timeout_seconds.min(120),
+                    self.config
+                        .timeout_seconds
+                        .max(checkpoint.upload_timeout_seconds + 30),
                     cancellation,
                 )
                 .await?,

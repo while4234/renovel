@@ -38,6 +38,10 @@ pub struct ImageFailure {
     pub service_host: Option<String>,
     #[serde(default)]
     pub prepared_bytes: Option<usize>,
+    #[serde(default)]
+    pub gateway_received_bytes: Option<u64>,
+    #[serde(default)]
+    pub gateway_expected_bytes: Option<u64>,
 }
 
 impl ImageFailure {
@@ -68,6 +72,8 @@ impl ImageFailure {
             model_id: None,
             service_host: None,
             prepared_bytes: None,
+            gateway_received_bytes: None,
+            gateway_expected_bytes: None,
         }
     }
 
@@ -105,6 +111,8 @@ impl ImageFailure {
         }
         detail.request_id = identifier(error.get("request_id")).or(request_id);
         detail.job_id = identifier(error.get("job_id"));
+        detail.gateway_received_bytes = error.get("input_received_bytes").and_then(Value::as_u64);
+        detail.gateway_expected_bytes = error.get("input_expected_bytes").and_then(Value::as_u64);
         if matches!(stage, "query" | "capabilities") {
             detail.recovery_action = "query_original".into();
         }
@@ -217,6 +225,10 @@ fn describe<'a>(code: &str, status: Option<u16>, reason: &str) -> (&'a str, &'a 
             ("configuration", "服务实例或账号已变化，无法安全恢复原任务")
         }
         "image_recovery_expired" => ("expired", "已超过原任务的幂等保护期限，不能自动再次提交"),
+        "image_create_attempts_exhausted" => (
+            "retry_limit",
+            "本轮上传尝试已用完，可恢复原任务继续查询或上传；没有新建生成任务",
+        ),
         "idempotency_conflict" => ("configuration", "原任务编号对应的输入不同，已停止提交"),
         "image_job_not_found" => (
             "missing_task",
@@ -224,6 +236,14 @@ fn describe<'a>(code: &str, status: Option<u16>, reason: &str) -> (&'a str, &'a 
         ),
         "insufficient_quota" | "quota_exceeded" => ("quota", "供应商额度不足"),
         "insufficient_balance" | "balance_not_enough" => ("balance", "供应商余额不足"),
+        _ if reason.contains("servers are currently overloaded")
+            || reason.contains("server overloaded") =>
+        {
+            (
+                "upstream_busy",
+                "上游生图服务当前繁忙；结果尚未确认，请稍后核查原任务",
+            )
+        }
         _ if code.starts_with("ERR_NGROK_") => ("route", "公网服务入口不可用，请检查当前服务地址"),
         _ if reason.contains("image generation rejected") || reason.contains("content policy") => {
             ("rejected", "供应商拒绝本次生成，请调整输入")

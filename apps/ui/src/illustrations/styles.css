@@ -119,4 +119,6 @@
 .ri-image-diagnostic dt { opacity: 0.72; }
 .ri-image-diagnostic dd { margin: 0; min-width: 0; user-select: text; }
 .ri-diagnostic-row { display: contents; }
-.ri-image-recovery { min-width: 0; }
+.ri-image-recovery { min-width: 0; width: 100%; }
+.ri-batch-scene-status article>.ri-batch-image-recovery { display: block; min-width: 0; }
+.ri-batch-image-recovery>button { max-width: 100%; white-space: normal; }

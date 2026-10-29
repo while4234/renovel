@@ -223,6 +223,8 @@ pub struct ImageClient<S> {
     http: Client,
     edit_route: Option<String>,
     capabilities: HashMap<String, ImageCapability>,
+    #[cfg(test)]
+    allow_test_jobs: bool,
 }
 
 impl<S: SecretStore + 'static> ImageClient<S> {
@@ -244,6 +246,8 @@ impl<S: SecretStore + 'static> ImageClient<S> {
             http,
             edit_route: None,
             capabilities: HashMap::new(),
+            #[cfg(test)]
+            allow_test_jobs: false,
         })
     }
 

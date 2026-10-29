@@ -1,8 +1,19 @@
-# Image jobs protocol 1 — joint release 1.0.1
+# Image jobs protocol 1 — joint release 1.0.2
 
 This contract is shared by RENovel and AI2API. Protocol version `1` is independent
-of release version `1.0.1`. Implementation/acceptance receipts determine deployment
+of release version `1.0.2`. Implementation/acceptance receipts determine deployment
 status; this document alone does not mean the feature is running.
+
+## Endpoint scope
+
+RENovel only probes this protocol on the exact HTTPS hosts
+`reprise-gorgeous-undocked.ngrok-free.dev` and `stroller-robust-video.ngrok-free.dev`,
+or port 8787 on `localhost`, `127.0.0.1`, `[::1]`, and the explicitly configured
+local hosts `192.168.1.6` / `172.29.112.1`. Base paths are root or `/v1`.
+Other gateways use the original synchronous image flow without a jobs probe,
+even if they expose a similarly named route. No wildcard ngrok/private-network
+match or rewriting of saved base URLs is permitted. A saved jobs checkpoint
+moved outside this scope stops safely instead of falling back to generation.
 
 ## Authentication and discovery
 
@@ -13,16 +24,34 @@ must match before recovery; changing a hostname does not change this identity.
 
 `GET /v1/image-jobs/capabilities` returns:
 ```json
-{"protocol_version":1,"gateway_version":"1.0.1","instance_id":"opaque",
+{"protocol_version":1,"gateway_version":"1.0.2","instance_id":"opaque",
  "idempotency":true,"idempotency_retention_seconds":2592000,
  "result_retention_seconds":604800,"models":[
- {"model":"seedream-5.0-pro","operations":["generate"]},
- {"model":"seedream-5.0-pro-i2i","operations":["edit"]}],
+ {"model":"a2e","operations":["generate"],"max_references":0},
+ {"model":"a2e-i2i","operations":["edit"],"max_references":2}],
  "limits":{"workers":2,"queue":64,"storage_bytes":2147483648,
- "reference_bytes":20971520,"result_bytes":20971520},
+ "reference_bytes":20971520,"result_bytes":20971520,"request_bytes":44040192,"max_references":16,"upload_timeout_seconds":600},
  "cleanup":"Expired results are removed; keys remain as tombstones. In-flight jobs are never evicted."}
 ```
-Prefixed A2E aliases are also advertised. Only these models/operations use jobs.
+The example truncates the model list. Jobs inherit every registered A2E model
+and its supported operations from the same catalog as synchronous generation,
+including `a2e`, Seedream, Wan, Qwen, Kling, Flux, Z-Image and Nano Banana variants.
+Short names, prefixed IDs and existing aliases are included automatically;
+there is no separate model-name allowlist. Each model keeps its actual upstream
+route, version, parameters and reference limits. Text-only entries remain
+generate-only. Registered direct OpenAI image adapters (GPT Image 2, the existing
+experimental Sunburst/Flare aliases, and Grok image/quality) also use durable jobs
+on these AI2API endpoints. The per-model
+`max_references` is authoritative; the global limit is the largest catalog limit.
+
+For direct adapters, the worker sends one synchronous upstream request after a
+durable submission intent, requests one `b64_json` image, bounds and decodes the
+response, and retains it independently of the original public connection.
+Client disconnects do not cancel the worker. A restart after intent but before a
+retained result remains `unknown`: these providers expose no task ID to recover,
+so the gateway never repeats that POST. An atomically retained image is recovered
+after restart without a new submission. Overload and interrupted upstream replies
+remain explicit unknown outcomes. Existing synchronous endpoints stay compatible.
 A network failure or HTML error is not evidence that jobs are unsupported.
 A legacy path may be selected before any submission when a real legacy JSON
 model directory proves availability and the jobs route explicitly returns 404/405,
@@ -34,8 +63,13 @@ after sending a create request.
 - `POST /v1/image-jobs`: required `Idempotency-Key` (16–128 ASCII letters,
   digits, underscores, hyphens); this is also the stable logical operation ID.
   JSON generate input has `operation:"generate", model, prompt, n:1` and optional
-  size/aspect_ratio/resolution/quality. Multipart edit uses `operation=edit`,
-  the edit model, the same scalar fields, and ordered repeated `image[]` files.
+  size/aspect_ratio/resolution/quality and existing A2E options such as name,
+  negative_prompt, prompt_extend, force_generate, image_size and google_search.
+  The existing model-specific payload builder validates and maps these options.
+  Multipart edit uses `operation=edit`, the edit model, the same scalar fields,
+  and ordered repeated `image[]` files within that model's reference limit.
+  The complete request is bounded to 42 MiB and an independent 600-second upload
+  budget (`imageJobsUploadTimeoutSeconds`, configurable from 30 to 3600 seconds).
   Only validated, fully received, durable input becomes runnable.
 - `GET /v1/image-jobs/by-key/{key}`: owner-scoped recovery if create response was lost.
 - `GET /v1/image-jobs/{job_id}`: owner-scoped state, with no input or credentials.
@@ -56,6 +90,9 @@ A structured error has `code, type, message, stage, generation_state, http_statu
 request_id, job_id, recovery_action`. The client additionally records its own
 stage, actual timeout, operation ID and attempt number. Unknown fields are ignored.
 Missing generation state means unknown. Submitted does not mean successful.
+Interrupted input errors also include safe integer `input_received_bytes` and,
+when declared, `input_expected_bytes`. These are gateway input observations,
+distinct from client response bytes. Incomplete input never creates a runnable job.
 
 | Condition | HTTP / code | Action |
 | --- | --- | --- |
@@ -104,6 +141,14 @@ job ID immediately. After lost create, query by key first; bounded replay uses t
 same bytes/key only inside the original promise and same instance/credential.
 An existing job ID is never replaced. Short requests, backoff/jitter and bounded
 concurrency are independent of the user's waiting budget.
+The create request waits for at least the advertised upload budget plus 30 seconds
+to receive the gateway response (or the longer configured model timeout). The
+generation waiting budget restarts after the gateway job is first found. Queries
+remain bounded to 30 seconds. Three automatic create attempts exhaust the current
+upload budget, not the retention promise: `image_create_attempts_exhausted` is a
+local recovery guard with no new network timeout. Explicit recovery may grant
+three further attempts while retaining the same key, immutable input, instance,
+credential and original retention deadline. Restarts do not renew this budget.
 
 Store a complete local result atomically, then bind one deterministic asset per
 operation in a database transaction. Recovery from disk/DB/UI failures only saves

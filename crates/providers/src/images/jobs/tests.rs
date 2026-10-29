@@ -32,7 +32,7 @@ async fn client(base: &str) -> ImageClient<PlatformSecretStore> {
         .put("image-recovery-test", SecretValue::new("test-only"))
         .await
         .unwrap();
-    ImageClient::new(
+    let mut client = ImageClient::new(
         ProviderConfig {
             id: uuid::Uuid::nil(),
             display_name: "test".into(),
@@ -47,7 +47,91 @@ async fn client(base: &str) -> ImageClient<PlatformSecretStore> {
         },
         secrets,
     )
-    .unwrap()
+    .unwrap();
+    client.allow_test_jobs = true;
+    client
+}
+
+#[test]
+fn jobs_are_restricted_to_exact_ai2api_base_urls() {
+    for url in [
+        "https://reprise-gorgeous-undocked.ngrok-free.dev/v1",
+        "https://stroller-robust-video.ngrok-free.dev/v1",
+        "https://reprise-gorgeous-undocked.ngrok-free.dev/",
+        "http://localhost:8787/v1",
+        "http://127.0.0.1:8787/v1/",
+        "http://[::1]:8787/v1",
+        "http://192.168.1.6:8787/v1",
+    ] {
+        assert!(is_ai2api_endpoint(url), "{url}");
+    }
+    for url in [
+        "https://api.openai.com/v1",
+        "https://other.ngrok-free.dev/v1",
+        "http://localhost:8888/v1",
+        "https://reprise-gorgeous-undocked.ngrok-free.dev.evil.test/v1",
+        "http://reprise-gorgeous-undocked.ngrok-free.dev/v1",
+        "https://reprise-gorgeous-undocked.ngrok-free.dev/other/v1",
+        "https://elsewhere.test/reprise-gorgeous-undocked.ngrok-free.dev/v1",
+        "http://192.168.1.99:8787/v1",
+        "https://user@reprise-gorgeous-undocked.ngrok-free.dev/v1",
+    ] {
+        assert!(!is_ai2api_endpoint(url), "{url}");
+    }
+}
+
+#[test]
+fn upstream_overload_preserves_status_and_unknown_outcome_without_raw_error() {
+    let detail = crate::ImageFailure::from_gateway(
+        &json!({"error":{"message":"400 Bad Request: Our servers are currently overloaded. private prompt https://secret/?token=secret"}}),
+        500,
+        None,
+        "wait_response",
+        600,
+    );
+    assert_eq!(detail.category, "upstream_busy");
+    assert_eq!(detail.http_status, Some(500));
+    assert_eq!(detail.generation_state, "unknown");
+    assert!(detail.uncertain());
+    assert!(!serde_json::to_string(&detail).unwrap().contains("secret"));
+}
+
+#[tokio::test]
+async fn other_gateways_use_sync_without_probing_jobs_even_when_they_advertise_jobs() {
+    let probes = Arc::new(AtomicUsize::new(0));
+    let counted = probes.clone();
+    let (base, server) = serve(
+        Router::new()
+            .route(
+                "/v1/image-jobs/capabilities",
+                get(move || {
+                    let counted = counted.clone();
+                    async move {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        Json(capabilities("unrelated-gateway"))
+                    }
+                }),
+            )
+            .route(
+                "/v1/images/generations",
+                post(|| async { Json(json!({"data":[{"b64_json":STANDARD.encode(png())}]})) }),
+            ),
+    )
+    .await;
+    let mut client = client(&base).await;
+    client.allow_test_jobs = false;
+    let mut cp = ImageCheckpoint {
+        idempotency_key: "other-gateway-operation".into(),
+        ..Default::default()
+    };
+    let output = client
+        .execute_recoverable(request(), &mut cp, |_| Ok(()), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(output.images[0].bytes, png());
+    assert_eq!(probes.load(Ordering::SeqCst), 0);
+    assert_eq!(cp.protocol, "legacy");
+    server.abort();
 }
 
 fn request() -> ImageEditRequest {
@@ -70,6 +154,164 @@ fn remote_job(key: &str, state: &str) -> Value {
     json!({"job_id":"original_job","idempotency_key":key,"instance_id":"gateway-one","state":state,"stage":"poll",
         "generation_state":"submitted","next_poll_seconds":1,"error":null,
         "result":{"sha256":format!("{:x}",Sha256::digest(png())),"size":png().len()}})
+}
+
+#[tokio::test]
+async fn exhausted_upload_budget_is_not_expiry_and_manual_recovery_keeps_original_key() {
+    let posts = Arc::new(AtomicUsize::new(0));
+    let count = posts.clone();
+    let (base, server) = serve(
+        Router::new()
+            .route(
+                "/v1/image-jobs/capabilities",
+                get(|| async { Json(capabilities("gateway-one")) }),
+            )
+            .route(
+                "/v1/image-jobs/by-key/{key}",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":{"code":"image_job_not_found"}})),
+                    )
+                }),
+            )
+            .route(
+                "/v1/image-jobs",
+                post(move |headers: axum::http::HeaderMap| {
+                    let count = count.clone();
+                    async move {
+                        assert_eq!(headers["idempotency-key"], "stable-operation-key");
+                        count.fetch_add(1, Ordering::SeqCst);
+                        Json(remote_job("stable-operation-key", "completed"))
+                    }
+                }),
+            )
+            .route(
+                "/v1/image-jobs/original_job",
+                get(|| async { Json(remote_job("stable-operation-key", "completed")) }),
+            )
+            .route(
+                "/v1/image-jobs/original_job/result",
+                get(|| async { png() }),
+            ),
+    )
+    .await;
+    // This is a 1.0.1 checkpoint, without the additive retry-budget fields.
+    let mut cp: ImageCheckpoint = serde_json::from_value(json!({"protocol":"jobs", "instanceId":"gateway-one",
+        "idempotencyKey":"stable-operation-key", "firstSentAt":now(), "idempotencyRetentionSeconds":2592000,
+        "createAttempts":3, "state":"", "generationState":"unknown"})).unwrap();
+    let first_sent = cp.first_sent_at;
+    let client = client(&base).await;
+    let detail = client
+        .execute_recoverable(request(), &mut cp, |_| Ok(()), &CancellationToken::new())
+        .await
+        .unwrap_err()
+        .detail();
+    assert_eq!(detail.code, "image_create_attempts_exhausted");
+    assert_eq!(detail.category, "retry_limit");
+    assert_eq!(detail.timeout_seconds, 0);
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    cp.allow_manual_create_recovery();
+    let result = client
+        .execute_recoverable(request(), &mut cp, |_| Ok(()), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.images[0].bytes, png());
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    assert_eq!(cp.create_attempts, 4);
+    assert_eq!(cp.first_sent_at, first_sent);
+    assert_eq!(cp.idempotency_key, "stable-operation-key");
+    server.abort();
+}
+
+#[tokio::test]
+async fn dual_reference_create_can_wait_beyond_120_seconds_then_download_once() {
+    let (arrived, arrived_rx) = tokio::sync::oneshot::channel();
+    let arrived = Arc::new(Mutex::new(Some(arrived)));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let release_server = release.clone();
+    let (base, server) = serve(
+        Router::new()
+            .route(
+                "/v1/image-jobs/capabilities",
+                get(|| async {
+                    let mut value = capabilities("gateway-one");
+                    value["limits"] = json!({"upload_timeout_seconds":600});
+                    value["models"] =
+                        json!([{"model":"seedream-5.0-pro-i2i", "operations":["edit"]}]);
+                    Json(value)
+                }),
+            )
+            .route(
+                "/v1/image-jobs",
+                post(move |body: axum::body::Bytes| {
+                    let arrived = arrived.clone();
+                    let release = release_server.clone();
+                    async move {
+                        assert_eq!(
+                            String::from_utf8_lossy(&body)
+                                .matches("name=\"image[]\"")
+                                .count(),
+                            2
+                        );
+                        if let Some(sender) = arrived.lock().unwrap().take() {
+                            let _ = sender.send(());
+                        }
+                        release.notified().await;
+                        Json(remote_job("long-upload-operation", "completed"))
+                    }
+                }),
+            )
+            .route(
+                "/v1/image-jobs/original_job",
+                get(|| async { Json(remote_job("long-upload-operation", "completed")) }),
+            )
+            .route(
+                "/v1/image-jobs/original_job/result",
+                get(|| async { png() }),
+            ),
+    )
+    .await;
+    let mut client = client(&base).await;
+    client.config.timeout_seconds = 180;
+    let work = tokio::spawn(async move {
+        let mut input = request();
+        input.model = "seedream-5.0-pro-i2i".into();
+        input.references = (0..2)
+            .map(|index| ImageReference {
+                filename: format!("{index}.png"),
+                bytes: png(),
+            })
+            .collect();
+        let mut cp = ImageCheckpoint {
+            idempotency_key: "long-upload-operation".into(),
+            ..Default::default()
+        };
+        let result = client
+            .execute_recoverable(input, &mut cp, |_| Ok(()), &CancellationToken::new())
+            .await;
+        (result, cp)
+    });
+    arrived_rx.await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+    release.notify_one();
+    let (result, cp) = tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap().images[0].bytes, png());
+    assert!(
+        cp.failures.is_empty(),
+        "upload must not time out at 120 seconds"
+    );
+    assert_eq!(cp.create_attempts, 1);
+    assert_eq!(cp.upload_timeout_seconds, 600);
+    server.abort();
 }
 
 #[tokio::test]

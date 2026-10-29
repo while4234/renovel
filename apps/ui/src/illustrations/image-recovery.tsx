@@ -2,7 +2,7 @@ import { useState } from "react";
 import { asRecord, type IllustrationClient } from "./client";
 import type { ImageJob } from "./types";
 
-const fields = ["category", "summary", "code", "errorType", "httpStatus", "clientStage", "upstreamStage", "generationState", "recoveryAction", "requestId", "operationId", "jobId", "attempt", "timeoutSeconds", "occurredAt", "receivedBytes", "elapsedMillis", "modelId", "serviceHost", "preparedBytes"] as const;
+const fields = ["category", "summary", "code", "errorType", "httpStatus", "clientStage", "upstreamStage", "generationState", "recoveryAction", "requestId", "operationId", "jobId", "attempt", "timeoutSeconds", "occurredAt", "receivedBytes", "elapsedMillis", "modelId", "serviceHost", "preparedBytes", "gatewayReceivedBytes", "gatewayExpectedBytes"] as const;
 const stateLabels: Record<string, string> = { not_started: "尚未提交生成（上传地址可能已计费）", submitted: "上游已受理", unknown: "是否受理尚未确认" };
 
 /** Allowlist copied diagnostics; never serialize model config, prompts or URLs. */
@@ -37,7 +37,8 @@ export function ImageErrorDetails({ value }: { value: unknown }) {
       {detail.elapsedMillis ? <><dt>阶段耗时</dt><dd>{(Number(detail.elapsedMillis) / 1000).toFixed(1)} 秒</dd></> : null}
       {detail.serviceHost ? <><dt>服务主机</dt><dd>{detail.serviceHost}</dd></> : null}
       {detail.modelId ? <><dt>模型</dt><dd>{detail.modelId}</dd></> : null}
-      <dt>已观测接收</dt><dd>{detail.receivedBytes ?? 0} 字节；不代表完整图片</dd>
+      <dt>客户端接收</dt><dd>{detail.receivedBytes ?? 0} 字节响应；不代表已上传字节数或完整图片</dd>
+      {typeof detail.gatewayReceivedBytes === "number" ? <><dt>网关已接收</dt><dd>{detail.gatewayReceivedBytes} / {detail.gatewayExpectedBytes ?? "未知"} 字节请求数据</dd></> : null}
       {detail.occurredAt ? <><dt>时间</dt><dd>{new Date(Number(detail.occurredAt) * 1000).toLocaleString("zh-CN")}</dd></> : null}
       {[["operationId", "操作编号"], ["jobId", "网关任务"], ["requestId", "请求编号"]].map(([key, label]) => detail[key] ? <div key={key} className="ri-diagnostic-row"><dt>{label}</dt><dd>{detail[key]}</dd></div> : null)}
     </dl><p className="ri-hint">提交与恢复请求次数不代表实际计费次数。</p><button type="button" onClick={() => void copy()}>复制脱敏诊断</button>{copied ? <p role="status">{copied}</p> : null}
@@ -71,5 +72,5 @@ export function BatchImageRecovery({ jobId, projectId, client }: { jobId?: strin
     catch { setError("暂时无法读取原任务，请稍后重试"); }
   };
   if (!jobId) return null;
-  return <div><button type="button" onClick={() => void load()}>查看错误与恢复</button><RecoverImageJob job={job} projectId={projectId} client={client} onRefresh={load} />{error ? <p role="status">{error}</p> : null}</div>;
+  return <div className="ri-batch-image-recovery"><button type="button" onClick={() => void load()}>查看错误与恢复</button><RecoverImageJob job={job} projectId={projectId} client={client} onRefresh={load} />{error ? <p role="status">{error}</p> : null}</div>;
 }

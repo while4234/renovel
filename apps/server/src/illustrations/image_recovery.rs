@@ -45,7 +45,7 @@ pub(super) fn record_failure(
         detail.attempt = current.request.parameters["recovery"]["createAttempts"]
             .as_u64()
             .unwrap_or(1) as u32;
-        if detail.timeout_seconds == 0 {
+        if detail.timeout_seconds == 0 && detail.client_stage != "recovery_guard" {
             detail.timeout_seconds =
                 current.request.parameters["providerSnapshot"]["config"]["timeout_seconds"]
                     .as_u64()
@@ -178,6 +178,7 @@ fn client_for_recovery(
         config.base_url = current.config().base_url.clone();
         config.credential_ref = current.config().credential_ref.clone();
         config.allow_insecure_http = current.config().allow_insecure_http;
+        config.timeout_seconds = current.config().timeout_seconds;
     }
     let remote = job.request.parameters["remoteModelId"]
         .as_str()
@@ -196,15 +197,36 @@ pub(super) fn spawn_if_running(state: &AppState, job: &ImageGenerationJob) {
 }
 
 pub(super) fn spawn(state: AppState, job: ImageGenerationJob) {
-    let Ok(guard) = state
+    let _ = spawn_recovery(state, job, false);
+}
+
+fn spawn_recovery(state: AppState, job: ImageGenerationJob, manual: bool) -> Result<(), String> {
+    let guard = state
         .illustration_requests
         .begin(&format!("image/{}", job.id))
-    else {
-        return;
-    };
-    let Ok(activity) = state.background_work.begin() else {
-        return;
-    };
+        .map_err(|_| "原任务已在恢复中".to_owned())?;
+    let activity = state
+        .background_work
+        .begin()
+        .map_err(|_| "无法启动后台恢复".to_owned())?;
+    if manual {
+        let service = batch_service(&state)?;
+        let current = service.get_job(job.id).map_err(|e| e.to_string())?;
+        if current.status == "unknown" {
+            let mut checkpoint: ImageCheckpoint =
+                serde_json::from_value(current.request.parameters["recovery"].clone())
+                    .unwrap_or_default();
+            checkpoint.allow_manual_create_recovery();
+            service
+                .storage()
+                .checkpoint_image_job(job.id, &json!({"recovery":checkpoint,"imageError":null}))
+                .map_err(|e| e.to_string())?;
+            service
+                .storage()
+                .transition_image_job(job.id, &["unknown"], "running", None, None)
+                .map_err(|e| e.to_string())?;
+        }
+    }
     tokio::spawn(async move {
         let _activity = activity;
         let Ok(service) = batch_service(&state) else {
@@ -227,6 +249,7 @@ pub(super) fn spawn(state: AppState, job: ImageGenerationJob) {
             let _ = reconcile_completed(&state, &completed);
         }
     });
+    Ok(())
 }
 
 pub(super) fn reconcile_completed(
@@ -312,7 +335,7 @@ pub(super) async fn recover(
     Path((project_id, job_id)): Path<(EntityId, EntityId)>,
 ) -> ApiResult {
     let service = service(&state)?;
-    let mut job = service.get_visible_job(project_id, job_id).map_err(error)?;
+    let job = service.get_visible_job(project_id, job_id).map_err(error)?;
     if job.status == "succeeded" {
         return Ok(Json(json!({"job":job})));
     }
@@ -322,11 +345,10 @@ pub(super) async fn recover(
         ));
     }
     if job.status == "unknown" {
-        job = service
-            .storage()
-            .transition_image_job(job_id, &["unknown"], "running", None, None)
-            .map_err(|err| error(err.into()))?;
+        spawn_recovery(state, job, true).map_err(invalid)?;
+    } else {
+        spawn(state, job);
     }
-    spawn(state, job.clone());
+    let job = service.get_visible_job(project_id, job_id).map_err(error)?;
     Ok(Json(json!({"job":job})))
 }
