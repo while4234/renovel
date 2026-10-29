@@ -1412,6 +1412,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     onWorkAvailable?: () => void;
     waitForWork?: () => Promise<void>;
     acceptingWork?: boolean;
+    activeChapterIds: Set<string>;
+    retryChapterIds: Set<string>;
+    publishProgress?: () => void;
     pendingPriorities?: Set<string>;
     forceChapterIds?: Set<string>;
     rewritePriority?: 4 | 5 | 6;
@@ -2048,7 +2051,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const outcomes = rewriteChapterOutcomes.get(projectId);
     if (!outcomes) return;
     for (const [chapterId, outcome] of outcomes) {
-      if (outcome.status !== "running") continue;
+      if (outcome.status !== "running" && outcome.status !== "queued") continue;
       outcomes.set(chapterId, { ...outcome, status: "pending" });
       persistRewriteResumeState(projectId);
       emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "pending" });
@@ -4212,19 +4215,28 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
             if (requestedIds.size === 0) return failure("没有可重试的改写章节，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
           }
-          if (command === "retry_failed" && rewriteOnly && automaticExecution && !automaticExecution.cancelRequested) {
-            clearRewriteRetryCounts(projectId, requestedIds);
-            resetRewriteFailureState(projectId, requestedIds);
-            for (const chapterId of requestedIds) {
+          if (command === "retry_failed" && rewriteOnly && automaticExecution && !automaticExecution.cancelRequested && !automaticExecution.terminal) {
+            const rewriteExecution = rewriteExecutions.get(projectId);
+            const newIds = new Set([...requestedIds].filter(chapterId => !automaticExecution.retrying.has(`4:${chapterId}`)
+              && !rewriteExecution?.activeChapterIds.has(chapterId) && !rewriteExecution?.pendingChapters?.has(chapterId)));
+            clearRewriteRetryCounts(projectId, newIds);
+            resetRewriteFailureState(projectId, newIds);
+            const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
+            rewriteChapterOutcomes.set(projectId, outcomes);
+            for (const chapterId of newIds) {
               const key = `4:${chapterId}`;
               automaticExecution.failed.delete(chapterId);
               automaticExecution.terminalRewriteSceneFailures.delete(chapterId);
               automaticExecution.retryReadyAt.delete(key);
               automaticExecution.rewriteRetries.delete(chapterId);
               automaticExecution.retrying.add(key);
+              const chapterTitle = stringValue(outcomes.get(chapterId)?.chapterTitle, chapterId);
+              outcomes.set(chapterId, { status: "queued", chapterTitle });
+              emit("pipeline-chapter-status", { projectId, chapterId, chapterTitle, stage: 4, stageName: "AI改写", operation: "rewrite", status: "queued" }, false, automaticExecution.epoch);
             }
+            persistRewriteResumeState(projectId);
             automaticExecution.wakeScheduler?.();
-            return result({ queued: true, chapterIds: [...requestedIds] });
+            return result({ queued: true, chapterIds: [...requestedIds], alreadyQueued: newIds.size === 0 });
           }
           if (command === "regenerate_rewrite" && automaticExecution && !automaticExecution.cancelRequested) {
             if (!requestedIds.size) return failure("请选择要重新改写的章节", "REWRITE_CHAPTER_REQUIRED");
@@ -4263,6 +4275,45 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             persistRewriteResumeState(projectId);
             automaticExecution.wakeScheduler?.();
             return result({ queued: true, chapterIds: [...requestedIds], priority: "user" });
+          }
+          if (command === "retry_failed" && rewriteOnly && rewriteExecutions.has(projectId)) {
+            const epoch = projectExecutionEpochs.get(projectId);
+            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const execution = rewriteExecutions.get(projectId);
+            if (projectCancellationFences.has(projectId) || projectExecutionEpochs.get(projectId) !== epoch || execution?.cancelRequested) {
+              return failure("任务已暂停，请重新开始后重试", "REWRITE_CANCELLED");
+            }
+            if (execution) {
+              if (execution.acceptingWork === false) return failure("当前任务正在结束，请稍后重试", "REWRITE_BUSY");
+              const chapters = new Map((Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record).map(chapter => [stringValue(chapter.id), chapter]));
+              if ([...requestedIds].some(chapterId => !chapters.has(chapterId))) return failure("重试章节不存在，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
+              const newIds = new Set([...requestedIds].filter(chapterId => !execution.activeChapterIds.has(chapterId) && !execution.retryChapterIds.has(chapterId)));
+              clearRewriteRetryCounts(projectId, newIds);
+              resetRewriteFailureState(projectId, newIds);
+              execution.pendingChapters ??= new Map();
+              execution.pendingPriorities ??= new Set();
+              execution.forceChapterIds ??= new Set();
+              const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
+              rewriteChapterOutcomes.set(projectId, outcomes);
+              for (const chapterId of newIds) {
+                const chapter = chapters.get(chapterId)!;
+                const chapterTitle = stringValue(chapter.title, chapterId);
+                execution.chapterIds?.add(chapterId);
+                execution.retryChapterIds.add(chapterId);
+                execution.pendingChapters.set(chapterId, chapter);
+                execution.pendingPriorities.add(chapterId);
+                execution.forceChapterIds.add(chapterId);
+                outcomes.set(chapterId, { status: "queued", chapterTitle });
+                for (const [key, task] of execution.taskLogs ?? []) if (task.chapterId === chapterId) execution.taskLogs?.delete(key);
+                const task = activeTaskLog(4, chapterId, chapterTitle, "queued");
+                execution.taskLogs?.set(activeTaskLogKey(task), task);
+                emit("pipeline-chapter-status", { projectId, chapterId, chapterTitle, stage: 4, stageName: "AI改写", operation: "rewrite", status: "queued" }, false, execution.epoch);
+              }
+              persistRewriteResumeState(projectId);
+              execution.publishProgress?.();
+              execution.onWorkAvailable?.();
+              return result({ queued: true, chapterIds: [...requestedIds], alreadyQueued: newIds.size === 0 });
+            }
           }
           projectCancellationFences.delete(projectId);
           await prepareProjectExecutionStart(projectId, false);
@@ -7230,7 +7281,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // Planning is deliberately per chapter.  `targetCharacters` is the
       // chapter net-growth budget (for example 1,000), so a single global
       // plan would incorrectly divide that budget between all chapters.
-      const planChapter = async (chapter: Record<string, unknown>): Promise<typeof jobs[number] | undefined> => {
+      const prepareChapter = async (chapter: Record<string, unknown>): Promise<typeof jobs[number] | undefined> => {
         ensureActive();
         const chapterId = stringValue(chapter.id);
         if (chapterId && !stringValue(chapter.text).trim()) {
@@ -7256,11 +7307,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         // after the approved-scene GET. Their scheduler candidate is already
         // approved by the automatic lane; refresh that one chapter so the
         // dynamic worker can plan it without restarting other chapters.
-        if (!chapterScenes.length && execution.automatic) {
+        if (!chapterScenes.length) {
           // A candidate row is not an approved-scene DTO (it lacks fields
           // such as candidateId). Persist the chapter's conservative review
           // and reload the canonical approved set before passing it to Rust.
-          await persistDefaultSceneReview(projectId, stringValue(run.id), new Set([chapterId]), { signal });
+          if (execution.automatic) await persistDefaultSceneReview(projectId, stringValue(run.id), new Set([chapterId]), { signal });
           const refreshed = await request<{ set?: unknown }>(
             `/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`,
           );
@@ -7414,12 +7465,28 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         emitPlanTaskProgress();
         return { chapterId, title: stringValue(chapter.title, chapterId), chapter, plan: resumedAttempt?.plan ?? plan, windows: resumedAttempt?.windows ?? windows, binding, generationContext };
       };
+      const dispatchedChapterIds = new Set<string>();
+      const planChapter = async (chapter: Record<string, unknown>): Promise<typeof jobs[number] | undefined> => {
+        const chapterId = stringValue(chapter.id);
+        if (execution.activeChapterIds.has(chapterId)) return undefined;
+        execution.activeChapterIds.add(chapterId);
+        dispatchedChapterIds.add(chapterId);
+        let planned;
+        try { planned = await prepareChapter(chapter); return planned; }
+        finally {
+          if (!planned) {
+            execution.activeChapterIds.delete(chapterId);
+            execution.retryChapterIds.delete(chapterId);
+          }
+        }
+      };
       // Plan chapters on demand. The previous eager loop made Start wait for
       // every chapter's deterministic plan before the first scene could use
       // the provider pool; on a 960-chapter book that looked like a deadlock
       // and also repeatedly serialized a large localStorage record.
       let chapterCursor = 0;
       let total = chapters.length;
+      const countedChapterIds = new Set(chapters.map(chapter => stringValue(chapter.id)));
       // `nextJob` admits chapters in novel order.  Do not add a completion
       // gate between chapters: a short earlier chapter (for example, one
       // scene) must leave its other provider slots available to the next
@@ -7428,7 +7495,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // requests in admission order while filling all configured slots.
       let completedCount = 0;
       const active = new Map<string, string>();
-      const failures: Array<{ title: string; error: string }> = [];
+      const failures = new Map<string, { title: string; error: string }>();
       let qualityWarnings = 0;
       // Model generations may run in parallel, but publication acquires a
       // project-wide storage lock.  Serialize only the short publication
@@ -7474,6 +7541,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const planNextChapter = async (): Promise<typeof jobs[number] | undefined> => {
         while (chapterCursor < chapters.length) {
           const chapter = chapters[chapterCursor++];
+          if (dispatchedChapterIds.has(stringValue(chapter.id))) continue;
           const planned = await planChapter(chapter);
           if (planned) return planned;
         }
@@ -7518,7 +7586,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               currentAutomaticExecution()?.queuedRewrite.delete(`4:${nextPending[0]}`);
               continue;
             }
-            total += 1;
+            if (!countedChapterIds.has(nextPendingJob.chapterId)) { countedChapterIds.add(nextPendingJob.chapterId); total += 1; }
             return nextPendingJob;
           }
           pendingChapters.delete(pending[0]);
@@ -7528,10 +7596,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             currentAutomaticExecution()?.queuedRewrite.delete(`4:${pending[0]}`);
             continue;
           }
-          total += 1;
+          if (!countedChapterIds.has(planned.chapterId)) { countedChapterIds.add(planned.chapterId); total += 1; }
           return planned;
         }
       };
+      execution.publishProgress = () => emitProgress("running");
       const runJob = async (job: typeof jobs[number]): Promise<void> => {
           ensureActive();
           let childPlanId = `${stringValue(job.plan.planId)}:${rewriteRunNonce}:${job.chapterId}`;
@@ -7941,6 +8010,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               execution.forceChapterIds?.delete(job.chapterId);
             }
             if (qualityStatus === "too_short") qualityWarnings += 1;
+            failures.delete(job.chapterId);
             completedCount += 1;
             projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, budget: childPlan.budget, ...(qualityStatus ? { qualityStatus } : {}), actualDelta: numberValue(evaluation.actualDelta ?? evaluation.actual_delta, 0) });
             persistRewriteResumeState(projectId);
@@ -7961,7 +8031,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               projectOutcomes.set(job.chapterId, { status: "completed", chapterTitle: job.title, reused: true, targetCharacters: chapterTarget, windowCount });
               persistRewriteResumeState(projectId);
             } else {
-              failures.push({ title: job.title, error: message });
+              failures.set(job.chapterId, { title: job.title, error: message });
               projectOutcomes.set(job.chapterId, { status: "error", chapterTitle: job.title, message, errorInfo: message, targetCharacters: chapterTarget, windowCount });
               const automaticExecution = currentAutomaticExecution();
               if (automaticExecution?.terminalRewriteSceneFailures.has(job.chapterId)) {
@@ -7981,6 +8051,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "error", chapterTitle: job.title, message, targetCharacters: chapterTarget, windowCount, rewriteMode: "window_patch" });
             }
           } finally {
+            execution.activeChapterIds.delete(job.chapterId);
+            execution.retryChapterIds.delete(job.chapterId);
             active.delete(job.chapterId);
             execution.planIds.delete(childPlanId);
             // Allocation failures release here; scene jobs may already have
@@ -8040,8 +8112,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         await Promise.all(inFlight);
       }
       ensureActive();
-      if (failures.length > 0) {
-        executionEmit("pipeline-error", { projectId, stage: 4, message: `改写完成 ${completedCount}/${total} 章：${failures.map((failure) => `${failure.title}（${failure.error}）`).join("；")}`, code: "REWRITE_INCOMPLETE" });
+      if (failures.size > 0) {
+        executionEmit("pipeline-error", { projectId, stage: 4, message: `改写完成 ${completedCount}/${total} 章：${[...failures.values()].map((failure) => `${failure.title}（${failure.error}）`).join("；")}`, code: "REWRITE_INCOMPLETE" });
       }
       // In automatic mode this is an intermediate slice of the shared
       // summary/identification/rewrite pool.  The frontend treats a stage
@@ -8081,6 +8153,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (existing) return false;
     hydrateRewriteResumeState(projectId);
     rewriteBatchTerminal.set(projectId, false);
+    let wake: (() => void) | undefined;
+    let workPending = false;
     const execution: RewriteExecution = {
       projectId,
       epoch: projectExecutionEpochs.get(projectId) ?? 0,
@@ -8089,6 +8163,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       cancelRequested: false,
       cancelledEventSent: false,
       planIds: new Set(),
+      activeChapterIds: new Set(),
+      retryChapterIds: new Set(),
+      onWorkAvailable: () => {
+        if (wake) { const resolve = wake; wake = undefined; resolve(); }
+        else workPending = true;
+      },
+      waitForWork: () => {
+        if (workPending) { workPending = false; return Promise.resolve(); }
+        return new Promise<void>(resolve => { wake = resolve; });
+      },
       pendingPriorities: new Set(),
       forceChapterIds: new Set(),
       taskLogs: new Map(),

@@ -108,6 +108,101 @@ function settings(summarySkipChapterIds = []) {
   };
 }
 
+async function runningRewriteRetryFixture(concurrency, automatic = false) {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = `project-running-retry-${concurrency}-${automatic}`, runId = `run-running-retry-${concurrency}-${automatic}`;
+  const events = [], calls = [], generations = [], published = new Set();
+  let active = 0, peak = 0, releaseNormal;
+  const candidate = chapterId => ({ id: `scene-${chapterId}`, chapterId, reviewRequired: false, source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文" } });
+  const chapters = ["failed", "normal"].map((id, order) => ({ id, title: id, order, text: "原文", needsRewrite: true,
+    summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
+    rewriteReason: { scenes: [{ id: `scene-${id}` }] },
+  }));
+  const run = { id: runId, status: "completed", sourceId: "source", sourceRevision: 1, splitRevision: 1 };
+  const workspace = () => ({ project: { id: projectId, currentStage: 4 },
+    snapshot: { id: "snapshot", mode: automatic ? "automatic" : "semi_automatic", concurrency, targetCharacters: 500, configJson: JSON.stringify({ autoRetryCount: 0, rewriteModelConfig: { retryDelaySeconds: 0 } }) },
+    source: { id: "source", hash: "source-hash", revision: 1 }, split: { revision: 1 }, summaryRun: run,
+    chapters: chapters.map(chapter => ({ ...chapter, ...(published.has(chapter.id) ? { currentRewrite: { status: "current", text: "改写后的正文", qualityStatus: "passed" } } : {}) })),
+  });
+  const bridge = createWorkbenchBridge({
+    requestJson: async (url, init = {}) => {
+      calls.push(url);
+      if (url === "/api/models") return { models: [] };
+      if (url.endsWith("/workbench-checkpoint")) return { checkpoint: { stage: 5 } };
+      if (url.includes("/execution/recover")) return { recovered: 0 };
+      if (url === `/api/projects/${projectId}/settings`) return { settings: { ...settings(), strategyJson: JSON.stringify({ concurrency }) } };
+      if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+      if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [run] };
+      if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) return { candidates: chapters.map(chapter => candidate(chapter.id)) };
+      if (url === `/api/summary-runs/${runId}/approved-scenes`) return { set: { scenes: chapters.map(chapter => candidate(chapter.id)), categoryRules: [] } };
+      if (url === "/api/rewrite/plan") {
+        const chapterId = JSON.parse(init.body).chapters[0].chapterId;
+        return { plan: { planId: `plan-${chapterId}`, targetDelta: 500, totalTargetDelta: 500, windows: [{ windowId: `window-${chapterId}`, targetDelta: 500, startByte: 0, endByte: 6, expectedOriginalHash: "source-hash", originalText: "原文" }] } };
+      }
+      if (url === "/api/rewrite/generate") {
+        const chapterId = JSON.parse(init.body).chapters[0].chapterId;
+        generations.push(chapterId); active++; peak = Math.max(peak, active);
+        try {
+          if (chapterId === "failed" && generations.filter(id => id === "failed").length === 1) throw Error("provider returned an empty response");
+          if (chapterId === "normal") await new Promise((resolve, reject) => {
+            releaseNormal = resolve;
+            init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+          });
+          return { replacements: [{ windowId: `window-${chapterId}`, replacement: "改写后的正文" }] };
+        } finally { active--; }
+      }
+      if (url === "/api/rewrite/publish") {
+        const chapterId = JSON.parse(init.body).chapters[0].chapterId;
+        published.add(chapterId);
+        return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
+      }
+      if (url === "/api/rewrite/cancel") return {};
+      if (url.endsWith("/stop")) return { run: { ...run, status: "paused" } };
+      throw Error(`Unexpected running retry request: ${url}`);
+    },
+    authFetch: async () => { throw Error("No external provider calls allowed"); },
+    iframe: () => ({ contentWindow: { postMessage: event => events.push(event) } }),
+  });
+  const execution = automatic ? bridge.invoke("start_pipeline", { request: { projectId } }) : bridge.invoke("start_rewrite_stage", { projectId });
+  const waitFor = async predicate => {
+    for (let i = 0; i < 300 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(predicate(), `expected rewrite transition before timeout: ${JSON.stringify({ generations, calls: calls.slice(-8), events: events.slice(-3) })}`);
+  };
+  await waitFor(() => releaseNormal && events.some(event => event.event === "pipeline-chapter-status" && event.payload.chapterId === "failed" && event.payload.status === "error"));
+  return { bridge, projectId, execution, waitFor, events, calls, generations, published, peak: () => peak, release: () => releaseNormal?.() };
+}
+
+for (const automatic of [false, true]) for (const concurrency of [1, 2]) test(`manual retry joins the running rewrite pool with ${concurrency} slot(s), automatic=${automatic}`, async () => {
+  const f = await runningRewriteRetryFixture(concurrency, automatic);
+  try {
+    const recoveries = f.calls.filter(url => url.includes("/execution/recover")).length;
+    const retries = await Promise.all(Array.from({ length: 3 }, () => f.bridge.invoke("retry_failed", { projectId: f.projectId, chapterIds: ["failed"], rewriteOnly: true })));
+    assert.ok(retries.every(result => result.success && result.data.queued));
+    assert.equal(f.calls.filter(url => url.includes("/execution/recover")).length, recoveries, "enqueue must not recover or cancel the active run");
+    assert.ok(f.events.some(event => event.event === "pipeline-chapter-status" && event.payload.chapterId === "failed" && event.payload.status === "queued"));
+    if (concurrency === 1) assert.equal(f.generations.filter(id => id === "failed").length, 1, "full pool leaves the retry queued");
+    else await f.waitFor(() => f.published.has("failed"));
+    f.release();
+    assert.equal((await f.execution).success, true);
+    assert.deepEqual([...f.published].sort(), ["failed", "normal"]);
+    assert.equal(f.generations.filter(id => id === "failed").length, 2, "duplicate clicks admit exactly one retry");
+    assert.ok(f.peak() <= concurrency);
+    assert.ok(!f.events.some(event => event.event === "pipeline-error" && event.payload.code === "REWRITE_INCOMPLETE"), "a recovered failure must not remain in terminal errors");
+  } finally { f.release(); await f.execution; }
+});
+
+test("pausing a running rewrite cancels its queued manual retry", async () => {
+  const f = await runningRewriteRetryFixture(1);
+  try {
+    const retry = await f.bridge.invoke("retry_failed", { projectId: f.projectId, chapterIds: ["failed"], rewriteOnly: true });
+    assert.equal(retry.data?.queued, true);
+    assert.equal((await f.bridge.invoke("cancel_pipeline", { projectId: f.projectId })).success, true);
+    f.release(); await f.execution;
+    assert.equal(f.generations.filter(id => id === "failed").length, 1);
+  } finally { f.release(); await f.execution; }
+});
+
 function neutralChapter(id, status = "running", title = id) {
   return {
     id,

@@ -172,11 +172,19 @@ fn paused_navigation_and_restore_keep_distinct_listening_bookmarks() {
 fn late_synthesis_is_deleted_without_clearing_the_new_pending_request() {
     let (directory, mut actor) = fixture();
     actor.stop_audio();
-    actor.pending = true;
+    actor.pending.insert(
+        (actor.state.chapter_id.clone(), 0),
+        PendingSynthesis {
+            started: Instant::now(),
+            characters: 3,
+        },
+    );
     let stale = directory.path().join("stale.wav");
     fs::write(&stale, b"stale").unwrap();
     actor.accept_synthesis(SynthesisResult {
         generation: actor.state.generation - 1,
+        chapter_id: actor.state.chapter_id.clone(),
+        sentence: 0,
         result: Ok(SegmentAudio {
             generation: 0,
             chapter_id: actor.state.chapter_id.clone(),
@@ -188,7 +196,7 @@ fn late_synthesis_is_deleted_without_clearing_the_new_pending_request() {
         }),
     });
     assert!(!stale.exists());
-    assert!(actor.pending);
+    assert_eq!(actor.pending.len(), 1);
     assert!(actor.ready.is_empty());
 }
 
@@ -227,6 +235,8 @@ fn synthesis_advances_multiple_segments_while_the_first_is_still_playing() {
         assert_eq!(actor.audio.as_ref().unwrap().sentence, 0);
         actor.accept_synthesis(SynthesisResult {
             generation: actor.state.generation,
+            chapter_id: actor.state.chapter_id.clone(),
+            sentence,
             result: Ok(fake_audio(&actor, sentence)),
         });
     }
@@ -294,5 +304,167 @@ fn stopping_an_audition_keeps_engine_warm_and_does_not_hide_changed_body() {
             .control(ListeningCommand::Resume)
             .unwrap_err()
             .contains("正文已更新")
+    );
+}
+
+#[test]
+fn kokoro_prefetch_dispatches_two_distinct_segments_before_either_completes() {
+    let (_directory, mut actor) = fixture();
+    actor.state.model_id = "kokoro-int8-multi-lang-v1_1".into();
+    actor.state.sentences = split_sentences("第一句。第二句。第三句。第四句。");
+    let (sender, requests) = mpsc::channel();
+    actor.synth = sender;
+    actor.prefetch().unwrap();
+    let jobs: Vec<_> = requests.try_iter().collect();
+    assert_eq!(jobs.len(), synthesis::concurrency(&actor.state.model_id));
+    for (sentence, job) in jobs.into_iter().enumerate() {
+        let SynthesisJob::Generate(request) = job else {
+            panic!("expected synthesis")
+        };
+        assert_eq!(request.sentence, sentence);
+    }
+    actor.prefetch().unwrap();
+    assert!(
+        requests.try_recv().is_err(),
+        "pending segments must not be submitted twice"
+    );
+}
+
+#[test]
+fn out_of_order_synthesis_keeps_earlier_request_pending_and_bounds_the_buffer() {
+    let (_directory, mut actor) = fixture();
+    actor.state.model_id = "kokoro-int8-multi-lang-v1_1".into();
+    actor.state.sentences = split_sentences("第一句。第二句。第三句。第四句。");
+    let (sender, requests) = mpsc::channel();
+    actor.synth = sender;
+    // Inject two accepted requests so this also exercises parallel completion
+    // on a CI runner with fewer than four CPUs.
+    for sentence in 0..2 {
+        actor.pending.insert(
+            (actor.state.chapter_id.clone(), sentence),
+            PendingSynthesis {
+                started: Instant::now(),
+                characters: 3,
+            },
+        );
+    }
+    actor.accept_synthesis(SynthesisResult {
+        generation: actor.state.generation,
+        chapter_id: actor.state.chapter_id.clone(),
+        sentence: 1,
+        result: Ok(fake_audio(&actor, 1)),
+    });
+    actor.publish();
+    assert_eq!(actor.state.buffer.preparing_sentence, Some(0));
+    assert_eq!(actor.pending.len(), 1);
+    assert!(
+        !actor
+            .ready
+            .contains_key(&(actor.state.chapter_id.clone(), 0))
+    );
+    assert_eq!(
+        actor.state.sentence_index, 0,
+        "completion must not advance playback"
+    );
+    actor.prefetch().unwrap();
+    assert!(actor.ready.len() + actor.pending.len() <= 3);
+    for job in requests.try_iter() {
+        let SynthesisJob::Generate(request) = job else {
+            panic!("expected synthesis")
+        };
+        assert_eq!(
+            request.sentence, 2,
+            "do not repeat a pending or ready sentence"
+        );
+    }
+    actor
+        .control(ListeningCommand::Prefetch { segments: 1 })
+        .unwrap();
+    actor.accept_synthesis(SynthesisResult {
+        generation: actor.state.generation,
+        chapter_id: actor.state.chapter_id.clone(),
+        sentence: 0,
+        result: Ok(fake_audio(&actor, 0)),
+    });
+    assert_eq!(actor.ready.len(), 1);
+    assert!(
+        actor
+            .ready
+            .contains_key(&(actor.state.chapter_id.clone(), 0))
+    );
+}
+
+#[test]
+fn changing_speed_invalidates_all_pending_audio_without_restarting_playback() {
+    let (directory, mut actor) = fixture();
+    actor.audio = Some(fake_audio(&actor, 0));
+    let old_generation = actor.state.generation;
+    for sentence in 1..3 {
+        actor.pending.insert(
+            (actor.state.chapter_id.clone(), sentence),
+            PendingSynthesis {
+                started: Instant::now(),
+                characters: 3,
+            },
+        );
+    }
+    actor
+        .control(ListeningCommand::Speed { speed: 1.5 })
+        .unwrap();
+    assert!(actor.pending.is_empty());
+    assert_eq!(actor.audio.as_ref().unwrap().generation, old_generation);
+    for sentence in 1..3 {
+        let path = directory.path().join(format!("late-{sentence}.wav"));
+        fs::write(&path, b"audio").unwrap();
+        let mut audio = fake_audio(&actor, sentence);
+        audio.path = path.clone();
+        audio.generation = old_generation;
+        actor.accept_synthesis(SynthesisResult {
+            generation: old_generation,
+            chapter_id: actor.state.chapter_id.clone(),
+            sentence,
+            result: Ok(audio),
+        });
+        assert!(!path.exists());
+    }
+    assert!(actor.ready.is_empty());
+}
+
+#[test]
+fn kokoro_rebuffer_waits_for_one_ahead_but_never_reorders_or_blocks_the_end() {
+    let (_directory, mut actor) = fixture();
+    actor.state.model_id = "kokoro-int8-multi-lang-v1_1".into();
+    actor.state.sentences = split_sentences("第一句。第二句。第三句。");
+    actor.state.state = "buffering".into();
+    actor
+        .ready
+        .insert((actor.state.chapter_id.clone(), 0), fake_audio(&actor, 0));
+    assert!(actor.playable_audio().is_none());
+    actor
+        .ready
+        .insert((actor.state.chapter_id.clone(), 1), fake_audio(&actor, 1));
+    assert_eq!(actor.playable_audio().unwrap().sentence, 0);
+    actor.state.sentence_index = 1;
+    actor.state.state = "playing".into();
+    assert_eq!(
+        actor.playable_audio().unwrap().sentence,
+        1,
+        "do not interrupt continuous playback to fill a reserve"
+    );
+    actor.state.sentence_index = 2;
+    actor.state.state = "buffering".into();
+    actor
+        .ready
+        .insert((actor.state.chapter_id.clone(), 2), fake_audio(&actor, 2));
+    assert_eq!(actor.playable_audio().unwrap().sentence, 2);
+    actor.state.sentence_index = 0;
+    actor.state.prefetch_segments = 1;
+    actor
+        .ready
+        .insert((actor.state.chapter_id.clone(), 0), fake_audio(&actor, 0));
+    assert_eq!(
+        actor.playable_audio().unwrap().sentence,
+        0,
+        "respect the single-segment preference"
     );
 }

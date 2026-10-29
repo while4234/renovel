@@ -798,6 +798,10 @@ if (patched.includes(lateProjectRouteInit)) {
     rewriteDetail = rewriteDetail.replaceAll(submittedRunningStatus, 'await m.getChapters(r.projectId)');
     changed = true;
   }
+  if (rewriteDetail.includes('z.success("重试已提交")')) {
+    rewriteDetail = rewriteDetail.replace('z.success("重试已提交")', 'z.success(v.data?.queued?(v.data.alreadyQueued?"该章节已在队列中或处理中":"已加入重试队列"):"重试已完成")');
+    changed = true;
+  }
   if (rewriteDetail !== patched.slice(rewriteStart, rewriteEnd)) {
     patched = `${patched.slice(0, rewriteStart)}${rewriteDetail}${patched.slice(rewriteEnd)}`;
   }

@@ -298,7 +298,7 @@ impl ModelStore {
             }
         }
         // Yield the cached inference instance before testing another model.
-        // The engine mutex still enforces one resident model across both workers.
+        // The engine mutex still enforces one resident model across narration and validation.
         self.validating.store(true, Ordering::Release);
         let validation = crate::synthesis::validate_model(manifest, stage);
         self.validating.store(false, Ordering::Release);

@@ -9,6 +9,46 @@ const modelManagementSource = fs.readFileSync(
   "utf8",
 );
 
+function defaultsSession(invoke) {
+  const start = bridgeSource.indexOf("  function bridgeData(response) {");
+  const end = bridgeSource.indexOf("  function roleModelList() {", start);
+  assert.ok(start >= 0 && end > start);
+  const context = { bridge: () => ({ invoke }) };
+  vm.runInNewContext(bridgeSource.slice(start, end), context);
+  return context;
+}
+
+test("saved image default survives a fresh settings session and a second save", async () => {
+  const expected = {
+    imageModelId: "seedream-image",
+    illustrationPromptModelId: "prompt-text",
+    illustrationPromptTemplateId: "prompt-template",
+    summaryModelId: "summary-text",
+    rewriteModelId: "rewrite-text",
+    summaryTemplateId: "summary-template",
+    rewriteTemplateId: "rewrite-template",
+  };
+  let stored = {};
+  const invoke = async (command, args) => {
+    if (command === "save_global_defaults") stored = JSON.parse(JSON.stringify(args.defaults));
+    else assert.equal(command, "get_global_defaults");
+    return { success: true, data: { defaults: structuredClone(stored) } };
+  };
+  await defaultsSession(invoke).saveGlobalDefaults(expected);
+  const reopened = defaultsSession(invoke);
+  const restored = await reopened.loadGlobalDefaults();
+  assert.deepEqual(JSON.parse(JSON.stringify(restored)), expected);
+  await reopened.saveGlobalDefaults(restored);
+  assert.deepEqual(stored, expected, "saving reopened settings must not clear the image binding");
+});
+
+test("an unset or explicitly cleared image default stays empty in a fresh session", async () => {
+  for (const defaults of [{}, { imageModelId: null }, { imageModelId: "" }]) {
+    const session = defaultsSession(async () => ({ success: true, data: { defaults } }));
+    assert.equal((await session.loadGlobalDefaults()).imageModelId, "");
+  }
+});
+
 function deferred() {
   let resolve;
   const promise = new Promise((nextResolve) => { resolve = nextResolve; });

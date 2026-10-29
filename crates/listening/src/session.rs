@@ -106,6 +106,11 @@ struct LoadedChapter {
     sentences: Vec<SpeechSentence>,
 }
 
+struct PendingSynthesis {
+    started: Instant,
+    characters: usize,
+}
+
 struct Actor {
     storage: Arc<Storage>,
     models: Arc<ModelStore>,
@@ -119,8 +124,7 @@ struct Actor {
     synth: mpsc::Sender<SynthesisJob>,
     results: mpsc::Receiver<SynthesisResult>,
     ready: BTreeMap<(String, usize), SegmentAudio>,
-    pending: bool,
-    pending_started: Option<Instant>,
+    pending: BTreeMap<(String, usize), PendingSynthesis>,
     audio: Option<SegmentAudio>,
     desired_playing: bool,
     next_chapter: Option<LoadedChapter>,
@@ -192,8 +196,7 @@ impl Actor {
             synth,
             results,
             ready: BTreeMap::new(),
-            pending: false,
-            pending_started: None,
+            pending: BTreeMap::new(),
             audio: None,
             desired_playing: false,
             next_chapter: None,
@@ -249,12 +252,13 @@ impl Actor {
             }
             return;
         }
-        self.pending = false;
-        self.pending_started = None;
-        self.state.buffer.preparing_sentence = None;
-        self.state.buffer.preparing_chapter_id.clear();
-        self.state.buffer.preparing_characters = 0;
-        self.state.buffer.wait_ms = 0;
+        let key = (completed.chapter_id, completed.sentence);
+        if self.pending.remove(&key).is_none() {
+            if let Ok(audio) = completed.result {
+                let _ = fs::remove_file(audio.path);
+            }
+            return;
+        }
         match completed.result {
             Ok(audio) => {
                 self.state.buffer.last_synthesis_ms = audio.synthesis_ms;
@@ -270,13 +274,24 @@ impl Actor {
     fn publish(&mut self) {
         self.state.buffer.ready_segments = self.ready.len();
         self.state.buffer.ready_ms = self.ready.values().map(|audio| audio.duration_ms).sum();
-        self.state.buffer.wait_ms = self
-            .pending_started
-            .map(|at| at.elapsed().as_millis() as u64)
-            .unwrap_or(0);
+        self.refresh_pending_diagnostics();
         *self.published.write().unwrap() = self.state.clone();
         (self.emit)(&self.state);
         self.last_emit = Instant::now();
+    }
+    fn refresh_pending_diagnostics(&mut self) {
+        let next = self
+            .pending
+            .iter()
+            .min_by_key(|((chapter, sentence), _)| (chapter != &self.state.chapter_id, *sentence));
+        self.state.buffer.preparing_sentence = next.map(|((_, sentence), _)| *sentence);
+        self.state.buffer.preparing_chapter_id = next
+            .map(|((chapter, _), _)| chapter.clone())
+            .unwrap_or_default();
+        self.state.buffer.preparing_characters = next.map_or(0, |(_, pending)| pending.characters);
+        self.state.buffer.wait_ms = next.map_or(0, |(_, pending)| {
+            pending.started.elapsed().as_millis() as u64
+        });
     }
     fn trim_buffer(&mut self) {
         let mut keys: Vec<_> = self.ready.keys().cloned().collect();
@@ -304,11 +319,8 @@ impl Actor {
         for (_, audio) in std::mem::take(&mut self.ready) {
             let _ = fs::remove_file(audio.path);
         }
-        self.pending = false;
-        self.pending_started = None;
-        self.state.buffer.preparing_sentence = None;
-        self.state.buffer.preparing_chapter_id.clear();
-        self.state.buffer.preparing_characters = 0;
+        self.pending.clear();
+        self.refresh_pending_diagnostics();
     }
     fn release_engine(&self) {
         let _ = self.synth.send(SynthesisJob::Release);
@@ -523,11 +535,8 @@ impl Actor {
                 for (_, audio) in std::mem::take(&mut self.ready) {
                     let _ = fs::remove_file(audio.path);
                 }
-                self.pending = false;
-                self.pending_started = None;
-                self.state.buffer.preparing_sentence = None;
-                self.state.buffer.preparing_chapter_id.clear();
-                self.state.buffer.preparing_characters = 0;
+                self.pending.clear();
+                self.refresh_pending_diagnostics();
                 self.state.notice = Some("语速从下一句生效".into());
                 self.save()?;
             }
@@ -705,10 +714,7 @@ impl Actor {
             }
         }
         if self.audio.is_none() {
-            if let Some(audio) = self
-                .ready
-                .remove(&(self.state.chapter_id.clone(), self.state.sentence_index))
-            {
+            if let Some(audio) = self.playable_audio() {
                 self.backend.play(
                     &audio.path,
                     self.state
@@ -726,9 +732,37 @@ impl Actor {
         }
         self.prefetch()
     }
+    fn playable_audio(&mut self) -> Option<SegmentAudio> {
+        let next = self.state.sentence_index + 1;
+        let needs_reserve = self.state.state != "playing"
+            && !self.state.preview
+            && self.state.prefetch_segments >= 2
+            && crate::catalog::model(&self.state.model_id)
+                .is_ok_and(|model| model.family == "kokoro")
+            && next < self.state.sentences.len();
+        if needs_reserve
+            && !self
+                .ready
+                .contains_key(&(self.state.chapter_id.clone(), next))
+        {
+            return None;
+        }
+        self.ready
+            .remove(&(self.state.chapter_id.clone(), self.state.sentence_index))
+    }
     fn prefetch(&mut self) -> Result<()> {
-        if self.pending || self.ready.len() >= self.state.prefetch_segments {
-            return Ok(());
+        while self.pending.len() < synthesis::concurrency(&self.state.model_id)
+            && self.ready.len() + self.pending.len() < self.state.prefetch_segments
+        {
+            if !self.schedule_next_segment()? {
+                break;
+            }
+        }
+        Ok(())
+    }
+    fn schedule_next_segment(&mut self) -> Result<bool> {
+        if self.state.sentences.is_empty() {
+            return Ok(false);
         }
         let first = self.state.sentence_index + usize::from(self.audio.is_some());
         let mut candidate = self
@@ -737,9 +771,8 @@ impl Actor {
             .iter()
             .skip(first)
             .find(|sentence| {
-                !self
-                    .ready
-                    .contains_key(&(self.state.chapter_id.clone(), sentence.index))
+                let key = (self.state.chapter_id.clone(), sentence.index);
+                !self.ready.contains_key(&key) && !self.pending.contains_key(&key)
             })
             .map(|s| (self.state.chapter_id.clone(), s.clone()));
         if candidate.is_none()
@@ -755,7 +788,10 @@ impl Actor {
                     .sentences
                     .iter()
                     .take(self.state.prefetch_segments)
-                    .find(|s| !self.ready.contains_key(&(next.id.clone(), s.index)))
+                    .find(|s| {
+                        let key = (next.id.clone(), s.index);
+                        !self.ready.contains_key(&key) && !self.pending.contains_key(&key)
+                    })
                     .map(|s| (next.id.clone(), s.clone()));
             }
         }
@@ -771,10 +807,11 @@ impl Actor {
             if cache_bytes > 64 * 1024 * 1024 {
                 return Err("音频缓存已满，请停止后重新开始".into());
             }
-            self.state.buffer.preparing_chapter_id = chapter_id.clone();
-            self.state.buffer.preparing_sentence = Some(sentence.index);
-            self.state.buffer.preparing_characters = sentence.text.chars().count();
-            self.pending_started = Some(Instant::now());
+            let key = (chapter_id.clone(), sentence.index);
+            let pending = PendingSynthesis {
+                started: Instant::now(),
+                characters: sentence.text.chars().count(),
+            };
             self.synth
                 .send(SynthesisJob::Generate(SynthesisRequest {
                     generation: self.state.generation,
@@ -786,9 +823,10 @@ impl Actor {
                     speed: self.state.speed,
                 }))
                 .map_err(|_| "语音合成服务已停止")?;
-            self.pending = true;
+            self.pending.insert(key, pending);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
     fn save(&mut self) -> Result<()> {
         self.last_save = Instant::now();

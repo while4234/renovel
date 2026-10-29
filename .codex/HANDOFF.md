@@ -1,37 +1,49 @@
 # Project Handoff
 
-Last updated: 2026-10-29 18:20 Asia/Shanghai
+Last updated: 2026-10-30 00:32 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: release_delivered
+Status: in_progress
 
-## Goal / Delivered State
-Joint1.0.2 complete:600second upload,allregisteredA2E same-protocol jobs plusGPT/Grok retained background results,distinct retry-limit/retention guards,phone diagnostics layout. Jobs only onexacttwoauthorizedngrokhosts andexplicitlocal8787URLs;othergatewaysskipjobsprobe andsavedbaseURLsremainunchanged.
-Implementationac07f29d166a927acb136642cde82b75473a7bd8 pushed andexactCIpassed: https://github.com/while4234/renovel/actions/runs/40853914699 . FinaldocumentationcommitCI URL/status is recordedinignored delivery-final.json.
+## Current Goal
+Deliver 1.0.3: persist the default image model across reopening; enqueue individual failed-chapter retries in the current shared rewrite pool; optimize Kokoro listening throughput and buffering.
 
-## Public Functional Evidence
-Seedream5Pro:twooriginalrefs3407299bytes,upload143.135seconds;gateway7e7748be44cb42e5a10b2c66312274dc,onegeneration,740610bytes2496×1664,hash3186bd63cd19de8f5686b2d2d5b22049b5eb646f3d27e153ddc6c4b7c0a67a37. Originaloperation7303de75-cac6-4de9-9f2a-07da62c75363 recovered,sameassetafterupgrade/reopen/recover/gatewayrestart.
-GPTImage2:twooriginalrefs3407144bytes,upload119.648seconds;gateway2eff4ab73e7b41a391885782b22a0ed9,onegeneration,2653183bytes1536×1024,hash0cb3474bc6119d38623e9703dbc83b2afba4a2ffeb42968a652674b1b8fc8b49. Windowsclosed/reopenedduringgeneration, resumedoriginaltask,savedasset4954f6dd-3b4c-4cf5-b5c4-ee6d35b4ca7c;repeatrecover/publicdownloadsamehash.
-LatestuserauthorizedunlimitedGPTtests;stoppedaftertest5success. No furtherpaidtestsneeded. Earlier120secondpartialupload/falseTTL andGPTsyncngrok3004/overload failures arefullydocumented,no falseprior-successclaims.
+## Current Position
+All implementations and installed native acceptance complete. Final check:ci, release:check and signed packaging passed. Commit/push exact CI and dual GitHub/Gitee publication remain. Nothing committed or published yet.
 
-## Validation / Packages
-Fullcheck:ci UI338+skin26+Rust547passed;130optionalbrowsercases skipped/1existingRustignored. FinalChrome layout1pass0skip plus earlier3diagnostic tests;40Windows+40Androidinstallednative screenshots. Windows768widthusesrecordedWebViewoverride;otherWindows/Androidsizesnative. Android390×844restored. Alloriginalprojects/modelsretained.
-ProductionNSIS6309f664f6677ccf96aad4ce3374dab5dd105998439fff729e2c5624058270d5
-ProductionAPK935940df442bf3e981373f41c3faa9df18135c88e88b479fbef0ce7973639c3a
-SourceDigest1e053ef65dc5e45359a5491eefca8c63b1431651daa5311237b8095fb01c3360
-Artifacts artifacts/private/updates/1.0.2; evidence .codex/acceptance-image/20261029-v1.0.2-upload-recovery.
-EmulatorUI-onlyAPK84c7b75de96f1cc0121b1d04c821253617b81114a3961b0d65ab4b9fe07ccb39,neverpublished. Production keepsONNX/speechruntime,no modelweights.
+## Recent Actions
+- Legacy defaults loader dropped imageModelId; save/reopen/resave regression fixed.
+- Semi/automatic live retries now enqueue before recovery, deduplicate pending/active work, share provider slots, preserve successful scenes, and cancel queued work on pause. Actual Retry buttons verified with controlled local HTTP fixtures at concurrency1/2 on both installed platforms.
+- Kokoro now has at most2 scoped synthesis lanes sharing one resident engine on >=4 CPU devices; other devices/light model remain serial. Pending map handles out-of-order completion and generation cancellation. Startup/rebuffer reserves one following segment; auditions/end/single-segment preference do not wait.
+- Same fixed26.2sec Kokoro INT8 audio: serial21.58/21.99sec vs parallel13.08/13.08sec (~40% less wall time). Installed Windows played21segments over84sec, one3969ms buffering episode, firstaudio6197ms. Pause/seek/resume/speed/engine switch passed. Original listening preferences/history restored afterward; restart idle.
+- Final Windows installer and Android UI-only APK rebuilt/installed; normal Android production APK rebuilt afterward. 20default-model screenshots/platform (5sizes x4themes), retry states on both platforms, Windows speech screenshots. All12projects/19models retained across restart.
+- Cleanup retained1.0.3/1.0.2/1.0.1, removed4obsolete1.0.0packages, reclaimed72552116bytes. Registered Windows installation remains in1.0.1batch; protect it.
 
-## Publication
-https://github.com/while4234/renovel-releases/releases/tag/v1.0.2
-https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.2
-All8attachments/sourceanonymoushashespassed;bothlatestmanifests1.0.2;installedWindowsgitee/github/autocheckspassed,preference restored. Stablepackagesmustnotbeoverwritten.
+## Changed / Relevant Files
+- apps/ui/src/workbench-bridge.ts; apps/ui/public/workbench/bridge.js; Progress asset + patch script; execution/catalogue regressions.
+- crates/listening/src/session.rs, session_tests.rs, synthesis.rs and synthesis/worker.rs; examples/tts_throughput.rs; model-validation lifetime comment.
+- Version manifests/Cargo.lock; docs/release/1.0.3.md; listening docs.
+- Evidence .codex/acceptance-image/20261029-v1.0.3-default-image. session.mjs connects installed Windows9384 or Android9385/emulator-5556.
 
-## Runtime / Limits
-AI2APIec0289e deployed17:52:40scheduledresult0,feature1.0.2/protocol1,112capabilityentries,600seconds,max16refs;local446/Docker446/root54passed. Instance/job/cachepreserved;sharedprotocolidentical. HostprocessesonlyAI2API-Startup/start-background.ps1.
-Bothreprise-gorgeous-undocked.ngrok-free.dev andstroller-robust-video.ngrok-free.dev allowed. Secondarycurrently404,realtestsactivefirsthostonly. No blanketngrok/LANmatching.
-Windowsactualregisteredinstallremains1.0.1batch/installed-windows,latestbinary1.0.2;NSIS markeronlydifferenceverified. Androidemulator5556UI-only;productionONNXx86knowncrash. Realphonebusiness/background/network/speech/upgradeuser-owned.
-Cleanupkept1.0.2/1.0.1/20261029-v1-release,8oldfiles207257558bytesremoved,free20082941952bytes;runninginstallationprotected. No userDB/models/signersremoved.
+## Validation
+- Full UI345passed/130optional browser skips before speech changes; final gate repeats. Listening21Rust tests passed; model regression7/7; queue focused5/5.
+- Native receipts: upgrade.json, restart.json, speech-restart.json, windows-speech-native.json, windows/android-retry-1/2.json, matrix/*-receipt.json, installation-proof.json.
+- Production installer d2e1ab0d69cf54cc0745f692a2ac767586f446d8ed1dfd9233582da8e7230a2b; APK57d0d6f0723ce8f8b39e858c15b1961e5ecdb4cd4352a45878bdba945d75c239.
+- UI-only APK8d0df248cd7fc5032c350654d61cee8d55c0ed430b6b341a5dcc2c7b2916d3dd; speech-disabled, NEVER publish. Portable1d811fb67aedf4220cd66fc6cbf901ca49b6314bb0eadf7ebea3565b0d3144e9 matches installed binary except expected UNK/NSS marker.
+- Final check:ci passed: UI345/130optional browser skips; skin26; Rust554/1existing ignored. release:check and signed release:package passed. SourceDigest5ed2b5e7173d2656fc27d57444470559bb3470011fa086d3c40c0d49c9faf265. acceptance-receipt.json ready; publication pending.
 
-## Follow-up
-Noimplementationworkrequired. Checkdelivery-final.json forfinaldocCI,leaveappsnormalwithoutdebugportsafterverification. Futurefixesrequirehigherversion. Do notre-runreal-test-1..5scripts(theyhaveexclusive markers);queryexistingjobsinstead.
+## Blockers / Risks
+- No blocker. Production Android ONNX x86 emulator crash documented; UI-only build validates non-speech UI. Phone speech/performance/upgrade remains user-owned. Kokoro standard not separately benchmarked; same scheduler covered.
+- Do not claim no buffering: one4sec gap observed. Raw throughput gains are desktop-only measurements.
+
+## Next Steps
+1. Review/stage intended files and commit; all local gates/native acceptance complete. GIT_NOTES and acceptance-receipt.json are ready.
+2. Update GIT_NOTES/HANDOFF, review/stage intended files, commit and push origin/main. Wait exact CI pass, publish with --allow-android-ui-acceptance and NODE_USE_ENV_PROXY=1.
+3. Verify anonymous release files/manifests and native gitee/github/auto discovery; final docs commit + exact CI. Remove debug launch env, leave normal installed app; dev-finish.
+
+## Notes For Next Session
+- No agents. No paid image/text calls used this turn. Auth must never be printed. github() helper ignores inherited tokens; configured gh auth is valid.
+- Windows CDP Browser.setWindowBounds changes the actual child WebView2 controller, NOT the OS host. Matrix captured with host maximized2560x1392 so every requested viewport fits. Receipts accurately label installed-native-WebView2-controller-bounds; no device metrics emulation. Full native capture windows-native-controller-proof.jpg confirms1280x800 controller inside host. This follows existing offline-listening acceptance method.
+- Native sky global rnWindow from live list_windows. Filter tool results: text(c.text) for text, image(c) for images; NEVER text(entire result) because screenshots contain huge base64. Tool auto-attaches images even if JS prints only dimensions.
+- Reader open adapter timed out waiting for a missing data attribute on the old fixture project; actual reader context was correct, and real Listen button succeeded. Recorded smoke uses actual native engines and UI, not injected source.
+- Start cleanmain e2a7503. GIT_NOTES huge: prepend compact new entry, never dump fullfile. Python Path.replace cannot cross drives; native Move-Item for generated WAV evidence.

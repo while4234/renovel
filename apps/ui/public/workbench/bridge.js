@@ -107,6 +107,7 @@
     return Promise.resolve(bridge().invoke("get_global_defaults", {})).then(function (response) {
       var defaults = bridgeData(response).defaults || {};
       return {
+        imageModelId: String(defaults.imageModelId || ""),
         illustrationPromptModelId: String(defaults.illustrationPromptModelId || ""),
         illustrationPromptTemplateId: String(defaults.illustrationPromptTemplateId || ""),
         summaryModelId: String(defaults.summaryModelId || ""),
@@ -115,7 +116,7 @@
         rewriteTemplateId: String(defaults.rewriteTemplateId || ""),
       };
     }).catch(function () {
-      return { illustrationPromptModelId: "", illustrationPromptTemplateId: "", summaryModelId: "", rewriteModelId: "", summaryTemplateId: "", rewriteTemplateId: "" };
+      return { imageModelId: "", illustrationPromptModelId: "", illustrationPromptTemplateId: "", summaryModelId: "", rewriteModelId: "", summaryTemplateId: "", rewriteTemplateId: "" };
     });
   }
 

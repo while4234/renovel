@@ -13,12 +13,29 @@ use std::{
 };
 
 static ENGINE_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn concurrency(model_id: &str) -> usize {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let cores = *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from));
+    concurrency_for(model_id, cores)
+}
+
+fn concurrency_for(model_id: &str, cores: usize) -> usize {
+    if cores >= 4 && model(model_id).is_ok_and(|manifest| manifest.family == "kokoro") {
+        2
+    } else {
+        1
+    }
+}
+
 pub struct Engine {
     #[cfg(any(
         target_os = "windows",
         all(target_os = "android", not(feature = "emulator-ui"))
     ))]
     inner: sherpa_onnx::OfflineTts,
+    // One resident model; scoped workers share the upstream Sync engine by reference.
+    // Keep this lease on the owner thread until every inference has joined.
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 impl Engine {
@@ -173,96 +190,13 @@ pub struct SegmentAudio {
 }
 pub struct SynthesisResult {
     pub generation: u64,
+    pub chapter_id: String,
+    pub sentence: usize,
     pub result: Result<SegmentAudio, String>,
 }
 
-pub fn worker(
-    models: Arc<ModelStore>,
-    cache: PathBuf,
-    generation: Arc<AtomicU64>,
-) -> (mpsc::Sender<SynthesisJob>, mpsc::Receiver<SynthesisResult>) {
-    let (send, receive) = mpsc::channel();
-    let (complete, results) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut engine: Option<Engine> = None;
-        let mut current_model = String::new();
-        let mut last_use = Instant::now();
-        loop {
-            if models.validating.load(Ordering::Acquire) {
-                engine = None;
-                current_model.clear();
-                models.active.lock().unwrap().clear();
-                while models.validating.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            }
-            let job = match receive.recv_timeout(Duration::from_millis(250)) {
-                Ok(job) => job,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            };
-            match job {
-                SynthesisJob::Release => {
-                    engine = None;
-                    current_model.clear();
-                    models.active.lock().unwrap().clear();
-                }
-                SynthesisJob::Generate(request) => {
-                    if request.generation != generation.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    let result = (|| {
-                        let load_started = Instant::now();
-                        let mut model_load_ms = 0;
-                        if current_model != request.model_id
-                            || last_use.elapsed() > Duration::from_secs(300)
-                        {
-                            engine = None;
-                            models.active.lock().unwrap().clear();
-                            let manifest = model(&request.model_id)?;
-                            let path = models.verify(&request.model_id)?;
-                            engine = Some(Engine::load(manifest, &path)?);
-                            current_model = request.model_id.clone();
-                            *models.active.lock().unwrap() = current_model.clone();
-                            model_load_ms = load_started.elapsed().as_millis() as u64;
-                        }
-                        let synthesis_started = Instant::now();
-                        let (samples, rate) = engine.as_ref().ok_or("语音引擎尚未就绪")?.generate(
-                            &request.text,
-                            request.speaker,
-                            request.speed,
-                            Arc::clone(&generation),
-                            request.generation,
-                        )?;
-                        last_use = Instant::now();
-                        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-                        let path = cache.join(format!(
-                            "{}-{}.wav",
-                            request.generation,
-                            uuid::Uuid::new_v4()
-                        ));
-                        write_wave(&path, &samples, rate)?;
-                        Ok(SegmentAudio {
-                            generation: request.generation,
-                            chapter_id: request.chapter_id,
-                            sentence: request.sentence,
-                            path,
-                            duration_ms: samples.len() as u64 * 1000 / rate as u64,
-                            synthesis_ms: synthesis_started.elapsed().as_millis() as u64,
-                            model_load_ms,
-                        })
-                    })();
-                    let _ = complete.send(SynthesisResult {
-                        generation: request.generation,
-                        result,
-                    });
-                }
-            }
-        }
-        models.active.lock().unwrap().clear();
-    });
-    (send, results)
-}
+mod worker;
+pub use worker::worker;
 
 pub fn write_wave(path: &Path, samples: &[f32], rate: u32) -> Result<(), String> {
     let length = u32::try_from(samples.len() * 2).map_err(|_| "音频片段过大")?;
