@@ -70,7 +70,7 @@ window.calls=calls;window.mountTarget({purpose:'character',targetId:'character-6
   assert.equal(await page.locator('.ri-character').count(),2);
   await page.getByRole('heading',{name:'角色6',exact:true}).waitFor();
   await page.evaluate(()=>window.mountTarget({purpose:'scene',targetId:'scene-z'}));
-  await page.getByRole('heading',{name:'第 3 章场景',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'第3章 场景1',exact:true}).waitFor();
   assert.equal(await page.locator('.ri-sidebar select').inputValue(),'chapter-2');
   assert.equal(await page.locator('.ri-scene.ri-selected').count(),1);
   assert.equal(await page.evaluate(()=>window.calls.some(call=>call.method&&call.method!=='GET')),false);

@@ -4883,7 +4883,7 @@ async fn test_model_connection(
                     json!({"ok":true,"kind":"ok","message":"连接通过；尚未进行实际生图","generationTested":false,"models":models,"model":model_dto(&record)}),
                 ),
             ),
-            Err(error) => provider_test_response(error),
+            Err(error) => image_test_response(error),
         };
     }
     let result = if requested_mode.eq_ignore_ascii_case("completion") {
@@ -4975,13 +4975,15 @@ async fn preview_model_test(
         Err(response) => return response,
     };
     let is_image = preview.client.config().protocol == Protocol::OpenAiImages;
-    let result = if is_image {
-        image_connection_probe(&preview.client, &preview.model_id)
-            .await
-            .map(|_| ())
-    } else {
-        probe_completion(&preview.client, &preview.model_id, None).await
-    };
+    if is_image {
+        let result = image_connection_probe(&preview.client, &preview.model_id).await;
+        preview.cleanup().await;
+        return match result {
+            Ok(_) => (StatusCode::OK, Json(json!({"ok":true,"kind":"ok","message":"连接通过；尚未进行实际生图","generationTested":false}))).into_response(),
+            Err(error) => image_test_response(error).into_response(),
+        };
+    }
+    let result = probe_completion(&preview.client, &preview.model_id, None).await;
     preview.cleanup().await;
     match result {
         Ok(()) => (
@@ -5909,12 +5911,30 @@ fn provider_client_for_record_with_config(
 async fn image_connection_probe(
     client: &ProviderClient<PlatformSecretStore>,
     model_id: &str,
-) -> Result<Vec<renovel_providers::ModelInfo>, ProviderError> {
-    let models = client.list_models().await?;
-    if model_id != "dummy" && !models.iter().any(|model| model.id == model_id) {
-        return Err(ProviderError::ModelNotFound);
-    }
-    Ok(renovel_providers::filter_image_models(models))
+) -> Result<Vec<renovel_providers::ModelInfo>, renovel_providers::ImageError> {
+    client
+        .image_client()?
+        .probe_connection(model_id, &CancellationToken::new())
+        .await
+}
+
+fn image_test_response(
+    error: renovel_providers::ImageError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let mut detail = error.detail();
+    detail.generation_state = "not_started".into();
+    detail.client_stage = "connection_test".into();
+    let kind = if detail.code == "model_not_found" {
+        "model_not_found"
+    } else {
+        &detail.category
+    };
+    (
+        StatusCode::OK,
+        Json(
+            json!({"ok":false,"kind":kind,"message":detail.summary,"errorDetail":detail,"generationTested":false}),
+        ),
+    )
 }
 
 async fn probe_completion(

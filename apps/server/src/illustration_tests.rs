@@ -185,6 +185,10 @@ impl FakeProvider {
         let edit_log = Arc::clone(&image_requests);
         let edit_gate = Arc::clone(&image_release);
         let fake = Router::new()
+            .route("/v1/image-jobs/capabilities", get(|| async {
+                Json(json!({"protocol_version":1,"gateway_version":"1.0.1","instance_id":"legacy-fixture",
+                    "idempotency":true,"idempotency_retention_seconds":2592000,"result_retention_seconds":604800,"models":[]}))
+            }))
             .route("/v1/models", get(move || {
                 let catalog = Arc::clone(&catalog_route);
                 let count = Arc::clone(&get_count);

@@ -275,6 +275,8 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
           })} /></label><div className="ri-background-job-title"><strong>{job.projectName || "未命名项目"}</strong><span data-status={job.status}>{STATUS_LABELS[job.status] ?? job.status}</span></div></div>
           <p>{PURPOSE_LABELS[job.purpose]} · {new Date(job.createdAt * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</p>
           {job.error ? <p className="ri-background-error">{job.error}</p> : null}
+          <ImageErrorDetails value={job.errorDetail} />
+          {job.canRecover && job.status === "unknown" ? <button type="button" onClick={() => { void client.recover(job.projectId, job.id).then(() => poller.current?.refresh()).catch(() => setError("恢复请求未完成，请进入项目继续恢复原任务")); }}>恢复原任务</button> : null}
           {job.status === "unknown" ? <p>请求结果尚未确认，请进入项目核查。</p> : null}
           <div className="ri-background-job-actions"><button type="button" onClick={() => openProject(job)}>{job.status === "succeeded" ? "查看所属项目图片" : "打开所属项目插图"}</button><button type="button" className="ri-background-delete" disabled={!canDismissJob(job)} onClick={() => askClear("single", [job])}>删除通知</button></div>
         </article>;
@@ -289,3 +291,4 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
     <span className="ri-background-sr" role="status" aria-live="polite">{snapshot.unreadIds.length ? `图片任务有 ${snapshot.unreadIds.length} 项新结果` : ""}</span>
   </div>;
 }
+import { ImageErrorDetails } from "./image-recovery";

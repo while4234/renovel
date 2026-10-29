@@ -19,8 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ImageCapability, ModelInfo, Protocol, ProviderClient, ProviderConfig, ProviderError,
-    SecretStore, await_with_deadline, ensure_status, filter_image_models, image_capability,
-    normalize_base_url, resolve_url_with_default, validate_route_override,
+    SecretStore, await_with_deadline, filter_image_models, image_capability, normalize_base_url,
+    resolve_url_with_default, validate_route_override,
 };
 
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -28,8 +28,14 @@ pub const MAX_TOTAL_REFERENCE_BYTES: usize = 200 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = MAX_IMAGE_BYTES * 4 / 3 + 1024 * 1024;
 const MAX_PIXELS: u64 = 32_000_000;
 
+mod jobs;
+pub use jobs::{ImageCheckpoint, ImageJobsCapability};
+type ResultObserver<'a> = Option<&'a (dyn Fn(&str) -> Result<(), ImageError> + Send + Sync)>;
+
 #[derive(Debug, Error)]
 pub enum ImageError {
+    #[error("{}", .0.summary)]
+    Detailed(Box<crate::ImageFailure>),
     #[error("{0}")]
     Provider(#[from] ProviderError),
     #[error("image is invalid: {0}")]
@@ -44,14 +50,28 @@ pub enum ImageError {
 
 impl ImageError {
     pub fn safe_summary(&self) -> String {
+        self.detail().summary
+    }
+
+    pub fn detail(&self) -> crate::ImageFailure {
+        use crate::ImageFailure;
         match self {
-            Self::Provider(error) => error.safe_summary(),
-            _ => self.to_string(),
+            Self::Detailed(detail) => *detail.clone(),
+            Self::Provider(error) => crate::image_errors::provider_detail(error),
+            Self::InvalidImage(_) => {
+                ImageFailure::local("invalid_input", "prepare", "not_started", "fix_input", 0)
+            }
+            Self::UnknownOutcome { reason } => {
+                ImageFailure::local(reason, "wait_response", "unknown", "verify", 0)
+            }
+            Self::OutputUnavailable(_) => {
+                ImageFailure::local("image_response_invalid", "decode", "unknown", "verify", 0)
+            }
         }
     }
 
     pub fn is_unknown_outcome(&self) -> bool {
-        matches!(self, Self::UnknownOutcome { .. })
+        self.detail().uncertain()
     }
 }
 
@@ -285,6 +305,15 @@ impl<S: SecretStore + 'static> ImageClient<S> {
         request: ImageGenerationRequest,
         cancellation: &CancellationToken,
     ) -> Result<ImageResult, ImageError> {
+        self.generate_observed(request, cancellation, None).await
+    }
+
+    async fn generate_observed(
+        &self,
+        request: ImageGenerationRequest,
+        cancellation: &CancellationToken,
+        observer: ResultObserver<'_>,
+    ) -> Result<ImageResult, ImageError> {
         let capability = self.resolve_capability(&request.model)?;
         validate_prompt_and_size(
             &request.model,
@@ -310,13 +339,22 @@ impl<S: SecretStore + 'static> ImageClient<S> {
             body[field] = Value::String(value);
         }
         let builder = self.http.post(url).bearer_auth(secret.as_str()).json(&body);
-        self.submit(builder, cancellation).await
+        self.submit(builder, cancellation, observer).await
     }
 
     pub async fn edit(
         &self,
         request: ImageEditRequest,
         cancellation: &CancellationToken,
+    ) -> Result<ImageResult, ImageError> {
+        self.edit_observed(request, cancellation, None).await
+    }
+
+    async fn edit_observed(
+        &self,
+        request: ImageEditRequest,
+        cancellation: &CancellationToken,
+        observer: ResultObserver<'_>,
     ) -> Result<ImageResult, ImageError> {
         let capability = self.resolve_capability(&request.model)?;
         validate_prompt_and_size(
@@ -390,6 +428,7 @@ impl<S: SecretStore + 'static> ImageClient<S> {
                 .bearer_auth(secret.as_str())
                 .multipart(form),
             cancellation,
+            observer,
         )
         .await
     }
@@ -424,6 +463,7 @@ impl<S: SecretStore + 'static> ImageClient<S> {
         &self,
         builder: reqwest::RequestBuilder,
         cancellation: &CancellationToken,
+        observer: ResultObserver<'_>,
     ) -> Result<ImageResult, ImageError> {
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled.into());
@@ -434,7 +474,15 @@ impl<S: SecretStore + 'static> ImageClient<S> {
         let response = await_with_deadline(builder.send(), deadline, cancellation)
             .await
             .map_err(submitted_error)?;
-        let response = ensure_status(response)?;
+        if !response.status().is_success() {
+            return Err(crate::image_errors::response_error(
+                response,
+                "wait_response",
+                self.config.timeout_seconds,
+                cancellation,
+            )
+            .await);
+        }
         let bytes = read_limited(response, MAX_RESPONSE_BYTES, deadline, cancellation).await?;
         let payload: Value = serde_json::from_slice(&bytes)
             .map_err(|_| ImageError::OutputUnavailable("response was not valid JSON".to_owned()))?;
@@ -453,7 +501,12 @@ impl<S: SecretStore + 'static> ImageClient<S> {
             (Some(encoded), _) => STANDARD
                 .decode(encoded)
                 .map_err(|_| ImageError::OutputUnavailable("invalid base64 image".to_owned()))?,
-            (None, Some(url)) => self.download(url, deadline, cancellation).await?,
+            (None, Some(url)) => {
+                if let Some(observer) = observer {
+                    observer(url)?;
+                }
+                self.download(url, deadline, cancellation).await?
+            }
             _ => {
                 return Err(ImageError::OutputUnavailable(
                     "response contained no image".to_owned(),
@@ -511,7 +564,13 @@ impl<S: SecretStore + 'static> ImageClient<S> {
                 continue;
             }
             if !response.status().is_success() {
-                return Err(output_error("image download returned an error"));
+                return Err(crate::image_errors::response_error(
+                    response,
+                    "result_download",
+                    self.config.timeout_seconds,
+                    cancellation,
+                )
+                .await);
             }
             return read_limited(response, MAX_IMAGE_BYTES, deadline, cancellation).await;
         }
@@ -639,6 +698,11 @@ async fn read_limited(
     deadline: Instant,
     cancellation: &CancellationToken,
 ) -> Result<Vec<u8>, ImageError> {
+    let started = Instant::now();
+    let timeout = deadline
+        .saturating_duration_since(started)
+        .as_secs()
+        .saturating_add(1);
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
@@ -646,10 +710,19 @@ async fn read_limited(
         return Err(output_error("image response exceeds the byte limit"));
     }
     let mut result = Vec::new();
-    while let Some(chunk) = await_with_deadline(response.chunk(), deadline, cancellation)
-        .await
-        .map_err(submitted_error)?
-    {
+    loop {
+        let chunk = match await_with_deadline(response.chunk(), deadline, cancellation).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(error) => {
+                let mut detail = submitted_error(error).detail();
+                detail.client_stage = "response_body".into();
+                detail.received_bytes = result.len();
+                detail.elapsed_millis = started.elapsed().as_millis() as u64;
+                detail.timeout_seconds = timeout;
+                return Err(ImageError::Detailed(Box::new(detail)));
+            }
+        };
         if chunk.len() > limit.saturating_sub(result.len()) {
             return Err(output_error("image response exceeds the byte limit"));
         }

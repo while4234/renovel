@@ -1,3 +1,4 @@
+import { BatchImageRecovery } from "./image-recovery";
 import { generationProgress, generatedCharacterItems } from "./batch-progress";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -32,7 +33,7 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
   const [mode, setMode] = useState<GenerationMode>("text_to_image");
   const [styles, setStyles] = useState<StyleId[]>(["photorealistic"]), [skipExisting, setSkipExisting] = useState(false);
   const [modelId, setModelId] = useState(""), [templateId, setTemplateId] = useState(""), [promptModelId, setPromptModelId] = useState("");
-  const [concurrency, setConcurrency] = useState("2"), [promptAttempts, setPromptAttempts] = useState("2"), [imageAttempts, setImageAttempts] = useState("2");
+  const [concurrency, setConcurrency] = useState("2"), [promptAttempts, setPromptAttempts] = useState("2");
   const [selected, setSelected] = useState<Set<string>>(new Set()), [references, setReferences] = useState<Record<string, string>>({});
   const [page, setPage] = useState(1), [progressPage, setProgressPage] = useState(1);
   const [batch, setBatch] = useState<IllustrationBatch | null>(initialBatch ?? null);
@@ -77,7 +78,7 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
   const summary = characterBatchSummary(rows, selected, mode, styles, skipExisting);
   const missingReferences = mode === "image_to_image" ? rows.filter(row => selected.has(row.character.id) && !row.portraits.some(asset => asset.id === references[row.character.id])).length : 0;
   const validNumber = (text: string, maximum: number) => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= maximum;
-  const limitsValid = validNumber(concurrency, 8) && validNumber(promptAttempts, 5) && validNumber(imageAttempts, 5);
+  const limitsValid = validNumber(concurrency, 8) && validNumber(promptAttempts, 5);
   const modeSupported = !dimensions.modes.length || dimensions.modes.includes(mode);
   const canSubmit = !busy && !loading && Boolean(options) && dimensions.ready && modeSupported && limitsValid && summary.pending > 0 && !missingReferences && !rows.some(row => selected.has(row.character.id) && unavailable(row));
   const applyOptions = (fresh: CharacterBatchOptions) => { setOptions(fresh); setReferences(previous => reconcileCharacterReferences(fresh.characterOptions, previous)); setSelected(previous => new Set([...previous].filter(id => fresh.characterOptions.some(row => row.character.id === id)))); };
@@ -85,7 +86,7 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
     if (!canSubmit) return;
     const body: Omit<CreateCharacterBatchInput, "requestId"> = { purpose: "character", mode, characterIds: [...selected].sort(), styleIds: mode === "text_to_image" ? IMAGE_STYLES.filter(style => styles.includes(style.id)).map(style => style.id) : [], skipExistingPortraits: mode === "text_to_image" && skipExisting,
       referenceAssetByCharacter: mode === "image_to_image" ? Object.fromEntries([...selected].sort().map(id => [id, references[id]])) : {}, imageModelId: modelId, promptModelId: promptModelId || null, promptTemplateId: templateId || null,
-      requestedSize: dimensions.size, resolution: dimensions.resolution || null, concurrency: Number(concurrency), promptMaxAttempts: Number(promptAttempts), imageMaxAttempts: Number(imageAttempts) };
+      requestedSize: dimensions.size, resolution: dimensions.resolution || null, concurrency: Number(concurrency), promptMaxAttempts: Number(promptAttempts), imageMaxAttempts: 1 };
     const intent = JSON.stringify(body);
     if (submission.current?.intent !== intent) submission.current = { intent, id: crypto.randomUUID() };
     setBusy(true); setError(""); setNotice("");
@@ -111,7 +112,7 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
     <header><div><p className="ri-eyebrow">{projectName} · 角色立绘</p><h2 id="ri-character-batch-title">{batch ? "角色立绘生成进度" : "一键生成角色立绘"}</h2></div><button type="button" disabled={busy && !batch} onClick={onClose}>关闭</button></header>
     <div className="ri-modal-content ri-character-batch-content">
       {batch ? <section className="ri-batch-progress"><div className="ri-batch-summary"><strong>已处理 {progress?.processed} / {progress?.total} 项</strong><span>{statusLabel(batch.status)}</span></div><p className="ri-hint">成功 {batch.succeeded} · 失败 {batch.failed} · 取消 {batch.cancelled} · 剩余 {progress?.remaining}</p><p className="ri-hint">仅展示本轮需要生成的角色立绘。新图保存为角色立绘版本，主立绘由你手动选择。关闭窗口后后台继续运行。</p>
-        <div className="ri-batch-scene-status">{items.slice((currentProgressPage - 1) * 10, currentProgressPage * 10).map(item => <article key={item.id}><div><strong>{item.characterName} · {styleLabel(item.styleId ?? item.referenceStyleId)}</strong><span data-status={item.status}>{statusLabel(item.status)}</span></div><small>提示词 {item.promptAttempts} 次 · 生图 {item.imageAttempts} 次</small>{item.error ? <p className={item.status === "skipped" ? "ri-hint" : "ri-notice-error"}>{item.error}</p> : null}{item.assetId ? <button type="button" onClick={() => onOpenCharacter(item.characterId)}>查看角色立绘</button> : null}</article>)}</div>
+        <div className="ri-batch-scene-status">{items.slice((currentProgressPage - 1) * 10, currentProgressPage * 10).map(item => <article key={item.id}><div><strong>{item.characterName} · {styleLabel(item.styleId ?? item.referenceStyleId)}</strong><span data-status={item.status}>{statusLabel(item.status)}</span></div><small>提示词 {item.promptAttempts} 次 · 生成操作 {item.imageAttempts} 次</small>{item.error ? <p className={item.status === "skipped" ? "ri-hint" : "ri-notice-error"}>{item.error}</p> : null}{item.error ? <BatchImageRecovery jobId={item.imageJobId} projectId={projectId} client={client} /> : null}{item.assetId ? <button type="button" onClick={() => onOpenCharacter(item.characterId)}>查看角色立绘</button> : null}</article>)}</div>
         <Pager page={currentProgressPage} totalPages={progressPages} total={items.length} onChange={setProgressPage} showJump />
       </section> : loading ? <p role="status">正在读取角色和生成配置…</p> : options ? <>
         <fieldset className="ri-character-batch-settings" disabled={busy}><legend>生成设置</legend>
@@ -125,7 +126,7 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
           <label className="ri-field"><span>提示词模型</span><select value={promptModelId} onChange={event => setPromptModelId(event.target.value)}><option value="">使用默认提示词模型</option>{promptModels.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>
           <p className="ri-hint">优先选择竖屏 2:3；切换模型时重新选择最低分辨率及可用比例。通用生成要求请配置在生图提示词模板的改写规则中。</p>
           {mode === "text_to_image" ? <><ImageStyleSelector selected={styles} multiple onChange={setStyles} /><label className="ri-check"><input type="checkbox" checked={skipExisting} onChange={event => setSkipExisting(event.target.checked)} />跳过已有角色立绘</label><p className="ri-hint">已有对应风格的角色立绘将跳过，仅生成缺少的风格。上传图片等未标明风格的立绘不计入已有风格。</p>{!styles.length ? <p className="ri-notice-error">请至少选择一种画面风格。</p> : null}</> : <p className="ri-notice">每个角色使用一张参考立绘，沿用该图风格。默认选择主立绘，可分别更换版本。</p>}
-          <div className="ri-form-grid">{[{ label: "并发任务数（1–8）", value: concurrency, change: setConcurrency, max: 8 }, { label: "提示词最多尝试（含首次）", value: promptAttempts, change: setPromptAttempts, max: 5 }, { label: "生图最多尝试（含首次）", value: imageAttempts, change: setImageAttempts, max: 5 }].map(field => <label className="ri-field" key={field.label}><span>{field.label}</span><input type="number" min={1} max={field.max} step={1} value={field.value} aria-invalid={!validNumber(field.value, field.max)} onChange={event => field.change(event.target.value)} /></label>)}</div>
+          <div className="ri-form-grid">{[{ label: "并发任务数（1–8）", value: concurrency, change: setConcurrency, max: 8 }, { label: "提示词最多尝试（含首次）", value: promptAttempts, change: setPromptAttempts, max: 5 }].map(field => <label className="ri-field" key={field.label}><span>{field.label}</span><input type="number" min={1} max={field.max} step={1} value={field.value} aria-invalid={!validNumber(field.value, field.max)} onChange={event => field.change(event.target.value)} /></label>)}</div>
           {!limitsValid ? <p className="ri-notice-error">请输入有效整数：并发 1～8，最多尝试 1～5。</p> : null}
         </fieldset>
         <section className="ri-batch-selection"><div className="ri-section-heading ri-batch-selection-heading"><div><h3>选择角色</h3><p className="ri-hint">按出现率排序，每页 10 位 · 已选 {selected.size} 位，可选 {selectable.length} 位</p></div><div className="ri-actions"><button type="button" disabled={busy} onClick={() => setAppearanceOpen(true)}>按出现率勾选</button><button type="button" disabled={busy} onClick={() => setSelected(new Set(selectable.map(row => row.character.id)))}>一键全选</button><button type="button" disabled={busy} onClick={() => setSelected(new Set(selectable.filter(row => !selected.has(row.character.id)).map(row => row.character.id)))}>一键反选</button></div><p className="ri-hint">全选、反选和按出现率勾选均作用于全部页面。</p></div>

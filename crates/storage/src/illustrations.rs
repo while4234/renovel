@@ -9,6 +9,7 @@ use std::{collections::HashMap, io};
 mod batch_history;
 pub(super) mod character_batches;
 pub(super) mod character_merges;
+mod image_recovery;
 pub(super) use batch_history::reconcile_reviewed_batch_scenes;
 #[cfg(test)]
 pub(super) mod concurrency_tests;
@@ -688,6 +689,64 @@ mod tests {
         storage.import_sync_project_package(&incoming).unwrap();
         assert!(storage.get_image_job(job.id).is_err());
         assert!(storage.get_image_asset(project, reference.id).is_err());
+    }
+
+    #[test]
+    fn saved_original_survives_failed_binding_and_restart_without_duplicate_assets() {
+        let (dir, storage, project) = fixture();
+        let reference = asset(&storage, project);
+        let job = referenced_job(&storage, project, &reference);
+        storage.checkpoint_image_job(job.id, &serde_json::json!({"recovery":{
+            "protocol":"jobs","operation":"edit","idempotencyKey":job.id,"jobId":"original-remote-job","state":"completed"
+        }})).unwrap();
+        storage
+            .transition_image_job(job.id, &["queued"], "running", None, None)
+            .unwrap();
+        let bytes = b"retained original image bytes";
+        storage.retain_image_job_result(job.id, bytes).unwrap();
+        let request = ImageAssetRequest {
+            project_id: project,
+            purpose: "cover".into(),
+            target_id: None,
+            mime_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            requested_size: None,
+            origin_style_group: None,
+            prompt_draft_id: None,
+            provenance: serde_json::json!({"operationId":job.id}),
+        };
+        storage.lock().unwrap().execute_batch("CREATE TEMP TRIGGER fail_asset_binding BEFORE INSERT ON image_assets BEGIN SELECT RAISE(ABORT,'simulated disk transaction failure'); END;").unwrap();
+        assert!(storage.complete_image_job(job.id, &request, bytes).is_err());
+        assert_eq!(
+            storage.retained_image_job_result(job.id).unwrap().unwrap(),
+            bytes
+        );
+        drop(storage);
+        let reopened = Storage::open(dir.path().join("book.db"), dir.path().join("blobs")).unwrap();
+        reopened.recover_image_jobs().unwrap();
+        assert_eq!(reopened.get_image_job(job.id).unwrap().status, "running");
+        let original = reopened.retained_image_job_result(job.id).unwrap().unwrap();
+        let first = reopened
+            .complete_image_job(job.id, &request, &original)
+            .unwrap();
+        let repeated = reopened
+            .complete_image_job(job.id, &request, &original)
+            .unwrap();
+        assert_eq!(first.id, repeated.id);
+        let count: i64 = reopened
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(*) FROM image_assets", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2); // one reference and exactly one recovered asset
+        reopened.clear_retained_image_job_result(job.id).unwrap();
+        assert!(
+            reopened
+                .retained_image_job_result(job.id)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -2032,7 +2091,10 @@ impl Storage {
         for payload in &payloads {
             let mut job: ImageGenerationJob = decode(payload)?;
             let was_queued = job.status == "queued";
-            let (status, error) = if was_queued {
+            let resumable = job.request.parameters.get("recovery").is_some();
+            let (status, error) = if resumable {
+                ("running", "应用已重新打开，正在恢复原图片任务")
+            } else if was_queued {
                 (
                     "failed",
                     "Application stopped before this image request was sent. Start a new generation manually.",
@@ -2050,7 +2112,7 @@ impl Storage {
                 "UPDATE image_generation_jobs SET status=?1,payload_json=?2,updated_at=?3 WHERE id=?4",
                 params![job.status, encode(&job)?, job.updated_at, job.id.to_string()],
             )?;
-            if was_queued {
+            if was_queued && !resumable {
                 transaction.execute(
                     "DELETE FROM image_job_references WHERE job_id=?1",
                     [job.id.to_string()],

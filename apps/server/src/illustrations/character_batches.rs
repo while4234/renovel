@@ -264,7 +264,7 @@ pub(super) async fn create(
             resolution,
             concurrency: request.concurrency.unwrap_or(2),
             prompt_max_attempts: request.prompt_max_attempts.unwrap_or(2),
-            image_max_attempts: request.image_max_attempts.unwrap_or(2),
+            image_max_attempts: request.image_max_attempts.unwrap_or(1),
         },
         status: "queued".into(),
         total: items.len(),
@@ -334,6 +334,7 @@ pub(super) async fn run_item(
                 return Ok(());
             }
             "queued" | "sent" | "running" | "unknown" => {
+                image_recovery::spawn_if_running(state, &job);
                 batch_scene_update(
                     &store,
                     &mut item,
@@ -342,7 +343,10 @@ pub(super) async fn run_item(
                 )?;
                 return Ok(());
             }
-            _ => {}
+            _ => {
+                batch_scene_update(&store, &mut item, "failed", job.error.clone())?;
+                return Ok(());
+            }
         }
     }
     if batch_scene_cancelled(state, batch.id, token) {

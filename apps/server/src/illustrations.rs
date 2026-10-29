@@ -4,8 +4,8 @@ use axum::routing::{delete, patch, put};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use renovel_domain::*;
 use renovel_providers::{
-    ImageClient, ImageEditRequest, ImageError, ImageGenerationRequest, ImageReference,
-    image_capability_for_config, inspect_image,
+    ImageClient, ImageEditRequest, ImageError, ImageReference, image_capability_for_config,
+    inspect_image,
 };
 use runtime_core::{IllustrationError, IllustrationService};
 use serde_json::Value;
@@ -13,6 +13,7 @@ use serde_json::Value;
 mod batch_execution;
 mod categories;
 mod character_batches;
+mod image_recovery;
 mod smart_merge;
 use batch_execution::BatchWorkItem;
 
@@ -21,6 +22,10 @@ pub(super) fn routes() -> Router<AppState> {
         .merge(smart_merge::routes())
         .route("/api/illustration-capabilities", get(capabilities))
         .route("/api/illustration-jobs", get(global_jobs))
+        .route(
+            "/api/projects/{project_id}/illustrations/jobs/{job_id}/recover",
+            post(image_recovery::recover),
+        )
         .route("/api/illustration-jobs/delete", post(delete_job_history))
         .route("/api/projects/{project_id}/illustrations", get(workspace))
         .route(
@@ -298,6 +303,13 @@ async fn workspace(
 fn build_workspace(state: AppState, project_id: EntityId, query: WorkspaceQuery) -> ApiResult {
     let service = service(&state)?;
     let store = storage(&state)?;
+    for job in store
+        .list_visible_image_jobs(project_id)
+        .map_err(|err| error(err.into()))?
+    {
+        image_recovery::spawn_if_running(&state, &job);
+        let _ = image_recovery::reconcile_completed(&state, &job);
+    }
     service.refresh_characters(project_id).map_err(error)?;
     let mut characters = service
         .list_characters(project_id, query.character_page.unwrap_or(1))
@@ -653,7 +665,7 @@ async fn create_batch(
     }
     let concurrency = request.concurrency.unwrap_or(2);
     let prompt_max_attempts = request.prompt_max_attempts.unwrap_or(2);
-    let image_max_attempts = request.image_max_attempts.unwrap_or(2);
+    let image_max_attempts = request.image_max_attempts.unwrap_or(1);
     if !(1..=8).contains(&concurrency) {
         return Err(invalid("并发数必须在 1 到 8 之间"));
     }
@@ -1024,10 +1036,7 @@ fn batch_error_response(response: Response, phase: &str) -> String {
 }
 
 fn is_unknown_image_error(error: &ImageError) -> bool {
-    matches!(
-        error,
-        ImageError::UnknownOutcome { .. } | ImageError::OutputUnavailable(_)
-    )
+    error.is_unknown_outcome()
 }
 
 fn batch_prompt_input_model(config: &IllustrationBatchConfig) -> Value {
@@ -1248,22 +1257,25 @@ async fn run_batch_scene(
                 .asset_id
                 .ok_or_else(|| "已完成的生图任务缺少图片资产".to_owned())?,
             "queued" | "sent" | "running" | "unknown" => {
+                image_recovery::spawn_if_running(state, &job);
                 batch_scene_update(
                     store.as_ref(),
                     &mut scene,
                     "unknown",
-                    Some("应用重启后生图任务结果待核查；未自动重复提交".to_owned()),
+                    Some(
+                        if image_recovery::can_recover(&job) {
+                            "正在恢复原生图任务，可在生成记录中查看进度"
+                        } else {
+                            "原生图任务结果待核查；未自动重复提交"
+                        }
+                        .to_owned(),
+                    ),
                 )?;
                 return Ok(());
             }
             _ => {
-                batch_scene_update(store.as_ref(), &mut scene, "generating", None)?;
-                let Some(asset_id) =
-                    run_batch_image(state, &batch, &mut scene, &prompt, token).await?
-                else {
-                    return Ok(());
-                };
-                asset_id
+                batch_scene_update(store.as_ref(), &mut scene, "failed", job.error.clone())?;
+                return Ok(());
             }
         }
     } else {
@@ -1553,20 +1565,15 @@ async fn run_batch_image<T: BatchWorkItem>(
             }
             Err(image_error) => {
                 let unknown = is_unknown_image_error(&image_error) || token.is_cancelled();
-                let message = match &image_error {
-                    ImageError::UnknownOutcome { reason } => format!("请求结果未知：{reason}"),
-                    ImageError::OutputUnavailable(reason) => format!("图片结果不可读取：{reason}"),
-                    ImageError::Provider(error) => {
-                        format!("图片请求失败：{}", provider_error_kind(error))
-                    }
-                    ImageError::InvalidImage(message) => format!("图片不可用：{message}"),
-                };
-                let _ = service.fail_job(job.id, &message, unknown);
-                if unknown {
-                    batch_scene_update(store.as_ref(), scene, "unknown", Some(message))?;
-                    return Ok(None);
-                }
-                scene.error = Some(format!("生图第 {attempt} 次失败：{message}"));
+                let message = image_error.safe_summary();
+                image_recovery::record_failure(&service, &job, &image_error);
+                batch_scene_update(
+                    store.as_ref(),
+                    scene,
+                    if unknown { "unknown" } else { "failed" },
+                    Some(message),
+                )?;
+                return Ok(None);
             }
         }
         scene.updated_at = batch_now();
@@ -1683,6 +1690,8 @@ async fn global_jobs(State(state): State<AppState>) -> ApiResult {
         let mut jobs=Vec::new();
         for project in projects {
             for job in store.list_visible_image_jobs(project.id).map_err(|err|error(err.into()))? {
+                image_recovery::spawn_if_running(&state, &job);
+                let _ = image_recovery::reconcile_completed(&state, &job);
                 if batch_job_ids.contains(&job.id) {
                     continue;
                 }
@@ -1691,7 +1700,7 @@ async fn global_jobs(State(state): State<AppState>) -> ApiResult {
         }
         jobs.sort_by_key(|(job,_)|std::cmp::Reverse((job.created_at,job.id)));
         let rows:Vec<_>=jobs.into_iter()
-            .map(|(job,name)|json!({"id":job.id,"projectId":job.project_id,"projectName":name,"status":job.status,"purpose":job.request.input.purpose,"targetId":job.request.input.target_id,"assetId":job.asset_id,"error":job.error,"createdAt":job.created_at,"updatedAt":job.updated_at})).collect();
+            .map(|(job,name)|json!({"id":job.id,"projectId":job.project_id,"projectName":name,"status":job.status,"purpose":job.request.input.purpose,"targetId":job.request.input.target_id,"assetId":job.asset_id,"error":job.error,"errorDetail":job.request.parameters["imageError"],"canRecover":image_recovery::can_recover(&job),"createdAt":job.created_at,"updatedAt":job.updated_at})).collect();
         batches.sort_by_key(|batch| std::cmp::Reverse((batch.get("createdAt").and_then(Value::as_i64).unwrap_or_default(), batch.get("id").and_then(Value::as_str).unwrap_or_default().to_owned())));
         Ok(Json(json!({"jobs":rows,"batches":batches})))
     }).await.map_err(|_|invalid("后台图片任务读取失败"))?
@@ -2299,7 +2308,7 @@ async fn create_job(
     Path(project_id): Path<EntityId>,
     Json(mut payload): Json<Value>,
 ) -> ApiResult {
-    let _activity = state.background_work.begin().map_err(invalid)?;
+    let activity = state.background_work.begin().map_err(invalid)?;
     payload["projectId"] = json!(project_id);
     let mut request: ImageJobRequest =
         serde_json::from_value(payload).map_err(|err| invalid(err.to_string()))?;
@@ -2335,25 +2344,11 @@ async fn create_job(
     };
     let pending = job.clone();
     tokio::spawn(async move {
+        let _activity = activity;
         if let Err(message) =
             run_image_job(&service, &client, &pending, &remote_id, &guard.token).await
         {
-            let (message, uncertain) = match message {
-                ImageError::UnknownOutcome { reason } => (
-                    format!("请求结果未知：{reason}。请核查中转服务后再决定是否重新生成"),
-                    true,
-                ),
-                ImageError::OutputUnavailable(_) => (
-                    "生成响应已返回但图片不可读取，请核查服务端结果；不会自动重新生成".to_owned(),
-                    true,
-                ),
-                ImageError::Provider(ref error) => (
-                    format!("图片请求失败：{}", provider_error_kind(error)),
-                    false,
-                ),
-                ImageError::InvalidImage(ref message) => (format!("图片不可用：{message}"), false),
-            };
-            let _ = service.fail_job(pending.id, &message, uncertain);
+            image_recovery::record_failure(&service, &pending, &message);
         }
     });
     Ok(Json(json!({"job":job})))
@@ -2365,70 +2360,16 @@ async fn run_image_job(
     remote_id: &str,
     token: &CancellationToken,
 ) -> Result<(), ImageError> {
-    let mut references = Vec::new();
-    for binding in &job.request.reference_bindings {
-        let bytes = service
-            .asset_bytes(job.project_id, binding.asset_id)
-            .map_err(|error| ImageError::InvalidImage(error.to_string()))?;
-        references.push(ImageReference {
-            filename: format!("reference-{}.png", binding.ordinal),
-            bytes,
-        });
-    }
-    service
-        .mark_job_sent(job.id)
-        .map_err(|error| ImageError::InvalidImage(error.to_string()))?;
-    let result = if job.request.input.mode == "image_to_image" {
-        client
-            .edit(
-                ImageEditRequest {
-                    model: remote_id.to_owned(),
-                    prompt: job.request.effective_prompt.clone(),
-                    size: Some(job.request.input.requested_size.clone()),
-                    resolution: job.request.input.resolution.clone(),
-                    references,
-                },
-                token,
-            )
-            .await?
-    } else {
-        client
-            .generate(
-                ImageGenerationRequest {
-                    model: remote_id.to_owned(),
-                    prompt: job.request.effective_prompt.clone(),
-                    size: Some(job.request.input.requested_size.clone()),
-                    resolution: job.request.input.resolution.clone(),
-                },
-                token,
-            )
-            .await?
-    };
-    let image = result
-        .images
-        .into_iter()
-        .next()
-        .ok_or_else(|| ImageError::OutputUnavailable("empty image result".to_owned()))?;
-    service
-        .complete_job(
-            job.id,
-            renovel_domain::GeneratedImage {
-                bytes: image.bytes,
-                mime_type: image.media_type,
-                width: image.width,
-                height: image.height,
-                provenance: json!({"remoteModelId":remote_id,"revisedPrompt":image.revised_prompt}),
-            },
-        )
-        .map_err(|_| ImageError::OutputUnavailable("local asset publication failed".to_owned()))?;
-    Ok(())
+    image_recovery::execute(service, client, job, remote_id, token).await
 }
+
 async fn get_job(
     State(state): State<AppState>,
     Path((project_id, job_id)): Path<(EntityId, EntityId)>,
 ) -> ApiResult {
     let service = service(&state)?;
     let job = service.get_visible_job(project_id, job_id).map_err(error)?;
+    image_recovery::spawn_if_running(&state, &job);
     if job.project_id != project_id {
         return Err(invalid("任务不属于当前项目"));
     }

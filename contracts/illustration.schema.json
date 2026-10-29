@@ -380,6 +380,10 @@
         },
         "updatedAt": {
           "type": "integer"
+        },
+        "errorDetail": {},
+        "canRecover": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -4842,27 +4846,39 @@
     "GET /api/projects/{projectId}/illustration-batches/options": {
       "handler": "batch_options",
       "request": null,
-      "response": { "$ref": "#/$defs/IllustrationBatchOptionsResponse" }
+      "response": {
+        "$ref": "#/$defs/IllustrationBatchOptionsResponse"
+      }
     },
     "GET /api/projects/{projectId}/illustration-batches": {
       "handler": "list_batches",
       "request": null,
-      "response": { "$ref": "#/$defs/IllustrationBatchListResponse" }
+      "response": {
+        "$ref": "#/$defs/IllustrationBatchListResponse"
+      }
     },
     "POST /api/projects/{projectId}/illustration-batches": {
       "handler": "create_batch",
-      "request": { "$ref": "#/$defs/IllustrationBatchCreateRequest" },
-      "response": { "$ref": "#/$defs/IllustrationBatchEnvelope" }
+      "request": {
+        "$ref": "#/$defs/IllustrationBatchCreateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/IllustrationBatchEnvelope"
+      }
     },
     "GET /api/projects/{projectId}/illustration-batches/{batchId}": {
       "handler": "get_batch",
       "request": null,
-      "response": { "$ref": "#/$defs/IllustrationBatchEnvelope" }
+      "response": {
+        "$ref": "#/$defs/IllustrationBatchEnvelope"
+      }
     },
     "POST /api/projects/{projectId}/illustration-batches/{batchId}/cancel": {
       "handler": "cancel_batch",
       "request": null,
-      "response": { "$ref": "#/$defs/IllustrationBatchEnvelope" }
+      "response": {
+        "$ref": "#/$defs/IllustrationBatchEnvelope"
+      }
     },
     "GET /api/projects/{projectId}/illustration-prompt-drafts": {
       "handler": "list_prompt_drafts",
@@ -5150,6 +5166,13 @@
       },
       "response": {
         "$ref": "#/$defs/CharacterResponse"
+      }
+    },
+    "POST /api/projects/{projectId}/illustrations/jobs/{jobId}/recover": {
+      "handler": "image_recovery::recover",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/ImageJobResponse"
       }
     }
   },

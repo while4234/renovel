@@ -115,6 +115,8 @@ export interface ImageJobOverviewEntry {
   error: string | null;
   createdAt: number;
   updatedAt: number;
+  errorDetail?: JsonValue;
+  canRecover?: boolean;
 }
 
 export interface ImageJobOverviewResponse {
@@ -1477,6 +1479,15 @@ export interface IllustrationHttpContract {
     query: never;
     request: PrimaryPortraitUpdateRequest;
     response: CharacterResponse;
+  };
+  "POST /api/projects/{projectId}/illustrations/jobs/{jobId}/recover": {
+    path: {
+  projectId: string;
+  jobId: string;
+};
+    query: never;
+    request: never;
+    response: ImageJobResponse;
   };
 }
 

@@ -1,5 +1,6 @@
 import type { ImageJob } from "./types";
 import { RUNNING_STATUSES } from "./state";
+import { ImageErrorDetails, imageJobDiagnostic } from "./image-recovery";
 
 const labels: Record<string, string> = {
   queued: "任务已提交，等待开始", sent: "正在生成，等待图像模型返回", running: "正在生成图片",
@@ -19,6 +20,7 @@ export function GenerationProgress({ jobs, submitting, title }: { jobs: ImageJob
       <p>{labels[job.status] ?? job.status}</p>
       <small>{new Date(job.createdAt * 1000).toLocaleString("zh-CN")} · 任务 {job.id.slice(0, 8)}</small>
       {job.error ? <p className="ri-progress-error">{job.error}</p> : null}
+      <ImageErrorDetails value={imageJobDiagnostic(job)} />
     </div>)}
     {active.length ? <p>关闭面板、阅读正文或切换项目不会中断生成。可在导航中的“图片任务”查看各项目进度。</p> : null}
   </section>;

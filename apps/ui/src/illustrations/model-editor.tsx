@@ -38,8 +38,9 @@ export function ModelEditor({ modelId, provider = "custom_image", client, onChan
   const config = modelConfig(form, savedId, selectedImageCapability);
   const choices = MODEL_PROVIDERS.filter(item => !savedId || (item.id === "custom_image") === image);
   if (!choices.some(item => item.id === form.provider)) choices.push({ id: form.provider, label: form.provider });
+  const [connectionError, setConnectionError] = useState<unknown>(null);
   const update = (patch: Partial<ModelForm>) => {
-    setForm(value => ({ ...value, ...patch })); setError(""); setNotice("");
+    setForm(value => ({ ...value, ...patch })); setError(""); setNotice(""); setConnectionError(null);
     if (patch.baseUrl !== undefined || patch.apiKey !== undefined || patch.provider !== undefined || patch.protocol !== undefined) { setModels([]); setImageCapability(null); }
   };
   const changeProvider = (next: string) => {
@@ -77,7 +78,7 @@ export function ModelEditor({ modelId, provider = "custom_image", client, onChan
         <label className="ri-field"><span>服务提供商 <b>*</b></span><select value={form.provider} disabled={Boolean(savedId && image)} onChange={event => changeProvider(event.target.value)}>{choices.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}</select></label></div>
       {!image && form.provider !== "ollama" && form.provider !== "anthropic" ? <label className="ri-field"><span>文本协议</span><select value={form.protocol} onChange={event => update({ protocol: event.target.value as ModelProtocol })}><option value="openai_chat_completions">OpenAI Chat Completions</option><option value="openai_responses">OpenAI Responses</option>{form.protocol === "anthropic_messages" ? <option value="anthropic_messages">Anthropic Messages</option> : null}</select></label> : null}
       {form.provider !== "ollama" ? <label className="ri-field"><span>API Key{savedId ? "（留空保留已保存的密钥）" : ""}</span><input type="password" autoComplete="new-password" value={form.apiKey} onChange={event => update({ apiKey: event.target.value })} placeholder={savedId ? "输入新值可替换；留空不修改" : "填写服务商提供的 API Key"} /></label> : null}
-      <label className="ri-field"><span>Base URL <b>*</b></span><input type="text" inputMode="url" value={form.baseUrl} onChange={event => update({ baseUrl: event.target.value })} placeholder={form.provider === "ollama" ? "http://localhost:11434" : "http://127.0.0.1:8787/v1"} /></label>
+      <label className="ri-field"><span>Base URL <b>*</b></span><input type="text" inputMode="url" value={form.baseUrl} onChange={event => update({ baseUrl: event.target.value })} placeholder={form.provider === "ollama" ? "http://localhost:11434" : "http://127.0.0.1:8787/v1"} /><small className="ri-hint">实际服务主机：{(() => { try { return new URL(form.baseUrl).host; } catch { return "请填写有效服务地址"; } })()}</small></label>
       <div className="ri-actions"><button type="button" disabled={Boolean(busy) || !canConnect} onClick={() => void loadModels()}>{busy === "catalog" ? "正在获取…" : image ? "获取图像模型列表" : "获取模型列表"}</button><span className="ri-hint">仅刷新候选，不替换已填写的模型 ID</span></div>
       {image ? <><div className="ri-form-grid"><ModelPicker label="文生图模型 ID" required value={form.generationModelId} models={models} onChange={chooseGeneration} placeholder="选择或填写实际文生图模型 ID" />
         <ModelPicker label="图生图模型 ID" value={form.editModelId} models={models} onChange={chooseEdit} placeholder="默认使用相同 ID；也可独立修改" /></div>
@@ -95,6 +96,7 @@ export function ModelEditor({ modelId, provider = "custom_image", client, onChan
       {image ? <label className="ri-check"><input type="checkbox" checked={isDefault} disabled={Boolean(savedId && savedId === defaultModelId)} onChange={event => setIsDefault(event.target.checked)} />{savedId && savedId === defaultModelId ? "当前默认图像模型" : "设为默认图像模型"}</label> : null}
     </fieldset>
     <Notice error>{error}</Notice><Notice>{notice}</Notice>
-    <footer className="ri-actions"><button type="button" disabled={Boolean(busy) || !canConnect} onClick={() => void run("test", async () => { const result = await client.command<{ success: boolean; message: string; latencyMs: number }>("test_ai_connection", { config }); if (!result.success) throw new Error(result.message); setNotice(`${result.message} · ${result.latencyMs}ms`); })}>{busy === "test" ? "正在测试…" : "测试连接"}</button><button type="button" className="ri-primary" disabled={!canSave} onClick={() => void save()}>{busy === "save" ? "正在保存…" : "保存模型"}</button></footer>
+    <ImageErrorDetails value={connectionError} /><footer className="ri-actions"><button type="button" disabled={Boolean(busy) || !canConnect} onClick={() => void run("test", async () => { const result = await client.command<{ success: boolean; message: string; latencyMs: number; errorDetail?: unknown }>("test_ai_connection", { config }); setConnectionError(result.errorDetail ?? null); if (!result.success) throw new Error(result.message); setNotice(`${result.message} · ${result.latencyMs}ms`); })}>{busy === "test" ? "正在测试…" : "测试连接"}</button><button type="button" className="ri-primary" disabled={!canSave} onClick={() => void save()}>{busy === "save" ? "正在保存…" : "保存模型"}</button></footer>
   </div>;
 }
+import { ImageErrorDetails } from "./image-recovery";

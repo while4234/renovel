@@ -112,3 +112,11 @@
 .ri-batch-return{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:12px;border:1px solid var(--border-default);border-radius:9px;background:var(--surface-1)}
 .ri-batch-return button{min-height:44px}
 .ri-asset.ri-asset-located{outline:3px solid var(--accent-primary);outline-offset:2px;scroll-margin-block:20px}
+/* Diagnostics stay collapsible and wrap opaque IDs on narrow native screens. */
+.ri-image-diagnostic { margin: 10px 0; min-width: 0; overflow-wrap: anywhere; }
+.ri-image-diagnostic summary { cursor: pointer; padding: 8px 0; }
+.ri-image-diagnostic dl { display: grid; grid-template-columns: minmax(70px, 0.3fr) minmax(0, 1fr); gap: 7px 10px; margin: 10px 0; }
+.ri-image-diagnostic dt { opacity: 0.72; }
+.ri-image-diagnostic dd { margin: 0; min-width: 0; user-select: text; }
+.ri-diagnostic-row { display: contents; }
+.ri-image-recovery { min-width: 0; }

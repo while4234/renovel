@@ -4,7 +4,9 @@
 
 RENovel 是面向 Windows 与 Android 的小说创作辅助工具。接入自己的模型，编写适合自己的模板，可用于去 AI 味与润色、小说配图，以及半自动漫画分镜制作。项目、正文和图片保存在本机；模型调用会将任务所需内容发送到所配置的服务。
 
-**1.0.0 首个正式版本 · 电脑手机同步 · 软件内升级 · 语音模型按需下载**
+**1.0.1 生图稳定性与任务恢复 · 电脑手机同步 · 软件内升级 · 语音模型按需下载**
+
+生图断线后可找回支持任务协议的 AI2API 原任务，重复下载与保存不会重新生成。失败原因、请求编号和恢复记录可展开查看；结果未知时停止自动重交。[错误与恢复说明](docs/image-recovery.md)
 
 [下载 Windows / Android](https://github.com/while4234/renovel-releases/releases/latest) · [国内下载](https://gitee.com/RondleLiu/renovel-releases/releases) · [使用教程](#使用教程)
 

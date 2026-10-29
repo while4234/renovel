@@ -222,6 +222,10 @@ export class IllustrationClient {
     }
   }
   async cancel(projectId: string, jobId: string): Promise<void> { await this.request("POST", this.path(projectId, `/jobs/${encodeURIComponent(jobId)}/cancel`)); }
+  async recover(projectId: string, jobId: string): Promise<void> {
+    await this.request("POST", this.path(projectId, `/jobs/${encodeURIComponent(jobId)}/recover`));
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent<ImageJobsChange>(IMAGE_JOBS_CHANGED_EVENT, { detail: { projectId } }));
+  }
   async deleteHistory(jobs: ImageHistoryDeleteSelection[], batches: IllustrationBatchHistoryDeleteSelection[] = []): Promise<ImageHistoryDeleteResult> {
     const result = await this.request<ImageHistoryDeleteResult>("POST", "/api/illustration-jobs/delete", { jobs, batches });
     this.announceHistoryDeletion([...new Set([...jobs, ...batches].map(item => item.projectId))], result);

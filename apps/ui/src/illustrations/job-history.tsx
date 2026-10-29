@@ -3,6 +3,7 @@ import type { IllustrationClient } from "./client";
 import { Empty, Notice, Pager } from "./components";
 import { PURPOSE_LABELS, RUNNING_STATUSES } from "./state";
 import type { ImageJob } from "./types";
+import { RecoverImageJob } from "./image-recovery";
 
 const JOB_LABELS: Record<string, string> = {
   queued: "等待生成", running: "正在生成", sending: "正在发送", sent: "等待模型", generating: "正在生成",
@@ -37,7 +38,8 @@ export function JobHistory({ jobs, projectId, client, onRefresh, onReuse }: {
     {!jobs.length ? <Empty title="还没有生成记录">真实生成任务及结果会记录在这里。</Empty> : jobs.slice((current - 1) * 10, current * 10).map(job => <article key={job.id} data-job-id={job.id}>
       <div><strong>{PURPOSE_LABELS[job.request.purpose]} · {job.request.mode === "image_to_image" ? "图生图" : "文生图"}</strong><span className={`ri-badge${job.status === "failed" || job.status === "unknown" ? " ri-warning" : ""}`}>{JOB_LABELS[job.status] ?? job.status}</span></div>
       <p>{job.error || (job.status === "unknown" ? "请求可能已发送，结果尚未确认。请先核对中转端记录与资产库。" : job.request.effectivePrompt.slice(0, 120))}</p>
-      <div className="ri-actions">{RUNNING_STATUSES.has(job.status) ? <button type="button" disabled={Boolean(busy)} onClick={() => void perform(job)}>取消任务</button> : <button type="button" disabled={Boolean(busy)} onClick={() => onReuse(job)}>载入此草稿</button>}
+      <RecoverImageJob job={job} projectId={projectId} client={client} onRefresh={onRefresh} />
+      <div className="ri-actions">{RUNNING_STATUSES.has(job.status) ? <button type="button" disabled={Boolean(busy)} onClick={() => void perform(job)}>停止等待</button> : <button type="button" disabled={Boolean(busy)} onClick={() => onReuse(job)}>载入此草稿</button>}
         {job.status === "unknown" ? <button type="button" className="ri-danger-text" disabled={Boolean(busy)} onClick={() => { setAbandoning(job); setChecked(false); setError(""); }}>核查后放弃</button> : null}
       </div>
     </article>)}

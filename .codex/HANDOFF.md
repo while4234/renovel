@@ -1,54 +1,38 @@
 # Project Handoff
 
 Last updated: 2026-10-29 Asia/Shanghai
-Project root: D:/workspace/reNovel
-Branch: main
-Status: delivered
+Root: D:/workspace/reNovel · main · target 1.0.1
 
-## Current Goal
-Deliver RENovel 1.0.0 with target-only rewrite evidence, batch illustration navigation, Chinese documentation/native screenshots, 120-second music-only video and signed lightweight Windows/Android releases on GitHub and Gitee. README must show the video entry and both Android/Windows rewrite comparisons.
+## Goal / Current Position
+联合完成 AI2API + RENovel 生图稳定性与任务恢复 1.0.1。功能、双端构建、安装验收、本地 check:ci、release:check、签名打包均完成；即将提交/推送并等待精确提交 CI，随后双源发布。没有子代理或跨窗口消息。
 
-## Current Position
-RENovel 1.0.0 is published on GitHub and Gitee. Code, Chinese README/eight guides/coverage ledger, 29 screenshots and the final video are delivered. Implementation f72a4851ab76c3b0cf8734180eb4d4c07e5cf50c passed exact remote CI https://github.com/while4234/renovel/actions/runs/40821349912. Final documentation checkpoint/CI is recorded in ignored delivery-final.json; runtime source remains identical to the accepted packages.
+## Implementation
+- 图像专用结构化错误、短任务查询、同 key/同实例/同凭据且保留期内有界恢复；已有 job ID 只查询原任务，错误时不降级同步收费路径。
+- 原图先 fsync/原子留存再幂等绑定资产；批次补齐原资产放置。未知、明确失败/拒绝均不自动新建生图；用户再次生成有费用提示。
+- 统一单张/批次/通知/模型测试错误详情、恢复入口、脱敏复制和过程记录。模型主机可见，旧 GPT/Codex/文本兼容。
+- 主要文件 crates/providers/src/{image_errors.rs,images.rs,images/jobs.rs}、storage/src/illustrations/image_recovery.rs、server/src/illustrations/image_recovery.rs、ui/src/illustrations/image-recovery.tsx。协议/分类 docs/image-jobs-protocol.md、docs/image-recovery.md。
+- AI2API 运行源码 2404b2f 已部署，功能1.0.1/协议1，任务卷持久化；14:48:59计划任务重启结果0，公开健康/目录/能力/结果通过。其本机/容器网关各353测试、根54测试通过，无remote。
 
-## Recent Actions
-- Generation excludes whole-chapter recognition list; allocation and readonly chapter context retained. Real HTTP and long/empty evidence regressions pass.
-- Batch image navigation selects correct chapter/scene/asset pages, focuses/highlights and restores batch position. Native focus race fixed using passive effect.
-- Native secure writer persists incoming LAN model credentials. Android Keystore plus real connection after process restart passed.
-- Original safe three-chapter demo used actual text/image models; roles merged, portraits and referenced scenes generated. Real LAN protocol transfer via ADB forwarding and encrypted config import on both targets passed.
-- Original Windows model directory fully restored; all original model/blob hashes and original book listening progress preserved. QA changed listening preferences and added demo data; original books untouched.
-- README now starts with video poster/direct MP4 links. Final video11933597bytes,120s,1920x1080,30fps,H264/AAC,original instrumental/no narration; SHA25637c5bf4cc899270401e20ff05f6b55e8c8b63aad3fb14ec9faaefdeb598da2e6.
-- Stable releases: https://github.com/while4234/renovel-releases/releases/tag/v1.0.0 and https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.0 (Gitee release 1252213). All nine attachments per source, including the video, passed anonymous SHA256 verification. Both stable discovery endpoints and installed Windows Gitee/GitHub/auto checks passed; original update-source preference restored.
-- Initial post-upload GitHub download verification hit ECONNRESET. An identical publisher retry completed without replacing stable attachments. Evidence: publication-retry.log, publication.json, installed-stable-discovery.json and github-readme.json.
+## Validation / Evidence
+- 批次 .codex/acceptance-image/20261029-v1.0.1-image-recovery。
+- check:ci通过：UI338 passed/130 optional browser skipped；skin26；Rust542 passed/1 existing ignored/0failed。另29个真实浏览器回归，修复旧场景标题预期后重跑；契约检查补齐模块路径识别并纠正recover handler登记。
+- Windows原生故障：创建502但网关已留存、正常关闭重开、首次结果截断，最终同job同asset；create1/generation1/download2。8种错误检查通过。最终安装后原结果仍在；原有项目与模型保留。
+- 唯一真实公网验收：公开灯塔场景，Seedream5 Pro双参考图2K，逻辑操作376a99c0-544e-4d2b-9cb2-1059455fbc73，网关e436125067e947dcb746d9d21f0831f4。Windows生成中关闭重开成功恢复，1次创建/1次生成/0次签名/2次参考缓存。对应账号时间窗唯一26积分扣费（按时间关联，不含task ID）。禁止再运行付费生成脚本。
+- JPEG2496x1664/663916bytes，SHA256496d2e904e71945904b140bc444b7cdf35efc7b1564647a9a1f18654e324276a。Windows保存并重复恢复仍同asset；网关重启前后共4次公网下载哈希相同。
+- Windows四主题完整CSS矩阵40截图；原生无覆盖960x640/1024x768/1280x800/1440x900另有截图；768x1024受OS最小宽度限制为944x1024，精确768用已安装WebView补充。
+- Android安装最终emulator-ui包，五尺寸四主题40原生截图、320x280输入可达，恢复390x844。模拟器系统ANR冷重启后恢复，无清数据；遮挡截图已重采。手机功能/后台/切网/升级/语音由用户实测，不能声称实机通过。
 
-## Changed / Relevant Files
-- apps/server/src/lib.rs and prompt fixture; apps/ui/src/illustrations/* and navigation regression.
-- crates/providers/src/lib.rs, native host adapters: secure-store writer.
-- AGENTS.md, version manifests, README.md, docs/guide/, docs/images/, docs/promo/, scripts/render-intro.py.
-- scripts/release-promo.mjs/update-release-package.mjs: optional verified video; updater manifests remain package-only.
-- Evidence .codex/acceptance-image/20261029-v1-release; packages artifacts/private/updates/1.0.0.
-
-## Validation
-- Final check:ci: UI336pass/130optional browser skips, skin26pass, Rust536pass/1existing ignored/0fail. Explicit navigation+promo5/5pass,0skips; tests now registered in normal unit gate.
-- Windows final installed navigation/return, actual voice download/cancel/retry/repair/playback, restart/skin and data preservation passed.
-- Android native emulator-ui five sizes/four themes passed. Windows OS-size matrix constrained by native minimum; exact five CSS sizes supplemented in installed WebView and labeled overrides. Both compact320x280 dialogs passed. Android390x844 restored.
-- Final production APK verified and PackageInstaller confirmation observed from old signed0.2.3 emulator baseline. Cancel dismissed system dialog, but baseline stayed installing until restart; automatic cancel recovery NOT passed. Restart restored idle. Final1.0.0 emulator-ui restored390x844. Phone functions/speech/install behavior remain user-owned.
-- release:check/package passed. sourceDigest8df390b3bee776af5a0e56416072b98eb0f83d7e5176d7e49a9aae798d97bcad.
-- NSIS3898339d8b2f0294014a076239b68d8c91d02d62f0ebd2eb8a9078758017d38a; APKbac137a2dbc588fcf701ad36261718e7f3e5aa9f2e97c00b92502eabaa104b70; UI-only APKe9590a2c3f4ff294a3027481d0a0a856daf7b73414c941143cfb848bdce6518d.
-- Cleanup kept current,management-spacing,background-creation; removed6files/147555255bytes, free41255178240bytes. Historical screenshots/logs retained.
-
-## Blockers / Risks
-- Production ONNX fails on x86 emulator; only speech-disabled UI build used there, never published. Both production packages retain runtime without model weights.
-- Heavy concurrent compilation/rendering during emulator startup caused FocusEvent ANR overlays even with responsive CDP DOM. Dismiss system overlay and inspect actual PNGs; old baseline also affected. Do not claim DOM success as clean native pixels.
-- All29public screenshots reviewed; final characters/batch-selection replacements show no system overlays. Manifest refreshed. Skin-applied remasked above iframe and video rerendered.
+## Artifacts
+- 正式NSIS SHA256 dbb2c3420b7c9011852423a2ee775bee472eec6b404ae934977bd4ff1f750dc8。
+- 正式arm64 APK SHA256 2decc96fe471fd92842f674285d2e7f104c4c66474e8e001d181b0034ded7b67；versionName1.0.1/versionCode1000001；同包名与签名，轻量不带模型权重，语音库保留。
+- 本地UI-only APK SHA2562364e564884a2ae748a9a4a650048fff9c4e6a786dfc63f83874ace791faa2b2，绝不发布。
+- SourceDigest29a0d2f4cec64031de93c6c9261867708a2233b3ce2a19317ace75204bd17a4b；正式包在 artifacts/private/updates/1.0.1 与验收批次。验收receipt已生成。
+- 清理保留20261029-v1.0.1-image-recovery、20261029-v1-release、20261028-management-spacing；删除旧background-creation批次7个包/176365907bytes，清理后空闲35921760256bytes；小截图/日志保留。
 
 ## Next Steps
-1. No further implementation or publication is pending. Final documentation checkpoint status is in delivery-final.json.
-2. User-owned physical-phone checks: real speech, background behavior, upgrade installation and installer-cancellation recovery. Emulator confirmation does not establish physical-phone behavior.
+1. 提交意图文件并push origin/main，等待该SHA的GitHub CI终态成功。
+2. release:publish -- <batch>/acceptance-receipt.json --allow-android-ui-acceptance；验证GitHub/Gitee匿名包hash与稳定发现，记录URL与CI，更新双仓库交接并提交。
+3. 关闭本轮mock服务18791/ADB reverse。Windows恢复1280x800；Android默认390x844。不得删除用户数据、密钥、模型或任务卷。
 
-## Notes For Next Session
-- Untracked docs/image-jobs-protocol.md appeared during the final checkpoint, after release publication; it is outside this task's changes and was left untouched.
-- Toolchain env.ps1 + node-v24.19.0-win-x64, CARGO_INCREMENTAL=0. Native builds final; only test registration/docs changed afterward.
-- Installed Windows CDP9384; Android emulator-5556/CDP9385. session.mjs selects visible target. Native Windows uses @oai/sky, not cua.
-- Owned local update server8796 was stopped and its ADB reverse removed. No firewall changes; user cancelled Windows security prompt.
-- Demo353833ac-98d5-4e88-a743-29d2f3cb5230. Keep original long role aliases or summary refresh recreates duplicates. Android original skin is dark; safe demo custom skin remains saved.
+## Toolchain
+先加载 .codex/toolchains/env.ps1，再将 .codex/toolchains/node-v24.19.0-win-x64 加到PATH（env脚本本身不替换Node）。两端构建串行；最后必须生产Android包。公网脚本只可运行GET验证；已消耗唯一真实生成额度。

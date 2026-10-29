@@ -77,7 +77,7 @@ function routeOperations(source) {
       if (character === ")") depth -= 1;
       if (depth > 0) expression += character;
     }
-    for (const method of expression.matchAll(/\b(get|post|put|patch|delete)\(\s*(\w+)\s*\)/g)) {
+    for (const method of expression.matchAll(/\b(get|post|put|patch|delete)\(\s*(\w+(?:::\w+)*)\s*\)/g)) {
       const route = match[1].replace(/\{(\w+)\}/g, (_, field) => `{${camel(field)}}`);
       operations.set(`${method[1].toUpperCase()} ${route}`, method[2]);
     }

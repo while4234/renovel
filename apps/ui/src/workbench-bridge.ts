@@ -3100,7 +3100,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // broken. Keep the measured round-trip duration and clamp it to one
           // millisecond for a meaningful UI value.
           const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
-          return result({ success: Boolean(payload.ok), latencyMs, message: stringValue(payload.message, payload.ok ? "连接成功" : "连接失败") });
+          return result({ success: Boolean(payload.ok), latencyMs, message: stringValue(payload.message, payload.ok ? "连接成功" : "连接失败"), ...(payload.errorDetail ? { errorDetail: payload.errorDetail } : {}) });
         }
         case "get_ai_models": {
           const config = record(value.config);

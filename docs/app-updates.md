@@ -54,13 +54,13 @@ Android 再次核对实际包名、versionName、versionCode 和已安装 APK �
 不可为了重建机器而生成替代密钥。私钥不进入 Git、附件或日志；客户端仅携带公钥。
 
 ```powershell
-npm.cmd run release:prepare -- 1.0.0
+npm.cmd run release:prepare -- 1.0.1
 npm.cmd run build:desktop:installer
 npm.cmd run build:android:release
 # 安装并验收两端；Windows 完成旧版到新版升级测试
 npm.cmd run check:ci
 npm.cmd run release:check
-npm.cmd run release:package -- docs/release/1.0.0.md --promo-video .codex/acceptance-image/20261029-v1-release/promo/Renovel_1.0.0_intro_zh-CN.mp4
+npm.cmd run release:package -- docs/release/1.0.1.md
 # 本机首次发布时授权 Gitee（仅发布者需要）：
 npm.cmd run release:auth:gitee
 # 提交、推送并等待该提交 CI 成功后：

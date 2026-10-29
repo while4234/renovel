@@ -6,7 +6,9 @@
 //! serialised by these types.
 
 mod image_capabilities;
+mod image_errors;
 mod images;
+pub use image_errors::ImageFailure;
 pub mod token_budget;
 
 pub use image_capabilities::{
@@ -14,9 +16,9 @@ pub use image_capabilities::{
     image_capability_for_config, supported_image_sizes,
 };
 pub use images::{
-    GeneratedImage, ImageClient, ImageEditRequest, ImageError, ImageGenerationRequest,
-    ImageMetadata, ImageReference, ImageResult, MAX_IMAGE_BYTES, MAX_TOTAL_REFERENCE_BYTES,
-    image_thumbnail, inspect_image,
+    GeneratedImage, ImageCheckpoint, ImageClient, ImageEditRequest, ImageError,
+    ImageGenerationRequest, ImageJobsCapability, ImageMetadata, ImageReference, ImageResult,
+    MAX_IMAGE_BYTES, MAX_TOTAL_REFERENCE_BYTES, image_thumbnail, inspect_image,
 };
 
 use std::{
@@ -680,6 +682,10 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
 
     pub fn config(&self) -> &ProviderConfig {
         &self.config
+    }
+
+    pub fn image_client(&self) -> Result<ImageClient<S>, ProviderError> {
+        ImageClient::new(self.config.clone(), Arc::clone(&self.secrets))
     }
 
     pub fn preview(&self) -> Result<RoutePreview, ProviderError> {
