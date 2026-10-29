@@ -1,36 +1,37 @@
 # Project Handoff
 
-Last updated: 2026-10-29 17:58 Asia/Shanghai
+Last updated: 2026-10-29 18:20 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: in_progress
+Status: release_delivered
 
-## Goal / Position
-Joint1.0.2 code/build/native acceptance complete; fullcheck:ci and signed release checks/package passed. Ready to commit/push and inspect exact CI, then dual-source release. Additional paid GPT verification awaits user response, so no final GPT success claim.
+## Goal / Delivered State
+Joint1.0.2 complete:600second upload,allregisteredA2E same-protocol jobs plusGPT/Grok retained background results,distinct retry-limit/retention guards,phone diagnostics layout. Jobs only onexacttwoauthorizedngrokhosts andexplicitlocal8787URLs;othergatewaysskipjobsprobe andsavedbaseURLsremainunchanged.
+Implementationac07f29d166a927acb136642cde82b75473a7bd8 pushed andexactCIpassed: https://github.com/while4234/renovel/actions/runs/40853914699 . FinaldocumentationcommitCI URL/status is recordedinignored delivery-final.json.
 
-## Real Tests / Current Authorization
-Four authorized operations used, do not run another without explicit reply to pending async question.
-1 pre-fix7303de75-cac6-4de9-9f2a-07da62c75363:3partial120second uploads,noA2E.
-2 recover same operation:143.135second upload; gateway7e7748be44cb42e5a10b2c66312274dc,one generation,740610byte2496×1664success; Windowsreopen/recover sameasset0e732203-5a34-4352-b837-eef3dbc21ba5.
-3 Sunburst upstreamoverloaded after full2reference upload.
-4 GPTImage2 job0d5e94b2-467b-403c-b44c-7e07233bb9c8 fullupload thenngrok3004/Nginx499; originalsync result notretained. New directadapter backendfix ec0289e nowdeployed; further realtest needs additionalauthorization.
+## Public Functional Evidence
+Seedream5Pro:twooriginalrefs3407299bytes,upload143.135seconds;gateway7e7748be44cb42e5a10b2c66312274dc,onegeneration,740610bytes2496×1664,hash3186bd63cd19de8f5686b2d2d5b22049b5eb646f3d27e153ddc6c4b7c0a67a37. Originaloperation7303de75-cac6-4de9-9f2a-07da62c75363 recovered,sameassetafterupgrade/reopen/recover/gatewayrestart.
+GPTImage2:twooriginalrefs3407144bytes,upload119.648seconds;gateway2eff4ab73e7b41a391885782b22a0ed9,onegeneration,2653183bytes1536×1024,hash0cb3474bc6119d38623e9703dbc83b2afba4a2ffeb42968a652674b1b8fc8b49. Windowsclosed/reopenedduringgeneration, resumedoriginaltask,savedasset4954f6dd-3b4c-4cf5-b5c4-ee6d35b4ca7c;repeatrecover/publicdownloadsamehash.
+LatestuserauthorizedunlimitedGPTtests;stoppedaftertest5success. No furtherpaidtestsneeded. Earlier120secondpartialupload/falseTTL andGPTsyncngrok3004/overload failures arefullydocumented,no falseprior-successclaims.
 
-## Validation / Artifacts
-Batch.codex/acceptance-image/20261029-v1.0.2-upload-recovery. Windows40+Android40 native layout screenshots (controlled read-only diagnostic fixtures); Windows768override noted,Android390×844 restored. FullCI UI338+skin26+Rust547pass; optionalbrowser130skips/1existingRustignored. SeparatefinalChrome1pass andearlier3diagnostic tests pass. AIlocal446/Docker446/root54pass.
-NSIS6309f664f6677ccf96aad4ce3374dab5dd105998439fff729e2c5624058270d5
+## Validation / Packages
+Fullcheck:ci UI338+skin26+Rust547passed;130optionalbrowsercases skipped/1existingRustignored. FinalChrome layout1pass0skip plus earlier3diagnostic tests;40Windows+40Androidinstallednative screenshots. Windows768widthusesrecordedWebViewoverride;otherWindows/Androidsizesnative. Android390×844restored. Alloriginalprojects/modelsretained.
+ProductionNSIS6309f664f6677ccf96aad4ce3374dab5dd105998439fff729e2c5624058270d5
 ProductionAPK935940df442bf3e981373f41c3faa9df18135c88e88b479fbef0ce7973639c3a
 SourceDigest1e053ef65dc5e45359a5491eefca8c63b1431651daa5311237b8095fb01c3360
-EmulatorUI-only APK84c7b75de96f1cc0121b1d04c821253617b81114a3961b0d65ab4b9fe07ccb39, neverpublish. Receiptacceptance-receipt.json; packagesartifacts/private/updates/1.0.2.
+Artifacts artifacts/private/updates/1.0.2; evidence .codex/acceptance-image/20261029-v1.0.2-upload-recovery.
+EmulatorUI-onlyAPK84c7b75de96f1cc0121b1d04c821253617b81114a3961b0d65ab4b9fe07ccb39,neverpublished. Production keepsONNX/speechruntime,no modelweights.
 
-## Runtime / Constraints
-Windowsinstalled in previous1.0.1batch/installed-windows,PID61048 lastobserved,debug9384;NSISregisteredpath reused. Alloriginalprojects/models preserved. Androidemulator5556installed1.0.2UI-only;productionONNXx86knowncrash,phonefunctionuser-owned.
-AI2APIec0289e deployed17:52:40/result0,instance unchanged,cap112/600seconds/max16;Seedreampublicdownload afterrestart samehash. Hostsonlyreprise-gorgeous-undocked.ngrok-free.dev andstroller-robust-video.ngrok-free.dev plus explicitlocal8787;secondcurrently404,do notrewritemodelURLs. Existingconfigs/gemini/untouched.
-Cleanup3batches1.0.2/1.0.1/v1-release,207257558bytesreclaimed;activeoldinstallprotected.
+## Publication
+https://github.com/while4234/renovel-releases/releases/tag/v1.0.2
+https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.2
+All8attachments/sourceanonymoushashespassed;bothlatestmanifests1.0.2;installedWindowsgitee/github/autocheckspassed,preference restored. Stablepackagesmustnotbeoverwritten.
 
-## Next Steps
-1 IfuserauthorizesoneadditionalGPTtest,preparetest5from4withsamereferences/model butnewlogicaloperation;otherwise noextraPOST. Nativefinaltest/close-reopen andsamejobdownloadneedonlyGET/recoveronknownsuccess.
-2 Commit/pushmain,watch exactCI,release:publish receipt --allow-android-ui-acceptance,anonymoushashes+installed stablechecks allsources.
-3 UpdatedualGIT_NOTES/HANDOFF withresults/URLs/CI;finaldocscommitpushCI;dev-finishboth. Keepfunctionsunknownhonest.
+## Runtime / Limits
+AI2APIec0289e deployed17:52:40scheduledresult0,feature1.0.2/protocol1,112capabilityentries,600seconds,max16refs;local446/Docker446/root54passed. Instance/job/cachepreserved;sharedprotocolidentical. HostprocessesonlyAI2API-Startup/start-background.ps1.
+Bothreprise-gorgeous-undocked.ngrok-free.dev andstroller-robust-video.ngrok-free.dev allowed. Secondarycurrently404,realtestsactivefirsthostonly. No blanketngrok/LANmatching.
+Windowsactualregisteredinstallremains1.0.1batch/installed-windows,latestbinary1.0.2;NSIS markeronlydifferenceverified. Androidemulator5556UI-only;productionONNXx86knowncrash. Realphonebusiness/background/network/speech/upgradeuser-owned.
+Cleanupkept1.0.2/1.0.1/20261029-v1-release,8oldfiles207257558bytesremoved,free20082941952bytes;runninginstallationprotected. No userDB/models/signersremoved.
 
-## Notes
-Toolchainenv.ps1 thenNode24PATH. Nativebuilds already final/serial. Existingreal-test-1..4.mjs exclusive markers prohibit rerun. Neverkillapp/replacecredentials;normalexactCloseMainWindow works. AIhostonlystart-background.ps1 scheduledtask.
+## Follow-up
+Noimplementationworkrequired. Checkdelivery-final.json forfinaldocCI,leaveappsnormalwithoutdebugportsafterverification. Futurefixesrequirehigherversion. Do notre-runreal-test-1..5scripts(theyhaveexclusive markers);queryexistingjobsinstead.
