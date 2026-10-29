@@ -1,4 +1,7 @@
-# 2026-10-30 — 1.0.3 accepted locally: defaults, live retries, Kokoro throughput
+# 2026-10-30 — 1.0.3 delivered: defaults, live retries, Kokoro throughput
+
+- Accepted source6b564320d00a2ccbeb37098e13524b387bf94085 passed exact CI https://github.com/while4234/renovel/actions/runs/40913672997 and is pushed to origin/main.
+- Stable releases https://github.com/while4234/renovel-releases/releases/tag/v1.0.3 and https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.3 (Gitee1254599). All8attachments per source passed anonymous SHA256 verification; both latest manifests resolve1.0.3. Installed Windows gitee/github/auto checks passed and the original source preference was restored. Final documentation commit/CI and cleanup are recorded in ignored delivery-final.json; runtime packages remain those accepted for6b56432.
 
 - Fixed legacy global-default loading dropping imageModelId, including save/reopen/resave. Installed restart retained all12projects/19models and the selected image provider.
 - Manual failed-chapter retries now join the active shared rewrite pool before execution recovery; free slots start immediately, full slots queue, duplicate clicks deduplicate, pause removes queued work, and successful scenes remain reusable. Semi/automatic cases and actual installed Retry buttons passed at1/2slots.
@@ -7,7 +10,7 @@
 - Final check:ci passed: UI345/130optional browser skips, skin26, Rust554/1existing ignored/0failed; release:check and signed release:package passed. Windows20 and Android20 default-model screenshots cover5sizes×4themes; retry queued/running/completed states on both platforms. Windows captures use the actual child WebView2 controller inside a maximized2560x1392host, no device emulation; screenshots do not claim OS-window resizing. Native proof and complete receipts live in .codex/acceptance-image/20261029-v1.0.3-default-image.
 - Signed production NSIS d2e1ab0d69cf54cc0745f692a2ac767586f446d8ed1dfd9233582da8e7230a2b; APK57d0d6f0723ce8f8b39e858c15b1961e5ecdb4cd4352a45878bdba945d75c239; sourceDigest5ed2b5e7173d2656fc27d57444470559bb3470011fa086d3c40c0d49c9faf265. Packages retain speech runtime without weights. UI-only APK8d0df248cd7fc5032c350654d61cee8d55c0ed430b6b341a5dcc2c7b2916d3dd is local-only. Installed Windows executable matches portable after the expected UNK/NSS installer marker.
 - Android production ONNX x86 translation limitation remains; installed UI-only emulator package passed non-speech UI. Physical-phone speech/performance/background/upgrade remains user-owned. No paid model call was made for these regressions.
-- Cleanup retained latest3batches(1.0.3/1.0.2/1.0.1), reclaimed72552116bytes; free16256958464bytes after package cleanup, before full CI compilation. Source commit/push, exact CI and dual-source publication pending at this checkpoint.
+- Cleanup retained latest3batches(1.0.3/1.0.2/1.0.1), reclaimed72552116bytes; free16256958464bytes after package cleanup, before full CI compilation. Final preview found0additional obsolete packages and9070112768bytes free. Preserve the registered installation in the1.0.1batch.
 # 2026-10-29 — 1.0.2 delivered; both public two-reference models passed
 
 - Accepted implementationac07f29d166a927acb136642cde82b75473a7bd8 passed exact CI https://github.com/while4234/renovel/actions/runs/40853914699. AI2API implementationec0289e deployed, documentation5dfca15; local446/Docker446/root54 tests passed. Shared protocol files byte-identical.
