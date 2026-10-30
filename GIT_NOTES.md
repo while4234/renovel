@@ -1,9 +1,3 @@
-# 2026-10-30 — Same-LAN Web access (source commit a257f6f)
-
-- Added the reusable `scripts/start-web-lan.ps1` profile, Vite LAN binding, deployment documentation, and the AGENTS.md project rule. The profile discovers the preferred LAN IPv4 address, keeps the Rust API on loopback, and serves the authenticated UI to same-network phones.
-- Validation: PowerShell parser, `npm.cmd --prefix apps/ui run typecheck`, direct Vite production build from `apps/ui`, Caddy validation, and live local LAN checks (`http://192.168.1.6:8790/`, `/api/health`, and auth-origin headers) passed.
-- Current local deployment uses an ignored Caddy override for `192.168.1.6:8790`; the Windows Firewall rule could not be created from the non-administrator shell and remains a machine-owner step.
-
 # 2026-10-30 — Web task panel day/night/glass themes delivered
 
 - Fixed undefined --bg-secondary dark fallback (day text contrast1.01:1). Panel and command notices now use shared skin tokens; failure/warning markers preserve primary readable text. Custom mode uses one72% tinted glass layer with5px blur/highlight. Native1.0.5 packages/layout and task semantics are unchanged.
