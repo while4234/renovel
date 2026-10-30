@@ -3,14 +3,14 @@
 Last updated: 2026-10-30 Asia/Shanghai
 Project root: C:/Users/RondleLiu/.codex/worktrees/web-parity-publish/reNovel
 Branch: codex/web-parity-publish
-Status: deployed; local and live acceptance complete, exact source CI tracked separately
+Status: deployed; local/live acceptance complete, remote CI terminal receipts tracked separately
 
 ## Current Goal
 Keep Web Start/Retry consistent with the shared native executor: reset current failures, retain successful scenes and show the failed scene count/ordinal/cause. Preserve native layout and never repeat configuration import.
 
 ## Current Position
 - Web scene retry correction is deployed at https://renovel.top, entry index-DDVd0X51.js. Verified candidate and rollback script live in the ignored deployment directory of D:/workspace/reNovel.
-- Full local check:ci passed and copied application files match that tested source byte-for-byte. Exact publication commit/CI terminal result is retained in the ignored final receipt; follow the pushed run to completion.
+- Application source bd90a375da36be02a3f4d3928c7ad7a090e34827 is pushed to origin/main. Full local check:ci passed and copied application files match that tested source byte-for-byte. Exact CI: https://github.com/while4234/renovel/actions/runs/41024477891. Remote CI is still running at this documentation checkpoint; web-scene-retry-ci.json and web-scene-retry-docs-ci.json retain its final application/documentation results, summarized in web-scene-retry-final.json.
 - Windows/Android 1.0.5 remain published on GitHub and Gitee. These Web-only guards do not alter native packages/layout or shared retry budgets/queueing.
 - No configuration import; after deployment restart, public login retained 19 model configurations and 15 published chapters.
 
@@ -44,8 +44,8 @@ Keep Web Start/Retry consistent with the shared native executor: reset current f
 - Optional old 1.0.1 package-backup cleanup was blocked by automatic review and backups remain. Latest three native deliveries plus the older-named active installation are protected.
 
 ## Next Steps
-1. Commit/push the accepted Web source and docs, follow exact CI to terminal and save its receipt. Do not push the original checkout's private ancestry.
-2. Close task-owned browsers. Stop model testing after the authorized one-scene test.
+1. Consult web-scene-retry-final.json for the terminal CI receipts; if a run is still pending, follow that exact commit to completion. Source and deployment are already published. Do not push the original checkout's private ancestry.
+2. The task-owned test browser is closed. The authorized one-scene test is complete; do not run another generation or repeat the configuration import.
 3. If asked to investigate HTTP 502 further, distinguish model/provider errors from proxy transport and capture sanitized response evidence without regenerating successful scenes.
 
 ## Notes For Next Session
