@@ -47,6 +47,22 @@ test("the novel workbench keeps Android navigation reachable", async () => {
   assert.match(mobileCss, /arco-trigger-popup\.arco-tooltip/);
 });
 
+test("desktop workbench layout is explicitly scoped away from Android", async () => {
+  const index = await read("apps/ui/public/workbench/index.html");
+  const platform = await read("apps/ui/public/workbench/desktop-platform.js");
+  const desktopCss = await read("apps/ui/public/workbench/desktop-layout.css");
+
+  assert.match(index, /desktop-platform\.js\?v=/);
+  assert.match(index, /desktop-layout\.css\?v=/);
+  assert.match(platform, /dataset\.renovelPlatform/);
+  assert.match(platform, /Android/);
+  assert.match(platform, /__TAURI_INTERNALS__/);
+  assert.match(desktopCss, /@media \(min-width: 901px\)/);
+  assert.match(desktopCss, /html\[data-renovel-platform="web"\]/);
+  assert.match(desktopCss, /html\[data-renovel-platform="windows"\]/);
+  assert.doesNotMatch(desktopCss, /html\[data-renovel-platform="android"\][^{]*\{[^}]*grid-template-columns/);
+});
+
 test("processing event rows stay visible while static failure lists stay hidden", async () => {
   const [progress, pipeline, patchScript, projectAsset, bridgeSource] = await Promise.all([
     read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js"),

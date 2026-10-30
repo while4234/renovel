@@ -24,7 +24,20 @@ async function fixture(t, route = 'prompt-management') {
     if (window.parent !== window) return;
     const categories = Array.from({ length: 21 }, (_, i) => ({ id: 'scene_' + i, name: '场景分类 ' + (i + 1), conditions: '办公室与日常生活。' }));
     const templates = Array.from({ length: 16 }, (_, i) => ({ id: 'template-' + i, name: '布局验证模板 ' + (i + 1), revision: 1, breakthroughTemplate: '中性的系统提示词。', breakthroughTemplateAfter: '结尾说明。', identifyTemplate: JSON.stringify({ categories }), rewriteTemplate: JSON.stringify({ commonPrompt: '保持叙事连贯。', categoryPrompts: Object.fromEntries(categories.map(c => [c.id, '场景规则。'])) }) }));
-    const models = [{ id: 'model-one', name: '布局验证模型', provider: 'custom', model: 'test-model', baseUrl: 'http://localhost/v1', temperature: .5, maxTokens: 4096, timeout: 60 }];
+    const models = Array.from({ length: 19 }, (_, index) => ({
+      id: index === 0 ? 'model-one' : `model-${index}`,
+      name: index === 0
+        ? '一个很长的中文模型名称用于桌面布局验证与可读性检查'
+        : index % 2 === 0
+          ? `桌面宽屏长名称模型 ${index + 1} / Custom OpenAI Compatible`
+          : `model-${index + 1}-with-a-long-provider-specific-name`,
+      provider: index % 3 === 0 ? 'custom' : 'openai',
+      model: `test-model-${index + 1}`,
+      baseUrl: 'http://localhost/v1',
+      temperature: .5,
+      maxTokens: 4096,
+      timeout: 60,
+    }));
     window.fixture = { templates, mutations: [], defaults: { summaryTemplateId: 'template-0', rewriteTemplateId: 'template-0' } };
     window.__RENOVEL_WORKBENCH__ = { invoke: async (command, args = {}) => {
       let data = {};
@@ -117,5 +130,39 @@ test('model defaults and details plus prompt creation dialog remain reachable in
     await reachable(frame.locator('.mgmt-dialog .arco-input-wrapper'), `${width} dialog input`);
     await reachable(frame.getByRole('button', { name: '立即创建', exact: true }), `${width} dialog action`);
     await frame.getByRole('button', { name: '取消', exact: true }).click();
+  }
+});
+
+test('desktop model rows keep long names readable beside persistent actions', { skip: !chromium }, async t => {
+  const { page, frame } = await fixture(t, 'model-management');
+  for (const [width, height] of [[960,640],[1024,768],[1280,800],[1440,900],[1920,1200],[2560,1440],[3440,1440]]) {
+    await page.setViewportSize({ width, height });
+    const row = frame.locator('.model-item').first();
+    const metrics = await row.evaluate(el => {
+      const name = el.querySelector('.name');
+      const meta = el.querySelector('.item-meta');
+      const actions = el.querySelector('.item-actions');
+      const rowRect = el.getBoundingClientRect();
+      const nameRect = name?.getBoundingClientRect();
+      const metaRect = meta?.getBoundingClientRect();
+      const actionsRect = actions?.getBoundingClientRect();
+      return {
+        rowWidth: rowRect.width,
+        rowHeight: rowRect.height,
+        nameWidth: nameRect?.width ?? 0,
+        nameHeight: nameRect?.height ?? 0,
+        metaRight: metaRect?.right ?? 0,
+        actionsLeft: actionsRect?.left ?? 0,
+        actionsWidth: actionsRect?.width ?? 0,
+      };
+    });
+    assert.ok(metrics.nameWidth >= 70, `${width}: model name column is readable: ${JSON.stringify(metrics)}`);
+    assert.ok(metrics.nameHeight >= 24, `${width}: long model name wraps instead of collapsing: ${JSON.stringify(metrics)}`);
+    assert.ok(metrics.actionsWidth >= 56, `${width}: model actions remain visible: ${JSON.stringify(metrics)}`);
+    assert.ok(metrics.metaRight <= metrics.actionsLeft + 1, `${width}: model text and actions do not overlap: ${JSON.stringify(metrics)}`);
+    assert.ok(metrics.rowHeight >= 72, `${width}: model row has enough vertical room: ${JSON.stringify(metrics)}`);
+    await reachable(row, `${width} first model row`);
+    await reachable(frame.locator('.model-item').last(), `${width} last model row`);
+    assert.equal(await frame.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   }
 });

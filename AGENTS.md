@@ -75,27 +75,34 @@ repository.
   not gain native device discovery or pairing.
 
 
-- Any application logic or UI change must be rebuilt for both supported native targets. Run
-  the Windows desktop build and the Android arm64 release build **serially**;
-  both builds clean and repopulate `apps/ui/dist`.
-- Install and launch both freshly built artifacts for UI acceptance. A source
-  unit test, browser simulation, or static bundle check cannot replace the
-  installed native UI check.
-- UI changes require screenshots from both installed targets at the affected
-  screens and states. Android layout confirmation is mandatory; review both
-  platforms for layout, text, clipping, scrolling, and interaction state.
-  Keep local screenshots and receipts under the ignored
-  `.codex/acceptance-image/` tree.
+- Classify every application logic or UI change by affected surface before
+  building: Windows desktop, Android, authenticated Web, or shared/native
+  contracts. Rebuild, install, and accept only the affected surfaces; when a
+  change affects more than one surface, run those builds serially and record
+  each result. A desktop-only change does not require an Android build, an
+  Android-only change does not require a Windows build, and a Web-only change
+  does not require either native package. Shared or generated assets consumed
+  by multiple surfaces require all of those consumers to be rebuilt.
+- Install and launch a freshly built artifact for every affected native
+  surface. A source unit test, browser simulation, or static bundle check
+  cannot replace the installed native UI check. For an affected Web surface,
+  deploy the tested bundle to the authenticated Web origin and verify it there.
+- UI changes require screenshots at the affected screens and states on every
+  affected installed surface. Review layout, text, clipping, scrolling, and
+  interaction state. Keep local screenshots and receipts under the ignored
+  `.codex/acceptance-image/` tree, and record explicitly which platforms were
+  excluded by the affected-surface classification.
 - The desktop acceptance matrix covers `768x1024`, `960x640`, `1024x768`,
   `1280x800`, and `1440x900` CSS/window sizes. The Android matrix covers
   `320x740`, `390x844`, `402x874`, `440x956`, and `844x390` (landscape), with
   `390x844` restored as the default after testing. Reduced keyboard-height
   states such as `320x280` must be checked for dialogs that accept text.
 - When a change touches responsive layout, capture the affected screens at the
-  complete matrix on both installed targets where the platform can expose that
-  size. Record the actual physical screenshot size, CSS viewport, DPR, and
-  Android safe-area inset; emulated browser screenshots alone do not count as
-  native acceptance.
+  complete matrix on each affected installed target where the platform can
+  expose that size. For Web, record the authenticated browser viewport. For
+  native targets, record the actual physical screenshot size, CSS viewport,
+  DPR, and Android safe-area inset; emulated browser screenshots alone do not
+  count as native acceptance.
 - Functional acceptance is user-owned. The project-side functional smoke test
   is performed on the installed Windows desktop package only, including
   persistence/reopen or restart when relevant; an Android functional run is

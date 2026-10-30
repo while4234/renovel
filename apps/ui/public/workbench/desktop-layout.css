@@ -1,0 +1,283 @@
+/* Desktop layout refinements are scoped to the browser and Windows shells.
+ * Android keeps the existing mobile skin and breakpoints unchanged. */
+@media (min-width: 901px) {
+  html[data-renovel-platform="web"],
+  html[data-renovel-platform="windows"] {
+    --desktop-page-gutter: clamp(24px, 3vw, 56px);
+    --desktop-content-max: 1920px;
+  }
+
+  html[data-renovel-platform="web"] .content-container :is(.prompt-management, .model-management),
+  html[data-renovel-platform="windows"] .content-container :is(.prompt-management, .model-management) {
+    --management-gutter: clamp(24px, 2.5vw, 48px);
+    --management-content-width: min(var(--desktop-content-max), calc(100% - 2 * var(--management-gutter)));
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(:is(.prompt-management, .model-management)) .mgmt-body,
+  html[data-renovel-platform="windows"] .content-container:has(:is(.prompt-management, .model-management)) .mgmt-body {
+    grid-template-columns: clamp(280px, 20vw, 400px) minmax(0, 1fr) !important;
+    gap: clamp(16px, 1.5vw, 28px);
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(:is(.prompt-management, .model-management)) .side-list,
+  html[data-renovel-platform="windows"] .content-container:has(:is(.prompt-management, .model-management)) .side-list {
+    max-height: clamp(180px, calc(100dvh - 400px), 900px);
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.model-management) .model-item,
+  html[data-renovel-platform="windows"] .content-container:has(.model-management) .model-item {
+    display: grid !important;
+    grid-template-columns: 36px minmax(0, 1fr) 64px !important;
+    align-items: start !important;
+    column-gap: 10px !important;
+    min-height: 88px;
+    height: auto;
+    padding: 10px !important;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.model-management) .model-item .item-icon,
+  html[data-renovel-platform="windows"] .content-container:has(.model-management) .model-item .item-icon {
+    grid-column: 1;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.model-management) .model-item .item-meta,
+  html[data-renovel-platform="windows"] .content-container:has(.model-management) .model-item .item-meta {
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.model-management) .model-item .meta-header,
+  html[data-renovel-platform="windows"] .content-container:has(.model-management) .model-item .meta-header {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.model-management) .model-item .name,
+  html[data-renovel-platform="windows"] .content-container:has(.model-management) .model-item .name {
+    width: auto !important;
+    max-width: none !important;
+    min-width: 0;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    font-size: 14px;
+    line-height: 1.35;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.model-management) .model-item .default-flag,
+  html[data-renovel-platform="windows"] .content-container:has(.model-management) .model-item .default-flag {
+    width: max-content;
+    max-width: 100%;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.model-management) .model-item .provider-badge,
+  html[data-renovel-platform="windows"] .content-container:has(.model-management) .model-item .provider-badge {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.model-management) .model-item .item-actions,
+  html[data-renovel-platform="windows"] .content-container:has(.model-management) .model-item .item-actions {
+    grid-column: 3;
+    display: grid !important;
+    grid-template-columns: repeat(2, 28px);
+    gap: 4px;
+    align-self: start;
+    opacity: 1;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.prompt-management) .tpl-item,
+  html[data-renovel-platform="windows"] .content-container:has(.prompt-management) .tpl-item {
+    display: grid !important;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    align-items: start;
+    column-gap: 10px;
+    min-height: 72px;
+    height: auto;
+    padding: 10px !important;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.prompt-management) :is(.tpl-meta, .tpl-name),
+  html[data-renovel-platform="windows"] .content-container:has(.prompt-management) :is(.tpl-meta, .tpl-name) {
+    min-width: 0;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.prompt-management) .tpl-name,
+  html[data-renovel-platform="windows"] .content-container:has(.prompt-management) .tpl-name {
+    overflow: visible !important;
+    text-overflow: clip !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    line-height: 1.35;
+  }
+
+  html[data-renovel-platform="web"] .content-container:has(.prompt-management) .tpl-item > .icon-btn,
+  html[data-renovel-platform="windows"] .content-container:has(.prompt-management) .tpl-item > .icon-btn {
+    grid-column: 3;
+  }
+
+  html[data-renovel-platform="web"] .renovel-settings-shell,
+  html[data-renovel-platform="windows"] .renovel-settings-shell {
+    width: min(1440px, calc(100% - 64px));
+    padding: 32px 0 72px;
+  }
+
+  html[data-renovel-platform="web"] .renovel-settings-grid,
+  html[data-renovel-platform="windows"] .renovel-settings-grid {
+    grid-template-columns: minmax(0, 1.2fr) minmax(360px, .8fr);
+    gap: 24px;
+  }
+
+  html[data-renovel-platform="web"] .renovel-settings-card,
+  html[data-renovel-platform="windows"] .renovel-settings-card {
+    padding: 24px;
+  }
+
+  html[data-renovel-platform="web"] .renovel-settings-form,
+  html[data-renovel-platform="windows"] .renovel-settings-form {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr);
+    column-gap: 16px;
+  }
+
+  html[data-renovel-platform="web"] .renovel-settings-form > :is(.renovel-upload-field, .renovel-skin-previews, .renovel-zoom-field, .renovel-local-preview, .renovel-settings-actions),
+  html[data-renovel-platform="windows"] .renovel-settings-form > :is(.renovel-upload-field, .renovel-skin-previews, .renovel-zoom-field, .renovel-local-preview, .renovel-settings-actions) {
+    grid-column: 1 / -1;
+  }
+
+  html[data-renovel-platform="web"] .renovel-sync-shell,
+  html[data-renovel-platform="windows"] .renovel-sync-shell {
+    width: min(1440px, calc(100% - 64px));
+    padding: 32px 0 72px;
+  }
+
+  html[data-renovel-platform="web"] .renovel-sync-card,
+  html[data-renovel-platform="windows"] .renovel-sync-card {
+    padding: 24px;
+  }
+
+  html[data-renovel-platform="web"] .pipeline-header,
+  html[data-renovel-platform="windows"] .pipeline-header {
+    padding-inline: max(14px, calc((100% - var(--desktop-content-max)) / 2 + 14px));
+  }
+
+  html[data-renovel-platform="web"] .workspace-content,
+  html[data-renovel-platform="windows"] .workspace-content {
+    width: 100%;
+    max-width: var(--desktop-content-max);
+    margin-inline: auto;
+    box-sizing: border-box;
+    grid-template-columns: minmax(280px, 320px) minmax(0, 1fr) minmax(280px, 320px);
+  }
+
+  html[data-renovel-platform="web"] .renovel-web-task-status,
+  html[data-renovel-platform="windows"] .renovel-web-task-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+    margin: 8px 0;
+    padding: 10px 14px;
+  }
+
+  html[data-renovel-platform="web"] .renovel-web-task-status > p,
+  html[data-renovel-platform="windows"] .renovel-web-task-status > p {
+    flex: 0 1 auto;
+    margin: 0;
+  }
+
+  html[data-renovel-platform="web"] .renovel-web-task-status > :is([data-connection-error], [data-command-state], details, [data-active-tasks]),
+  html[data-renovel-platform="windows"] .renovel-web-task-status > :is([data-connection-error], [data-command-state], details, [data-active-tasks]) {
+    flex-basis: 100%;
+  }
+
+  html[data-renovel-platform="web"] .custom-modal-container,
+  html[data-renovel-platform="windows"] .custom-modal-container {
+    width: min(1200px, calc(100vw - 48px)) !important;
+    height: min(960px, calc(100dvh - 32px)) !important;
+    max-width: calc(100vw - 48px) !important;
+    max-height: calc(100dvh - 32px) !important;
+  }
+
+  html[data-renovel-platform="web"] .ri-overlay-content,
+  html[data-renovel-platform="windows"] .ri-overlay-content {
+    padding: clamp(22px, 2vw, 36px);
+  }
+
+  html[data-renovel-platform="web"] .ri-workspace,
+  html[data-renovel-platform="windows"] .ri-workspace {
+    max-width: var(--desktop-content-max);
+  }
+
+  html[data-renovel-platform="web"] .ri-workspace-grid,
+  html[data-renovel-platform="windows"] .ri-workspace-grid {
+    grid-template-columns: minmax(320px, 360px) minmax(0, 1fr);
+    gap: 24px;
+  }
+
+  html[data-renovel-platform="web"] .ri-generator,
+  html[data-renovel-platform="windows"] .ri-generator {
+    padding: 24px;
+  }
+
+  html[data-renovel-platform="web"] .ri-generator .ri-form-grid,
+  html[data-renovel-platform="windows"] .ri-generator .ri-form-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  html[data-renovel-platform="web"] .ri-generator .ri-prompt-heading,
+  html[data-renovel-platform="windows"] .ri-generator .ri-prompt-heading {
+    position: sticky;
+    top: -1px;
+    z-index: 2;
+    padding: 8px 0;
+    background: var(--surface-0);
+  }
+
+  html[data-renovel-platform="web"] .ri-generator .ri-generate-footer,
+  html[data-renovel-platform="windows"] .ri-generator .ri-generate-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    padding: 12px 0 4px;
+    background: var(--surface-0);
+    border-top: 1px solid var(--border-default);
+  }
+
+  html[data-renovel-platform="web"] .ri-model-editor,
+  html[data-renovel-platform="windows"] .ri-model-editor {
+    max-width: 1440px;
+    padding: 24px;
+  }
+
+  html[data-renovel-platform="web"] .ri-model-editor > footer,
+  html[data-renovel-platform="windows"] .ri-model-editor > footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    padding: 12px 0 4px;
+    background: var(--surface-0);
+    border-top: 1px solid var(--border-default);
+  }
+}
+
+@media (min-width: 901px) and (max-width: 1279px) {
+  html[data-renovel-platform="web"] .workspace-content,
+  html[data-renovel-platform="windows"] .workspace-content {
+    grid-template-columns: minmax(240px, 260px) minmax(0, 1fr) minmax(240px, 260px);
+  }
+}
+
+@media (max-width: 900px) {
+  /* Keep the existing mobile layout authoritative at every narrow width. */
+  html[data-renovel-platform="android"] .desktop-layout-only {
+    display: initial;
+  }
+}

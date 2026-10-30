@@ -1,3 +1,11 @@
+# 2026-10-30 — Desktop/Web layout width and responsive acceptance
+
+- Desktop/Web-only UI change: added platform detection plus scoped desktop layout CSS. Model and prompt management now use wider bounded side columns, wrapping names with reserved action space; settings, sync, workbench, illustration and project dialogs use centered desktop grids. Android selectors remain outside the desktop rules and no Android source/layout file changed.
+- Updated `AGENTS.md` so build, install, screenshot and acceptance work is selected by affected platform. This change affects Windows desktop and authenticated Web; Android is explicitly excluded.
+- Local authenticated Web origin `http://127.0.0.1:8790/` passed the desktop matrix `768x1024`, `960x640`, `1024x768`, `1280x800`, `1440x900`, `1920x1080`, `1920x1200`, `2560x1440`, and `3440x1440`; model names/actions remained reachable and document scroll width never exceeded the viewport. Evidence: ignored `.codex/acceptance-image/20261030-desktop-layout-final/acceptance-receipt.json`.
+- Windows desktop installer build passed. Portable `target/release/renovel-native.exe` SHA256 `13bd037cce7d33e5d645493f730757b583d277a8a1bc23bc2aa4e3484859a85a`; NSIS `Renovel_1.0.5_x64-setup.exe` SHA256 `800f53d3dcd334ea8c63e7bc2c06a0c2f87f17dd3543aafa3e528881f0a5f231`. A fresh portable launch and model-management screenshot passed at physical `1282x802`; the same-version installer exited successfully but did not replace the older per-user install.
+- Android production build was intentionally stopped after the affected-surface rule was corrected; no Android rebuild or native Android acceptance is claimed. Final `check:ci` passed; commit `da7b5f3` is ready for push and exact-commit CI is pending.
+
 # 2026-10-30 — Web task panel day/night/glass themes delivered
 
 - Fixed undefined --bg-secondary dark fallback (day text contrast1.01:1). Panel and command notices now use shared skin tokens; failure/warning markers preserve primary readable text. Custom mode uses one72% tinted glass layer with5px blur/highlight. Native1.0.5 packages/layout and task semantics are unchanged.
@@ -1946,3 +1954,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Evidence: ignored `.codex/acceptance-image/20261027-budget/{acceptance-receipt.json,number-only-functional-receipt.json,floor-final-functional-receipt.json,ceiling-functional-receipt.json,windows-final-restart-workspace.json,packages/SHA256.json}`; full CI log `.codex/budget-check-ci.log`. Temporary `dual-zero-functional-receipt.json` is excluded. Exact pushed SHA/remote CI terminal result are recorded in `delivery.json` after publication.
 - SHA256: NSIS `71ca3cfc32ab71a46b1d41d9140e629bb54f3d3843dc8fbf79983fae68cb34c4`; APK `4c91fb35b075d67409134c6d22438f474c7cb16215fce75e97916275aee81eb1`; portable EXE `15f1e47ecd8a00b04cbafa8f0c9118008db21a23311d63c7125e73c9905674a5`; installed NSIS EXE `a12a804db0b4394ac73c9fe6bfc8c5ffa588634d8eb20946cc7aa09d8a5ef271` includes the normal bundle marker.
 - Removed16 task-created project/model/template entities only; restored original themes, Android390x844/density160/IMEhardware0; stopped owned app/simulator/emulator. Runtime data/packages/screenshots ignored; neutral generation prompt golden intentionally tracked.
+
