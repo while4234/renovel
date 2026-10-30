@@ -112,6 +112,7 @@ test("direct workbench links enter through the host instead of showing an empty 
   assert.equal(workbenchEntry(window.location.hash), "/workbench/index.html?v=20261027-merge-config#/projects?view=settings");
   assert.equal(workbenchEntry("#/settings"), "/workbench/index.html?v=20261027-merge-config#/settings");
   assert.equal(workbenchEntry("#/unrecognized"), "/workbench/index.html?v=20261027-merge-config");
+  assert.equal(workbenchEntry("#/settings", true), "/workbench/index.html?v=20261030-web-parity#/projects?view=settings");
 });
 
 test("shell overlays fill the available viewport and release the hidden page's focus", async () => {

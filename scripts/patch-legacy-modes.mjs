@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assets = path.join(root, "apps", "ui", "public", "workbench", "assets");
 
+await import("./patch-legacy-web-import.mjs");
+
 async function patchAsset(fileName, patches) {
   const filePath = path.join(assets, fileName);
   let source = await readFile(filePath, "utf8");

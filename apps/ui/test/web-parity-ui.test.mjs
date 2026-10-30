@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { readFile, mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import test from 'node:test';
+import { build, transform } from 'esbuild';
+import vm from 'node:vm';
+
+const root = fileURLToPath(new URL('../../..', import.meta.url));
+const require = createRequire(import.meta.url);
+let chromium;
+try { ({ chromium } = require(process.env.RENOVEL_PLAYWRIGHT_MODULE || 'playwright')); }
+catch (error) { if (process.env.RENOVEL_PLAYWRIGHT_MODULE) throw error; }
+
+test('Web session expiry ignores stale responses after re-login and never gates native requests', async () => {
+  const source = await readFile(path.join(root, 'apps/ui/src/App.tsx'), 'utf8');
+  const body = source.slice(source.indexOf('let csrfToken:'), source.indexOf('function readTheme'));
+  const { code } = await transform(body, { loader: 'ts' });
+  let resolve, native = false;
+  const events = [];
+  const context = vm.createContext({ Headers, ArrayBuffer, Event,
+    window: { dispatchEvent: event => events.push(event.type) },
+    isNativeRuntime: () => native,
+    appFetch: () => new Promise(done => { resolve = done; }),
+  });
+  vm.runInContext(code, context);
+  vm.runInContext('setCsrfToken("old"); pending = authFetch("/api/models")', context);
+  vm.runInContext('setCsrfToken("new")', context);
+  resolve(new Response('{}', { status: 401 })); await context.pending;
+  assert.deepEqual(events, []);
+  vm.runInContext('pending = authFetch("/api/models")', context);
+  resolve(new Response('{}', { status: 401 })); await context.pending;
+  assert.deepEqual(events, ['renovel-session-expired']);
+  assert.equal(context.window.__RENOVEL_CSRF_TOKEN__, null);
+  native = true;
+  vm.runInContext('pending = authFetch("/api/models")', context);
+  resolve(new Response('{}', { status: 401 })); await context.pending;
+  assert.equal(events.length, 1);
+});
+
+let assets;
+async function fixture(t, hash = '') {
+  assets ??= build({ absWorkingDir: root, entryPoints: ['apps/ui/src/main.tsx'], bundle: true, format: 'esm', outdir: 'fixture', write: false });
+  const output = (await assets).outputFiles;
+  const browser = await chromium.launch({ headless: true, ...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL ? { channel: process.env.RENOVEL_PLAYWRIGHT_CHANNEL } : {}) });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(10_000);
+  const diagnostics = [];
+  page.on('pageerror', error => diagnostics.push(error.message));
+  page.on('requestfailed', request => diagnostics.push(request.url() + ': ' + request.failure()?.errorText));
+  let authorized = true;
+  const mutations = [];
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url()), pathname = url.pathname;
+    if (url.origin !== 'http://parity.test') return route.fulfill({ status: 204 });
+    if (pathname.startsWith('/api/')) {
+      if (pathname === '/api/auth/status') return route.fulfill({ json: { initialized: true, authenticated: authorized, csrfToken: authorized ? 'fixture-csrf' : null } });
+      if (pathname === '/api/auth/session') { authorized = true; return route.fulfill({ json: { initialized: true, authenticated: true, csrfToken: 'renewed-fixture-csrf' } }); }
+      if (!authorized) return route.fulfill({ status: 401, json: { error: 'authenticated session required' } });
+      if (route.request().method() !== 'GET') mutations.push(pathname);
+      const json = pathname === '/api/models' ? { models: [] } : pathname === '/api/templates' ? { templates: [] }
+        : pathname === '/api/projects' ? { projects: [] }
+        : pathname === '/api/global-config' ? { config: { revision: 1, providerJson: '{}', credentialRefsJson: '[]' } } : {};
+      return route.fulfill({ json });
+    }
+    if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/entry.css"></head><body><div id="root"></div><script type="module" src="/entry.js"></script></body></html>' });
+    if (pathname.startsWith('/entry.')) return route.fulfill({ contentType: pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: Buffer.from(output.find(file => file.path.endsWith(path.extname(pathname))).contents) });
+    try { return await route.fulfill({ contentType: pathname.endsWith('.js') ? 'text/javascript' : pathname.endsWith('.css') ? 'text/css' : 'text/html', body: await readFile(path.join(root, 'apps/ui/public', pathname)) }); }
+    catch { return route.fulfill({ status: 404 }); }
+  });
+  try { await page.goto('http://parity.test/' + hash, { waitUntil: 'domcontentloaded' }); }
+  catch (error) { t.diagnostic(JSON.stringify(diagnostics)); throw error; }
+  await page.locator('iframe').waitFor();
+  const frame = page.frames().find(value => value !== page.mainFrame());
+  try { await frame.locator('.menu-items').waitFor(); }
+  catch (error) { t.diagnostic(JSON.stringify({ diagnostics, url: frame.url(), text: (await frame.locator('body').innerText()).slice(0, 1200) })); throw error; }
+  return { page, frame, mutations, expire: () => { authorized = false; } };
+}
+
+test('Web config actions and server-managed settings work at desktop and mobile sizes', { skip: !chromium }, async t => {
+  const { page, frame } = await fixture(t);
+  await frame.locator('a[href="#/model-management"]').click();
+  await frame.getByRole('button', { name: '导入配置', exact: true }).waitFor();
+  for (const [width, height] of [[1440,900],[390,844],[320,740],[844,390]]) {
+    await page.setViewportSize({ width, height });
+    for (const name of ['导入配置', '导出配置']) {
+      const button = frame.getByRole('button', { name, exact: true });
+      await button.scrollIntoViewIfNeeded();
+      const bounds = await button.boundingBox();
+      assert.ok(bounds && bounds.width > 30 && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, name);
+    }
+  }
+  await frame.getByText('设置', { exact: true }).first().click();
+  await frame.getByRole('heading', { name: '应用设置', exact: true }).waitFor();
+  assert.equal(await frame.locator('.renovel-app-update').count(), 0);
+  assert.match(await frame.locator('.renovel-settings-center').innerText(), /网页由服务端统一更新/);
+  if (process.env.RENOVEL_WEB_EVIDENCE_DIR) await mkdir(process.env.RENOVEL_WEB_EVIDENCE_DIR, { recursive: true });
+  for (const [width, height] of [[768,1024],[960,640],[1024,768],[1280,800],[1440,900],[320,740],[390,844],[402,874],[440,956],[844,390],[320,280]]) {
+    await page.setViewportSize({ width, height });
+    await frame.waitForFunction(() => { const rect = document.querySelector('.renovel-settings-center').getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && rect.bottom <= innerHeight + 1 && rect.right <= innerWidth + 1; });
+    if (process.env.RENOVEL_WEB_EVIDENCE_DIR) {
+      await page.screenshot({ path: path.join(process.env.RENOVEL_WEB_EVIDENCE_DIR, `web-settings-${width}x${height}.png`) });
+    }
+  }
+});
+
+test('Web settings deep link mounts the workbench and settings together', { skip: !chromium }, async t => {
+  const { frame } = await fixture(t, '#/settings');
+  await frame.getByRole('heading', { name: '应用设置', exact: true }).waitFor();
+  assert.equal(await frame.locator('.renovel-app-update').count(), 0);
+});
+
+test('Web re-login keeps the mounted workbench and unsaved configuration fields', { skip: !chromium }, async t => {
+  const { page, frame, expire } = await fixture(t);
+  await frame.locator('a[href="#/model-management"]').click();
+  await frame.getByRole('button', { name: '接入新模型', exact: true }).first().click();
+  const field = frame.locator('.ri-model-editor input').first();
+  await field.fill('未保存的模型配置');
+  const initialFrame = frame;
+  expire();
+  await page.evaluate(() => window.__RENOVEL_WORKBENCH__.invoke('get_global_defaults'));
+  await page.getByRole('heading', { name: '登录远端工作台' }).waitFor();
+  assert.match(await page.locator('.auth-shell').innerText(), /当前填写的配置已保留/);
+  await page.getByLabel('管理口令').fill('fixture-password');
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await page.locator('.auth-shell').waitFor({ state: 'hidden' });
+  assert.equal(frame, initialFrame);
+  assert.equal(await field.inputValue(), '未保存的模型配置');
+});

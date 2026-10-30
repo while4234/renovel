@@ -1277,7 +1277,12 @@ function legacySplitChapters(preview: Record<string, unknown>): Record<string, u
   });
   return selectedNodes.map((node, index) => {
     const n = record(node);
-    return { index: index + 1, title: stringValue(n.title, `第 ${index + 1} 章`), lineNumber: index + 1, wordCount: countGraphemesNonWhitespace(stringValue(n.text)) };
+    return {
+      index: index + 1,
+      title: stringValue(n.title, `第 ${index + 1} 章`),
+      lineNumber: numberValue(n.line_number ?? n.lineNumber, index + 1),
+      wordCount: numberValue(n.word_count ?? n.wordCount, countGraphemesNonWhitespace(stringValue(n.text))),
+    };
   });
 }
 
@@ -1314,6 +1319,7 @@ type BridgeOptions = {
 };
 
 export function createWorkbenchBridge(options: BridgeOptions) {
+  const compactWebImport = !isNativeRuntime();
   const readCache = createWorkbenchReadCache(options.requestJson);
   const illustrationBridge = createIllustrationBridge(options.requestJson, options.authFetch);
   const catalogCoverUrls = new Map<string, { assetId: string; url: string }>();
@@ -1324,6 +1330,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const pendingFiles = new Map<string, Promise<VirtualFile>>();
   let projectCatalogLoading: Promise<Record<string, unknown>[]> | null = null;
   const sources = new Map<string, StoredSource>();
+  const sourceUploads = new Map<string, Promise<StoredSource>>();
+  const splitPreviews = new Map<string, Promise<{ preview: Record<string, unknown>; options: Record<string, unknown> }>>();
   const templates = new Map<string, LegacyTemplate>();
   const state: { draftId: string; defaultModelId?: string; selectedTemplateId?: string; selectedSummaryTemplateId?: string; selectedRewriteTemplateId?: string; projectSources: Map<string, StoredSource> } = {
     draftId: id(),
@@ -2385,16 +2393,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     });
   };
 
-  const ensureSource = async (path: string): Promise<StoredSource> => {
-    const existing = sources.get(path);
-    if (existing) return existing;
+  const uploadSource = async (path: string): Promise<StoredSource> => {
     const file = await fileForPath(path);
     if (!file) throw new Error("所选文件已失效，请重新选择原文文件");
     await options.requestJson(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}`, {
       method: "PUT",
       body: JSON.stringify({ id: state.draftId, step: 1, projectName: file.name.replace(/\.[^.]+$/, ""), parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, summaryModelId: null, rewriteModelId: null, templateId: null, templateRevision: null, mode: "semi_automatic", autoRetryCount: 3, concurrency: 3, targetCharacters: 1000, minSceneExpansionCharacters: 150, maxSceneExpansionCharacters: 0, idempotencyKey: `renovel-${state.draftId}`, createdAt: 0, updatedAt: 0, revision: 0 }),
     });
-    const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source`, {
+    const response = await options.authFetch(`/api/project-wizard/drafts/${encodeURIComponent(state.draftId)}/source${compactWebImport ? "?compact=true" : ""}`, {
       method: "POST",
       headers: sourceUploadHeaders(file.name),
       body: file.bytes.buffer.slice(file.bytes.byteOffset, file.bytes.byteOffset + file.bytes.byteLength),
@@ -2407,8 +2413,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return stored;
   };
 
-  const requestSplitPreview = async (source: StoredSource, splitOptions: Record<string, unknown>): Promise<{ preview: Record<string, unknown>; options: Record<string, unknown> }> => {
-    const previewPath = `/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}`;
+  const ensureSource = async (path: string): Promise<StoredSource> => {
+    const existing = sources.get(path);
+    if (existing) return existing;
+    if (!compactWebImport) return uploadSource(path);
+    const pending = sourceUploads.get(path);
+    if (pending) return pending;
+    const upload = uploadSource(path);
+    sourceUploads.set(path, upload);
+    try {
+      return await upload;
+    } finally {
+      sourceUploads.delete(path);
+    }
+  };
+
+  const loadSplitPreview = async (source: StoredSource, splitOptions: Record<string, unknown>): Promise<{ preview: Record<string, unknown>; options: Record<string, unknown> }> => {
+    const previewPath = `/api/sources/${encodeURIComponent(source.sourceId)}/split/preview?source_revision=${source.sourceRevision}${compactWebImport ? "&compact=true" : ""}`;
     const preview = await options.requestJson<Record<string, unknown>>(previewPath, { method: "POST", body: JSON.stringify(splitOptions) });
     if (legacySplitChapters(preview).length > 0 || splitOptions.preset !== "custom") {
       source.preview = preview;
@@ -2426,6 +2447,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return { preview: automaticPreview, options: automaticOptions };
   };
 
+  const requestSplitPreview = async (source: StoredSource, splitOptions: Record<string, unknown>) => {
+    if (!compactWebImport) return loadSplitPreview(source, splitOptions);
+    if (source.preview && JSON.stringify(source.previewOptions) === JSON.stringify(splitOptions)) {
+      return { preview: source.preview, options: splitOptions };
+    }
+    const key = `${source.sourceId}:${source.sourceRevision}:${JSON.stringify(splitOptions)}`;
+    const pending = splitPreviews.get(key);
+    if (pending) return pending;
+    const preview = loadSplitPreview(source, splitOptions);
+    splitPreviews.set(key, preview);
+    try {
+      return await preview;
+    } finally {
+      splitPreviews.delete(key);
+    }
+  };
+
   const ensureSplit = async (path: string, rules: unknown): Promise<StoredSource> => {
     const source = await ensureSource(path);
     const splitOptions = toSplitOptions(rules);
@@ -2433,7 +2471,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (source.splitRevision && hasMatchingPreview) return source;
     const requested = hasMatchingPreview ? { preview: source.preview!, options: splitOptions } : await requestSplitPreview(source, splitOptions);
     if (legacySplitChapters(requested.preview).length === 0) throw new Error("未识别到章节，请检查拆分规则");
-    const saved = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/confirm?source_revision=${source.sourceRevision}`, { method: "POST", body: JSON.stringify({ options: requested.options, preview: requested.preview }) });
+    const saved = await options.requestJson<Record<string, unknown>>(`/api/sources/${encodeURIComponent(source.sourceId)}/split/confirm?source_revision=${source.sourceRevision}${compactWebImport ? "&compact=true" : ""}`, { method: "POST", body: JSON.stringify({ options: requested.options, preview: requested.preview }) });
     const savedSplit = record(saved.splitRevision ?? saved.split_revision ?? saved);
     source.splitRevision = numberValue(savedSplit.revision ?? saved.revision, 1);
     source.preview = requested.preview;
@@ -2646,7 +2684,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (typeof window === "undefined" || typeof window.prompt !== "function") {
       throw new Error("当前界面无法输入配置包密码");
     }
-    const prompt = mode === "export"
+    const prompt = !isNativeRuntime()
+      ? mode === "export" ? "为配置包设置密码（至少 8 个字符；导入其他端时使用同一密码）：" : "请输入配置包密码："
+      : mode === "export"
       ? "为电脑配置包设置密码（至少 8 个字符；导入安卓端时需要同一密码）："
       : "请输入电脑配置包密码：";
     const passphrase = window.prompt(prompt)?.trim() ?? "";
@@ -2655,7 +2695,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
 
   const exportDesktopBundle = async (): Promise<{ path: string; modelCount: number; templateCount: number }> => {
-    if (!isNativeRuntime()) throw new Error("电脑配置包只能在桌面或安卓端生成");
+    if (!isNativeRuntime()) {
+      const exported = await options.requestJson<{ bundle: unknown; modelCount: number; templateCount: number }>("/api/config-bundle/export", {
+        method: "POST", body: JSON.stringify({ passphrase: transferPassphrase("export") }),
+      });
+      const path = "browser-download://renovel-desktop-bundle.json";
+      await fsWrite(new TextEncoder().encode(JSON.stringify(exported.bundle)), { headers: { path: encodeURIComponent(path) } });
+      return { path, modelCount: exported.modelCount, templateCount: exported.templateCount };
+    }
     const models = await loadModelCatalog();
     const bundleModels: DesktopBundleModel[] = [];
     for (const raw of models) {
@@ -2719,7 +2766,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
 
   const importDesktopBundle = async (filePath = ""): Promise<{ path: string; models: Record<string, unknown>[]; templates: string[] }> => {
-    if (!isNativeRuntime()) throw new Error("电脑配置包只能在桌面或安卓端导入");
     const requestedPath = filePath.trim();
     const selectedPath = requestedPath || await openFile(false, {
       title: "导入配置",
@@ -3475,7 +3521,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return result(record(record(chapter.stageStatus)[stage]));
         }
         case "get_txt_split_rules":
-          return result({ id: "default", mode: "simple", useLinePrefix: true, linePrefix: "第", numberFormat: "mixed", chapterSuffix: "章" });
+          return result({ id: "default", mode: "simple", useLinePrefix: true, linePrefix: "第", numberFormat: "mixed", chapterSuffix: compactWebImport ? "章回话卷节集部" : "章" });
         case "save_txt_split_rules":
           return result(value.rules ?? {});
         case "preview_txt_chapters": {

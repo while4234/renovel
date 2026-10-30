@@ -3,6 +3,35 @@
 These rules apply to every source, UI, prompt, bridge, and build change in this
 repository.
 
+## Desktop, Android and Web feature parity
+
+- Treat Windows desktop, Android and authenticated Web as supported product
+  surfaces. A shared bundle or passing native tests does not establish Web
+  parity. Every feature/version change must audit all three entry points,
+  permissions, persistence, errors and results, and record any remaining gap.
+- Keep novel import/splitting, model and prompt management, encrypted config
+  import/export, default bindings, project processing, reading and exports in
+  sync wherever the capability is platform independent. Do not silently hide a
+  common feature behind a native-runtime check; implement its browser/server
+  equivalent and test the same data contracts.
+- Web updates are deployed by the server administrator. Do not show native
+  package version, update-source, check/download/install-update controls in Web.
+  Native-only OS integration (offline speech engines, Android foreground service,
+  system installer and local-device LAN discovery) must be clearly identified
+  with an appropriate Web alternative or an explicit limitation; never claim
+  identical functionality based only on shared source code.
+- Test authenticated Web through its actual HTTPS origin, including a mobile
+  browser viewport, source upload/preview, configuration import, model/prompt
+  persistence across a server restart, auth expiry/re-login, and downloads when
+  affected. Record observed results separately from code-only comparison.
+- User-authorized Web-only fixes may rebuild/deploy only the Web UI and server
+  when native behavior and packages remain unchanged. Guard Web-specific flows
+  explicitly and run native compatibility regressions. Changes to shared native
+  behavior still require the native build/acceptance matrix below.
+- A release is not complete until the corresponding Web build is deployed and
+  verified, or a concrete Web deployment blocker is explicitly reported. Update
+  the handoff/support matrix with all three platform results and exceptions.
+
 ## Build and acceptance
 
 - Any application logic or UI change must be rebuilt for both supported native targets. Run

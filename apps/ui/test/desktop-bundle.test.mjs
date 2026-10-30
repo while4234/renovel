@@ -33,7 +33,7 @@ async function rawEnvelope(value, version = value.version) {
   return new TextEncoder().encode(JSON.stringify({ kind: 'renovel-desktop-bundle', version, kdf: 'PBKDF2-SHA-256', iterations: 210000, salt: Buffer.from(salt).toString('base64'), iv: Buffer.from(iv).toString('base64'), ciphertext: Buffer.from(cipher).toString('base64') }));
 }
 
-function harness(t, { source = false, failModel = 0, wrongKind = false, failTemplate = false, skippedTemplate = false, missingTemplateId = false, failCredential = false } = {}) {
+function harness(t, { source = false, web = false, failModel = 0, wrongKind = false, failTemplate = false, skippedTemplate = false, missingTemplateId = false, failCredential = false } = {}) {
   if (!originalWindows.has(t)) {
     originalWindows.set(t, globalThis.window);
     t.after(() => { globalThis.window = originalWindows.get(t); });
@@ -57,10 +57,15 @@ function harness(t, { source = false, failModel = 0, wrongKind = false, failTemp
     if (command === 'native_write_file') { exportedBytes = Uint8Array.from(args.bytes); return; }
     throw Error(`Unexpected native command ${command}`);
   } } };
+  if (web) delete globalThis.window.__TAURI_INTERNALS__;
   const bridge = createWorkbenchBridge({
     requestJson: async (url, init = {}) => {
       const method = init.method || 'GET';
       requests.push({ url, method }); // No credentials or request bodies enter the test log.
+      if (url === '/api/config-bundle/export') {
+        assert.equal(JSON.parse(init.body).passphrase, passphrase);
+        return { bundle: JSON.parse(new TextDecoder().decode(await encryptDesktopBundle(payload(), passphrase))), modelCount: 2, templateCount: 2 };
+      }
       if (url === '/api/models' && method === 'GET') return { models: structuredClone(records) };
       if (url.endsWith('/test')) { assert.equal(JSON.parse(init.body).mode, 'hydrate'); return {}; }
       if (url === '/api/models' && method === 'POST') {
@@ -203,4 +208,36 @@ test('envelope/payload version mismatch and malformed source IDs cannot masquera
   await assert.rejects(decryptDesktopBundle(await rawEnvelope(payload(), 2), passphrase), /版本/);
   const malformed = payload(); delete malformed.models[0].sourceId;
   await assert.rejects(decryptDesktopBundle(await rawEnvelope(malformed), passphrase), /来源 ID/);
+});
+
+test('Web imports the native encrypted format and remaps all defaults without native credential commands', async t => {
+  const destination = harness(t, { web: true });
+  const imported = await destination.importBytes(await encryptDesktopBundle(payload(), passphrase));
+  assert.equal(imported.success, true, JSON.stringify(imported.error));
+  assert.equal(destination.records.length, 4);
+  assert.equal(destination.documents.size, 3);
+  assert.equal(destination.defaults().imageModelId, 'imported-model-2');
+  assert.equal(destination.defaults().rewriteTemplateId, 'imported-template-2');
+  assert.deepEqual(destination.nativeCalls, []);
+});
+
+test('Web exports only the encrypted server envelope as a browser download readable by native import', async t => {
+  const previousDocument = globalThis.document;
+  let downloadedBlob, filename;
+  const originalCreate = URL.createObjectURL, originalRevoke = URL.revokeObjectURL;
+  t.after(() => { globalThis.document = previousDocument; URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke; });
+  URL.createObjectURL = blob => { downloadedBlob = blob; return 'blob:fixture'; };
+  URL.revokeObjectURL = () => {};
+  globalThis.document = { createElement: () => ({ click() { filename = this.download; } }) };
+  const source = harness(t, { source: true, web: true });
+  const exported = await source.bridge.invoke('export_desktop_bundle');
+  assert.equal(exported.success, true, JSON.stringify(exported.error));
+  assert.equal(filename, 'renovel-desktop-bundle.json');
+  assert.deepEqual(source.nativeCalls, []);
+  assert.deepEqual(source.requests, [{ url: '/api/config-bundle/export', method: 'POST' }]);
+  const bytes = new Uint8Array(await downloadedBlob.arrayBuffer());
+  assert.doesNotMatch(new TextDecoder().decode(bytes), /fixture-text-secret/);
+  const destination = harness(t);
+  assert.equal((await destination.importBytes(bytes)).success, true);
+  assert.equal(destination.savedCredentials.get('imported-credential-1'), 'fixture-text-secret');
 });

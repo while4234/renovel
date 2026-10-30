@@ -77,7 +77,13 @@ async function authFetch(url: string, init: RequestInit = {}): Promise<Response>
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("content-type") && !(init.body instanceof ArrayBuffer)) headers.set("content-type", "application/json");
   if (init.method && !["GET", "HEAD", "OPTIONS"].includes(init.method.toUpperCase()) && csrfToken) headers.set("x-csrf-token", csrfToken);
-  return appFetch(url, { ...init, headers, credentials: "include" });
+  const requestToken = csrfToken;
+  const response = await appFetch(url, { ...init, headers, credentials: "include" });
+  if (!isNativeRuntime() && response.status === 401 && !url.startsWith("/api/auth/") && requestToken === csrfToken) {
+    setCsrfToken(null);
+    window.dispatchEvent(new Event("renovel-session-expired"));
+  }
+  return response;
 }
 
 function readTheme(): Theme {
@@ -92,7 +98,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(url, init);
   const payload = await response.json().catch(() => ({}));
   if (typeof payload.csrfToken === "string") setCsrfToken(payload.csrfToken);
-  if (!response.ok) throw new Error(payload.error ?? payload.message ?? `请求失败 (${response.status})`);
+  if (!response.ok) throw new Error(!isNativeRuntime() && response.status === 401 && !url.startsWith("/api/auth/") ? "登录已过期，请重新登录后重试，当前填写的配置会保留。" : payload.error ?? payload.message ?? `请求失败 (${response.status})`);
   return payload as T;
 }
 
@@ -258,7 +264,7 @@ function ConnectionCard({ state, runtime, onRetry }: { state: ConnectionState; r
   return <Card className="connection-card"><div className="card-heading"><div><p className="eyebrow">运行时状态</p><h2>{remote ? "远端服务已连接" : "本地服务已连接"}</h2><p className="field-hint">{remote ? "远端模式下任务在服务端持久执行；客户端退出不会停止任务。" : "安卓创作任务支持熄屏后台运行，结果持续保存；系统限制可在设置中查看。"}</p></div><StatusBadge tone="success">在线</StatusBadge></div><dl className="runtime-details"><div><dt>宿主</dt><dd>{runtime.host === "web" ? "Web" : "桌面应用"}</dd></div><div><dt>运行模式</dt><dd>{remote ? "远端" : "本地"}</dd></div><div><dt>契约版本</dt><dd>{runtime.contractVersion}</dd></div><div><dt>能力</dt><dd>{runtime.capabilities.length ? runtime.capabilities.join("、") : "基础运行时"}</dd></div></dl></Card>;
 }
 
-function AuthForm({ mode, onComplete }: { mode: "initialize" | "login"; onComplete: () => void }) {
+function AuthForm({ mode, onComplete, notice }: { mode: "initialize" | "login"; onComplete: () => void; notice?: string }) {
   const [password, setPassword] = useState("");
   const [setupToken, setSetupToken] = useState("");
   const [error, setError] = useState("");
@@ -277,19 +283,30 @@ function AuthForm({ mode, onComplete }: { mode: "initialize" | "login"; onComple
       setError(cause instanceof Error ? cause.message : "认证失败");
     }
   };
-  return <div className="auth-shell"><Card className="auth-card"><p className="eyebrow">RENovel Web</p><h1>{mode === "initialize" ? "初始化单用户服务" : "登录远端工作台"}</h1><p className="page-description">{mode === "initialize" ? "首次部署需要设置管理口令。凭据只保存在服务端。" : "输入服务端管理口令以继续。"}</p><TextField label="管理口令" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus /><p className="field-hint">至少 8 个字符。</p>{mode === "initialize" ? <TextField label="初始化令牌（如服务端要求）" type="password" value={setupToken} onChange={(event) => setSetupToken(event.target.value)} /> : null}{error ? <p className="field-error" role="alert">{error}</p> : null}<Button onClick={() => void submit()} disabled={password.length < 8}>{mode === "initialize" ? "初始化并登录" : "登录"}</Button></Card></div>;
+  return <div className="auth-shell"><Card className="auth-card"><p className="eyebrow">RENovel Web</p><h1>{mode === "initialize" ? "初始化单用户服务" : "登录远端工作台"}</h1><p className="page-description">{mode === "initialize" ? "首次部署需要设置管理口令。凭据只保存在服务端。" : "输入服务端管理口令以继续。"}</p><TextField label="管理口令" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus /><p className="field-hint">至少 8 个字符。</p>{notice ? <p role="status" className="field-hint">{notice}</p> : null}{mode === "initialize" ? <TextField label="初始化令牌（如服务端要求）" type="password" value={setupToken} onChange={(event) => setSetupToken(event.target.value)} /> : null}{error ? <p className="field-error" role="alert">{error}</p> : null}<Button onClick={() => void submit()} disabled={password.length < 8}>{mode === "initialize" ? "初始化并登录" : "登录"}</Button></Card></div>;
 }
 
 function AuthGate({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [error, setError] = useState("");
-  const refresh = () => { void authFetch("/api/auth/status").then(async (response) => { const payload = await response.json() as AuthStatus & { error?: string }; if (!response.ok) throw new Error(payload.error ?? `认证状态读取失败 (${response.status})`); setCsrfToken(payload.csrfToken ?? null); setStatus(payload); }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "认证服务不可用")); };
+  const [opened, setOpened] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const refresh = () => { void authFetch("/api/auth/status").then(async (response) => { const payload = await response.json() as AuthStatus & { error?: string }; if (!response.ok) throw new Error(payload.error ?? `认证状态读取失败 (${response.status})`); setCsrfToken(payload.csrfToken ?? null); setStatus(payload); if (payload.authenticated) { setOpened(true); setExpired(false); } }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "认证服务不可用")); };
   useEffect(refresh, []);
-  if (error) return <div className="auth-shell"><Card className="auth-card"><ErrorState title="认证服务不可用" description={error} action={<Button variant="secondary" onClick={() => { setError(""); refresh(); }}>重新连接</Button>} /></Card></div>;
-  if (!status) return <div className="auth-shell"><Card className="auth-card"><LoadingState label="正在读取服务认证状态" /></Card></div>;
-  if (!status.initialized) return <AuthForm mode="initialize" onComplete={refresh} />;
-  if (!status.authenticated) return <AuthForm mode="login" onComplete={refresh} />;
-  return <>{children}</>;
+  useEffect(() => {
+    const onExpired = () => { setError(""); setExpired(true); setStatus({ initialized: true, authenticated: false }); };
+    window.addEventListener("renovel-session-expired", onExpired);
+    return () => window.removeEventListener("renovel-session-expired", onExpired);
+  }, []);
+  const authorized = Boolean(status?.authenticated) && !error;
+  // Keep the iframe mounted while re-authenticating. Draft fields and selected
+  // files stay in memory; no model key is written to browser storage.
+  return <>
+    <div style={{ display: authorized ? "contents" : "none" }}>{opened ? children : null}</div>
+    {!authorized && (error ? <div className="auth-shell"><Card className="auth-card"><ErrorState title="认证服务不可用" description={error} action={<Button variant="secondary" onClick={() => { setError(""); refresh(); }}>重新连接</Button>} /></Card></div>
+      : !status ? <div className="auth-shell"><Card className="auth-card"><LoadingState label="正在读取服务认证状态" /></Card></div>
+      : <AuthForm mode={status.initialized ? "login" : "initialize"} onComplete={refresh} notice={expired ? "登录已过期，请重新登录。当前填写的配置已保留，登录后可继续保存。" : undefined} />)}
+  </>;
 }
 function Overview({ state, runtime, onRetry, onCreateProject }: { state: ConnectionState; runtime: RuntimeResponse | null; onRetry: () => void; onCreateProject: () => void }) { return <><div className="page-heading"><div><p className="eyebrow">工作空间 / 概览</p><h1>准备开始创作</h1><p className="page-description">从一本新小说开始，导入原文并逐步建立可追溯的处理流程。</p></div><Button onClick={onCreateProject}>新建项目</Button></div><ConnectionCard state={state} runtime={runtime} onRetry={onRetry} /><div className="section-heading"><div><h2>你的项目</h2><p>项目和每次处理都会保存在本地。</p></div><Tooltip label="项目数据默认只保存在当前设备。">?</Tooltip></div><Card className="projects-card"><EmptyState icon="＋" title="还没有项目" description="创建一个项目，开始导入你的第一份原文。" action={<Button variant="secondary" onClick={onCreateProject}>创建第一个项目</Button>} /></Card></>; }
 

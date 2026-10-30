@@ -1,5 +1,9 @@
 (function () {
   "use strict";
+  if (!window.parent.__TAURI_INTERNALS__) {
+    window.__RENOVEL_APP_UPDATES__ = { mount: function (root) { if (root) root.remove(); } };
+    return;
+  }
   var state = null;
   var card = null;
   var localError = "";

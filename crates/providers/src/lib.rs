@@ -373,16 +373,28 @@ pub trait SecretStore: Send + Sync {
 }
 
 type SecretWriter = dyn Fn(&str, &str) -> Result<(), SecretStoreError> + Send + Sync;
+type SecretDeleter = dyn Fn(&str) -> Result<(), SecretStoreError> + Send + Sync;
 
-/// Process cache with an optional native secure-store writer. The server-only
-/// default remains memory-only and never falls back to plaintext files.
+/// Process cache with optional OS secure-store callbacks. Hosts explicitly
+/// supply persistent storage; the default never falls back to plaintext files.
 #[derive(Clone, Default)]
 pub struct PlatformSecretStore {
     values: Arc<RwLock<HashMap<String, Zeroizing<String>>>>,
     writer: Option<Arc<SecretWriter>>,
+    deleter: Option<Arc<SecretDeleter>>,
 }
 
 impl PlatformSecretStore {
+    pub fn with_persistent_storage(
+        writer: impl Fn(&str, &str) -> Result<(), SecretStoreError> + Send + Sync + 'static,
+        deleter: impl Fn(&str) -> Result<(), SecretStoreError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            deleter: Some(Arc::new(deleter)),
+            ..Self::with_persistent_writer(writer)
+        }
+    }
+
     pub fn with_persistent_writer(
         writer: impl Fn(&str, &str) -> Result<(), SecretStoreError> + Send + Sync + 'static,
     ) -> Self {
@@ -454,6 +466,9 @@ impl SecretStore for PlatformSecretStore {
 
     async fn delete(&self, reference: &str) -> Result<(), SecretStoreError> {
         validate_secret_reference(reference)?;
+        if let Some(deleter) = &self.deleter {
+            deleter(reference)?;
+        }
         let mut values = self
             .values
             .write()
@@ -1606,6 +1621,35 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn persistent_deletion_removes_disk_and_cache_but_keeps_cache_on_failure() {
+        let removed = Arc::new(RwLock::new(Vec::new()));
+        let target = Arc::clone(&removed);
+        let store = PlatformSecretStore::with_persistent_storage(
+            |_, _| Ok(()),
+            move |reference| {
+                if reference == "failed" {
+                    return Err(SecretStoreError::Unavailable);
+                }
+                target.write().unwrap().push(reference.to_owned());
+                Ok(())
+            },
+        );
+        for reference in ["removed", "failed"] {
+            store
+                .put(reference, SecretValue::new("fixture-secret"))
+                .await
+                .unwrap();
+        }
+        store.delete("removed").await.unwrap();
+        assert!(store.get("removed").await.unwrap().is_none());
+        assert_eq!(*removed.read().unwrap(), vec!["removed"]);
+        assert!(store.delete("failed").await.is_err());
+        assert!(store.get("failed").await.unwrap().is_some());
+        assert!(store.delete("").await.is_err());
+        assert_eq!(removed.read().unwrap().len(), 1);
     }
 
     fn request() -> ProviderRequest {

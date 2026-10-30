@@ -16,7 +16,7 @@ declare global {
 /** The novel workbench owns the complete visual/navigation layer. */
 export function NovelWorkbench({ requestJson, authFetch }: { requestJson: RequestJson; authFetch: AuthFetch }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const entryRef = useRef(workbenchEntry(window.location.hash));
+  const entryRef = useRef(workbenchEntry(window.location.hash, !isNativeRuntime()));
   const bridgeRef = useRef<WorkbenchBridge | undefined>(undefined);
   useEffect(() => {
     if (!isNativeRuntime()) return;

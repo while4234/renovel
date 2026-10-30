@@ -398,6 +398,12 @@
 
   function render() {
     var root = ensureMount();
+    if (!parent.__TAURI_INTERNALS__) {
+      root.innerHTML = '<div class="renovel-sync-shell"><header class="renovel-sync-header"><div><p class="renovel-sync-eyebrow">工作空间 / 同步中心</p><h1>云端工作空间</h1><p class="renovel-sync-description">在不同设备的浏览器登录同一网址，即可访问同一份云端项目和配置。</p></div></header>'
+        + '<section class="renovel-sync-card"><h2>配置迁移</h2><p>在模型配置或提示词配置中使用“导入配置”和“导出配置”，迁移桌面、Android 与网页之间的模型、提示词和默认选择。</p></section>'
+        + '<section class="renovel-sync-card"><h2>本地设备同步</h2><p>局域网发现与配对需要桌面或 Android 应用。网页无法发现手机所在局域网的设备；本地应用数据不会自动上传到云端。</p></section></div>';
+      return;
+    }
     root.innerHTML = '<div class="renovel-sync-shell">'
       + '<header class="renovel-sync-header"><div><p class="renovel-sync-eyebrow">工作空间 / 同步中心</p><h1>同步中心</h1><p class="renovel-sync-description">在同一 Wi‑Fi 下连接电脑和 Android，选择要发送的内容后再提交。</p></div><div class="renovel-sync-status" id="renovel-sync-status">未连接</div></header>'
       + '<div id="renovel-sync-notice" class="renovel-sync-notice" role="status"></div>'

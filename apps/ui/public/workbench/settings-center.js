@@ -118,11 +118,12 @@
   }
 
   function buildPage(page) {
+    var web = !window.parent.__TAURI_INTERNALS__;
     page.setAttribute("aria-labelledby", "renovel-settings-title");
     page.innerHTML = [
       '<div class="renovel-settings-shell">',
-      '<header class="renovel-settings-header"><div><p class="renovel-settings-eyebrow">工作空间 / 应用设置</p><h1 id="renovel-settings-title">应用设置</h1><p>管理应用更新、显示模式和本机皮肤。图片只保存在当前设备。</p></div><button type="button" class="renovel-settings-close" data-busy-control>返回项目</button></header>',
-      '<section class="renovel-settings-card renovel-app-update" aria-label="应用更新"></section>',
+      '<header class="renovel-settings-header"><div><p class="renovel-settings-eyebrow">工作空间 / 应用设置</p><h1 id="renovel-settings-title">应用设置</h1><p>' + (web ? '管理显示模式和此浏览器的皮肤。网页由服务端统一更新。' : '管理应用更新、显示模式和本机皮肤。图片只保存在当前设备。') + '</p></div><button type="button" class="renovel-settings-close" data-busy-control>返回项目</button></header>',
+      web ? '' : '<section class="renovel-settings-card renovel-app-update" aria-label="应用更新"></section>',
       '<section class="renovel-settings-card renovel-update-card renovel-background-creation" aria-label="熄屏后台创作" hidden></section>',
       '<section class="renovel-settings-card renovel-theme-mode-card" aria-labelledby="renovel-theme-mode-title"><div class="renovel-settings-card-heading"><div><h2 id="renovel-theme-mode-title">主题模式</h2><p>跟随系统会根据设备的明暗偏好自动切换。</p></div><div class="renovel-settings-feedback"><span class="renovel-settings-status" role="status" aria-live="polite" aria-atomic="true"></span><span class="renovel-settings-error" role="alert" aria-live="assertive"></span></div></div><div class="renovel-theme-modes" role="group" aria-label="主题模式"><button type="button" class="renovel-mode-button" data-mode="system" data-busy-control>跟随系统</button><button type="button" class="renovel-mode-button" data-mode="light" data-busy-control>日间模式</button><button type="button" class="renovel-mode-button" data-mode="dark" data-busy-control>夜间模式</button><button type="button" class="renovel-mode-button" data-mode="custom" data-busy-control>自定义皮肤</button></div><div class="renovel-custom-picker"><label for="renovel-custom-skin-select"><span>切换到已保存皮肤</span><select id="renovel-custom-skin-select" data-busy-control data-base-disabled="true" disabled><option value="">暂无已保存皮肤</option></select></label><button type="button" class="renovel-custom-apply" data-busy-control data-base-disabled="true" disabled>应用所选皮肤</button></div></section>',
       '<div class="renovel-settings-grid">',

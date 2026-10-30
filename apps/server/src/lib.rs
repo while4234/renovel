@@ -50,11 +50,13 @@ use tokio_util::sync::CancellationToken;
 
 mod auth;
 pub mod background_work;
+mod config_bundle;
 use background_work::{BackgroundWork, BackgroundWorkLease};
 mod illustration_prompts;
 #[cfg(test)]
 mod illustration_tests;
 mod illustrations;
+mod split_transfer;
 use auth::AuthError;
 pub use auth::WebAuth;
 mod sync;
@@ -194,7 +196,16 @@ pub fn router(service: RuntimeService) -> Router {
 /// bootstrap/login routes remain public; all project, upload, download, and
 /// event routes require a valid session and same-origin CSRF token.
 pub fn secure_router(service: RuntimeService, auth: WebAuth) -> Router {
-    let state = AppState::with_auth(service, auth);
+    secure_router_with_secrets(service, auth, Arc::new(PlatformSecretStore::default()))
+}
+
+pub fn secure_router_with_secrets(
+    service: RuntimeService,
+    auth: WebAuth,
+    secrets: Arc<PlatformSecretStore>,
+) -> Router {
+    let mut state = AppState::with_auth(service, auth);
+    state.secrets = secrets;
     let middleware_state = state.clone();
     base_router()
         .layer(middleware::from_fn_with_state(
@@ -206,6 +217,7 @@ pub fn secure_router(service: RuntimeService, auth: WebAuth) -> Router {
 
 fn base_router() -> Router<AppState> {
     Router::new()
+        .route("/api/config-bundle/export", post(config_bundle::export))
         .merge(illustrations::routes())
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/initialize", post(auth_initialize))
@@ -592,6 +604,14 @@ struct SourceRevisionQuery {
 #[derive(Debug, Deserialize)]
 struct SplitRevisionQuery {
     source_revision: i64,
+    #[serde(default)]
+    compact: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct CompactSourceQuery {
+    #[serde(default)]
+    compact: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -980,6 +1000,21 @@ pub async fn serve_secure(
     service: RuntimeService,
     auth: WebAuth,
 ) -> Result<(), std::io::Error> {
+    serve_secure_with_secrets(
+        bind,
+        service,
+        auth,
+        Arc::new(PlatformSecretStore::default()),
+    )
+    .await
+}
+
+pub async fn serve_secure_with_secrets(
+    bind: SocketAddr,
+    service: RuntimeService,
+    auth: WebAuth,
+    secrets: Arc<PlatformSecretStore>,
+) -> Result<(), std::io::Error> {
     if !bind.ip().is_loopback()
         && !std::env::var("RENOVEL_ALLOW_REMOTE_BIND")
             .map(|value| value.eq_ignore_ascii_case("true"))
@@ -991,7 +1026,7 @@ pub async fn serve_secure(
         ));
     }
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    axum::serve(listener, secure_router(service, auth))
+    axum::serve(listener, secure_router_with_secrets(service, auth, secrets))
         .with_graceful_shutdown(shutdown_signal())
         .await
 }
@@ -6640,6 +6675,7 @@ async fn delete_draft(
 async fn upload_wizard_source(
     State(state): State<AppState>,
     Path(draft_id): Path<EntityId>,
+    Query(query): Query<CompactSourceQuery>,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
@@ -6682,7 +6718,12 @@ async fn upload_wizard_source(
         None,
         &CancellationToken::new(),
     ) {
-        Ok(result) => (StatusCode::CREATED, Json(json!(result))),
+        Ok(mut result) => {
+            if query.compact {
+                result.decode.working_text.clear();
+            }
+            (StatusCode::CREATED, Json(json!(result)))
+        }
         Err(error) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"error": error.to_string()})),
@@ -6960,7 +7001,10 @@ async fn preview_split(
     })
     .await;
     match result {
-        Ok(Ok(preview)) => (StatusCode::OK, Json(serde_json::json!(preview))),
+        Ok(Ok(preview)) => (
+            StatusCode::OK,
+            Json(split_transfer::preview_json(preview, query.compact)),
+        ),
         Ok(Err(error)) => split_error_response(error),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -6982,19 +7026,42 @@ async fn confirm_split(
         );
     };
     let service = service.clone();
+    let storage = state
+        .service
+        .wizard()
+        .map(|wizard| Arc::clone(wizard.storage()));
     let cancellation = CancellationToken::new();
     let result = tokio::task::spawn_blocking(move || {
+        let preview = if query.compact {
+            split_transfer::hydrate_preview(
+                request.preview,
+                storage
+                    .as_deref()
+                    .ok_or(runtime_core::SplitServiceError::PreviewStale)?,
+                source_id,
+                query.source_revision,
+            )?
+        } else {
+            request.preview
+        };
         service.save_confirmed(
             source_id,
             query.source_revision,
             &request.options,
-            request.preview,
+            preview,
             &cancellation,
         )
     })
     .await;
     match result {
-        Ok(Ok(saved)) => (StatusCode::CREATED, Json(serde_json::json!(saved))),
+        Ok(Ok(saved)) => (
+            StatusCode::CREATED,
+            Json(if query.compact {
+                json!({"split_revision": saved.split_revision})
+            } else {
+                json!(saved)
+            }),
+        ),
         Ok(Err(error)) => split_error_response(error),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,

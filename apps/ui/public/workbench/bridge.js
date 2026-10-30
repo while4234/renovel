@@ -663,10 +663,6 @@
     } catch (_) {}
   }
 
-  function transferNativeRuntime() {
-    return Boolean(parentWindow.__TAURI_INTERNALS__);
-  }
-
   function transferMessage(response) {
     if (response && response.success) return "";
     return response && response.error && response.error.message ? String(response.error.message) : "配置迁移失败";
@@ -702,7 +698,6 @@
   }
 
   function transferInsertControls() {
-    if (!transferNativeRuntime()) return;
     [".model-management", ".prompt-management"].forEach(function (selector) {
       var root = document.querySelector(selector);
       if (!root || root.querySelector(".renovel-transfer-panel")) return;

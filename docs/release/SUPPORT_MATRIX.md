@@ -1,4 +1,15 @@
-# First-release support matrix
+# Platform support matrix
+
+## Current Web parity audit (2026-10-30)
+
+See [the three-platform feature comparison](web-parity-2026-10-30.md) for current
+Web fixes, actual HTTPS/browser evidence and native-only exceptions. Windows and
+Android 1.0.4 remain delivered; this Web-only change does not replace their
+packages. Web configuration import/export and durable credentials now have
+equivalent implementations; Web settings use server-managed updates. The table
+below is historical first-release evidence, not the current native release status.
+
+## Historical first-release baseline
 
 The 2026-10-01 scope decision makes Windows Web, Windows desktop, and Android
 the only first-release gates. Evidence is recorded per platform; one platform's

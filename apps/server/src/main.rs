@@ -9,6 +9,8 @@ use renovel_storage::Storage;
 use runtime_contracts::HostKind;
 use runtime_core::RuntimeService;
 
+mod web_credentials;
+
 const APP_IDENTIFIER: &str = "com.while4234.renovel";
 const LEGACY_TEMP_DIR_NAME: &str = "renovel-web";
 const WINDOWS_DATA_DIR_NAME: &str = ".renovel-data";
@@ -138,11 +140,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let setup_token = env::var("RENOVEL_SETUP_TOKEN").ok();
     let auth =
         renovel_server::file_auth(data_dir.join("web-auth.json"), allowed_origin, setup_token)?;
+    let secrets = web_credentials::open(&storage, &data_dir)?;
     eprintln!("renovel secure web host listening on http://{bind}");
-    renovel_server::serve_secure(
+    renovel_server::serve_secure_with_secrets(
         bind,
         RuntimeService::with_storage(HostKind::Web, storage),
         auth,
+        secrets,
     )
     .await?;
     Ok(())
