@@ -32,6 +32,29 @@ images forever remain in memory. Visible leases can exceed it; once released,
 LRU eviction resumes. Browsers may evict their own disk cache. No new service
 worker or offline copy of credentials/manuscripts is introduced.
 
+## Web task panel themes (2026-10-30)
+
+The browser-only task panel and command notice use the existing skin surface,
+text, border, shadow and status tokens. An undefined `--bg-secondary` previously
+fell back to a dark panel while day mode supplied dark text (measured contrast
+1.01:1). The replacement follows day/night/system selection without remounting.
+Failure and connection-warning text retain the primary text color, with semantic
+markers/borders so their meaning is not conveyed by color alone.
+
+Custom skins use one 72% tinted surface, the shared background token, 5px blur and
+an edge highlight. This retains visible wallpaper while protecting task text
+contrast on both bright and dark backgrounds. There is no separate Web palette,
+theme storage, polling change or native layout change.
+
+Real Chrome regression covers mounted theme switching, failure details, command
+notices and stale-connection warnings in day/night/system and light/dark custom
+modes, including return from glass to an opaque day surface. Actual HTTPS visual
+acceptance uses a separate browser and temporary in-memory application of the
+production skin tokens; it does not save settings or upload skins. See the
+ignored `20261030-web-task-themes` receipts for viewport screenshots, contrast,
+reload cleanup and exact deployment/CI results. No model call or config import
+is required for this appearance-only check.
+
 ## Web task observation acceptance (2026-10-30)
 
 The actual HTTPS mobile browser showed a paused 457-chapter project with 29

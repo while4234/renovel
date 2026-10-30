@@ -1,5 +1,20 @@
 # Platform support matrix
 
+## Web task panel themes (2026-10-30)
+
+- Web: task panel, command notices and warning/failure presentation now use shared
+  skin tokens, including translucent custom surfaces. Real Chrome contrast and
+  theme-switching regression passed; authenticated HTTPS screenshots use only
+  temporary in-memory previews of day/night and light/dark custom themes.
+- Windows/Android: this component is installed only by the Web host. Shared skin
+  runtime, native layouts and delivered 1.0.5 packages are unchanged; native
+  compatibility tests remain part of the full local gate. No new installed-native
+  acceptance or physical-phone theme verification is claimed for this Web fix.
+- Saving/uploading test skins on the public site was rejected by automatic
+  approval review. The safer visual check does not persist settings and confirms
+  reload restores the original selection. Full settings persistence is outside
+  this appearance-only follow-up; the user account/configuration is unchanged.
+
 ## 1.0.5 merge/export and Web loading acceptance (2026-10-30)
 
 | Surface | Observed result | Limit |

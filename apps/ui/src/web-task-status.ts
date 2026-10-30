@@ -14,12 +14,40 @@ export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJ
   const commands = new Map<string, string>();
   const panel = doc.createElement("section"); panel.className = "renovel-web-task-status";
   panel.setAttribute("aria-label", "云端任务状态");
-  const notice = doc.createElement("div"); notice.setAttribute("role", "status"); notice.hidden = true;
-  notice.style.cssText = "position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99999;max-width:calc(100% - 32px);width:max-content;padding:12px 16px;border-radius:10px;background:#252735;color:#fff;box-shadow:0 4px 20px #0006;font-size:14px;overflow-wrap:anywhere;pointer-events:none";
+  const notice = doc.createElement("div"); notice.className = "renovel-web-task-notice";
+  notice.setAttribute("role", "status"); notice.hidden = true;
   doc.body.append(notice);
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   const style = doc.createElement("style");
-  style.textContent = `.renovel-web-task-status{margin:12px 0;padding:14px 16px;border:1px solid var(--border-color,rgba(148,163,184,.3));border-radius:12px;background:var(--bg-secondary,#202126);color:var(--text-primary,#eee);font-size:14px;line-height:1.6;overflow-wrap:anywhere}.renovel-web-task-status p{margin:4px 0}.renovel-web-task-status summary{cursor:pointer;color:#fb918b}.renovel-web-task-status ul{padding-left:20px;margin:6px 0;max-height:210px;overflow:auto}.renovel-web-task-status [data-connection-error]{color:#f6c177}html[data-renovel-web-tasks] .active-task-logs{display:none}`;
+  style.textContent = `
+    .renovel-web-task-status,.renovel-web-task-notice {
+      box-sizing:border-box;border:1px solid var(--border-default,currentColor);
+      color:var(--text-primary,CanvasText);font-size:14px;line-height:1.6;overflow-wrap:anywhere;
+    }
+    .renovel-web-task-status {
+      margin:12px 0;padding:14px 16px;border-radius:12px;
+      background:var(--surface-0,Canvas);box-shadow:var(--shadow-card,none);
+    }
+    .renovel-web-task-status p { margin:4px 0; }
+    .renovel-web-task-status summary { cursor:pointer;font-weight:600; }
+    .renovel-web-task-status summary::marker { color:var(--color-danger); }
+    .renovel-web-task-status summary:focus-visible { outline:2px solid var(--accent-primary);outline-offset:3px; }
+    .renovel-web-task-status ul { padding-left:20px;margin:6px 0;max-height:210px;overflow:auto; }
+    .renovel-web-task-status [data-connection-error] { border-inline-start:3px solid var(--color-warning);padding-inline-start:8px; }
+    .renovel-web-task-status [data-command-state] { border-inline-start:3px solid var(--accent-primary);padding-inline-start:8px; }
+    .renovel-web-task-notice {
+      position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99999;
+      max-width:calc(100% - 32px);width:max-content;padding:12px 16px;border-radius:10px;
+      background:var(--surface-2,Canvas);box-shadow:var(--shadow-modal,none);pointer-events:none;
+    }
+    /* A single tinted glass layer keeps task text legible even over bright wallpaper. */
+    html[data-renovel-theme-mode="custom"] :is(.renovel-web-task-status,.renovel-web-task-notice) {
+      background:color-mix(in srgb,var(--bg-base) 72%,transparent);
+      -webkit-backdrop-filter:blur(5px) saturate(1.15);backdrop-filter:blur(5px) saturate(1.15);
+      box-shadow:inset 0 1px 0 color-mix(in srgb,var(--text-primary) 12%,transparent),var(--shadow-card);
+    }
+    html[data-renovel-web-tasks] .active-task-logs { display:none; }
+  `;
   doc.head.append(style);
   const post = (event: string, payload: unknown) => win.postMessage({ type: "renovel:workbench:event", event, payload }, window.location.origin);
   const paragraph = (text: string, attribute?: string) => { const p = doc.createElement("p"); p.textContent = text; if (attribute) p.setAttribute(attribute, ""); return p; };

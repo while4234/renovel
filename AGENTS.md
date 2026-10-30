@@ -49,6 +49,10 @@ repository.
   overwrite pending work. Distinguish failed chapters from failed scenes; show
   scene ordinals/counts and the actual error cause instead of a generic failure.
   Keep retry budgets, queueing and scene reuse in the shared native/Web executor.
+- Web-injected task panels, notices and error states must use the shared skin
+  tokens. Verify day, night, system and light/dark custom glass modes, including
+  theme switching while mounted. Check text contrast over bright/dark wallpaper;
+  do not introduce a fixed dark fallback or a separate Web color palette.
 
 ## Build and acceptance
 

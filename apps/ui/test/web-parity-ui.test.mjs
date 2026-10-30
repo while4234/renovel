@@ -131,8 +131,11 @@ test('Web re-login keeps the mounted workbench and unsaved configuration fields'
 });
 
 
-test('Web task observer follows pushState routes, reports failures and releases polling on leave', { skip: !chromium }, async t => {
-  const compiled = await build({ absWorkingDir: root, entryPoints: ['apps/ui/src/web-task-status.ts'], bundle: true, format: 'iife', globalName: 'WebTaskStatus', write: false });
+test('Web task observer follows routes, keeps all skin modes readable and releases polling on leave', { skip: !chromium }, async t => {
+  const compiled = await build({ absWorkingDir: root, stdin: { resolveDir: root, contents: `
+    export { installWebTaskStatus } from './apps/ui/src/web-task-status';
+    export { applySelection, installSkinStyles, createBuiltinSkin, createSemanticTokens } from './packages/skin/src/index';
+  ` }, bundle: true, format: 'iife', globalName: 'WebTaskStatus', write: false });
   const browser = await chromium.launch({ headless: true, ...(process.env.RENOVEL_PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.RENOVEL_PLAYWRIGHT_EXECUTABLE } : {}) });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -167,6 +170,40 @@ test('Web task observer follows pushState routes, reports failures and releases 
   await page.evaluate(() => { window.observerFailure = true; window.dispatchEvent(new Event('focus')); });
   await frame.locator('[data-connection-error]').waitFor();
   assert.match(await frame.locator('[data-task-failures]').innerText(), /provider fixture failure/, 'a failed status read does not clear confirmed task failures');
+  for (const [mode, tone] of [['light', 'light'], ['dark', 'dark'], ['system', 'light'], ['system', 'dark'], ['custom', 'light'], ['custom', 'dark'], ['light', 'light']]) {
+    await page.emulateMedia({ colorScheme: tone });
+    const surfaces = await page.evaluate(({ mode, tone }) => {
+      const doc = document.querySelector('iframe').contentDocument;
+      const skin = WebTaskStatus.createBuiltinSkin(tone);
+      if (mode === 'custom') skin.tokens = WebTaskStatus.createSemanticTokens({ r: 50, g: 130, b: 180 }, { r: 120, g: 150, b: 170 }, tone);
+      WebTaskStatus.installSkinStyles(doc, true);
+      WebTaskStatus.applySelection(doc, { schemaVersion: 1, mode, customSkinId: mode === 'custom' ? skin.id : null, updatedAt: 1 }, mode === 'custom' ? skin : null);
+      const ctx = doc.createElement('canvas').getContext('2d');
+      const rgba = color => {
+        ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+      };
+      const luminance = rgb => rgb.slice(0, 3).map(n => n / 255).map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4).reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0);
+      const contrast = (text, background) => (Math.max(luminance(text), luminance(background)) + 0.05) / (Math.min(luminance(text), luminance(background)) + 0.05);
+      return ['.renovel-web-task-status', '.renovel-web-task-status summary', '[data-connection-error]', '[data-command-state]', '[role="status"]'].map(selector => {
+        const node = doc.querySelector(selector), style = doc.defaultView.getComputedStyle(node);
+        const surface = node.closest('.renovel-web-task-status') ?? node;
+        const surfaceStyle = doc.defaultView.getComputedStyle(surface), background = rgba(surfaceStyle.backgroundColor), text = rgba(style.color);
+        const alpha = background[3] / 255;
+        return { selector, alpha, blur: surfaceStyle.backdropFilter, contrast: Math.min(...[0, 255].map(wallpaper => contrast(text, background.slice(0, 3).map(n => n * alpha + wallpaper * (1 - alpha))))) };
+      });
+    }, { mode, tone });
+    for (const surface of surfaces) {
+      assert.ok(surface.contrast >= 4.5, `${mode}/${tone} ${surface.selector} contrast ${surface.contrast.toFixed(2)} must be >= 4.5 against both bright and dark wallpaper`);
+      if (mode === 'custom') {
+        assert.ok(surface.alpha > 0 && surface.alpha < 1, 'custom skin keeps a translucent surface');
+        assert.match(surface.blur, /blur\(/);
+      } else {
+        assert.equal(surface.alpha, 1, 'day/night surfaces remain opaque after switching from glass');
+        assert.equal(surface.blur, 'none');
+      }
+    }
+  }
   await page.evaluate(() => document.querySelector('iframe').contentWindow.postMessage({ type: 'renovel:workbench:event', event: 'web-rewrite-reset', payload: { projectId: 'neutral', chapterIds: ['one'] } }, location.origin));
   await frame.locator('[data-task-failures]').waitFor({ state: 'detached' });
   assert.doesNotMatch(await frame.locator('.renovel-web-task-status').innerText(), /provider fixture failure/, 'an accepted retry clears old errors even if the next poll fails');

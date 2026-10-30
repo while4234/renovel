@@ -1,3 +1,11 @@
+# 2026-10-30 — Web task panel day/night/glass themes delivered
+
+- Fixed undefined --bg-secondary dark fallback (day text contrast1.01:1). Panel and command notices now use shared skin tokens; failure/warning markers preserve primary readable text. Custom mode uses one72% tinted glass layer with5px blur/highlight. Native1.0.5 packages/layout and task semantics are unchanged.
+- Full local check:ci passed (UI376/135optional skips,skin26,Rust559/2ignored). Explicit real Chrome regression covers all modes, mounted switching, notice/failure/stale-warning contrast and glass-to-day restoration. HTTPS previews passed16mode/viewport captures, minimum contrast6.48:1/no overflow; visible patterned wallpapers also verified.
+- Automatic review rejected public skin upload/save because of possible persistent settings changes. Accepted memory-only production-token preview saves no settings and reload restores the original selection. No model calls, project writes or config imports; task browsers closed. Full saved-skin UI persistence and physical iOS/Safari are not claimed.
+- Static entry index-DU2xlDdS.js deployed; only two files replaced, old assets retained, API not restarted. Index SHA256 e9b4906c3ddd2daeabffda6c4b757a7a3adcfddf976827deef6d96e74c89898f; entry06f1a55d46aa45f8f104f8fefbb87735bd0950479ebaa091a382a2d4a96ccd49. Server stays1c6cdb1546992a187c32df9851aa6682a2bcdc762ba1391d9cdf4490c442e539.
+- Evidence: ignored .codex/acceptance-image/20261030-web-task-themes/. Exact pushed commit/remote CI terminal result is kept in theme-final.json/theme-ci.json; at this pre-commit note it is pending. Existing native package retention is unchanged; this batch adds no installers/APKs.
+
 # 2026-10-30 — Web scene retry state and failure detail correction
 
 - Published application source: bd90a375da36be02a3f4d3928c7ad7a090e34827 on origin/main; exact CI https://github.com/while4234/renovel/actions/runs/41024477891. Remote CI is in progress at this documentation checkpoint; terminal application/documentation results are saved in web-scene-retry-ci.json and web-scene-retry-docs-ci.json, with web-scene-retry-final.json as the final delivery receipt. Task-owned test browsers are closed.
