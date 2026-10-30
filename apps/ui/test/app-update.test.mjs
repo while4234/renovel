@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createHash, sign } from "node:crypto";
-import { androidVersionCode, manifests, verifyUpdaterSignature, draftReleaseId } from "../../../scripts/update-release-lib.mjs";
+import { androidVersionCode, manifests, verifyUpdaterSignature, draftReleaseId, publicationCiState } from "../../../scripts/update-release-lib.mjs";
 import { verifyNativeVoice } from "../../../scripts/listening-package.mjs";
 import { giteeAssetUrl, assertGiteeReleaseOrder } from "../../../scripts/update-release-gitee.mjs";
 
@@ -15,6 +15,27 @@ function signed(bytes, version) {
   const encodedSignature = Buffer.from(`untrusted comment: test\n${Buffer.concat([Buffer.from("ED"), keyId, signature]).toString("base64")}\ntrusted comment: ${comment}\n${sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey).toString("base64")}\n`).toString("base64");
   return { publicKey: encodedKey, signature: encodedSignature };
 }
+
+test("publication can explicitly defer pending CI while retaining strict default checks", () => {
+  const input = { runs: [{ headSha: "current", status: "in_progress", conclusion: "" }], head: "current", checkCi: "passed" };
+  assert.throws(() => publicationCiState(input), /must pass remote CI/);
+  assert.equal(publicationCiState({ ...input, allowPending: true }), "pending");
+  assert.equal(publicationCiState({ ...input, runs: [], checkCi: "pending", allowPending: true }), "pending");
+});
+
+test("publication deferral never accepts a known failed local or exact-commit CI result", () => {
+  const input = { runs: [], head: "current", checkCi: "passed", allowPending: true };
+  for (const checkCi of ["failed", "blocked", undefined]) assert.throws(() => publicationCiState({ ...input, checkCi }), /Local CI/);
+  for (const conclusion of ["failure", "cancelled", "timed_out"]) assert.throws(() => publicationCiState({ ...input, runs: [{ headSha: "current", status: "completed", conclusion }] }), /failed remote CI/);
+});
+
+test("publication requires CI success for the exact commit and records deferred local checks truthfully", () => {
+  const run = { headSha: "current", status: "completed", conclusion: "success" };
+  const input = { runs: [run], head: "current", checkCi: "passed" };
+  assert.equal(publicationCiState(input), "passed");
+  assert.throws(() => publicationCiState({ ...input, head: "another" }), /must pass remote CI/);
+  assert.equal(publicationCiState({ ...input, checkCi: "pending", allowPending: true }), "pending");
+});
 
 test("release versions are stable, bounded and ordered numerically", () => {
   assert.equal(androidVersionCode("0.2.0"), 2000);

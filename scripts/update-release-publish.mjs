@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { digest, github, repository, sourceDigest, androidVersionCode, draftReleaseId } from "./update-release-lib.mjs";
+import { digest, github, repository, sourceDigest, androidVersionCode, draftReleaseId, publicationCiState } from "./update-release-lib.mjs";
 import { giteeToken, prepareGiteeRelease, publishGiteeRelease, giteeAssetUrl, verifyAnonymousFile } from "./update-release-gitee.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,11 +27,12 @@ if (androidEmulatorAccepted && digest(readFileSync(path.resolve(root, acceptance
 }
 const source = sourceDigest(root);
 if (receipt.version !== version || receipt.sourceDigest !== source) throw new Error("Source changed after packaging; rebuild/reaccept/repackage before publishing");
-if (acceptance.windowsSha256 !== receipt.windowsSha256 || acceptance.androidSha256 !== receipt.androidSha256 || acceptance.windowsNative !== "passed" || !(androidLayoutAccepted || androidEmulatorAccepted) || acceptance.windowsUpgrade !== "passed" || acceptance.checkCi !== "passed" || acceptance.sourceDigest !== source) throw new Error("Native upgrade, layout and CI acceptance receipts do not match the release");
+if (acceptance.windowsSha256 !== receipt.windowsSha256 || acceptance.androidSha256 !== receipt.androidSha256 || acceptance.windowsNative !== "passed" || !(androidLayoutAccepted || androidEmulatorAccepted) || acceptance.windowsUpgrade !== "passed" || acceptance.sourceDigest !== source) throw new Error("Native upgrade and layout acceptance receipts do not match the release");
 if (execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim()) throw new Error("Commit intended changes before publishing");
 const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
 const runs = JSON.parse(github(["run", "list", "--repo", "while4234/renovel", "--commit", head, "--workflow", "ci.yml", "--json", "status,conclusion,headSha", "--limit", "10"], root));
-if (!runs.some(run => run.headSha === head && run.status === "completed" && run.conclusion === "success")) throw new Error("The exact source commit must pass remote CI before publication");
+const ciState = publicationCiState({ runs, head, checkCi: acceptance.checkCi, allowPending: process.argv.includes("--publish-before-ci") });
+if (ciState === "pending") console.log(`Publishing before CI completes; finish local and exact-commit checks after publication: ${head}`);
 const existing = JSON.parse(github(["release", "list", "--repo", repository, "--json", "tagName,isDraft,isPrerelease", "--limit", "100"], root));
 const tag = `v${version}`;
 const alreadyPublished = existing.some(release => release.tagName === tag && !release.isDraft);

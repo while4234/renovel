@@ -9,6 +9,16 @@ export const applicationId = "com.while4234.renovel";
 export const androidSigner = "9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7";
 export const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
+export function publicationCiState({ runs, head, checkCi, allowPending = false }) {
+  if (checkCi !== "passed" && !(allowPending && checkCi === "pending")) throw new Error("Local CI must pass or be explicitly pending for post-publication validation");
+  const exactRuns = runs.filter(run => run.headSha === head);
+  const completed = exactRuns.find(run => run.status === "completed");
+  if (completed && completed.conclusion !== "success") throw new Error("The exact source commit has a failed remote CI result");
+  if (exactRuns[0]?.status === "completed" && completed?.conclusion === "success" && checkCi === "passed") return "passed";
+  if (allowPending) return "pending";
+  throw new Error("The exact source commit must pass remote CI before publication");
+}
+
 export function draftReleaseId(releases, tag) {
   const release = releases.find(item => item.tag_name === tag);
   if (!release || release.draft !== true || !Number.isSafeInteger(release.id) || release.id < 1) throw new Error("Expected an uploaded draft release for this tag");

@@ -1,8 +1,10 @@
 # 2026-10-30 — 1.0.4 MeloTTS accepted, publication pending
 
+- User instruction2026-10-30: publish both packages first, then finish pending full/remote CI. AGENTS and docs updated; --publish-before-ci added, known failures still rejected.9release-tooling tests passed. Native app code and signed artifacts unchanged; acceptance checkCi is truthfully pending for the final tooling revision.
+
 - Added official MIT MeloTTS Chinese/English single female voice as fourth optional download,159.3MiB; VITS dict loading, catalogue tags/descriptions and small-height note scrolling. Original3models/default retained; installers still contain runtime only.
 - Installed Windows actual download/cancel/retry/install, preview/6narration segments, repair, upgrade/restart passed.12projects/19providers retained;3original listening JSON files restored byte-identically and new model retained. Windows41/Android42native screenshots cover5sizes x4themes and320x280input with44/44px visibility. Windows uses actual child WebView bounds; Android uses speech-disabled UI-only build and ready-state read fixture only for voice chooser.390x844restored. Physical-phone speech/performance/background/upgrade remain user-owned.
-- Full check:ci passed: UI345/130optional browser skips,skin26,Rust554/1existing ignored,0failed. Signed release checks/package passed. SourceDigest ef40fd863c91e785d43496ec37ecdf3d629d41287389e663a43db754dbd6521b.
+- Full check:ci passed: UI345/130optional browser skips,skin26,Rust554/1existing ignored,0failed. Signed release checks/package passed. SourceDigest f8396cc7186b279333f36b07eea437febd7c8c1cb0f2c01f125423b1fef6d100.
 - Production NSIS d52803c81bc83f47d8c084d2cd1411e84a3a41c618247e67be75e795437753dd; APK856538fcf9f1d87eaaddf4c9d2960fc5de4c73f54e95bdf143ac938504156d35. UI-onlyAPK1902185ec46c738ac488b85fcd2c0e74cd2a67c37f6949dd387754d7868d101e never published. Evidence .codex/acceptance-image/20261030-v1.0.4-melotts.
 - Initial full gate failed from disk exhaustion; generated incremental-cache compression recovered10.1GB and complete rerun passed. User requested deletion instead and then publication first. Automatic review blocked cache/old-package deletion; no files deleted. Cleanup deferred; protect registered install in old1.0.1batch and latest1.0.4/1.0.3/1.0.2distribution batches.
 # 2026-10-30 — Disk audit and old isolated build cleanup

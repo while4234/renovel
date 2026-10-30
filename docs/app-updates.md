@@ -63,8 +63,8 @@ npm.cmd run release:check
 npm.cmd run release:package -- docs/release/1.0.1.md
 # 本机首次发布时授权 Gitee（仅发布者需要）：
 npm.cmd run release:auth:gitee
-# 提交、推送并等待该提交 CI 成功后：
-npm.cmd run release:publish -- .codex/acceptance-image/<run>/acceptance-receipt.json
+# 提交、推送后可先发布，随后完成完整检查与该提交的远端 CI：
+npm.cmd run release:publish -- .codex/acceptance-image/<run>/acceptance-receipt.json --publish-before-ci
 ```
 
 `release:prepare` 同步根 npm、workspace 包、Cargo 和 Tauri 版本；Android versionCode
@@ -77,6 +77,11 @@ DPAPI 加密保存到当前用户的本机目录。发布脚本可另从 `GITEE_
 不打印令牌，也不将令牌加入源码或客户端。不要把令牌放在命令行参数或聊天中。
 
 `release:publish` 检查干净工作树、对应提交 CI、源码摘要和验收制品 SHA-256。
+2026-10-30 起按用户要求优先发布双端安装包，再完成耗时的完整回归和远端 CI。
+`--publish-before-ci` 允许尚未结束的 CI；完整本机检查尚未完成时，回执必须明确记录
+`checkCi: pending`。已失败的本机或对应提交 CI 仍会拒绝发布。版本、签名、包完整性、
+原生就绪及双源附件校验保持必需；发布后继续检查到终态，缺陷用更高版本修复。
+仅发布工具或文档改动可复用已验证的原生包，重新打包绑定源码摘要。未传此参数仍要求 CI 通过。
 先上传 GitHub 草稿及 Gitee 预发布，完整校验附件，再开放两边的稳定入口并匿名复核下载。
 Gitee 没有私密 Release 草稿：准备阶段附件公开，但预发布被客户端过滤。两站无法原子
 发布；若第二站发布失败，重新运行同一命令可继续，已发布附件必须与本机验收哈希一致，

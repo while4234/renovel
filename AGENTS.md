@@ -5,7 +5,7 @@ repository.
 
 ## Build and acceptance
 
-- Any logic or UI change must be rebuilt for both supported native targets. Run
+- Any application logic or UI change must be rebuilt for both supported native targets. Run
   the Windows desktop build and the Android arm64 release build **serially**;
   both builds clean and repopulate `apps/ui/dist`.
 - Install and launch both freshly built artifacts for UI acceptance. A source
@@ -76,9 +76,21 @@ repository.
 - Every delivery with new native installation packages must also publish the
   accepted, signed production Windows and Android packages to **both GitHub
   and Gitee** using `docs/app-updates.md`. Source push alone is not delivery.
-  This is standing authorization to complete dual-source publication after
-  native acceptance, `check:ci`, release checks, and the exact pushed commit's
-  CI pass, unless the user explicitly requests an unpublished/local-only build.
+  This is standing authorization to complete dual-source publication unless
+  the user explicitly requests an unpublished/local-only build.
+- **Publish first, then finish checks (user instruction, 2026-10-30):** once
+  production builds, native readiness and package/version/signature/hash checks
+  pass, push the source and publish Windows/Android packages to both sources
+  without waiting for lengthy full-suite or remote CI completion. Use
+  `release:publish -- <receipt> --publish-before-ci` (plus the applicable Android
+  acceptance flag). Record unfinished `checkCi` as `pending`, never `passed`.
+  Continue full `check:ci` and exact-commit CI to completion after publication;
+  known failed checks still block publication and must be repaired. If a later
+  check exposes a shipped defect, fix and release a higher version, never
+  overwrite stable attachments. Do not delay publication for cache cleanup.
+- Release-tooling/rule/documentation-only changes do not require rebuilding
+  unchanged application binaries. Run relevant tooling tests and repackage to
+  bind the new source digest to the same verified native artifact hashes.
 - Use a higher release version; never overwrite stable release attachments.
   Verify anonymous download hashes and stable update discovery on both sources
   after publication so phone users can detect, download, and install the new
@@ -90,7 +102,8 @@ repository.
 
 ## CI failure prevention
 
-- Before pushing, run `npm.cmd run check:ci` against the final intended source.
+- Run `npm.cmd run check:ci` against the final intended source; under the
+  publish-first policy it may finish after source push and package publication.
   It mirrors the CI gates: lint, typecheck, contract verification, the complete
   UI/skin/Rust unit suites, and the server/UI build. Native package acceptance
   and targeted regressions are additional checks, not substitutes for this gate.
