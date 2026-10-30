@@ -13,6 +13,7 @@ import type {
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 import { Button, Card, EmptyState, ErrorState, LoadingState, StatusBadge, TextField } from "./components/ui";
 import { appFetch, isAndroidRuntime, isNativeRuntime, mobileCreateDocument, mobileWriteDocument, nativeInvoke } from "./native";
+import { createRequestId } from "./request-id";
 
 type JsonRecord = Record<string, unknown>;
 type Stage = "summary" | "review" | "rewrite" | "retry" | "compare" | "export";
@@ -97,7 +98,7 @@ const stageItems: Array<{ id: Stage; label: string; description: string }> = [
 ];
 
 const rowHeight = 62;
-const newId = () => globalThis.crypto?.randomUUID?.() ?? `workbench-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const newId = () => createRequestId();
 
 type RewriteAllocationBudget = { windowId: string; targetDelta: number };
 type RewriteAllocationGroup = { windowIds: string[]; budgets: RewriteAllocationBudget[] };

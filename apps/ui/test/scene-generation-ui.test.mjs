@@ -60,6 +60,7 @@ async function render(t, settings = {}) {
   t.after(() => assert.deepEqual(errors, [], "no React/browser errors"));
   await page.route("http://127.0.0.1:32123/**", route => route.fulfill({ contentType: "text/html", body: '<!doctype html><html><body style="margin:0"><div id="app"></div></body></html>' }));
   await page.goto("http://127.0.0.1:32123/");
+  if (settings.omitRandomUUID) await page.evaluate(() => { Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: undefined }); });
   await page.evaluate(value => { window.fixtureSettings = value; }, settings);
   await page.addStyleTag({ content: await readFile(new URL("../src/illustrations/styles.css", import.meta.url), "utf8") });
   await page.addScriptTag({ content: (await compiledFixture()).outputFiles[0].text });
@@ -121,6 +122,16 @@ test("resolution defaults to the lowest tier, resets on model switches and reach
   await page.waitForFunction(() => !window.latestDraft.resolution);
   assert.equal(await resolution.isDisabled(), true);
   assert.equal(await resolution.locator('option:checked').textContent(), '默认');
+});
+
+test("prompt and image actions remain clickable when randomUUID is unavailable on LAN HTTP", { skip: !chromium }, async t => {
+  const page = await render(t, { omitRandomUUID: true, savedDraft: { mode: "text_to_image" } });
+  assert.equal(await page.evaluate(() => typeof crypto.randomUUID), "undefined");
+  await page.getByRole("button", { name: "一键生成提示词", exact: true }).click();
+  await page.waitForFunction(() => window.calls.some(call => call.kind === "prompt"));
+  await page.getByRole("button", { name: "生成场景插图", exact: true }).click();
+  await page.waitForFunction(() => window.calls.some(call => call.kind === "generate"));
+  assert.equal(await page.locator(".ri-notice-error").count(), 0);
 });
 
 test("Qwen resolution tiers select native pixels, preserve ratio and exclude unsupported 2K ultrawide", { skip: !chromium }, async t => {

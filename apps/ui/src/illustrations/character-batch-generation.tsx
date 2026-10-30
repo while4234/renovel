@@ -10,6 +10,7 @@ import { GenerationModeSelector, ImageDimensionFields, ImageStyleSelector, Promp
 import { AppearanceSelectionDialog } from "./appearance-selection-dialog";
 import { useCharacterDimensions } from "./use-character-dimensions";
 import { useIllustrationModal } from "./use-illustration-modal";
+import { createRequestId } from "../request-id";
 import type { BatchCharacterOption, CharacterBatchOptions, GenerationMode, IllustrationBatch, ImageAsset, StyleId } from "./types";
 
 function namedOptions(value: unknown): NamedOption[] {
@@ -88,7 +89,7 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
       referenceAssetByCharacter: mode === "image_to_image" ? Object.fromEntries([...selected].sort().map(id => [id, references[id]])) : {}, imageModelId: modelId, promptModelId: promptModelId || null, promptTemplateId: templateId || null,
       requestedSize: dimensions.size, resolution: dimensions.resolution || null, concurrency: Number(concurrency), promptMaxAttempts: Number(promptAttempts), imageMaxAttempts: 1 };
     const intent = JSON.stringify(body);
-    if (submission.current?.intent !== intent) submission.current = { intent, id: crypto.randomUUID() };
+    if (submission.current?.intent !== intent) submission.current = { intent, id: createRequestId() };
     setBusy(true); setError(""); setNotice("");
     try {
       const result = await client.createCharacterBatch(projectId, { ...body, requestId: submission.current.id });

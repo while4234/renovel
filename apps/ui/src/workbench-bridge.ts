@@ -11,6 +11,7 @@ import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/cont
 import { sourceUploadHeaders } from "./source-upload";
 import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels } from "./model-capabilities";
 import { isLocalHttpProviderUrl, normalizeProviderBaseUrl } from "./provider-url";
+import { createRequestId } from "./request-id";
 
 declare global {
   interface Window {
@@ -60,7 +61,7 @@ const SAFE_COMMON_PROMPT = `请在不改变事实、人物关系、时间线和�
 const SAFE_SYSTEM_PROMPT = `你是中文小说编辑。依据输入的原文和规则完成可追溯的摘要、场景识别或文学性润色。不得编造原文没有的事实，不得输出分析过程或 Markdown。`;
 
 function id(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `renovel-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return createRequestId();
 }
 
 function record(value: unknown): Record<string, unknown> {

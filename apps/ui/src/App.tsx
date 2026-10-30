@@ -11,6 +11,7 @@ import { sourceUploadHeaders } from "./source-upload";
 import { createWebRequestLoader } from "./web-request-loader";
 import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels, type ModelCapability, type ModelProtocol, type ReasoningSelection } from "./model-capabilities";
 import { isLocalHttpProviderUrl, normalizeProviderBaseUrl } from "./provider-url";
+import { createRequestId } from "./request-id";
 
 declare global {
   interface Window { __RENOVEL_CSRF_TOKEN__?: string | null }
@@ -64,7 +65,7 @@ const navigation = [
   { id: "models", label: "模型", icon: "◎" }, { id: "templates", label: "模板", icon: "◇" }, { id: "settings", label: "设置", icon: "⚙" },
 ] as const;
 const wizardSteps = ["导入原文", "拆分预览", "解析信息", "模型与目标", "模板", "最终确认"];
-const newId = (): string => globalThis.crypto?.randomUUID?.() ?? `draft-${Date.now()}`;
+const newId = (): string => createRequestId();
 
 let csrfToken: string | null = null;
 type AuthStatus = { initialized: boolean; authenticated: boolean; csrfToken?: string | null };

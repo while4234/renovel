@@ -8,6 +8,7 @@ import { AssetImage, Notice, Pager } from "./components";
 import { GenerationProgress } from "./generation-progress";
 import { cacheSceneInstructions, loadSceneInstructions, savedSceneInstructions } from "./scene-instructions";
 import { preferredImageSize, resolutionOptions, sizesForResolution, sizeForNewResolution } from "./state";
+import { createRequestId } from "../request-id";
 
 function loadPreferences(projectId: string): Partial<GeneratorDraft> {
   try {
@@ -201,7 +202,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   };
   const createPrompt = async () => {
     if (!canPrompt) return;
-    const ticket = guard.current.begin(); const requestId = crypto.randomUUID(); promptRequestId.current = requestId; setPromptBusy(true); setError(""); setNotice("");
+    const ticket = guard.current.begin(); const requestId = createRequestId(); promptRequestId.current = requestId; setPromptBusy(true); setError(""); setNotice("");
     try {
       await saveScene();
       if (!guard.current.accepts(ticket)) return;

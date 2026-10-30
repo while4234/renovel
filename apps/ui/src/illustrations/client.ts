@@ -1,6 +1,7 @@
 import type { Capabilities, Character, CharacterPage, ImageAsset, ImageInput, ImageJob, ImageModel, Invoke, Placement, PromptDraft, Scene, Workspace, IllustrationBatch, IllustrationBatchOptions, GenerationMode, StyleId } from "./types";
 import { ratioFromSize } from "./state";
 import { IMAGE_JOBS_CHANGED_EVENT } from "./background-job-state";
+import { createRequestId } from "../request-id";
 import type { CharacterBatchOptions } from "./types";
 import type { IllustrationBatchHistoryDeleteSelection, ImageHistoryAbandonResponse, ImageHistoryDeleteResult, ImageHistoryDeleteSelection } from "@renovel/contracts/illustration";
 
@@ -155,13 +156,13 @@ export class IllustrationClient {
       ? { parameter: resolution.parameter as NonNullable<Capabilities["resolution"]>["parameter"], options: resolution.options.map(item => ({ value: String(asRecord(item).value ?? ""), ...(Array.isArray(asRecord(item).sizes) ? { sizes: asRecord(item).sizes as string[] } : {}) })).filter(option => option.value) } : undefined;
     return { sizes, modes: array(value.modes ?? ["text_to_image", "image_to_image"]) as Capabilities["modes"], maxReferenceImages, ...(resolutionCapability ? { resolution: resolutionCapability } : {}), ...(referenceLimitSource ? { referenceLimitSource } : {}) };
   }
-  async prompt(input: ImageInput, requestId = crypto.randomUUID(), imageModelId?: string, promptTemplateId?: string): Promise<PromptDraft> {
+  async prompt(input: ImageInput, requestId = createRequestId(), imageModelId?: string, promptTemplateId?: string): Promise<PromptDraft> {
     const payload = asRecord(await this.request("POST", `/api/projects/${encodeURIComponent(input.projectId)}/illustration-prompt-drafts`, {
       ...input, requestId, ...(imageModelId ? { imageModelId } : {}), ...(promptTemplateId ? { promptTemplateId } : {}),
     }));
     return (payload.draft ?? payload.promptDraft ?? payload) as unknown as PromptDraft;
   }
-  async saveManualPrompt(input: ImageInput, effectivePrompt: string, requestId = crypto.randomUUID()): Promise<PromptDraft> {
+  async saveManualPrompt(input: ImageInput, effectivePrompt: string, requestId = createRequestId()): Promise<PromptDraft> {
     const payload = asRecord(await this.request("POST", `/api/projects/${encodeURIComponent(input.projectId)}/illustration-prompt-drafts/manual`, { ...input, requestId, effectivePrompt }));
     return (payload.draft ?? payload.promptDraft ?? payload) as unknown as PromptDraft;
   }
@@ -177,7 +178,7 @@ export class IllustrationClient {
     const intent = canonicalJson({ ...body, contextRevision: null });
     let submission = options.newAttempt ? undefined : this.imageSubmissions.get(intent);
     if (!submission) {
-      submission = { requestId: crypto.randomUUID(), pending: null };
+      submission = { requestId: createRequestId(), pending: null };
       this.imageSubmissions.set(intent, submission);
     }
     if (submission.pending) return submission.pending;

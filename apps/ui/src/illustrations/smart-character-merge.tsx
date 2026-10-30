@@ -5,6 +5,7 @@ import { asRecord, type IllustrationClient } from "./client";
 import type { Character } from "./types";
 import { Notice, Pager } from "./components";
 import { useIllustrationModal } from "./use-illustration-modal";
+import { createRequestId } from "../request-id";
 
 const PAGE_SIZE = 12;
 const stageLabels: Record<string, string> = { prepare: "整理角色资料", discover: "分批分析角色", cross: "核对跨批次候选", verify: "复核主角色与别名", review: "等待审查" };
@@ -32,7 +33,7 @@ export function SmartCharacterMergeDialog({ projectId, characters, client, onClo
   const validMinimum = Number.isFinite(minimumPercent) && minimumPercent >= 0 && minimumPercent <= 100;
   const eligibleCount = validMinimum ? characters.filter(character => minimumPercent === 0
     || (character.summarizedChapters > 0 && character.appearanceChapters * 100 >= minimumPercent * character.summarizedChapters)).length : 0;
-  const dialog = useRef<HTMLElement>(null), requestId = useRef(crypto.randomUUID());
+  const dialog = useRef<HTMLElement>(null), requestId = useRef(createRequestId());
   const requestIntent = useRef("");
   const selectionQueue = useRef<Promise<unknown>>(Promise.resolve()), submitting = useRef(false);
   const host = typeof document === "undefined" ? null : document.querySelector<HTMLElement>(".renovel-illustrations");
@@ -95,13 +96,13 @@ export function SmartCharacterMergeDialog({ projectId, characters, client, onClo
       await selectionQueue.current.catch(() => undefined);
       if (kind === "start") {
         const intent = JSON.stringify([minimumPercent, inputTokenLimit, modelId]);
-        if (requestIntent.current !== intent) { requestId.current = crypto.randomUUID(); requestIntent.current = intent; }
+        if (requestIntent.current !== intent) { requestId.current = createRequestId(); requestIntent.current = intent; }
       }
       const response = await client.request<CharacterMergeAnalysisResponse>("POST", kind === "start" ? path() : path(`/${run!.id}/${kind}`),
         kind === "start" ? { requestId: requestId.current, minimumAppearancePercent: minimumPercent, inputTokenLimit, ...(modelId ? { modelId } : {}) } : kind === "apply" ? { sourceCharacterIds: [...selected] } : undefined);
       if (!response.analysis) throw new Error("服务尚未确认结果，请重新载入后核查。");
       accept(response.analysis); setPage(1); setConfiguring(false);
-      if (kind === "start") requestId.current = crypto.randomUUID();
+      if (kind === "start") requestId.current = createRequestId();
       if (kind === "apply") await onMerged();
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { submitting.current = false; setBusy(false); }

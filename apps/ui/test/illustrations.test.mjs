@@ -20,6 +20,7 @@ async function load(file) {
   return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 }
 const state = await load("apps/ui/src/illustrations/state.ts");
+const { createRequestId } = await load("apps/ui/src/request-id.ts");
 const { sceneDisplayLabel } = await load("apps/ui/src/illustrations/workspace.tsx");
 const { IllustrationClient, normalizeWorkspace, unwrapBridge } = await load("apps/ui/src/illustrations/client.ts");
 const { paragraphPositions } = await load("apps/ui/src/illustrations/reader.tsx");
@@ -31,6 +32,25 @@ const { imageModelConfig, remoteGenerationChoice, storedImageCapability } = awai
 const background = await load("apps/ui/src/illustrations/background-job-state.ts");
 const portrait = (id, targetId, style = "japanese_anime") => ({ id, projectId: "p", targetId, purpose: "character", originStyleGroup: style, width: 1024, height: 1536, mimeType: "image/png" });
 const names = new Map([["a", "角色甲"], ["b", "角色乙"]]);
+
+test("request ids remain valid when an HTTP LAN browser omits randomUUID", () => {
+  let calls = 0;
+  const requestId = createRequestId({
+    getRandomValues(bytes) {
+      calls += 1;
+      bytes.forEach((_, index) => { bytes[index] = (index * 17 + 3) & 0xff; });
+      return bytes;
+    },
+  });
+  assert.equal(calls, 1);
+  assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+});
+
+test("request ids prefer the native randomUUID implementation when available", () => {
+  let calls = 0;
+  assert.equal(createRequestId({ randomUUID: () => { calls += 1; return "native-request-id"; } }), "native-request-id");
+  assert.equal(calls, 1);
+});
 
 test("scene labels keep the source chapter heading and template name", () => {
   assert.equal(sceneDisplayLabel({ chapterOrder: 0, chapterTitle: "第20章 标题", categoryName: "亲吻场景" }, 1), "第20章 标题 场景1 亲吻场景");
