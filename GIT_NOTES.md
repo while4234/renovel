@@ -4,7 +4,7 @@
 - Updated `AGENTS.md` so build, install, screenshot and acceptance work is selected by affected platform. This change affects Windows desktop and authenticated Web; Android is explicitly excluded.
 - Local authenticated Web origin `http://127.0.0.1:8790/` passed the desktop matrix `768x1024`, `960x640`, `1024x768`, `1280x800`, `1440x900`, `1920x1080`, `1920x1200`, `2560x1440`, and `3440x1440`; model names/actions remained reachable and document scroll width never exceeded the viewport. Evidence: ignored `.codex/acceptance-image/20261030-desktop-layout-final/acceptance-receipt.json`.
 - Windows desktop installer build passed. Portable `target/release/renovel-native.exe` SHA256 `13bd037cce7d33e5d645493f730757b583d277a8a1bc23bc2aa4e3484859a85a`; NSIS `Renovel_1.0.5_x64-setup.exe` SHA256 `800f53d3dcd334ea8c63e7bc2c06a0c2f87f17dd3543aafa3e528881f0a5f231`. A fresh portable launch and model-management screenshot passed at physical `1282x802`; the same-version installer exited successfully but did not replace the older per-user install.
-- Android production build was intentionally stopped after the affected-surface rule was corrected; no Android rebuild or native Android acceptance is claimed. Final `check:ci` passed; commit `da7b5f3` is ready for push and exact-commit CI is pending.
+- Android production build was intentionally stopped after the affected-surface rule was corrected; no Android rebuild or native Android acceptance is claimed. Final local `check:ci` and exact-commit remote CI passed for commit `7a6321f`; remote run: https://github.com/while4234/renovel/actions/runs/41083441294.
 
 # 2026-10-30 — Web task panel day/night/glass themes delivered
 
