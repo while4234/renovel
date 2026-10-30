@@ -129,3 +129,45 @@ test('Web re-login keeps the mounted workbench and unsaved configuration fields'
   assert.equal(frame, initialFrame);
   assert.equal(await field.inputValue(), '未保存的模型配置');
 });
+
+
+test('Web task observer follows pushState routes, reports failures and releases polling on leave', { skip: !chromium }, async t => {
+  const compiled = await build({ absWorkingDir: root, entryPoints: ['apps/ui/src/web-task-status.ts'], bundle: true, format: 'iife', globalName: 'WebTaskStatus', write: false });
+  const browser = await chromium.launch({ headless: true, ...(process.env.RENOVEL_PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.RENOVEL_PLAYWRIGHT_EXECUTABLE } : {}) });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await page.route('http://observer.test/**', route => route.fulfill({ contentType: 'text/html', body: route.request().url().endsWith('/frame') ? '<html><head></head><body><div id="route"></div></body></html>' : '<html><body><iframe src="/frame" style="width:100%;height:800px"></iframe></body></html>' }));
+  await page.goto('http://observer.test/');
+  await page.addScriptTag({ content: compiled.outputFiles[0].text });
+  await page.evaluate(() => {
+    window.observerReads = 0;
+    window.observerFailure = false;
+    window.stopObserver = WebTaskStatus.installWebTaskStatus(document.querySelector('iframe'), async () => {
+      window.observerReads++;
+      if (window.observerFailure) throw new Error('fixture unavailable');
+      return { projectId: 'neutral', runStatus: 'paused', chapters: [{ id: 'one', summaryStatus: 'succeeded', identificationStatus: 'succeeded', rewriteStatus: 'pending' }], tasks: [{ chapterId: 'one', chapterTitle: '第一章', stage: 4, status: 'error', message: 'provider fixture failure' }] };
+    });
+  });
+  const frame = page.frames()[1];
+  await frame.evaluate(() => {
+    history.pushState({}, '', '#/progress/neutral');
+    document.getElementById('route').innerHTML = '<div class="workspace-main"><header>项目</header><div class="workspace-content"></div></div>';
+  });
+  await frame.getByText(/provider fixture failure/).first().waitFor();
+  assert.match(await frame.locator('.renovel-web-task-status').innerText(), /总结 1.*识别 1.*改写 0/);
+  await frame.locator('.renovel-web-task-status summary').click();
+  await page.evaluate(() => {
+    const target = document.querySelector('iframe').contentWindow;
+    target.postMessage({ type: 'renovel:workbench:event', event: 'web-command-state', payload: { projectId: 'neutral', key: 'retry-one', pending: true, message: '正在提交重试请求' } }, location.origin);
+  });
+  await frame.getByRole('status').getByText('正在提交重试请求').waitFor();
+  await page.evaluate(() => { window.observerFailure = true; window.dispatchEvent(new Event('focus')); });
+  await frame.locator('[data-connection-error]').waitFor();
+  assert.match(await frame.locator('[data-task-failures]').innerText(), /provider fixture failure/, 'a failed status read does not clear confirmed task failures');
+  await frame.evaluate(() => { history.pushState({}, '', '#/model-management'); document.getElementById('route').innerHTML = '<div>模型配置</div>'; });
+  await frame.locator('.renovel-web-task-status').waitFor({ state: 'detached' });
+  const reads = await page.evaluate(() => window.observerReads);
+  await page.waitForTimeout(2200);
+  assert.equal(await page.evaluate(() => window.observerReads), reads);
+  await page.evaluate(() => window.stopObserver());
+});

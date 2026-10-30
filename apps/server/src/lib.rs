@@ -57,6 +57,7 @@ mod illustration_prompts;
 mod illustration_tests;
 mod illustrations;
 mod split_transfer;
+mod web_activity;
 use auth::AuthError;
 pub use auth::WebAuth;
 mod sync;
@@ -77,6 +78,7 @@ pub struct AppState {
     illustration_requests: Arc<RewriteRequests>,
     sync: Option<Arc<sync::SyncCoordinator>>,
     background_work: Arc<BackgroundWork>,
+    web_activity: Option<Arc<web_activity::ActiveRequests>>,
 }
 
 /// Connect the stop route to the provider transport, including cancellation
@@ -156,6 +158,7 @@ impl AppState {
             illustration_requests: Arc::new(RewriteRequests::default()),
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
+            web_activity: None,
         }
     }
 
@@ -169,6 +172,7 @@ impl AppState {
             illustration_requests: Arc::new(RewriteRequests::default()),
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
+            web_activity: Some(Arc::new(web_activity::ActiveRequests::default())),
         }
     }
 }
@@ -208,6 +212,10 @@ pub fn secure_router_with_secrets(
     state.secrets = secrets;
     let middleware_state = state.clone();
     base_router()
+        .route(
+            "/api/projects/{project_id}/activity",
+            get(web_activity::get),
+        )
         .layer(middleware::from_fn_with_state(
             middleware_state,
             security_middleware,
@@ -1376,6 +1384,10 @@ async fn allocate_rewrite(
         Ok(generation) => generation,
         Err(error) => return (StatusCode::CONFLICT, Json(json!({"error": error}))).into_response(),
     };
+    let _web_activity = state
+        .web_activity
+        .as_ref()
+        .map(|activity| activity.begin(request.project_id, &request.plan, "allocation"));
     let mut groups = Vec::new();
     let mut allocation_source = "model";
     for part in parts {
@@ -1603,6 +1615,10 @@ async fn generate_rewrite(
         Ok(generation) => generation,
         Err(error) => return (StatusCode::CONFLICT, Json(json!({"error": error}))).into_response(),
     };
+    let _web_activity = state
+        .web_activity
+        .as_ref()
+        .map(|activity| activity.begin(request.project_id, &request.plan, "scene"));
     // Never join a provider thread from an async HTTP handler. Parallel
     // chapters must leave runtime threads available for progress and stop.
     let mut replacements = Vec::new();
@@ -4183,7 +4199,9 @@ fn build_project_workspace(
                     && requested_chapter_id.is_none();
                 let page_size = normalize_workspace_page_size(query.page_size);
                 let requested_page = query.page.unwrap_or(1).max(1);
-                let index_view = query.view.as_deref() == Some("index") || page_requested;
+                let execution_view = query.view.as_deref() == Some("execution");
+                let index_view =
+                    query.view.as_deref() == Some("index") || execution_view || page_requested;
                 let compact_workspace = (query.summary_only || query.progress_only || index_view)
                     && requested_chapter_id.is_none();
                 let current_rewrites = storage
@@ -4434,7 +4452,7 @@ fn build_project_workspace(
                     StatusCode::OK,
                     Json(json!({
                         "project": project,
-                        "snapshot": if index_view {
+                        "snapshot": if index_view && !execution_view {
                             index_snapshot(&snapshot)
                         } else if query.progress_only {
                             let mut compact_snapshot =
@@ -8890,6 +8908,71 @@ mod tests {
         );
         assert_eq!(index["chapters"][0]["rewriteHistory"], json!([]));
         assert!(index["snapshot"].get("modelConfigJson").is_none());
+
+        // Web preparation retains execution bindings without any full-book
+        // bodies. The ordinary native workspace contract above is unchanged.
+        let execution = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/workspace?view=execution",
+                        snapshot.project_id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(execution.status(), StatusCode::OK);
+        let execution: serde_json::Value =
+            serde_json::from_slice(&to_bytes(execution.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(execution["chapters"][0]["text"], "");
+        assert!(
+            execution["chapters"][0]["currentRewrite"]
+                .get("text")
+                .is_none()
+        );
+        assert!(execution["snapshot"]["configJson"].is_string());
+
+        let checkpoint: RewriteCheckpointUpsert = serde_json::from_value(json!({
+            "projectId": snapshot.project_id, "sourceId": source.id, "sourceRevision": source_revision.revision,
+            "splitRevision": split_revision.revision, "chapterId": "chapter-1", "windowId": "window-observer",
+            "kind": "scene", "status": "failed", "retryCount": 4, "structuralFingerprint": "observer-test",
+            "generationContext": {"privatePrompt": "must not be transferred"}, "error": {"message": "provider fixture failure"}
+        })).unwrap();
+        storage.upsert_rewrite_checkpoint(&checkpoint).unwrap();
+        let observer_state =
+            AppState::new(RuntimeService::with_storage(HostKind::Web, storage.clone()));
+        let activity = web_activity::read(&observer_state, snapshot.project_id).unwrap();
+        assert_eq!(activity["chapters"].as_array().unwrap().len(), 2);
+        assert!(
+            activity["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|task| task["chapterId"] == "chapter-1"
+                    && task["message"] == "provider fixture failure")
+        );
+        assert!(!activity.to_string().contains("must not be transferred"));
+        assert!(!activity.to_string().contains("Chapter 1\\nold"));
+        storage
+            .upsert_rewrite_checkpoint(&RewriteCheckpointUpsert {
+                status: "running".to_owned(),
+                error: None,
+                ..checkpoint
+            })
+            .unwrap();
+        let activity = web_activity::read(&observer_state, snapshot.project_id).unwrap();
+        assert!(
+            !activity["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|task| task["stage"] == 4),
+            "a stale running checkpoint is not a live provider request"
+        );
 
         let paged = app
             .clone()

@@ -1,0 +1,123 @@
+import { WebTaskMonitor, stageStatus, taskFailureMessage, type WebTaskState, type WebActivity } from "./web-task-monitor";
+
+type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
+const stageName = (stage: number) => ({ 2: "内容总结", 3: "场景识别", 4: "AI改写" })[stage] ?? "任务";
+
+/** Mounted only by the authenticated browser host. Native markup and layout
+ * keep their existing task display and local event transport. */
+export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJson, observed?: (activity?: WebActivity) => void) {
+  const win = frame.contentWindow, doc = frame.contentDocument;
+  if (!win || !doc) return () => undefined;
+  let projectId = "", monitor: WebTaskMonitor | undefined;
+  let state: WebTaskState = { loading: true };
+  let signatures = new Map<string, string>();
+  const commands = new Map<string, string>();
+  const panel = doc.createElement("section"); panel.className = "renovel-web-task-status";
+  panel.setAttribute("aria-label", "云端任务状态");
+  const notice = doc.createElement("div"); notice.setAttribute("role", "status"); notice.hidden = true;
+  notice.style.cssText = "position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99999;max-width:calc(100% - 32px);width:max-content;padding:12px 16px;border-radius:10px;background:#252735;color:#fff;box-shadow:0 4px 20px #0006;font-size:14px;overflow-wrap:anywhere;pointer-events:none";
+  doc.body.append(notice);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const style = doc.createElement("style");
+  style.textContent = `.renovel-web-task-status{margin:12px 0;padding:14px 16px;border:1px solid var(--border-color,rgba(148,163,184,.3));border-radius:12px;background:var(--bg-secondary,#202126);color:var(--text-primary,#eee);font-size:14px;line-height:1.6;overflow-wrap:anywhere}.renovel-web-task-status p{margin:4px 0}.renovel-web-task-status summary{cursor:pointer;color:#fb918b}.renovel-web-task-status ul{padding-left:20px;margin:6px 0;max-height:210px;overflow:auto}.renovel-web-task-status [data-connection-error]{color:#f6c177}html[data-renovel-web-tasks] .active-task-logs{display:none}`;
+  doc.head.append(style);
+  const post = (event: string, payload: unknown) => win.postMessage({ type: "renovel:workbench:event", event, payload }, window.location.origin);
+  const paragraph = (text: string, attribute?: string) => { const p = doc.createElement("p"); p.textContent = text; if (attribute) p.setAttribute(attribute, ""); return p; };
+  const render = () => {
+    if (!projectId) return;
+    // The route container is replaced by Vue; reattach this small independent
+    // observer without remounting the workbench or disrupting its scroll.
+    const target = doc.querySelector(".workspace-main");
+    if (!target) return;
+    if (!panel.isConnected) target.insertBefore(panel, target.querySelector(".workspace-content"));
+    doc.documentElement.setAttribute("data-renovel-web-tasks", "");
+    const detailsOpen = panel.querySelector("details")?.open ?? false;
+    const failureScroll = panel.querySelector("[data-task-failures]")?.scrollTop ?? 0;
+    const children: HTMLElement[] = [];
+    children.push(paragraph(state.loading ? "正在同步云端任务状态…" : state.error ?? `云端任务 · ${new Date(state.updatedAt ?? Date.now()).toLocaleTimeString()} 更新`, state.error ? "data-connection-error" : "data-task-updated"));
+    if (state.error && state.updatedAt) children.push(paragraph(`以下为 ${new Date(state.updatedAt).toLocaleTimeString()} 的最近状态`));
+    for (const message of commands.values()) children.push(paragraph(message, "data-command-state"));
+    if (state.activity) {
+      const { chapters, tasks } = state.activity;
+      const completed = (key: "summaryStatus" | "identificationStatus" | "rewriteStatus") => chapters.filter(row => stageStatus(row[key]) === "completed").length;
+      children.push(paragraph(`共 ${chapters.length} 章 · 总结 ${completed("summaryStatus")} · 识别 ${completed("identificationStatus")} · 改写 ${completed("rewriteStatus")}`));
+      const active = tasks.filter(task => ["running", "queued", "retrying"].includes(task.status));
+      children.push(paragraph(active.length ? "当前任务" : state.activity.runStatus === "paused" ? "任务已暂停，已完成结果已保留" : "暂无正在执行的模型请求"));
+      const list = doc.createElement("ul"); list.setAttribute("data-active-tasks", "");
+      const activeGroups = new Map<string, { task: typeof tasks[number]; count: number }>();
+      for (const task of active) {
+        const key = `${task.stage}:${task.chapterId}:${task.kind ?? ""}`;
+        const group = activeGroups.get(key); if (group) group.count++; else activeGroups.set(key, { task, count: 1 });
+      }
+      for (const { task, count } of activeGroups.values()) {
+        const row = doc.createElement("li"); row.textContent = `${stageName(task.stage)} · ${task.chapterTitle || task.chapterId}${task.kind === "allocation" ? " · 字数规划" : task.kind === "scene" ? ` · ${count} 个场景请求` : ""} · ${task.status === "running" ? "进行中" : "等待执行"}`; list.append(row);
+      }
+      if (active.length) children.push(list);
+      const failures = new Map<string, typeof tasks[number]>();
+      for (const task of tasks.filter(task => stageStatus(task.status) === "error")) {
+        const key = `${task.stage}:${task.chapterId}`; if (!failures.has(key)) failures.set(key, task);
+      }
+      if (failures.size) {
+        const recent = failures.values().next().value!;
+        children.push(paragraph(`最近失败 · ${recent.chapterTitle || recent.chapterId}：${taskFailureMessage(recent.message)}`));
+        const details = doc.createElement("details"); details.open = detailsOpen;
+        const summary = doc.createElement("summary"); summary.textContent = `失败信息（${failures.size} 项）`; details.append(summary);
+        const errors = doc.createElement("ul"); errors.setAttribute("data-task-failures", "");
+        for (const task of failures.values()) { const row = doc.createElement("li"); row.textContent = `${stageName(task.stage)} · ${task.chapterTitle || task.chapterId}：${taskFailureMessage(task.message)}`; errors.append(row); }
+        details.append(errors); children.push(details);
+      }
+    }
+    panel.replaceChildren(...children);
+    const failureList = panel.querySelector("[data-task-failures]"); if (failureList) failureList.scrollTop = failureScroll;
+  };
+  const changed = (next: WebTaskState) => {
+    state = next;
+    if (state.activity) {
+      observed?.(state.activity);
+      const fresh = new Map<string, string>();
+      for (const chapter of state.activity.chapters) for (const [stage, status] of [[2, chapter.summaryStatus], [3, chapter.identificationStatus], [4, chapter.rewriteStatus]] as const) {
+        const key = `${chapter.id}:${stage}`, value = stageStatus(status); fresh.set(key, value);
+        // One project aggregate event refreshes the visible chapter index;
+        // individual deltas keep the selected chapter and counters current.
+        if (signatures.size && signatures.get(key) !== value) post("pipeline-chapter-status", { projectId, chapterId: chapter.id, stage, status: value, timestamp: new Date().toISOString() });
+      }
+      signatures = fresh;
+    }
+    render();
+  };
+  const route = () => {
+    const next = /^#\/progress\/([^/?]+)/.exec(win.location.hash)?.[1] ?? "";
+    if (next === projectId) { render(); return; }
+    monitor?.stop(); monitor = undefined; panel.remove(); doc.documentElement.removeAttribute("data-renovel-web-tasks");
+    observed?.();
+    projectId = next; signatures = new Map(); commands.clear(); state = { loading: true };
+    if (projectId) { monitor = new WebTaskMonitor(request, projectId, changed); if (!doc.hidden) monitor.start(); render(); }
+  };
+  const visibility = () => { if (doc.hidden) monitor?.stop(); else { monitor?.start(); render(); } };
+  const refresh = () => { if (!doc.hidden) void monitor?.refresh(); };
+  const message = (event: MessageEvent) => {
+    if (event.origin !== window.location.origin || event.source !== window || event.data?.type !== "renovel:workbench:event" || event.data.payload?.projectId !== projectId) return;
+    if (event.data.event === "web-command-state") {
+      const { key, pending, message } = event.data.payload;
+      if (pending) commands.set(key, message); else commands.delete(key);
+      if (!pending && event.data.payload.error) commands.set(key, `操作失败：${event.data.payload.error}`);
+      if (pending || event.data.payload.error) {
+        notice.textContent = pending ? message : `操作失败：${event.data.payload.error}`; notice.hidden = false;
+        clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { notice.hidden = true; }, 6000);
+      }
+      render(); refresh();
+    }
+    if (["pipeline-error", "pipeline-retry", "pipeline-chapter-status"].includes(event.data.event)) refresh();
+  };
+  // Vue Router uses history.pushState for hash routes, which does not fire a
+  // hashchange event. Its DOM replacement is the other navigation boundary.
+  const observer = new MutationObserver(() => {
+    const next = /^#\/progress\/([^/?]+)/.exec(win.location.hash)?.[1] ?? "";
+    if (next !== projectId) route(); else if (!panel.isConnected) render();
+  });
+  observer.observe(doc.body, { childList: true, subtree: true });
+  win.addEventListener("hashchange", route); win.addEventListener("message", message);
+  doc.addEventListener("visibilitychange", visibility); window.addEventListener("focus", refresh);
+  route();
+  return () => { monitor?.stop(); observed?.(); observer.disconnect(); clearTimeout(noticeTimer); notice.remove(); panel.remove(); style.remove(); doc.documentElement.removeAttribute("data-renovel-web-tasks"); win.removeEventListener("hashchange", route); win.removeEventListener("message", message); doc.removeEventListener("visibilitychange", visibility); window.removeEventListener("focus", refresh); };
+}

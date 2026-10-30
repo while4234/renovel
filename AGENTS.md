@@ -37,6 +37,12 @@ repository.
   chapter text, settings saves and background jobs. Keep Web transport/cache
   policy separate from native resource lifetimes; never retry a mutation just
   because a proxy interrupted its response. See `docs/deployment/web-loading.md`.
+- Web task observation must refresh lightweight server state independently of
+  provider calls and scheduler preparation. Preserve failure causes across
+  navigation/devices, distinguish stale reads from task failures, acknowledge
+  Start/Retry immediately, deduplicate pending commands, and stop observers on
+  leave. Do not download a whole novel or unrelated rewrite checkpoints to
+  prepare a single-chapter retry. Keep these Web lifetimes out of native UI.
 
 ## Build and acceptance
 

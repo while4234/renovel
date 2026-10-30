@@ -38,6 +38,8 @@ use uuid::Uuid;
 const SCHEMA_VERSION: i64 = 29;
 const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 29;
 mod chapter_index;
+mod rewrite_activity;
+pub use rewrite_activity::RewriteActivity;
 mod model_image_capabilities;
 use model_image_capabilities::{
     model_config_with_image_capability, refresh_image_model_capabilities,

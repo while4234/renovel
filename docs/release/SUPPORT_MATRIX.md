@@ -15,11 +15,22 @@ The ignored `20261030-v1.0.5-merge-output` batch contains artifact hashes, nativ
 matrices, exports and actual public-network receipts. Publication status and
 exact-commit CI are maintained in the handoff and Git notes.
 
+## Web task refresh follow-up (2026-10-30)
+
+Authenticated Web now observes task metadata independently of model requests,
+shows persisted failure causes and connection-status timestamps, and acknowledges
+retries immediately. Public mobile/desktop browser checks cover navigation,
+paused tasks, failure visibility and retry preparation. No further generation
+tests follow the user's confirmation of quota exhaustion. Native 1.0.5 packages
+and layouts remain unchanged; compatibility regressions cover the Web guards.
+See the loading audit and final receipts for measured latency and the remaining
+browser-owned execution limit.
+
 ## Current Web parity audit (2026-10-30)
 
 See [the three-platform feature comparison](web-parity-2026-10-30.md) for current
 Web fixes, actual HTTPS/browser evidence and native-only exceptions. Windows and
-Android 1.0.4 remain delivered; this Web-only change does not replace their
+Android 1.0.5 are delivered; subsequent Web-only changes do not replace their
 packages. Web configuration import/export and durable credentials now have
 equivalent implementations; Web settings use server-managed updates. The table
 below is historical first-release evidence, not the current native release status.

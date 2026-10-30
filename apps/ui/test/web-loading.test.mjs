@@ -11,8 +11,65 @@ const { createIllustrationBridge } = await load('illustration-bridge');
 const { createWorkbenchBridge } = await load('workbench-bridge');
 const { createWebRequestLoader } = await load('web-request-loader');
 const { WebRevisionCache } = await load('web-revision-cache');
+const { WebTaskMonitor } = await load('web-task-monitor');
 const key = (assetId = 'a', thumbnail = false) => ({ projectId: '11111111-1111-4111-8111-111111111111', assetId, thumbnail });
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+
+test('Web progress reads independently, coalesces ticks and fences navigation responses', async () => {
+  const gate = deferred(); const states = []; let calls = 0;
+  const monitor = new WebTaskMonitor(async (url, init) => { calls++; assert.ok(url.endsWith('/activity')); assert.equal(init.cache, 'no-store'); return gate.promise; }, 'one', value => states.push(value));
+  monitor.start(); await monitor.refresh(); assert.equal(calls, 1);
+  monitor.stop(); gate.resolve({ projectId: 'one' }); await new Promise(r => setImmediate(r));
+  assert.equal(states.length, 0, 'a late response cannot repopulate the old project');
+});
+
+test('Web progress preserves the last confirmed status during a read failure and recovers', async () => {
+  const states = []; let fail = false;
+  const monitor = new WebTaskMonitor(async () => { if (fail) throw Error('502'); return { projectId: 'one', tasks: [{ status: 'error', message: 'provider failure' }] }; }, 'one', value => states.push(value));
+  try {
+    monitor.start(); await new Promise(r => setImmediate(r));
+    fail = true; await monitor.refresh();
+    assert.equal(states.at(-1).activity.tasks[0].message, 'provider failure');
+    assert.match(states.at(-1).error, /状态暂未更新/);
+    fail = false; await monitor.refresh(); assert.equal(states.at(-1).error, undefined);
+  } finally { monitor.stop(); }
+});
+
+test('Web retry acknowledges immediately, coalesces double clicks and never reads the full book', async () => {
+  const previous = globalThis.window;
+  globalThis.window = { location: { origin: 'https://fixture.test' } };
+  const gate = deferred(), events = []; let calls = 0;
+  try {
+    const bridge = createWorkbenchBridge({ authFetch: async () => Response.json({}), iframe: () => ({ contentWindow: { postMessage: event => events.push(event) } }), requestJson: async url => {
+      calls++; assert.equal(url, '/api/projects/one/workspace?view=execution'); return gate.promise;
+    } });
+    const first = bridge.invoke('retry_failed', { projectId: 'one', rewriteOnly: true });
+    const second = bridge.invoke('retry_failed', { projectId: 'one', rewriteOnly: true });
+    assert.equal(first, second); assert.equal(calls, 1);
+    assert.equal(events[0].event, 'web-command-state'); assert.equal(events[0].payload.pending, true);
+    gate.resolve({ chapters: [] });
+    assert.equal((await first).success, false);
+    assert.match(events.at(-1).payload.error, /没有可重试/);
+  } finally { globalThis.window = previous; }
+});
+
+test('Web observed failures drive chapter retry affordances without changing native state', async () => {
+  const previous = globalThis.window;
+  try {
+    for (const native of [false, true]) {
+      globalThis.window = { location: { origin: 'https://fixture.test' }, ...(native ? { __TAURI_INTERNALS__: {} } : {}) };
+      const bridge = createWorkbenchBridge({ authFetch: async () => Response.json({}), requestJson: async () => ({ snapshot: {}, source: {}, split: {}, chapters: [{ id: 'one', title: '第一章', needsRewrite: true }] }) });
+      bridge.observeWebActivity('project', [{ chapterId: 'one', chapterTitle: '第一章', stage: 4, status: 'error', message: 'provider quota fixture' }]);
+      const response = await bridge.invoke('list_chapters', { projectId: 'project' });
+      assert.equal(response.success, true);
+      assert.equal(response.data.chapters[0].stageStatus[4].status, native ? 'pending' : 'error');
+      if (!native) assert.equal(response.data.chapters[0].stageStatus[4].message, 'provider quota fixture');
+      bridge.observeWebActivity('');
+      const cleared = await bridge.invoke('list_chapters', { projectId: 'project' });
+      assert.equal(cleared.data.chapters[0].stageStatus[4].status, 'pending');
+    }
+  } finally { globalThis.window = previous; }
+});
 
 test('chapter cache reuses index-confirmed revisions, revalidates stale observations and rejects late writes', async () => {
   let now = 0, reads = 0; const cache = new WebRevisionCache(() => now, 1000, 2);

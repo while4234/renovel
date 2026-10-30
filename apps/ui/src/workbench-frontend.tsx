@@ -3,6 +3,7 @@ import { createWorkbenchBridge, type WorkbenchBridge } from "./workbench-bridge"
 import { isAndroidRuntime, isNativeRuntime, nativeInvoke } from "./native";
 import { workbenchEntry } from "./workbench-entry";
 import { listen } from "@tauri-apps/api/event";
+import { installWebTaskStatus } from "./web-task-status";
 
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
 type AuthFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -18,6 +19,16 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
   const frameRef = useRef<HTMLIFrameElement>(null);
   const entryRef = useRef(workbenchEntry(window.location.hash, !isNativeRuntime()));
   const bridgeRef = useRef<WorkbenchBridge | undefined>(undefined);
+  useEffect(() => {
+    if (isNativeRuntime()) return;
+    const frame = frameRef.current;
+    if (!frame) return;
+    let stop: (() => void) | undefined;
+    const load = () => { stop?.(); stop = installWebTaskStatus(frame, requestJson, activity => bridgeRef.current?.observeWebActivity(activity?.projectId ?? "", activity?.tasks)); };
+    frame.addEventListener("load", load);
+    if (frame.contentDocument?.readyState === "complete") load();
+    return () => { frame.removeEventListener("load", load); stop?.(); };
+  }, [requestJson]);
   useEffect(() => {
     if (!isNativeRuntime()) return;
     let disposed = false;

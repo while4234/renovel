@@ -19,6 +19,9 @@ Web-only transport, retention and component lifetimes.
 | Inline illustrations (`illustration-reader.ts`, bridge) | Same Web asset cache | Reader text appears before optional illustrations. Placement/order metadata is reread, so removing a placement is visible without deleting its reusable asset. |
 | Skin wallpaper / model-card background (`packages/skin/src/runtime.ts`, `crop.ts`, settings-center) | IndexedDB local skin blob; applied image identity already avoids repeat decoding/application | No cloud download on navigation. Release old local preview URLs after crop/replacement/dialog close. The iframe reuses the host wallpaper. |
 | Image jobs / batch progress | Durable jobs remain on server; one document-level poller survives closing panels | Existing poller prevents overlapping requests, polls active jobs at 2.5 s and idle lists at 15 s; errors retry without deleting jobs. Panel effects unsubscribe on unmount. Do not cache a completed-looking status indefinitely. |
+| Project task progress (`web-task-monitor.ts`, `web-task-status.ts`) | Current project's last confirmed metadata and failures, independently of provider requests | Authenticated Web activity projection: 2 s after each settled read, one request at a time, 8 s timeout and 5 s reconnect delay. Suspend when hidden; stop/abort on navigation; refresh on return/focus. Failed reads retain prior state and timestamp. No manuscript, prompt or replacement blobs. |
+| Rewrite failures / Retry | Durable per-scene errors on server; current-project observation updates chapter retry affordances | Actual provider request guards distinguish live work from stale running checkpoints. Show latest failure and expandable history; preserve scroll position. Immediate viewport feedback; duplicate identical pending commands share one promise. Single-chapter retries read only that chapter's checkpoints. |
+| Start / retry preparation | Metadata for the active preparation, without a permanent configuration cache | Web execution view retains model/template bindings but excludes book bodies/history. Independent model/index and settings reads overlap; reuse source-bound run/skip metadata. Native requests remain unchanged. |
 | Novel uploads / split preview | One pending upload/preview per source; compact chapter boundaries | Confirm against immutable source bytes on server. Cancel wizard deletes its draft; source upload deduplication does not create a second project. |
 | Config bundles / temporary file selection | Only the active operation | Password/key content is not added to these caches. Do not repeat a successful import. |
 | Authentication | Existing mounted workbench and unsaved fields during re-login | 401 requests trigger re-login; no automatic repeat of writes. Browser close/reload clears session object URLs and in-memory text. |
@@ -28,6 +31,28 @@ The image budget is a bound on **idle** retained content, not a promise that all
 images forever remain in memory. Visible leases can exceed it; once released,
 LRU eviction resumes. Browsers may evict their own disk cache. No new service
 worker or offline copy of credentials/manuscripts is introduced.
+
+## Web task observation acceptance (2026-10-30)
+
+The actual HTTPS mobile browser showed a paused 457-chapter project with 29
+summaries, 29 identifications, seven published rewrites and 12 persisted rewrite
+failures. Update responses arrived about every 2.45 seconds on the tested
+connection. Leaving for model management stopped activity requests; returning
+loaded current state. Connection-failure fixtures retain confirmed errors and
+show a separate stale-status warning.
+
+Retry feedback appeared in 59–71 ms (browser acknowledgement, not model
+completion). The first model request moved from 20.313 s to 11.156 s after reducing
+preparation reads. These individual samples are not latency guarantees. One
+same-operation origin diagnostic confirmed an upstream provider HTTP 500. The
+user confirmed exhausted quota and asked to stop investigating it; no further
+provider/generation tests are required. Quota rejection is not a Web defect.
+
+Native 1.0.5 binaries and layout are unchanged by this follow-up. The activity
+endpoint is registered only on the authenticated Web router; native runtimes do
+not install the observer. Browser reload/closure still ends the browser-owned
+rewrite coordinator: this change improves observation and preparation, not
+server-side execution ownership or offline operation.
 
 ## Proxy requirements
 

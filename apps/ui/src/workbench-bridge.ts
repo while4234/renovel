@@ -1322,6 +1322,7 @@ type BridgeOptions = {
 
 export function createWorkbenchBridge(options: BridgeOptions) {
   const compactWebImport = !isNativeRuntime();
+  const executionWorkspacePath = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/workspace${compactWebImport ? "?view=execution" : ""}`;
   const readCache = createWorkbenchReadCache(options.requestJson, Date.now, !isNativeRuntime());
   const illustrationBridge = createIllustrationBridge(options.requestJson, options.authFetch);
   const catalogCoverUrls = new Map<string, { assetId: string; url: string }>();
@@ -2053,8 +2054,30 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // separate from the per-chapter outcome map: the former answers whether the
   // user may continue to merge, while the latter drives retry affordances.
   const rewriteBatchTerminal = new Map<string, boolean>();
+  let webObservedProject = "";
+  let webObservedOutcomes = new Map<string, Record<string, unknown>>();
+  const observeWebActivity = (projectId: string, tasks: unknown[] = []): void => {
+    if (!compactWebImport) return;
+    const previous = projectId === webObservedProject ? webObservedOutcomes : new Map<string, Record<string, unknown>>();
+    const next = new Map<string, Record<string, unknown>>();
+    for (const raw of tasks) {
+      const task = record(raw), chapterId = stringValue(task.chapterId);
+      if (task.stage !== 4 || !chapterId || !["error", "running"].includes(stringValue(task.status))) continue;
+      const existing = next.get(chapterId);
+      if (!existing || task.status === "running") next.set(chapterId, { status: task.status, message: task.message, chapterTitle: task.chapterTitle });
+    }
+    webObservedProject = projectId; webObservedOutcomes = next;
+    for (const chapterId of new Set([...previous.keys(), ...next.keys()])) {
+      const outcome = next.get(chapterId);
+      if (JSON.stringify(previous.get(chapterId)) === JSON.stringify(outcome)) continue;
+      emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: outcome?.status ?? "pending", ...outcome }, true);
+    }
+  };
   const applyRewriteOutcome = (projectId: string, chapter: Record<string, unknown>): Record<string, unknown> => {
-    const outcome = rewriteChapterOutcomes.get(projectId)?.get(stringValue(chapter.id));
+    const chapterId = stringValue(chapter.id);
+    const local = rewriteChapterOutcomes.get(projectId)?.get(chapterId);
+    const observed = projectId === webObservedProject ? webObservedOutcomes.get(chapterId) : undefined;
+    const outcome = local && ["running", "queued"].includes(stringValue(local.status)) ? local : observed ?? local;
     if (!outcome) return chapter;
     const stageStatus = { ...record(chapter.stageStatus), 4: { ...record(record(chapter.stageStatus)[4]), ...outcome } };
     return { ...chapter, stageStatus, ...(outcome.budget ? { rewriteBudget: outcome.budget } : {}) };
@@ -2238,7 +2261,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     init?: RequestInit,
   ): Promise<{ candidateCount: number; approvedCount: number }> => {
     const workspace = await options.requestJson<Record<string, unknown>>(
-      `/api/projects/${encodeURIComponent(projectId)}/workspace`,
+      executionWorkspacePath(projectId),
       init,
     );
     const snapshot = record(workspace.snapshot);
@@ -2943,7 +2966,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // Legacy workbench commands return {success,data}; the native window plugin
   // is called directly by Tauri's generated wrapper and must return its raw
   // boolean/null payload. Keep the small union explicit at this boundary.
-  const invoke = async (command: string, args: unknown = {}, transportOptions?: Record<string, unknown>): Promise<LegacyResult | boolean | null> => {
+  const invokeCore = async (command: string, args: unknown = {}, transportOptions?: Record<string, unknown>): Promise<LegacyResult | boolean | null> => {
     lastCommand = command;
     commandHistory.push(command);
     if (commandHistory.length > 24) commandHistory.shift();
@@ -4125,7 +4148,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const preservedRewriteOutcomes = rewriteChapterOutcomes.get(projectId);
           await prepareProjectExecutionStart(projectId, true);
           if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
-          const startWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
+          const startWorkspace = await options.requestJson<Record<string, unknown>>(compactWebImport ? executionWorkspacePath(projectId) : `/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           const startSnapshot = record(startWorkspace.snapshot);
           const startConfig = parseJson(startSnapshot.configJson ?? startSnapshot.config_json);
@@ -4296,10 +4319,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const identificationOnly = value.identificationOnly === true;
           const rewriteOnly = value.rewriteOnly === true;
           if (command === "retry_failed" && rewriteOnly && requestedIds.size === 0) {
+            if (compactWebImport && webObservedProject === projectId) for (const [chapterId, outcome] of webObservedOutcomes) {
+              if (outcome.status === "error") requestedIds.add(chapterId);
+            }
             for (const [chapterId, outcome] of rewriteChapterOutcomes.get(projectId) ?? []) {
               if (rewriteFailureStatuses.has(stringValue(outcome.status).toLowerCase())) requestedIds.add(chapterId);
             }
-            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
             for (const chapter of (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record)) {
               if (isTechnicalRewriteFailure(record(chapter.currentRewrite ?? chapter.current_rewrite))) requestedIds.add(stringValue(chapter.id));
             }
@@ -4368,7 +4394,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           if (command === "retry_failed" && rewriteOnly && rewriteExecutions.has(projectId)) {
             const epoch = projectExecutionEpochs.get(projectId);
-            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
             const execution = rewriteExecutions.get(projectId);
             if (projectCancellationFences.has(projectId) || projectExecutionEpochs.get(projectId) !== epoch || execution?.cancelRequested) {
               return failure("任务已暂停，请重新开始后重试", "REWRITE_CANCELLED");
@@ -4408,7 +4434,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           projectCancellationFences.delete(projectId);
           await prepareProjectExecutionStart(projectId, false);
           if (command === "retry_failed" && !rewriteOnly) {
-            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
             const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
             const progress = inspectSummaryProgress(workspace, skippedChapterIds);
             if (!progress.identificationReady) {
@@ -4481,7 +4507,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 requestedIds.add(chapterId);
               }
             }
-            const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+            const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
             const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
             for (const chapter of chapters) {
               const chapterId = stringValue(chapter.id);
@@ -4515,7 +4541,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           });
           if (rewriteReady) {
             try {
-              const refreshedWorkspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+              const refreshedWorkspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
               const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
               rewriteReady = rewriteBatchTerminal.get(projectId) === true
                 || workspaceRewriteIsReady(refreshedWorkspace, skippedChapterIds);
@@ -4791,6 +4817,25 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       try { await releaseCreation?.(); }
       catch (error) { console.error("释放后台创作保护失败", error); }
     }
+  };
+
+  const webCommands = new Map<string, Promise<LegacyResult | boolean | null>>();
+  const invoke = (command: string, args: unknown = {}, transportOptions?: Record<string, unknown>): Promise<LegacyResult | boolean | null> => {
+    if (!compactWebImport || !["start_pipeline", "start_rewrite_stage", "retry_failed", "regenerate_rewrite", "regenerate_summary"].includes(command)) return invokeCore(command, args, transportOptions);
+    const value = record(args);
+    const projectId = stringValue(value.projectId ?? record(value.request).projectId);
+    const key = JSON.stringify([command, projectId, Array.isArray(value.chapterIds) ? [...value.chapterIds].sort() : [], value.rewriteOnly, value.identificationOnly, value.summaryOnly]);
+    const pending = webCommands.get(key);
+    if (pending) return pending;
+    const message = command === "retry_failed" ? "已收到重试请求，正在处理；章节进展会显示在下方。" : "已收到任务请求，正在处理；章节进展会显示在下方。";
+    emit("web-command-state", { projectId, key, pending: true, message }, true);
+    const running = invokeCore(command, args, transportOptions).then(response => {
+      const result = record(response);
+      emit("web-command-state", { projectId, key, pending: false, error: result.success === false ? stringValue(record(result.error).message, "任务请求失败") : undefined }, true);
+      return response;
+    }).finally(() => { if (webCommands.get(key) === running) webCommands.delete(key); });
+    webCommands.set(key, running);
+    return running;
   };
 
   const exportProject = async (projectId: string, summaryOnly: boolean, requestedFormat?: "txt" | "epub"): Promise<string> => {
@@ -5741,7 +5786,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     projectErrorOverrides.delete(projectId);
     const workspace = await requestUntilConnectionRecovers(
       () => options.requestJson<Record<string, unknown>>(
-        `/api/projects/` + encodeURIComponent(projectId) + `/workspace?summaryOnly=true`,
+        compactWebImport ? executionWorkspacePath(projectId) : `/api/projects/` + encodeURIComponent(projectId) + `/workspace?summaryOnly=true`,
       ),
     );
     await loadModelCatalog();
@@ -6767,7 +6812,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const rewriteExecutionOptionsForProject = async (
     projectId: string,
   ): Promise<Pick<RewriteExecution, "autoRetryCount" | "maxConcurrency" | "retryDelayMs">> => {
-    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    // Independent Web reads overlap; absorb the optional settings error here
+    // so it cannot become an unhandled rejection while the workspace loads.
+    const webSettings = compactWebImport ? options.requestJson<{ settings?: Record<string, unknown> }>(`/api/projects/${encodeURIComponent(projectId)}/settings`).catch(() => undefined) : undefined;
+    const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
     const snapshot = record(workspace.snapshot);
     const config = parseJson(snapshot.configJson ?? snapshot.config_json);
     let configuredRetryCount = Math.max(0, Math.min(10, numberValue(
@@ -6780,8 +6828,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // intentionally still carrying the old model/template inputs.
     let settingsConcurrency = Number.NaN;
     try {
-      const settingsResponse = await options.requestJson<{ settings?: Record<string, unknown> }>(`/api/projects/${encodeURIComponent(projectId)}/settings`);
-      const settings = record(settingsResponse.settings);
+      const settingsResponse = webSettings ? await webSettings : await options.requestJson<{ settings?: Record<string, unknown> }>(`/api/projects/${encodeURIComponent(projectId)}/settings`);
+      const settings = record(settingsResponse?.settings);
       const strategy = parseJson(settings.strategyJson ?? settings.strategy_json);
       configuredRetryCount = Math.max(0, Math.min(10, numberValue(
         strategy.autoRetryCount ?? strategy.auto_retry_count,
@@ -6832,8 +6880,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const splitRevision = numberValue(split.revision);
       if (!sourceId || !sourceRevision || !splitRevision) return;
       try {
+        const selectedChapter = compactWebImport && !execution.automatic && execution.chapterIds?.size === 1 ? [...execution.chapterIds][0] : undefined;
         const payload = await request<{ checkpoints?: unknown[] }>(
-          `/api/rewrite/checkpoints?projectId=${encodeURIComponent(projectId)}&sourceId=${encodeURIComponent(sourceId)}&sourceRevision=${sourceRevision}&splitRevision=${splitRevision}`,
+          `/api/rewrite/checkpoints?projectId=${encodeURIComponent(projectId)}&sourceId=${encodeURIComponent(sourceId)}&sourceRevision=${sourceRevision}&splitRevision=${splitRevision}${selectedChapter ? `&chapterId=${encodeURIComponent(selectedChapter)}` : ""}`,
         );
         const checkpoints = new Map<string, DurableRewriteCheckpoint>();
         for (const raw of payload.checkpoints ?? []) {
@@ -7218,8 +7267,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
     try {
       ensureActive();
-      await loadModelCatalog();
-      const workspace = await request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+      const workspace = compactWebImport
+        ? (await Promise.all([request<Record<string, unknown>>(executionWorkspacePath(projectId)), loadModelCatalog()]))[0]
+        : (await loadModelCatalog(), await request<Record<string, unknown>>(executionWorkspacePath(projectId)));
       const snapshot = record(workspace.snapshot);
       const snapshotConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
       retryLimit = Math.max(0, Math.min(10, numberValue(execution.autoRetryCount ?? snapshotConfig.autoRetryCount, 3)));
@@ -7228,11 +7278,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const rewriteRetryDelayMs = execution.retryDelayMs
         ?? retryDelayMsFromConfig(parseJson(snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig));
       execution.retryDelayMs = rewriteRetryDelayMs;
-      const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
+      const skippedChapterIds = compactWebImport && Array.isArray(workspace.summarySkipChapterIds)
+        ? new Set(workspace.summarySkipChapterIds.map(id => stringValue(id)).filter(Boolean))
+        : await readSummarySkipChapterIds(options.requestJson, projectId);
       const source = record(workspace.source);
       const split = record(workspace.split);
       await hydrateDurableRewriteCheckpoints(source, split);
-      const runs = await request<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
+      const runs = compactWebImport && stringValue(record(workspace.summaryRun).id)
+        ? { runs: [workspace.summaryRun] }
+        : await request<{ runs?: unknown[] }>(`/api/projects/${encodeURIComponent(projectId)}/summary-runs`);
       const run = record((runs.runs ?? []).at(-1));
       if (!stringValue(run.id)) throw new Error("请先完成内容总结");
       const candidates = await request<{ candidates?: unknown[] }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/scene-candidates`);
@@ -8447,6 +8501,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
   return {
     invoke,
+    observeWebActivity,
     get lastCommand() { return lastCommand; },
     get lastError() { return lastError; },
     get commandHistory() { return [...commandHistory]; },

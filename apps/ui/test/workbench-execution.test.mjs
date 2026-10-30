@@ -3748,6 +3748,10 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
     assert.equal(result.success, true);
   } finally {
     for (const releases of releaseByChapter.values()) releases.splice(0).forEach((release) => release());
+    // A failed timing assertion must not wait forever for a later gated
+    // chapter. Cancel admission before awaiting cleanup, preserving the
+    // original assertion so full-suite contention is reported as a failure.
+    if (published.size < chapterIds.length) await bridge.invoke("cancel_pipeline", { projectId });
     await execution.catch(() => undefined);
   }
 });
