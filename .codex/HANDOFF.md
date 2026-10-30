@@ -1,28 +1,48 @@
 # Project Handoff
 
 Last updated: 2026-10-30 Asia/Shanghai
-Project root: D:/workspace/reNovel
-Branch: main
-Status: delivered; cleanup deferred at user request
+Project root: repository checkout
+Branch: codex/web-parity-publish
+Status: Web deployed and local acceptance passed; exact publication CI pending.
+
+## Current Goal
+Bring authenticated Web into parity with desktop/Android for common features, fix the reported TXT import, model configuration and Web settings issues, and enforce future three-platform audits in AGENTS.md.
 
 ## Current Position
-MeloTTS is the fourth downloadable voice package in1.0.4. Published source 5558638603e217fe8adb6f91a2701c562d90f210; application source 1f050ec969b32e824a41fd135de3170cb218d964 passed exact CI https://github.com/while4234/renovel/actions/runs/40983773787. Stable releases: https://github.com/while4234/renovel-releases/releases/tag/v1.0.4 and https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.4 (Gitee1255094). All8attachments per source anonymously hash-verified; both latest manifests resolve1.0.4. Installed Windows gitee/github/auto discovery passed and original source restored. Final release-tooling check:ci passed UI348/130optional skips,skin26,Rust554/1existing ignored. Release-source CI https://github.com/while4234/renovel/actions/runs/40985225768 and final documentation CI terminal results are retained in published-ci.json/docs-ci.json/delivery-final.json.
-User explicitly requested the publish-first rule in root AGENTS.md. It now permits publication before pending full/remote CI using --publish-before-ci, while keeping native readiness/signature/hash checks and refusing known failed checks. Tooling-only changes reuse verified native packages with a refreshed source digest. Post-publication checks remain mandatory.
+- Web source committed locally as 52f4825; equivalent publishable source is 407a303 on an isolated branch rooted at origin/main. The prior local-only maintenance commit 0f0c58a must remain unpushed.
+- Windows/Android production packages remain 1.0.4, with no new native builds or package publication in this Web-only task. Existing native release records remain in GIT_NOTES.md.
+- Web UI/server deployed. The final UI refresh did not restart the API or invalidate users' sessions. HTTPS login and HTTP 308 redirect passed; origin/CSRF checks remain enforced.
+- The user confirmed successful configuration import and explicitly forbade repeating it. Agent performed zero imports. Do not re-import the supplied package or reset model/default data.
 
-## Implementation / Artifacts
-- Official vits-melo-tts-zh_en, one female voice, speaker0/original ZH, MIT,44.1kHz; archive167006755bytes, SHA256e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514, reserve200000000bytes. English limited to bundled lexicon.
-- VITS dict loading; catalogue descriptions/tags;320x280voice-note scrolling fix. Original3models/default retained; production installers contain speech runtime without weights.
-- NSIS d52803c81bc83f47d8c084d2cd1411e84a3a41c618247e67be75e795437753dd; production APK856538fcf9f1d87eaaddf4c9d2960fc5de4c73f54e95bdf143ac938504156d35. SourceDigest f8396cc7186b279333f36b07eea437febd7c8c1cb0f2c01f125423b1fef6d100.
-- UI-onlyAPK1902185ec46c738ac488b85fcd2c0e74cd2a67c37f6949dd387754d7868d101e was never published. Native artifact hashes unchanged by subsequent release-tooling edits.
+## Recent Actions
+- Web TXT wizard automatically previews, displays errors, coalesces upload/preview requests and transfers metadata instead of repeatedly sending all source text. Confirm resolves validated boundaries against immutable source bytes.
+- Web model/prompt pages expose encrypted configuration import/export with shared v3 format, legacy imports and remapped default bindings.
+- Standalone server persists model keys through the host OS credential store; session expiry preserves the mounted workbench and unsaved fields for re-login.
+- Web settings omit native version/update controls. Web layout follows sidebar transitions, and settings deep links use a valid workbench route.
+- AGENTS.md and docs/release/web-parity-2026-10-30.md record three-surface parity and native-only exceptions.
+
+## Changed / Relevant Files
+- apps/server/src/{config_bundle,split_transfer,web_credentials}.rs: encrypted export, compact split transport and OS credentials.
+- apps/ui/src/{App,workbench-bridge,workbench-entry}.* and public/workbench/: Web auth/import/settings adapters.
+- apps/ui/test/web-parity-ui.test.mjs, web-txt-import.test.mjs and desktop-bundle.test.mjs: browser/contract/native compatibility regressions.
+- docs/deployment/web.md, docs/release/SUPPORT_MATRIX.md, AGENTS.md: deployment and parity requirements.
 
 ## Validation
-- Evidence .codex/acceptance-image/20261030-v1.0.4-melotts. Windows actual download/cancel/retry/install, preview,6narration segments,repair,upgrade/restart passed.12projects/19providers preserved;3listeningJSONfiles restored byte-identically; Melo retained with no autoplay.
-- Windows41screenshots use actual installed WebView2 controller bounds inside maximized2560x1392host, not OS-window resizing. Android UI-only42screenshots use real absent state plus a read-only ready-state fixture for the voice chooser.5sizes x4themes and320x280note;44/44px input visibility both targets. Android390x844restored.
-- Full final local gate: UI348passed/130optional browser skips,skin26,Rust554/1existing ignored,0failed. Release checks/package passed; release-tooling9targeted tests passed. Publication-time pending status preserved in acceptance-at-publication.json.
-- Final exact CI and owned-debug shutdown are recorded in delivery-final.json. App source CI passed before publication; release-tooling and documentation CI are followed after publication under the new rule. Repair any failing result rather than weakening assertions.
+- Final npm.cmd run check:ci passed: UI357 passed/133 optional skips, skin26 passed; Rust counts and exact CI completion are retained in the ignored final receipt.
+- Explicit Chrome Web regression and skin tests:13 passed/0 skipped; screenshots cover11 desktop/mobile/keyboard-height viewport sizes. These are browser checks, not native Android acceptance.
+- Actual authenticated public Web: original UTF-16LE novel automatically recognized457 chapters; next-step info457 chapters/about1.458million characters. Installed desktop baseline also457; shared parser unchanged.
+- OS credential-store fixture write/reopen/delete passed. Server encrypted export/authentication and native/Web format/default-binding tests passed.
+- User independently confirmed phone login and real configuration import. Production credential restart after that import was not performed; no duplicate import or paid provider generation.
+- Server SHA256 a07f3f5cf1b6a3c6cac7984fe1115acced34ddd798baac6b34121f2915868d4f; UI entry SHA256 dab8151fac09378f3774383f9c6139f2c634c609bcaefce96601f7face56b43b.
+- Evidence: .codex/acceptance-image/20261030-web-parity/; early TXT logs in 20261030-v1.0.5-txt-import (directory name only, not a native release).
 
-## Limits / Follow-up
-- Physical-phone speech/performance/background/upgrade remain user-owned. Known production ONNX ARM translation crash on x86 emulator; no Android speech claim from UI-only acceptance.
-- User prioritizes publication and wants unused files deleted, not compressed. Automatic review rejected generated-cache/old-package deletion with blocked by policy; none deleted. Earlier NTFS compression retained20.6GB logical incremental files in10.3GB and recovered10.1GB, allowing full tests to pass. Cleanup deferred; see cleanup-blocked.json and retention-plan.json.
-- Preserve models, user data, current packages and registered Windows install in20261029-v1.0.1-image-recovery/installed-windows. Intended distribution retention:1.0.4/1.0.3/1.0.2; obsolete1.0.1top-level backups72967260bytes still present. Default cleanup ordering misranks the old-named active installation; do not delete it.
-- Users update through Settings -> App update, then download MeloTTS in 音色与模型. No subagents used. Evidence and model files remain ignored.
+## Blockers / Risks
+- Native-only offline speech, Android foreground service and local LAN discovery are explicitly outside Web equivalence. Same-origin browsers share the cloud database; native databases are not auto-uploaded.
+- Earlier Web builds lost memory-only keys on restart; those keys require re-entry/import. OS account/data-directory changes require credential migration.
+- No auto-start/service installation was added. Existing public deployment depends on the host computer and owned processes continuing to run.
+- Cleanup preview proposed133156255bytes, but counts the old-named active1.0.4 installation as another batch and would drop1.0.2. No deletion applied; retain native1.0.4/1.0.3/1.0.2 and the active installation. Free disk209695911936bytes at preview.
+
+## Next Steps
+1. Push only the isolated accepted branch to origin/main, excluding local-only maintenance/deployment notes.
+2. Follow the CI run for that exact pushed commit to a terminal conclusion and record its URL/result in the local receipt and handoff.
+3. Close test-owned browsers and preserve the user's manually imported configuration.
