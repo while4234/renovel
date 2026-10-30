@@ -1,59 +1,54 @@
 # Project Handoff
 
 Last updated: 2026-10-30 Asia/Shanghai
-Project root: repository checkout
+Project root: C:/Users/RondleLiu/.codex/worktrees/web-parity-publish/reNovel
 Branch: codex/web-parity-publish
-Status: done
+Status: deployed; local and live acceptance complete, exact source CI tracked separately
 
 ## Current Goal
-Deliver shared original-only and illustrated exports in native 1.0.5, and improve authenticated Web loading, task/failure visibility and Retry response. Preserve native layout and the user's existing configuration.
+Keep Web Start/Retry consistent with the shared native executor: reset current failures, retain successful scenes and show the failed scene count/ordinal/cause. Preserve native layout and never repeat configuration import.
 
 ## Current Position
-- Windows and Android signed production 1.0.5 packages are published on both sources; anonymous package hashes and stable update discovery passed:
-  https://github.com/while4234/renovel-releases/releases/tag/v1.0.5
-  https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.5
-- Shared source b24a5a1 passed exact CI https://github.com/while4234/renovel/actions/runs/41010585794.
-- Web-only follow-up 141d4f328055f8bcb7e410204cfdb4e76665f866 is deployed and passed exact CI https://github.com/while4234/renovel/actions/runs/41016803786.
-- Native packages and native layout are unchanged by the Web-only follow-up. Final documentation-commit CI is recorded separately in the ignored evidence receipt.
+- Web scene retry correction is deployed at https://renovel.top, entry index-DDVd0X51.js. Verified candidate and rollback script live in the ignored deployment directory of D:/workspace/reNovel.
+- Full local check:ci passed and copied application files match that tested source byte-for-byte. Exact publication commit/CI terminal result is retained in the ignored final receipt; follow the pushed run to completion.
+- Windows/Android 1.0.5 remain published on GitHub and Gitee. These Web-only guards do not alter native packages/layout or shared retry budgets/queueing.
+- No configuration import; after deployment restart, public login retained 19 model configurations and 15 published chapters.
 
 ## Recent Actions
-- Fixed original-only export statistics and TXT output; illustrated EPUB includes cover and inserted images. Text renders before optional images.
-- Audited Web retention per feature: bounded image/reader/prompt caches, revision validation, request coalescing, bounded read recovery and lightweight settings saves. Proxy empty-chunked-GET truncation was reproduced and corrected in deployment configuration.
-- Added a secure metadata-only activity endpoint and independent observer. It refreshes two seconds after each response, retains confirmed state during read failures, suspends when hidden, stops on leave and refreshes on return/focus.
-- Failure observation updates chapter retry controls and a compact history. Retry immediately acknowledges the click, coalesces duplicate pending commands and prepares only execution metadata and relevant checkpoints.
-- Actual HTTPS testing confirmed persisted rewrite output and a neutral image generation. Configuration was never re-imported; models persisted through server restart.
-- User confirmed exhausted quota explains the remaining generation failures. Further provider diagnosis/generation tests stopped; test-owned browser closed and test task paused.
-- AGENTS.md records desktop/Android/Web parity and Web observation/retention requirements.
+- Added authenticated Web metadata reset scoped to selected failed checkpoints; successful allocation/replacement data is retained. Old activity reads are aborted/fenced after reset.
+- Added scene ordinals/counts from allocation IDs, avoiding prompt/body/replacement downloads. Selected chapter receives errorInfo; panel distinguishes failed chapters from failed scenes.
+- Actual HTTPS read-only acceptance shows 4 failed chapters/5 scenes and specific scene errors. Four viewport checks have zero horizontal overflow.
+- After renewed explicit approval, retried only one failed scene: failed 1 -> pending 1, successful sibling remained 1/2. Only that window reached the provider twice; no allocation/sibling regeneration. Both returned HTTP 502 and the scene returned to failed. Reset/reuse/error reporting passed; provider recovery did not.
+- Existing logs do not establish the detailed upstream 502 cause. No more model calls are authorized by this bounded test; further diagnosis must use existing evidence or a new user instruction.
+- Automatic review initially blocked deployment and then provider testing; each was completed only after the user's explicit authorization and a successful reviewed tool call.
 
 ## Changed / Relevant Files
-- apps/server/src/web_activity.rs; crates/storage/src/rewrite_activity.rs; apps/server/src/lib.rs: secure activity and execution metadata.
-- apps/ui/src/web-task-monitor.ts, web-task-status.ts, workbench-frontend.tsx, workbench-bridge.ts: task observation, command feedback and scoped preparation.
-- apps/ui/test/web-loading.test.mjs, web-parity-ui.test.mjs, workbench-execution.test.mjs: lifecycle, retries, native guards, Chrome route/failure coverage and bounded test cleanup.
-- docs/deployment/web-loading.md; docs/release/1.0.5.md; docs/release/SUPPORT_MATRIX.md; AGENTS.md.
-- Ignored evidence batch: .codex/acceptance-image/20261030-v1.0.5-merge-output/.
+- apps/server/src/web_activity.rs; crates/storage/src/rewrite_activity.rs; apps/server/src/lib.rs: metadata reset, projection and server regression.
+- apps/ui/src/web-task-monitor.ts, web-task-status.ts, workbench-bridge.ts: stale-read fencing, scene errors and native guards.
+- apps/ui/test/web-loading.test.mjs, web-parity-ui.test.mjs, workbench-execution.test.mjs: reset/reuse/failure cases and shared executor fixtures.
+- AGENTS.md; docs/deployment/web-loading.md; docs/release/SUPPORT_MATRIX.md; GIT_NOTES.md.
+- Evidence root: D:/workspace/reNovel/.codex/acceptance-image/20261030-v1.0.5-merge-output/.
 
 ## Validation
-- Final npm.cmd run check:ci passed: UI 374 passed/135 optional browser skips, skin 26 passed, Rust 559 passed/2 ignored; lint, typecheck, contracts and server/UI build passed.
-- Explicit Chrome observer regression passed separately. Actual HTTPS four-size checks had no horizontal overflow; navigation stopped polling and return refreshed state. Latest screenshots: web-task-final-*.
-- Observed progress interval median 2447 ms; retry acknowledgement 59–71 ms. First provider request fell from 20313 ms to 11156 ms in individual before/after samples; these are not completion-time guarantees.
-- Installed Windows original TXT and EPUB with four images passed. Upgrade/reopen preserved projects, model configurations and defaults. Full installed Windows/Android five-size screenshot matrices are in batch/matrix.
-- Android native UI acceptance used the documented emulator-ui build. Production APK was separately rebuilt with the full speech runtime and no bundled model weights; the emulator APK was never published.
-- Windows installer SHA256: a4b8e790742bcdb0ebb3ebcf76c64970edd55375d36dd87aa73b870272606898.
-- Android production APK SHA256: 91d5e07a0715f6a4435c7043d3880a9bcb25c67621a99e1ad4121314cf4bd4aa.
-- Deployed server SHA256: 88b1bac56c3f1d17faec7e3d69a0bcb48a9922a6bd36f0d27ca3763685a1b586.
-- Deployed UI entry SHA256: 7e594599a6636dfd1dd5893a02bfb8e0008ab2b11f770a40bd23f985710057d7; entry index-Bcorzfgi.js.
-- Reviewed acceptance cleanup reclaimed 133156255 bytes, retaining delivered 1.0.5/1.0.4/1.0.3 and the active installation in an older-named batch. Extra obsolete 1.0.1 backup deletion was rejected by automatic approval review with only "blocked by policy"; those backups remain. Free disk after cleanup: 198356013056 bytes.
+- check:ci passed: UI 376 passed/135 optional skips, skin 26 passed, Rust 559 passed/2 ignored; lint/typecheck/contracts/server+UI build passed. Log web-scene-retry-check-ci.log.
+- Explicit real Chrome observer fixture passed, including reset during an in-flight read and subsequent read failure; web-retry-browser.log.
+- Actual HTTPS 1280x800,390x844,320x740,844x390 screenshots: web-scene-detail-*.png; web-scene-readonly.json. This is Web acceptance, not new native acceptance.
+- Bounded live provider retry: web-scene-retry-live.json. Precisely one unique failed window, two calls, both HTTP 502; successful sibling retained and exact failure visible.
+- Deployed server SHA256 1c6cdb1546992a187c32df9851aa6682a2bcdc762ba1391d9cdf4490c442e539; UI index SHA256 6dd2de718024cfafed45b50aee116fe0dd81b2c6b0d779f9a7ab815ac729d0dd.
+- Prior source b24a5a1 CI41010585794, Web141d4f3 CI41016803786 and docs b5a56e2 CI41017968294 all passed.
 
 ## Blockers / Risks
-- No application delivery blocker. Quota exhaustion is expected; do not restart provider tests.
-- Browser reload/closure still ends browser-owned rewrite coordination. The activity observer does not migrate execution to a server-owned worker.
-- Physical-phone functionality, speech and upgrade acceptance remain user-owned; emulator UI evidence does not prove those behaviors.
-- The earlier desktop offset came from the CDP acceptance harness restoring screen coordinates as the embedded WebView origin. Harness and actual window were corrected; no product CSS workaround was added.
+- The scene still receives HTTP 502 from the request path. Quota restoration alone does not establish its cause; do not claim generation is fixed or infer new publication from fixture checks.
+- Browser reload/closure still ends browser-owned rewrite coordination; this change is observation/reset, not a server-owned job scheduler.
+- Physical-phone functions/speech/upgrade remain user-owned. Previous native acceptance uses the documented separate Android emulator-ui build; never publish it.
+- Optional old 1.0.1 package-backup cleanup was blocked by automatic review and backups remain. Latest three native deliveries plus the older-named active installation are protected.
 
 ## Next Steps
-1. Finish tracking this documentation commit's exact CI and save its terminal receipt locally.
-2. Resume provider testing only on a new user request; do not repeat configuration import.
+1. Commit/push the accepted Web source and docs, follow exact CI to terminal and save its receipt. Do not push the original checkout's private ancestry.
+2. Close task-owned browsers. Stop model testing after the authorized one-scene test.
+3. If asked to investigate HTTP 502 further, distinguish model/provider errors from proxy transport and capture sanitized response evidence without regenerating successful scenes.
 
 ## Notes For Next Session
-- Load .codex/toolchains/env.ps1 for Rust/native builds; native target builds are serial.
-- Protect the registered desktop installation under the older-named 20261029-v1.0.1-image-recovery batch during cleanup.
+- Original checkout D:/workspace/reNovel contains the running deployment, toolchains, artifacts and an unpushed private ancestor. Publication uses this isolated worktree.
+- Native 1.0.5 releases: https://github.com/while4234/renovel-releases/releases/tag/v1.0.5 and https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.5.
+- Load original .codex/toolchains/env.ps1 for Rust/native commands. Native target builds are serial.

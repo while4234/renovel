@@ -1,4 +1,4 @@
-import { WebTaskMonitor, stageStatus, taskFailureMessage, type WebTaskState, type WebActivity } from "./web-task-monitor";
+import { WebTaskMonitor, stageStatus, taskFailureMessage, taskLabel, webFailureGroups, type WebTaskState, type WebActivity } from "./web-task-monitor";
 
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
 const stageName = (stage: number) => ({ 2: "内容总结", 3: "场景识别", 4: "AI改写" })[stage] ?? "任务";
@@ -44,26 +44,30 @@ export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJ
       const active = tasks.filter(task => ["running", "queued", "retrying"].includes(task.status));
       children.push(paragraph(active.length ? "当前任务" : state.activity.runStatus === "paused" ? "任务已暂停，已完成结果已保留" : "暂无正在执行的模型请求"));
       const list = doc.createElement("ul"); list.setAttribute("data-active-tasks", "");
-      const activeGroups = new Map<string, { task: typeof tasks[number]; count: number }>();
+      const activeGroups = new Map<string, { task: typeof tasks[number]; names: string[] }>();
       for (const task of active) {
         const key = `${task.stage}:${task.chapterId}:${task.kind ?? ""}`;
-        const group = activeGroups.get(key); if (group) group.count++; else activeGroups.set(key, { task, count: 1 });
+        const group = activeGroups.get(key); if (group) group.names.push(taskLabel(task)); else activeGroups.set(key, { task, names: [taskLabel(task)] });
       }
-      for (const { task, count } of activeGroups.values()) {
-        const row = doc.createElement("li"); row.textContent = `${stageName(task.stage)} · ${task.chapterTitle || task.chapterId}${task.kind === "allocation" ? " · 字数规划" : task.kind === "scene" ? ` · ${count} 个场景请求` : ""} · ${task.status === "running" ? "进行中" : "等待执行"}`; list.append(row);
+      for (const { task, names } of activeGroups.values()) {
+        const row = doc.createElement("li"); row.textContent = `${stageName(task.stage)} · ${task.chapterTitle || task.chapterId} · ${names.join("、")} · ${task.status === "running" ? "进行中" : "等待执行"}`; list.append(row);
       }
       if (active.length) children.push(list);
-      const failures = new Map<string, typeof tasks[number]>();
-      for (const task of tasks.filter(task => stageStatus(task.status) === "error")) {
-        const key = `${task.stage}:${task.chapterId}`; if (!failures.has(key)) failures.set(key, task);
-      }
+      const failures = webFailureGroups(tasks);
       if (failures.size) {
         const recent = failures.values().next().value!;
-        children.push(paragraph(`最近失败 · ${recent.chapterTitle || recent.chapterId}：${taskFailureMessage(recent.message)}`));
+        children.push(paragraph(`最近失败 · ${recent.task.chapterTitle || recent.task.chapterId}：${recent.message.slice(0, 240)}`));
         const details = doc.createElement("details"); details.open = detailsOpen;
-        const summary = doc.createElement("summary"); summary.textContent = `失败信息（${failures.size} 项）`; details.append(summary);
+        const failedScenes = [...failures.values()].reduce((count, group) => count + group.failedScenes, 0);
+        const summary = doc.createElement("summary"); summary.textContent = `失败信息（${failures.size} 章${failedScenes ? `，${failedScenes} 个改写场景` : ""}）`; details.append(summary);
         const errors = doc.createElement("ul"); errors.setAttribute("data-task-failures", "");
-        for (const task of failures.values()) { const row = doc.createElement("li"); row.textContent = `${stageName(task.stage)} · ${task.chapterTitle || task.chapterId}：${taskFailureMessage(task.message)}`; errors.append(row); }
+        for (const { task, failures: scenes } of failures.values()) {
+          const progress = chapters.find(chapter => chapter.id === task.chapterId)?.rewriteScenes;
+          const row = doc.createElement("li");
+          row.append(paragraph(`${stageName(task.stage)} · ${task.chapterTitle || task.chapterId}${task.stage === 4 && progress?.total ? ` · 场景已成功 ${progress.succeeded}/${progress.total}，失败 ${progress.failed}，进行中 ${progress.running}，待处理 ${progress.pending}` : ""}`));
+          for (const scene of scenes) row.append(paragraph(`${taskLabel(scene)}：${taskFailureMessage(scene.message)}`));
+          errors.append(row);
+        }
         details.append(errors); children.push(details);
       }
     }
@@ -97,6 +101,7 @@ export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJ
   const refresh = () => { if (!doc.hidden) void monitor?.refresh(); };
   const message = (event: MessageEvent) => {
     if (event.origin !== window.location.origin || event.source !== window || event.data?.type !== "renovel:workbench:event" || event.data.payload?.projectId !== projectId) return;
+    if (event.data.event === "web-rewrite-reset") monitor?.resetFailedChapters(event.data.payload.chapterIds);
     if (event.data.event === "web-command-state") {
       const { key, pending, message } = event.data.payload;
       if (pending) commands.set(key, message); else commands.delete(key);

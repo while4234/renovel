@@ -43,6 +43,12 @@ repository.
   Start/Retry immediately, deduplicate pending commands, and stop observers on
   leave. Do not download a whole novel or unrelated rewrite checkpoints to
   prepare a single-chapter retry. Keep these Web lifetimes out of native UI.
+- Start/Retry must reset the selected current-attempt failures across the Web
+  observer and chapter controls, while preserving successful scene products and
+  allocation checkpoints. Fence pre-reset reads so historical errors cannot
+  overwrite pending work. Distinguish failed chapters from failed scenes; show
+  scene ordinals/counts and the actual error cause instead of a generic failure.
+  Keep retry budgets, queueing and scene reuse in the shared native/Web executor.
 
 ## Build and acceptance
 

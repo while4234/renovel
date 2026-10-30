@@ -84,6 +84,37 @@ pub async fn get(State(state): State<AppState>, Path(project_id): Path<EntityId>
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryRequest {
+    chapter_ids: Option<Vec<String>>,
+}
+
+pub async fn retry(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(request): Json<RetryRequest>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let wizard = state.service.wizard().ok_or_else(|| {
+            renovel_storage::StorageError::Io(std::io::Error::other("task storage unavailable"))
+        })?;
+        wizard
+            .storage()
+            .reset_failed_rewrite_activity(project_id, request.chapter_ids.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(chapters)) => (StatusCode::OK, Json(json!({"chapterIds": chapters}))).into_response(),
+        Ok(Err(error)) => storage_error_response(error).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "重试状态重置失败"})),
+        )
+            .into_response(),
+    }
+}
+
 pub(super) fn read(
     state: &AppState,
     project_id: EntityId,
@@ -122,6 +153,11 @@ pub(super) fn read(
         snapshot.source_revision,
         snapshot.split_revision,
     )?;
+    let scene_order: HashMap<_, _> = checkpoints
+        .iter()
+        .filter(|row| row.kind == "allocation")
+        .map(|row| (row.chapter_id.as_str(), row.window_ids.as_slice()))
+        .collect();
     let titles = index
         .iter()
         .map(|chapter| {
@@ -146,6 +182,19 @@ pub(super) fn read(
             .unwrap_or_default()
             .to_owned();
         task["chapterTitle"] = json!(title);
+        if task["kind"] == "scene" {
+            if let Some(windows) = task["chapterId"]
+                .as_str()
+                .and_then(|id| scene_order.get(id))
+            {
+                task["sceneIndex"] = json!(
+                    windows
+                        .iter()
+                        .position(|id| Some(id.as_str()) == task["windowId"].as_str())
+                );
+                task["sceneCount"] = json!(windows.len());
+            }
+        }
     }
     for chapter in &summaries {
         for (stage, status) in [
@@ -167,9 +216,22 @@ pub(super) fn read(
             continue;
         }
         let failure = failed(&checkpoint.status);
-        if failure {
+        let running = tasks.iter().any(|task| {
+            task["status"] == "running"
+                && task["chapterId"] == checkpoint.chapter_id
+                && task["kind"] == checkpoint.kind
+                && (checkpoint.kind == "allocation" || task["windowId"] == checkpoint.window_id)
+        });
+        let windows = scene_order.get(checkpoint.chapter_id.as_str());
+        let current_scene = checkpoint.kind != "scene"
+            || windows.is_none_or(|windows| {
+                windows.is_empty() || windows.contains(&checkpoint.window_id)
+            });
+        if failure && !running && current_scene {
             tasks.push(json!({"chapterId": checkpoint.chapter_id, "chapterTitle": titles.get(checkpoint.chapter_id.as_str()),
                 "stage": 4, "windowId": checkpoint.window_id, "kind": checkpoint.kind,
+                "sceneIndex": windows.and_then(|windows| windows.iter().position(|id| id == &checkpoint.window_id)),
+                "sceneCount": windows.map(|windows| windows.len()),
                 "status": if failure { "error" } else { checkpoint.status.as_str() },
                 "retryCount": checkpoint.retry_count, "message": checkpoint.error.as_ref().and_then(|e| e.get("message")),
                 "updatedAt": checkpoint.updated_at}));
@@ -177,10 +239,20 @@ pub(super) fn read(
     }
     let chapters = index.iter().map(|chapter| {
         let summary = summary_by_id.get(chapter.id.as_str());
+        let windows = scene_order.get(chapter.id.as_str());
+        let scene_rows: Vec<_> = checkpoints.iter().filter(|row| row.chapter_id == chapter.id && row.kind == "scene"
+            && windows.is_none_or(|windows| windows.is_empty() || windows.contains(&row.window_id))).collect();
+        let scene_tasks: Vec<_> = tasks.iter().filter(|task| task["chapterId"] == chapter.id && task["kind"] == "scene").collect();
+        let succeeded = scene_rows.iter().filter(|row| matches!(row.status.as_str(), "succeeded" | "completed" | "published" | "valid" | "reused")).count();
+        let running = scene_tasks.iter().filter(|task| task["status"] == "running").count();
+        let failed = scene_tasks.iter().filter(|task| task["status"] == "error").count();
+        let total = windows.map(|windows| windows.len()).unwrap_or(scene_rows.len()).max(succeeded + running + failed);
         json!({"id": chapter.id,
             "summaryStatus": summary.map(|task| task.summary_status.as_str()).unwrap_or("pending"),
             "identificationStatus": summary.map(|task| task.identification_status.as_str()).unwrap_or("pending"),
-            "rewriteStatus": if published.contains(chapter.id.as_str()) { "completed" } else { "pending" }})
+            "rewriteStatus": if published.contains(chapter.id.as_str()) { "completed" } else { "pending" },
+            "rewriteScenes": {"total": total, "succeeded": succeeded, "running": running, "failed": failed,
+                "pending": total.saturating_sub(succeeded + running + failed)}})
     }).collect::<Vec<_>>();
     Ok(json!({"projectId": project_id, "runStatus": run_status,
         "sourceId": snapshot.source_id, "sourceRevision": snapshot.source_revision, "splitRevision": snapshot.split_revision,

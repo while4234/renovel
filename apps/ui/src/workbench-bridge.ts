@@ -2,6 +2,7 @@ import { beginCreationWorkflow } from "./background-creation";
 import { DEFAULT_SUMMARY_PROMPT } from "./default-summary-prompt";
 import { createWorkbenchReadCache } from "./workbench-read-cache";
 import { WebRevisionCache } from "./web-revision-cache";
+import { webFailureGroups, type WebTask } from "./web-task-monitor";
 import { createIllustrationBridge } from "./illustration-bridge";
 import { illustrationReaderHtml } from "./illustration-reader";
 import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, resolveDesktopBundleDefaults, type DesktopBundleDefaults, type DesktopBundleModel, type DesktopBundleTemplate, type ImportedBundleModel } from "./desktop-bundle";
@@ -2019,6 +2020,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       delete next.failedWindowIds;
       delete next.retryCount;
       delete next.message;
+      if (compactWebImport) { delete next.errorInfo; delete next.failedSceneCount; }
       outcomes.set(chapterId, next);
       changed = true;
     }
@@ -2056,15 +2058,35 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const rewriteBatchTerminal = new Map<string, boolean>();
   let webObservedProject = "";
   let webObservedOutcomes = new Map<string, Record<string, unknown>>();
+  const resetWebRewriteActivity = async (projectId: string, chapterIds?: Set<string>): Promise<void> => {
+    if (chapterIds?.size === 0) return;
+    const epoch = projectExecutionEpochs.get(projectId);
+    const response = await options.requestJson<{ chapterIds: string[] }>(`/api/projects/${encodeURIComponent(projectId)}/activity/retry`, {
+      method: "POST", body: JSON.stringify({ ...(chapterIds ? { chapterIds: [...chapterIds] } : {}) }),
+    });
+    if (projectExecutionEpochs.get(projectId) !== epoch) throw new DOMException("重试已取消", "AbortError");
+    const affected = new Set(response.chapterIds);
+    if (webObservedProject === projectId) for (const chapterId of webObservedOutcomes.keys()) {
+      if (chapterIds && !chapterIds.has(chapterId)) continue;
+      affected.add(chapterId); webObservedOutcomes.delete(chapterId);
+    }
+    // Fence an activity GET already in flight before the reset. Other browsers
+    // observe the same reset from durable metadata on their next poll.
+    emit("web-rewrite-reset", { projectId, ...(chapterIds ? { chapterIds: [...chapterIds] } : {}) }, true);
+    for (const chapterId of affected) emit("pipeline-chapter-status", { projectId, chapterId, stage: 4, status: "pending", errorInfo: "", message: "" }, true);
+  };
   const observeWebActivity = (projectId: string, tasks: unknown[] = []): void => {
     if (!compactWebImport) return;
     const previous = projectId === webObservedProject ? webObservedOutcomes : new Map<string, Record<string, unknown>>();
     const next = new Map<string, Record<string, unknown>>();
+    for (const { task, message, failedScenes } of webFailureGroups(tasks as WebTask[]).values()) {
+      if (task.stage === 4 && task.chapterId) next.set(task.chapterId, { status: "error", message, errorInfo: message,
+        failedSceneCount: failedScenes, chapterTitle: task.chapterTitle });
+    }
     for (const raw of tasks) {
       const task = record(raw), chapterId = stringValue(task.chapterId);
-      if (task.stage !== 4 || !chapterId || !["error", "running"].includes(stringValue(task.status))) continue;
-      const existing = next.get(chapterId);
-      if (!existing || task.status === "running") next.set(chapterId, { status: task.status, message: task.message, chapterTitle: task.chapterTitle });
+      if (task.stage !== 4 || !chapterId || task.status !== "running") continue;
+      next.set(chapterId, { ...next.get(chapterId), status: "running", chapterTitle: task.chapterTitle });
     }
     webObservedProject = projectId; webObservedOutcomes = next;
     for (const chapterId of new Set([...previous.keys(), ...next.keys()])) {
@@ -2077,7 +2099,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const chapterId = stringValue(chapter.id);
     const local = rewriteChapterOutcomes.get(projectId)?.get(chapterId);
     const observed = projectId === webObservedProject ? webObservedOutcomes.get(chapterId) : undefined;
-    const outcome = local && ["running", "queued"].includes(stringValue(local.status)) ? local : observed ?? local;
+    const executing = rewriteExecutions.has(projectId) || automaticExecutions.has(projectId);
+    const outcome = local && (["running", "queued"].includes(stringValue(local.status)) || executing && local.status === "pending") ? local : observed ?? local;
     if (!outcome) return chapter;
     const stageStatus = { ...record(chapter.stageStatus), 4: { ...record(record(chapter.stageStatus)[4]), ...outcome } };
     return { ...chapter, stageStatus, ...(outcome.budget ? { rewriteBudget: outcome.budget } : {}) };
@@ -4173,6 +4196,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // Start is a fresh retry boundary for unfinished work. Preserve
           // successful plans, allocations, and scenes while resetting only
           // the persisted retry counters used by pending tasks.
+          if (compactWebImport) await resetWebRewriteActivity(projectId);
           clearRewriteRetryCounts(projectId);
           resetRewriteFailureState(projectId);
           // A new explicit Start owns the next execution epoch. Do not let a
@@ -4335,6 +4359,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const rewriteExecution = rewriteExecutions.get(projectId);
             const newIds = new Set([...requestedIds].filter(chapterId => !automaticExecution.retrying.has(`4:${chapterId}`)
               && !rewriteExecution?.activeChapterIds.has(chapterId) && !rewriteExecution?.pendingChapters?.has(chapterId)));
+            if (compactWebImport) {
+              await resetWebRewriteActivity(projectId, newIds);
+              if (automaticExecutions.get(projectId) !== automaticExecution || automaticExecution.terminal) {
+                return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
+              }
+            }
             clearRewriteRetryCounts(projectId, newIds);
             resetRewriteFailureState(projectId, newIds);
             const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
@@ -4404,6 +4434,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const chapters = new Map((Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record).map(chapter => [stringValue(chapter.id), chapter]));
               if ([...requestedIds].some(chapterId => !chapters.has(chapterId))) return failure("重试章节不存在，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
               const newIds = new Set([...requestedIds].filter(chapterId => !execution.activeChapterIds.has(chapterId) && !execution.retryChapterIds.has(chapterId)));
+              if (compactWebImport) {
+                await resetWebRewriteActivity(projectId, newIds);
+                if (rewriteExecutions.get(projectId) !== execution) {
+                  return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
+                }
+              }
               clearRewriteRetryCounts(projectId, newIds);
               resetRewriteFailureState(projectId, newIds);
               execution.pendingChapters ??= new Map();
@@ -4531,6 +4567,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // Technical retry starts a new independent retry budget for the
           // selected unfinished chapters while retaining their successful
           // scene products and allocation checkpoint.
+          if (compactWebImport) await resetWebRewriteActivity(projectId, requestedIds.size ? requestedIds : undefined);
           clearRewriteRetryCounts(projectId, requestedIds.size ? requestedIds : undefined);
           resetRewriteFailureState(projectId, requestedIds.size ? requestedIds : undefined);
           projectStatusOverrides.set(projectId, "running");

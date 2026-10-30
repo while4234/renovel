@@ -145,7 +145,7 @@ test('Web task observer follows pushState routes, reports failures and releases 
     window.stopObserver = WebTaskStatus.installWebTaskStatus(document.querySelector('iframe'), async () => {
       window.observerReads++;
       if (window.observerFailure) throw new Error('fixture unavailable');
-      return { projectId: 'neutral', runStatus: 'paused', chapters: [{ id: 'one', summaryStatus: 'succeeded', identificationStatus: 'succeeded', rewriteStatus: 'pending' }], tasks: [{ chapterId: 'one', chapterTitle: '第一章', stage: 4, status: 'error', message: 'provider fixture failure' }] };
+      return { projectId: 'neutral', runStatus: 'paused', chapters: [{ id: 'one', summaryStatus: 'succeeded', identificationStatus: 'succeeded', rewriteStatus: 'pending', rewriteScenes: { total: 3, succeeded: 1, running: 0, pending: 0, failed: 2 } }], tasks: [0, 2].map(sceneIndex => ({ chapterId: 'one', chapterTitle: '第一章', stage: 4, status: 'error', kind: 'scene', windowId: `scene-${sceneIndex}`, sceneIndex, sceneCount: 3, message: 'provider fixture failure' })) };
     });
   });
   const frame = page.frames()[1];
@@ -156,6 +156,9 @@ test('Web task observer follows pushState routes, reports failures and releases 
   await frame.getByText(/provider fixture failure/).first().waitFor();
   assert.match(await frame.locator('.renovel-web-task-status').innerText(), /总结 1.*识别 1.*改写 0/);
   await frame.locator('.renovel-web-task-status summary').click();
+  assert.match(await frame.locator('.renovel-web-task-status summary').innerText(), /1 章，2 个改写场景/);
+  assert.match(await frame.locator('[data-task-failures]').innerText(), /场景已成功 1\/3，失败 2/);
+  assert.match(await frame.locator('[data-task-failures]').innerText(), /场景 3：provider fixture failure/);
   await page.evaluate(() => {
     const target = document.querySelector('iframe').contentWindow;
     target.postMessage({ type: 'renovel:workbench:event', event: 'web-command-state', payload: { projectId: 'neutral', key: 'retry-one', pending: true, message: '正在提交重试请求' } }, location.origin);
@@ -164,6 +167,9 @@ test('Web task observer follows pushState routes, reports failures and releases 
   await page.evaluate(() => { window.observerFailure = true; window.dispatchEvent(new Event('focus')); });
   await frame.locator('[data-connection-error]').waitFor();
   assert.match(await frame.locator('[data-task-failures]').innerText(), /provider fixture failure/, 'a failed status read does not clear confirmed task failures');
+  await page.evaluate(() => document.querySelector('iframe').contentWindow.postMessage({ type: 'renovel:workbench:event', event: 'web-rewrite-reset', payload: { projectId: 'neutral', chapterIds: ['one'] } }, location.origin));
+  await frame.locator('[data-task-failures]').waitFor({ state: 'detached' });
+  assert.doesNotMatch(await frame.locator('.renovel-web-task-status').innerText(), /provider fixture failure/, 'an accepted retry clears old errors even if the next poll fails');
   await frame.evaluate(() => { history.pushState({}, '', '#/model-management'); document.getElementById('route').innerHTML = '<div>模型配置</div>'; });
   await frame.locator('.renovel-web-task-status').waitFor({ state: 'detached' });
   const reads = await page.evaluate(() => window.observerReads);

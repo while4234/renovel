@@ -20,7 +20,7 @@ Web-only transport, retention and component lifetimes.
 | Skin wallpaper / model-card background (`packages/skin/src/runtime.ts`, `crop.ts`, settings-center) | IndexedDB local skin blob; applied image identity already avoids repeat decoding/application | No cloud download on navigation. Release old local preview URLs after crop/replacement/dialog close. The iframe reuses the host wallpaper. |
 | Image jobs / batch progress | Durable jobs remain on server; one document-level poller survives closing panels | Existing poller prevents overlapping requests, polls active jobs at 2.5 s and idle lists at 15 s; errors retry without deleting jobs. Panel effects unsubscribe on unmount. Do not cache a completed-looking status indefinitely. |
 | Project task progress (`web-task-monitor.ts`, `web-task-status.ts`) | Current project's last confirmed metadata and failures, independently of provider requests | Authenticated Web activity projection: 2 s after each settled read, one request at a time, 8 s timeout and 5 s reconnect delay. Suspend when hidden; stop/abort on navigation; refresh on return/focus. Failed reads retain prior state and timestamp. No manuscript, prompt or replacement blobs. |
-| Rewrite failures / Retry | Durable per-scene errors on server; current-project observation updates chapter retry affordances | Actual provider request guards distinguish live work from stale running checkpoints. Show latest failure and expandable history; preserve scroll position. Immediate viewport feedback; duplicate identical pending commands share one promise. Single-chapter retries read only that chapter's checkpoints. |
+| Rewrite failures / Retry | Durable per-scene errors on server; current-project observation updates chapter retry affordances | Start/Retry resets only selected failed checkpoint metadata, preserving successful allocations/scenes. Abort pre-reset polls so old errors cannot return. Show failed chapter/scene counts, scene ordinals and detailed errorInfo; actual provider guards supersede old failures while a scene is running. Duplicate commands coalesce; single-chapter retries read only its checkpoints. |
 | Start / retry preparation | Metadata for the active preparation, without a permanent configuration cache | Web execution view retains model/template bindings but excludes book bodies/history. Independent model/index and settings reads overlap; reuse source-bound run/skip metadata. Native requests remain unchanged. |
 | Novel uploads / split preview | One pending upload/preview per source; compact chapter boundaries | Confirm against immutable source bytes on server. Cancel wizard deletes its draft; source upload deduplication does not create a second project. |
 | Config bundles / temporary file selection | Only the active operation | Password/key content is not added to these caches. Do not repeat a successful import. |
@@ -45,8 +45,38 @@ Retry feedback appeared in 59–71 ms (browser acknowledgement, not model
 completion). The first model request moved from 20.313 s to 11.156 s after reducing
 preparation reads. These individual samples are not latency guarantees. One
 same-operation origin diagnostic confirmed an upstream provider HTTP 500. The
-user confirmed exhausted quota and asked to stop investigating it; no further
-provider/generation tests are required. Quota rejection is not a Web defect.
+user initially confirmed exhausted quota, and generation tests were stopped.
+Quota rejection is not a Web defect. The subsequent quota-restored report opened
+a separate retry-observation correction: old persisted errors could override
+locally reset pending chapters, and the observer omitted errorInfo and collapsed
+multiple failed scenes into one entry. A read-only public observation confirmed
+15 published rewrites and active scenes; it did not establish new retry acceptance.
+
+The correction resets failed metadata through the authenticated Web router,
+without deleting successful scene replacements or allocations. Chapter-scoped
+retry preserves other chapters' errors. The monitor aborts pre-reset reads and
+retains the reset state if a later read fails. Metadata includes scene ordinals
+and counts from allocation window IDs, without transmitting allocation prompts,
+original text or replacement bodies. The shared executor still owns retry budgets,
+queueing and scene reuse; the Web observer does not replace its business logic.
+
+Local Rust/UI and real Chrome fixture regressions cover this correction. After
+the user explicitly requested deployment, the verified candidate was installed
+through the reviewed script with no in-flight model requests. Actual HTTPS reads
+confirmed 19 model configurations, 15 published chapters and per-scene failure
+counts after restart. The deployed UI entry is index-DDVd0X51.js.
+Automatic approval review initially rejected an actual provider retry, citing
+the earlier request to stop generation tests. The user then explicitly renewed
+authorization for one failed scene. That bounded live result is recorded
+separately; do not infer model retry success from metadata or fixture results.
+
+The authorized actual retry reset one failed scene to pending while retaining
+its successful sibling (1 succeeded / 2 total). Only the failed window reached
+the provider, twice under the existing retry settings; allocation and the other
+scene were not regenerated. Both requests returned HTTP 502, after which that
+specific scene returned to failed. This verifies reset/reuse/failure reporting,
+not provider recovery or new chapter publication. Existing logs do not establish
+the detailed upstream cause; no further provider call was made for diagnosis.
 
 Native 1.0.5 binaries and layout are unchanged by this follow-up. The activity
 endpoint is registered only on the authenticated Web router; native runtimes do

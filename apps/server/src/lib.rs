@@ -216,6 +216,10 @@ pub fn secure_router_with_secrets(
             "/api/projects/{project_id}/activity",
             get(web_activity::get),
         )
+        .route(
+            "/api/projects/{project_id}/activity/retry",
+            post(web_activity::retry),
+        )
         .layer(middleware::from_fn_with_state(
             middleware_state,
             security_middleware,
@@ -8943,6 +8947,21 @@ mod tests {
             "generationContext": {"privatePrompt": "must not be transferred"}, "error": {"message": "provider fixture failure"}
         })).unwrap();
         storage.upsert_rewrite_checkpoint(&checkpoint).unwrap();
+        storage.upsert_rewrite_checkpoint(&RewriteCheckpointUpsert {
+            window_id: "__allocation__".into(), kind: "allocation".into(), status: "succeeded".into(),
+            allocation: Some(json!({"groups": [{"windowIds": ["window-observer", "window-ok", "window-wait"]}],
+                "plan": {"originalText": "private original must not be transferred"}})),
+            error: None, ..checkpoint.clone()
+        }).unwrap();
+        storage
+            .upsert_rewrite_checkpoint(&RewriteCheckpointUpsert {
+                window_id: "window-ok".into(),
+                status: "succeeded".into(),
+                replacement: Some("retained successful scene".into()),
+                error: None,
+                ..checkpoint.clone()
+            })
+            .unwrap();
         let observer_state =
             AppState::new(RuntimeService::with_storage(HostKind::Web, storage.clone()));
         let activity = web_activity::read(&observer_state, snapshot.project_id).unwrap();
@@ -8957,6 +8976,62 @@ mod tests {
         );
         assert!(!activity.to_string().contains("must not be transferred"));
         assert!(!activity.to_string().contains("Chapter 1\\nold"));
+        assert!(
+            !activity
+                .to_string()
+                .contains("private original must not be transferred")
+        );
+        assert!(!activity.to_string().contains("retained successful scene"));
+        let scene = activity["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["windowId"] == "window-observer")
+            .unwrap();
+        assert_eq!(scene["sceneIndex"], 0);
+        assert_eq!(scene["sceneCount"], 3);
+        let progress = activity["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chapter| chapter["id"] == "chapter-1")
+            .unwrap();
+        assert_eq!(
+            progress["rewriteScenes"],
+            json!({"total":3,"succeeded":1,"failed":1,"running":0,"pending":1})
+        );
+        assert!(
+            storage
+                .reset_failed_rewrite_activity(snapshot.project_id, Some(&["unselected".into()]))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            storage
+                .reset_failed_rewrite_activity(snapshot.project_id, Some(&["chapter-1".into()]))
+                .unwrap(),
+            vec!["chapter-1"]
+        );
+        let reset = storage
+            .rewrite_activity(
+                snapshot.project_id,
+                source.id,
+                source_revision.revision,
+                split_revision.revision,
+            )
+            .unwrap();
+        assert!(reset.iter().any(|row| row.window_id == "window-observer"
+            && row.status == "pending"
+            && row.error.is_none()
+            && row.retry_count == 0));
+        assert!(
+            reset
+                .iter()
+                .any(|row| row.window_id == "window-ok" && row.status == "succeeded")
+        );
+        assert!(reset.iter().any(|row| row.kind == "allocation"
+            && row.status == "succeeded"
+            && row.window_ids.len() == 3));
         storage
             .upsert_rewrite_checkpoint(&RewriteCheckpointUpsert {
                 status: "running".to_owned(),

@@ -33,6 +33,9 @@ async function loadBridgeModule() {
     const module = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
     return { ...module, createWorkbenchBridge(options) {
       const requestJson = async (url, init = {}) => {
+        // Web observation resets failure metadata; business scene products
+        // remain owned by each fixture's existing checkpoint/generation state.
+        if (url.endsWith("/activity/retry") && init.method === "POST") return { chapterIds: JSON.parse(init.body).chapterIds ?? [] };
         if (url !== "/api/rewrite/allocate" || init.method !== "POST") return options.requestJson(url, init);
         const body = JSON.parse(init.body);
         const raw = body.plan.windows.length > 1 ? await options.requestJson(url, init)

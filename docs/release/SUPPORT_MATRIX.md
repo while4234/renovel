@@ -20,11 +20,32 @@ exact-commit CI are maintained in the handoff and Git notes.
 Authenticated Web now observes task metadata independently of model requests,
 shows persisted failure causes and connection-status timestamps, and acknowledges
 retries immediately. Public mobile/desktop browser checks cover navigation,
-paused tasks, failure visibility and retry preparation. No further generation
-tests follow the user's confirmation of quota exhaustion. Native 1.0.5 packages
+paused tasks, failure visibility and retry preparation. Generation tests were
+initially stopped after the quota report; a later one-scene retry was explicitly
+authorized after quota restoration, as recorded below. Native 1.0.5 packages
 and layouts remain unchanged; compatibility regressions cover the Web guards.
 See the loading audit and final receipts for measured latency and the remaining
 browser-owned execution limit.
+
+### Scene retry state correction
+
+Web Start/Retry resets failed observation metadata only, retaining successful
+scene products and allocations. Late pre-reset polls cannot restore old errors.
+The selected chapter and task panel show individual scene ordinals, counts and
+errorInfo. Retry budgets/queueing/generation continue to use the shared executor;
+native 1.0.5 packages and layouts are unchanged by these Web guards.
+
+The verified Web candidate is deployed (entry index-DDVd0X51.js). Actual HTTPS
+restart/login checks retained 19 models and 15 published chapters. Read-only
+acceptance shows 4 failed chapters/5 failed scenes and specific selected-scene
+errors; all four tested Web viewport sizes have no horizontal overflow.
+Local check:ci passed (UI376, skin26, Rust559; 135 optional UI skips/2 Rust ignored)
+and the explicit Chrome observer fixture passed. The user-authorized live retry
+reset one failure to pending and retained its successful sibling; only the
+failed scene was requested (two attempts), with no allocation regeneration.
+Both returned HTTP 502 and the exact scene returned to failed. Reset/reuse and
+failure visibility passed; provider recovery/new publication did not. The
+ignored live receipt retains those distinct outcomes.
 
 ## Current Web parity audit (2026-10-30)
 
