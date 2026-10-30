@@ -56,6 +56,25 @@ repository.
 
 ## Build and acceptance
 
+### Same-LAN Web access
+
+- The default source-checkout LAN profile is `scripts/start-web-lan.ps1`.
+  It auto-detects the preferred LAN IPv4 address, serves the UI on
+  `0.0.0.0:5173`, keeps the authenticated Rust API on `127.0.0.1:4317`, and
+  sets the exact `RENOVEL_ALLOWED_ORIGIN` for the detected phone URL.
+- The profile is started after `npm.cmd run build:rust` and is stopped with the
+  same script using `-Action Stop`. It is the supported way to test a phone
+  browser on the same private network; do not tell users to open
+  `127.0.0.1` on the phone.
+- LAN access is authenticated HTTP for a trusted private network. Public or
+  untrusted deployment must use the HTTPS reverse-proxy path in
+  `docs/deployment/web.md`. Do not disable Web authentication or expose the
+  Rust API directly just to make phone access work.
+- The native desktop/Android LAN sync feature and browser Web access are
+  separate capabilities. A browser can use the Web UI over LAN, but it does
+  not gain native device discovery or pairing.
+
+
 - Any application logic or UI change must be rebuilt for both supported native targets. Run
   the Windows desktop build and the Android arm64 release build **serially**;
   both builds clean and repopulate `apps/ui/dist`.

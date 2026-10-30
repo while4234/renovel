@@ -40,6 +40,34 @@ The default bind is `127.0.0.1:4317`. It is intentionally loopback-only. A
 browser served from another local port must be listed in
 `RENOVEL_ALLOWED_ORIGIN`; this is an exact origin including scheme and port.
 
+## Same-LAN phone access
+
+For a source checkout, the supported LAN profile keeps the authenticated API
+on the computer's loopback interface and exposes only the Vite UI on the local
+network. From the repository root, load the project toolchain, build the Web
+server once, and start the profile:
+
+```powershell
+. .\.codex\toolchains\env.ps1
+npm.cmd run build:rust
+powershell -ExecutionPolicy Bypass -File scripts\start-web-lan.ps1 -Action Start
+```
+
+The script detects the computer's preferred LAN IPv4 address, sets the exact
+allowed origin for that address, and prints the URL to open on the phone (for
+example `http://192.168.1.6:5173`). Windows Firewall must allow inbound TCP
+5173 on the Private network profile. Stop it with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start-web-lan.ps1 -Action Stop
+```
+
+The LAN profile is a local-network HTTP convenience. It still requires the
+Web management password, but it does not provide TLS; use the HTTPS reverse
+proxy deployment below for an untrusted network or an Internet-facing host.
+The native Android/desktop LAN sync screen remains separate and is not exposed
+to a normal Web browser.
+
 ## HTTPS reverse proxy
 
 Redirect HTTP to HTTPS before displaying the login form, including when a tunnel
