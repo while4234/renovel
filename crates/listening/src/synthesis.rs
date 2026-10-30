@@ -60,6 +60,11 @@ impl Engine {
                     model: file(&manifest.model_file),
                     lexicon: file("lexicon.txt"),
                     tokens: file("tokens.txt"),
+                    dict_dir: if manifest.files.iter().any(|name| name == "dict/") {
+                        file("dict")
+                    } else {
+                        None
+                    },
                     ..Default::default()
                 };
                 ["phone.fst", "date.fst", "number.fst"]

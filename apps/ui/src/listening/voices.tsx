@@ -39,7 +39,7 @@ export function Voices({ model, snapshot, error, run, onBack }: Props) {
         const audition = previewing && snapshot.speakerId === voice.id;
         const using = snapshot?.modelId === model.id && snapshot.speakerId === voice.id && !snapshot.preview;
         return <article key={voice.id} className={`rl-voice-row${selected === voice.id ? " is-selected" : ""}`}>
-          <div className="rl-voice-heading"><div><h3>{preference?.note || voice.name}</h3><p>{voice.sourceName} · 中文女声{using ? " · 正在使用" : ""}</p></div><button aria-label={`${preference?.favorite ? "取消收藏" : "收藏"}${voice.name}`} aria-pressed={!!preference?.favorite} onClick={() => update(voice, { favorite: !preference?.favorite })}>{preference?.favorite ? "★" : "☆"}</button></div>
+          <div className="rl-voice-heading"><div><h3>{preference?.note || voice.name}</h3><p>{voice.sourceName} · {voice.tags.join(" · ")}{using ? " · 正在使用" : ""}</p></div><button aria-label={`${preference?.favorite ? "取消收藏" : "收藏"}${voice.name}`} aria-pressed={!!preference?.favorite} onClick={() => update(voice, { favorite: !preference?.favorite })}>{preference?.favorite ? "★" : "☆"}</button></div>
           <div className="rl-actions">
             <button onClick={() => audition ? void run(() => listening.command({ action: "stop" })) : preview(voice)}>{audition ? "停止试听" : "试听"}</button>
             <button className="rl-primary" disabled={using} onClick={() => { setSelected(voice.id); void run(() => listening.command({ action: "voice", modelId: model.id, speakerId: voice.id })); }}>{using ? "正在使用" : "使用此音色"}</button>

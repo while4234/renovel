@@ -23,12 +23,21 @@ test("a stale or partial visual chapter is never highlighted with new source off
   assert.deepEqual(mapParagraphs("第一段\n第二段", [paragraph("第二段")]), []);
   assert.deepEqual(mapParagraphs("第一段\n第二段", [paragraph("第一段")]), []);
 });
-test("package verification rejects a mislabeled lite artifact and catalog remains Chinese female only", async () => {
+test("package verification rejects a mislabeled lite artifact and catalog preserves verified voice identities", async () => {
   assert.throws(() => verifyNativeVoice(root, Buffer.from("RENOVEL_LISTENING_PACKAGE_FULL_V1"), "lite"), /does not identify/);
   assert.equal(verifyNativeVoice(root, Buffer.from("RENOVEL_LISTENING_PACKAGE_LITE_V1"), "lite").defaultModel, null);
   const models = catalog(root);
-  assert.equal(models.length, 3); assert.deepEqual(models[0].voices.map(v => v.id), [57]);
-  for (const model of models.slice(1)) { assert.equal(model.voices.length, 55); assert.ok(model.voices.every(v => v.id >= 3 && v.id <= 57)); }
+  assert.equal(models.length, 4); assert.deepEqual(models[0].voices.map(v => v.id), [57]);
+  for (const model of models.filter(model => model.family === "kokoro")) { assert.equal(model.voices.length, 55); assert.ok(model.voices.every(v => v.id >= 3 && v.id <= 57)); }
+  const melo = models.find(model => model.id === "vits-melo-tts-zh_en");
+  assert.equal(melo.family, "vits");
+  assert.equal(melo.defaultSpeakerId, 0);
+  assert.deepEqual(melo.voices.map(voice => [voice.id, voice.sourceName]), [[0, "ZH"]]);
+  assert.equal(melo.license, "MIT");
+  for (const file of ["model.onnx", "tokens.txt", "lexicon.txt", "dict/", "date.fst", "number.fst", "phone.fst", "LICENSE"]) assert.ok(melo.files.includes(file), file);
+  assert.equal(new URL(melo.url).pathname, "/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2");
+  assert.match(melo.sha256, /^[a-f0-9]{64}$/);
+  assert.ok(melo.installedBytes > melo.downloadBytes);
   const scripts = JSON.parse(await readFile(new URL("../../../package.json", import.meta.url), "utf8")).scripts;
   for (const name of ["build:desktop:installer", "build:android:release"]) assert.ok(!scripts[name].includes("--full"));
   for (const name of ["build:desktop:installer:full", "build:android:release:full"]) assert.ok(scripts[name].includes("--full"));

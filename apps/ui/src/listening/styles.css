@@ -101,4 +101,4 @@
 }
 @media(max-height:400px) and (max-width:600px) { .rl-player-main { display:flex; padding:8px; overflow:auto; }.rl-book { display:none; }.rl-lyrics { display:none; }.rl-controls { overflow:visible; }.rl-status { max-height:20px; }.rl-transport { padding:0; }#renovel-listening .rl-transport>.rl-play { width:44px;height:44px; }.rl-modal>header { padding:6px 10px; }.rl-directory { padding:8px; }.rl-directory header { margin-bottom:5px; } }
 @media(prefers-reduced-motion:reduce) { #renovel-listening * { scroll-behavior:auto!important; } }
-@media(max-height:400px) { .rl-voice-compare { padding:5px 10px; }.rl-voice-toolbar { padding:5px 10px 0; }.rl-voices>header p { display:none; } }
+@media(max-height:400px) { .rl-voice-compare { padding:5px 10px; }.rl-voice-toolbar { padding:5px 10px 0; }.rl-voices>header p { display:none; }.rl-voices { display:block; overflow-y:auto; }.rl-voices>.rl-modal-content { overflow:visible; } }

@@ -1,50 +1,43 @@
 # Project Handoff
 
-Last updated: 2026-10-30 00:57 Asia/Shanghai
+Last updated: 2026-10-30 Asia/Shanghai
 Project root: D:/workspace/reNovel
 Branch: main
-Status: done
+Status: accepted_locally_waiting_publication
 
 ## Current Goal
-Deliver 1.0.3: persist the default image model across reopening; enqueue individual failed-chapter retries in the current shared rewrite pool; optimize Kokoro listening throughput and buffering.
+Deliver 1.0.4 with downloadable MeloTTS. User explicitly prioritized publication before cleanup.
 
 ## Current Position
-1.0.3 is published on GitHub and Gitee. Accepted source 6b564320d00a2ccbeb37098e13524b387bf94085 passed exact CI and all local/native release gates. Both sources' eight attachments and stable update discovery are verified. The final documentation checkpoint, its exact CI result and normal-app cleanup are recorded in the ignored evidence file delivery-final.json.
+Implementation, both signed production builds, installed acceptance, complete check:ci, release:check and release:package passed. Commit/push, exact remote CI and GitHub/Gitee publication remain.
 
-## Recent Actions
-- Published https://github.com/while4234/renovel-releases/releases/tag/v1.0.3 and https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.3 (Gitee1254599). Installed Windows gitee/github/auto discovery passed; original source preference restored.
-- Legacy defaults loader dropped imageModelId; save/reopen/resave regression fixed.
-- Semi/automatic live retries now enqueue before recovery, deduplicate pending/active work, share provider slots, preserve successful scenes, and cancel queued work on pause. Actual Retry buttons verified with controlled local HTTP fixtures at concurrency1/2 on both installed platforms.
-- Kokoro now has at most2 scoped synthesis lanes sharing one resident engine on >=4 CPU devices; other devices/light model remain serial. Pending map handles out-of-order completion and generation cancellation. Startup/rebuffer reserves one following segment; auditions/end/single-segment preference do not wait.
-- Same fixed26.2sec Kokoro INT8 audio: serial21.58/21.99sec vs parallel13.08/13.08sec (~40% less wall time). Installed Windows played21segments over84sec, one3969ms buffering episode, firstaudio6197ms. Pause/seek/resume/speed/engine switch passed. Original listening preferences/history restored afterward; restart idle.
-- Final Windows installer and Android UI-only APK rebuilt/installed; normal Android production APK rebuilt afterward. 20default-model screenshots/platform (5sizes x4themes), retry states on both platforms, Windows speech screenshots. All12projects/19models retained across restart.
-- Cleanup retained1.0.3/1.0.2/1.0.1, removed4obsolete1.0.0packages, reclaimed72552116bytes. Registered Windows installation remains in1.0.1batch; protect it.
+## Changes
+- Added official vits-melo-tts-zh_en: one female voice, runtime speaker0/original ZH, MIT,44.1kHz. Archive167006755bytes; SHA256e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514; reserve200000000bytes. Chinese plus English words in included lexicon.
+- VITS loader supplies catalogued dict/. Original three models/default selection remain. UI renders catalogue descriptions/tags;320x280voice-note input now fully scrolls into view. Model weights excluded from installers.
+- Relevant files: contracts/tts-catalog.json; crates/listening/src/{synthesis,catalog,session}.rs; apps/ui/src/listening/{models,voices,styles}; generated listening assets, tests, licenses, version manifests and listening/release docs.
 
-## Changed / Relevant Files
-- apps/ui/src/workbench-bridge.ts; apps/ui/public/workbench/bridge.js; Progress asset + patch script; execution/catalogue regressions.
-- crates/listening/src/session.rs, session_tests.rs, synthesis.rs and synthesis/worker.rs; examples/tts_throughput.rs; model-validation lifetime comment.
-- Version manifests/Cargo.lock; docs/release/1.0.3.md; listening docs.
-- Evidence .codex/acceptance-image/20261029-v1.0.3-default-image. session.mjs connects installed Windows9384 or Android9385/emulator-5556.
+## Validation / Artifacts
+- Evidence: .codex/acceptance-image/20261030-v1.0.4-melotts.
+- Windows actual native download/cancel/retry/install, preview, six narration segments, repair, upgrade and restart passed.12projects/19providers retained. Original3listeningJSONfiles restored byte-identically; new Melo remains installed, no autoplay.
+- Windows41screenshots:5sizes x4themes x2screens plus320x280note. Actual installed WebView2 controller bounds inside maximized2560x1392 host, not OS-window resizing. Note44/44px visible.
+- Android UI-only42screenshots:5sizes x4themes x2screens, real absent card and320x280note. Voice chooser uses a read-only ready-state response fixture; no Android model download/speech claim. Restored390x844; note44/44px visible.
+- check:ci passed: UI345/130optional browser skips, skin26, Rust554/1existing ignored,0failed. release:check/package passed. acceptance-receipt.json binds source and production hashes.
+- NSIS d52803c81bc83f47d8c084d2cd1411e84a3a41c618247e67be75e795437753dd; APK856538fcf9f1d87eaaddf4c9d2960fc5de4c73f54e95bdf143ac938504156d35. Portabled056bfb289228eed140d74828348dee962ad5a126d14c53131bfe5def963df1e matches installed binary except expected Tauri UNK-to-NSS marker.
+- SourceDigest ef40fd863c91e785d43496ec37ecdf3d629d41287389e663a43db754dbd6521b.
+- UI-onlyAPK1902185ec46c738ac488b85fcd2c0e74cd2a67c37f6949dd387754d7868d101e is never distributable. Production APK retains speech runtime, version1.0.4/code1000004.
 
-## Validation
-- Final full UI345passed/130optional browser skips; skin26; Rust554passed/1existing ignored/0failed. Listening21 tests, model regression7/7 and focused queue5/5 passed. Optional browser skips are not native acceptance.
-- Native receipts: upgrade.json, restart.json, speech-restart.json, windows-speech-native.json, windows/android-retry-1/2.json, matrix/*-receipt.json, installation-proof.json.
-- Production installer d2e1ab0d69cf54cc0745f692a2ac767586f446d8ed1dfd9233582da8e7230a2b; APK57d0d6f0723ce8f8b39e858c15b1961e5ecdb4cd4352a45878bdba945d75c239.
-- UI-only APK8d0df248cd7fc5032c350654d61cee8d55c0ed430b6b341a5dcc2c7b2916d3dd; speech-disabled, NEVER publish. Portable1d811fb67aedf4220cd66fc6cbf901ca49b6314bb0eadf7ebea3565b0d3144e9 matches installed binary except expected UNK/NSS marker.
-- Final check:ci, release:check and signed release:package passed. SourceDigest5ed2b5e7173d2656fc27d57444470559bb3470011fa086d3c40c0d49c9faf265. Exact source CI succeeded: https://github.com/while4234/renovel/actions/runs/40913672997.
-- acceptance-receipt.json, source-ci.json, publication.json, anonymous-latest-manifests.json and installed-stable-discovery.json record release verification. Final cleanup preview found no additional obsolete packages; retained latest3batches, free9070112768bytes at preview.
-
-## Blockers / Risks
-- No blocker. Production Android ONNX x86 emulator crash documented; UI-only build validates non-speech UI. Phone speech/performance/upgrade remains user-owned. Kokoro standard not separately benchmarked; same scheduler covered.
-- Do not claim no buffering: one4sec gap observed. Raw throughput gains are desktop-only measurements.
+## Limits / Cleanup
+- Known production ONNX ARM translation failure on x86 emulator; physical-phone speech/performance/background/upgrade remain user-owned.
+- First check:ci failed at Rust archive creation due disk space, not test assertions. Scoped NTFS compression retained20.6GB logical incremental files in10.3GB and recovered10.1GB physical space; complete gate subsequently passed.
+- User then requested deleting unused files instead of compression, and most recently requested publishing first. Automatic review rejected cache and reviewed old-package deletion with only blocked by policy; nothing was deleted. See cleanup-blocked.json, compiler-cache-compression.json and retention-plan.json. Cleanup is deferred, not a release blocker.
+- Keep1.0.4/1.0.3/1.0.2 distribution batches and protect the registered active Windows installation in20261029-v1.0.1-image-recovery/installed-windows. Do not blindly apply default cleanup ordering: updated installed binaries make the old-named batch look recent. Keep4 preview had0candidates; reviewed obsolete top-level1.0.1backups total72967260bytes remain.
 
 ## Next Steps
-1. Use delivery-final.json for the final documentation commit/CI and cleanup receipt; no runtime rebuild or republish is needed for documentation-only changes.
-2. User can update via Settings -> App update. Physical-phone listening performance/background/upgrade remains user-owned.
+1. Commit/push accepted source and wait exact CI with watch-ci.mjs source.
+2. Publish with release:publish acceptance-receipt.json --allow-android-ui-acceptance; run verify-published.mjs for anonymous hashes/latest manifests and installed source discovery.
+3. Update final GIT_NOTES/HANDOFF, commit/push docs and wait exact docs CI. Run dev-finish.
+4. Close owned debug port9384 and ADB9385forward; reopen Windows normally. Restore original listening state already complete.
 
-## Notes For Next Session
-- No agents. No paid image/text calls used this turn. Auth must never be printed. github() helper ignores inherited tokens; configured gh auth is valid.
-- Windows CDP Browser.setWindowBounds changes the actual child WebView2 controller, NOT the OS host. Matrix captured with host maximized2560x1392 so every requested viewport fits. Receipts accurately label installed-native-WebView2-controller-bounds; no device metrics emulation. Full native capture windows-native-controller-proof.jpg confirms1280x800 controller inside host. This follows existing offline-listening acceptance method.
-- Native sky global rnWindow from live list_windows. Filter tool results: text(c.text) for text, image(c) for images; NEVER text(entire result) because screenshots contain huge base64. Tool auto-attaches images even if JS prints only dimensions.
-- Reader open adapter timed out waiting for a missing data attribute on the old fixture project; actual reader context was correct, and real Listen button succeeded. Recorded smoke uses actual native engines and UI, not injected source.
-- Start cleanmain e2a7503. GIT_NOTES huge: prepend compact new entry, never dump fullfile. Python Path.replace cannot cross drives; native Move-Item for generated WAV evidence.
+## Notes
+- No subagents. SourceDigest excludes documentation; final docs checkpoint does not require native rebuild.
+- Native UI-only fixture is restored after each test. Evidence/weights/user-data backups stay ignored.

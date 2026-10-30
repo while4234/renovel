@@ -19,6 +19,6 @@ pub fn check_voice(id: &str, speaker: i32) -> Result<(), String> {
     if model(id)?.voices.iter().any(|voice| voice.id == speaker) {
         Ok(())
     } else {
-        Err("请选择已验证的中文女声".into())
+        Err("请选择目录中支持的音色".into())
     }
 }

@@ -885,10 +885,12 @@ mod tests {
     use super::*;
     use crate::catalog::DEFAULT_MODEL;
     #[test]
-    fn only_catalogued_female_voices_and_finite_speeds_are_accepted() {
+    fn only_catalogued_voices_and_finite_speeds_are_accepted() {
         assert!(check_voice(DEFAULT_MODEL, 57).is_ok());
         assert!(check_voice(DEFAULT_MODEL, 0).is_err());
         assert!(check_voice("kokoro-multi-lang-v1_1", 58).is_err());
+        assert!(check_voice("vits-melo-tts-zh_en", 0).is_ok());
+        assert!(check_voice("vits-melo-tts-zh_en", 1).is_err());
         assert!(!valid_speed(f32::NAN));
         assert!(!valid_speed(-1.0));
         assert!(valid_speed(1.25));

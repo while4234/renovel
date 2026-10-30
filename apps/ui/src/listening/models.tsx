@@ -32,7 +32,7 @@ export function Models({ snapshot, onClose, onChanged }: { snapshot: ListeningSn
   return <div className="rl-modal-mask">
     {selectedModel ? <Voices model={selectedModel.manifest} snapshot={snapshot} error={error} run={run} onBack={() => setVoiceModel(null)} /> :
       <section className="rl-modal" role="dialog" aria-modal="true" aria-label="音色与模型">
-        <header><div><h2>音色与模型</h2><p>本地合成 · 中文女声</p></div><button onClick={close} aria-label="关闭音色与模型">关闭</button></header>
+        <header><div><h2>音色与模型</h2><p>本地合成 · 中文朗读</p></div><button onClick={close} aria-label="关闭音色与模型">关闭</button></header>
         <div className="rl-modal-content">
           <p className="rl-hint">模型下载一次，应用更新后继续使用。试听会暂停听书，并保留原位置。</p>
           <label className="rl-field rl-buffer-setting">提前合成段数
@@ -57,8 +57,8 @@ function ModelCard({ model, snapshot, run, choose }: { model: TtsModelStatus; sn
   const selected = currentModel && !snapshot?.preview;
   return <article className="rl-model-card">
     <div className="rl-model-heading"><h3>{item.name}</h3><span>{labels[model.state] ?? model.state}</span></div>
-    <p>{item.resourceTier} · {item.voices.length} 种中文女声</p>
-    <p className="rl-hint">{item.family === "vits" ? "默认轻量音色，适合先开始听书。" : "INT8 与标准版使用同一组音色。可试听比较，并收藏喜欢的声音。"}</p>
+    <p>{item.resourceTier} · {item.voices.length} 种中文音色</p>
+    <p className="rl-hint">{item.family === "kokoro" ? "INT8 与标准版使用同一组音色。可试听比较，并收藏喜欢的声音。" : item.voices[0].description}</p>
     <p className="rl-hint">下载 {size(item.downloadBytes)} · 安装空间预留 {size(item.installedBytes)}<br />版本 {item.revision} · 许可 {item.license}</p>
     <button className="rl-source-link" onClick={() => void run(() => request("listening_open_source", { modelId: item.id }))}>官方介绍 ↗</button>
     {busy && <><progress max={item.downloadBytes} value={model.receivedBytes} aria-label={`${item.name}下载进度`} /><p className="rl-hint">{labels[model.state]} · {size(model.receivedBytes)} / {size(item.downloadBytes)}</p></>}

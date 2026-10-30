@@ -1188,5 +1188,44 @@
         "description": "官方提供编号与样音，未提供单独的风格说明。"
       }
     ]
+  },
+  {
+    "id": "vits-melo-tts-zh_en",
+    "name": "MeloTTS 中英女声",
+    "family": "vits",
+    "revision": "1",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2",
+    "sha256": "e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514",
+    "downloadBytes": 167006755,
+    "installedBytes": 200000000,
+    "modelFile": "model.onnx",
+    "files": [
+      "model.onnx",
+      "tokens.txt",
+      "lexicon.txt",
+      "dict/",
+      "date.fst",
+      "number.fst",
+      "phone.fst",
+      "LICENSE",
+      "README.md"
+    ],
+    "resourceTier": "中等",
+    "license": "MIT",
+    "sourceUrl": "https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/vits.html#vits-melo-tts-zh-en-chinese-english-1-speaker",
+    "defaultSpeakerId": 0,
+    "voices": [
+      {
+        "id": 0,
+        "name": "MeloTTS 中英女声",
+        "tags": [
+          "女声",
+          "普通话",
+          "中英混读"
+        ],
+        "sourceName": "ZH",
+        "description": "官方中英双语单女声，支持中文和词典内的英文混读。"
+      }
+    ]
   }
 ]
