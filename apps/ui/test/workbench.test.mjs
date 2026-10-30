@@ -325,7 +325,7 @@ test("project settings save binds the selected model and refreshes the durable w
   assert.match(bridge, /strategy\.targetCharacters = patch\.targetCharacters/);
   assert.match(bridge, /strategy\.concurrency = patch\.concurrency/);
   assert.match(bridge, /modelId: stringValue\(data\.modelId\)\.trim\(\) \|\| undefined/);
-  assert.match(bridge, /const refreshed = await options\.requestJson<Record<string, unknown>>/);
+  assert.match(bridge, /const refreshed: Record<string, unknown> = await options\.requestJson<Record<string, unknown>>/);
   assert.match(bridge, /const project = legacyProject\(record\(refreshed\.project\), record\(refreshed\.snapshot\)/);
 });
 

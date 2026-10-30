@@ -1,5 +1,20 @@
 # Platform support matrix
 
+## 1.0.5 merge/export and Web loading acceptance (2026-10-30)
+
+| Surface | Observed result | Limit |
+| --- | --- | --- |
+| Windows installed 1.0.5 | Original-only TXT saved through the native chooser; illustrated EPUB contains one cover plus three other images; 12 projects, 19 models and defaults preserved after upgrade/reopen. Five requested CSS sizes captured and reviewed. | Controller-size acceptance is recorded separately from the OS window. A test-script position restore error was corrected and the real window was rechecked; no native layout CSS change. |
+| Android | Signed production arm64 package rebuilt. Separate installed emulator-ui build passed the five-size non-speech layout matrix and was restored to 390x844. | Production ONNX/ARM translation prevents the production APK starting on this x86 emulator. UI-only APK is never distributed. Phone business functions and speech remain user-owned. |
+| Authenticated Web | Final UI/server deployed at HTTPS origin. 457-chapter original-only TXT/EPUB downloads; equal original/export counts; cover retained. Image revisits reuse existing downloads. Real configured automatic task generated and persisted rewritten chapters; one neutral cover generation succeeded while navigating pages. | Public network and provider latency still apply. Gateway truncation has a deterministic local reproduction and proxy mitigation, with bounded read recovery; no write replay. No configuration import was repeated. |
+
+Retention/invalidation boundaries and proxy evidence are documented in
+[Web loading audit](../deployment/web-loading.md). Post-acceptance `check:ci`
+passed (UI370, skin26, Rust559; 134 optional UI skips and two ignored Rust tests).
+The ignored `20261030-v1.0.5-merge-output` batch contains artifact hashes, native
+matrices, exports and actual public-network receipts. Publication status and
+exact-commit CI are maintained in the handoff and Git notes.
+
 ## Current Web parity audit (2026-10-30)
 
 See [the three-platform feature comparison](web-parity-2026-10-30.md) for current

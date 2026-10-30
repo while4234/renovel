@@ -25,7 +25,8 @@ mod wizard;
 
 pub use export::{
     ExportArtifact, ExportConflictPolicy, ExportDestination, ExportError, ExportMode,
-    ExportPreview, ExportRequest, ExportResult, ExportService, compute_export_statistics,
+    ExportOverview, ExportPreview, ExportRequest, ExportResult, ExportService,
+    compute_export_statistics,
 };
 pub use illustrations::*;
 

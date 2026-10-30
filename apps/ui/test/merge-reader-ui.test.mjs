@@ -9,6 +9,49 @@ let chromium;
 try { ({chromium}=require(process.env.RENOVEL_PLAYWRIGHT_MODULE||"playwright")); }
 catch(error) { if(process.env.RENOVEL_PLAYWRIGHT_MODULE)throw error; }
 
+test('merge statistics distinguish loading and failure from zero without blocking original export', {skip:!chromium}, async t => {
+  const runtime = await readFile(new URL('../public/workbench/assets/index-BgQ00rP4.js',import.meta.url),'utf8');
+  const progress = await readFile(new URL('../public/workbench/assets/Progress-DLX7DR-T.js',import.meta.url),'utf8');
+  const browser = await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:844}});
+  page.setDefaultTimeout(6000);
+  const errors=[];page.on('pageerror',e=>errors.push(e.stack));
+  t.after(()=>{ if(errors.length)t.diagnostic(JSON.stringify(errors)); });
+  await page.setContent('<div id="app"></div>');
+  const exports = runtime.match(/export\{([^}]+)\};?\s*$/)[1].split(',').map(item=>{const [local,name=local]=item.trim().split(/\s+as\s+/);return [name,local];});
+  await page.addScriptTag({type:'module',content:runtime.slice(0,runtime.indexOf('const Gr=pp(XT)'))+`\nwindow.MergeVue={createApp:pp,${exports.map(([name,local])=>`${JSON.stringify(name)}:${local}`).join(',')}};`});
+  await page.waitForFunction(()=>!!window.MergeVue);
+  const bindings = progress.match(/import\{([^}]+)\}from"\.\/index-BgQ00rP4\.js";/)[1].split(',').map(item=>{const [name,local=name]=item.trim().split(/\s+as\s+/);return ["z","Z","_e","Y","k","et","is","os","qt","Jt","Kt"].includes(local)?"":`const ${local}=window.MergeVue[${JSON.stringify(name)}];`;}).join('');
+  const start=progress.indexOf('ti={class:"stage-panel"}'),end=progress.indexOf('ki=le($i',start);
+  assert.ok(start>0&&end>start);
+  await page.addScriptTag({content:`(()=>{
+    ${bindings}
+    const _e=()=>({currentProject:{id:'qa',status:'pending'},currentChapters:[{id:'one'}]});
+    const Y={COMPLETED:'completed'},k={COMPLETED:6};
+    const icon={render:()=>e('span')},et=icon,is=icon,os=icon,qt=icon,Jt=icon,Kt=icon;
+    const z={error:()=>{},warning:()=>{}};
+    window.exports=[];
+    const Z=(command,args)=>command==='get_export_statistics'?new Promise(resolve=>{window.finishStats=resolve;}):(window.exports.push(args.format),Promise.resolve({success:true,data:'saved'}));
+    const ${progress.slice(start,end).replace(/,$/,';')}
+    window.MergeVue.createApp($i).mount('#app');
+  })()`});
+  await page.getByText('正在计算导出统计…',{exact:true}).waitFor();
+  assert.equal(await page.locator('.word-growth').isVisible(),false);
+  await page.getByRole('button',{name:'导出纯文字 TXT',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.exports),['txt']);
+  await page.evaluate(()=>window.finishStats({success:false,error:{message:'连接中断'}}));
+  await page.getByText('连接中断',{exact:true}).waitFor();
+  assert.equal(await page.locator('.word-growth').isVisible(),false);
+  await page.getByRole('button',{name:'导出图文 EPUB',exact:true}).click();
+  await page.getByRole('button',{name:'重试统计',exact:true}).click();
+  await page.evaluate(()=>window.finishStats({success:true,data:{rewritten:0,original:457,total:457,originalCount:1457514,outputCount:1457514}}));
+  await page.getByText('原文 457',{exact:true}).waitFor();
+  assert.deepEqual(await page.locator('.growth-details .detail-value').allTextContents(),['145.8万','145.8万']);
+  assert.deepEqual(await page.evaluate(()=>window.exports),['txt','epub']);
+  assert.deepEqual(errors,[]);
+});
+
 test("title-only annotations settle after their own DOM mutations and survive unrelated updates", {skip:!chromium}, async t => {
   const source = await readFile(new URL('../public/workbench/bridge.js', import.meta.url), 'utf8');
   const browser = await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
@@ -89,7 +132,7 @@ test("legacy merge renderer mounts text and illustrations after async loading an
     const ke=()=>({initEventListeners(){},fetchStatus(){}});
     const ge=value=>value.length,k={MERGE_BOOK:5,COMPLETED:6},Y={COMPLETED:'completed'},x={COMPLETED:'completed'},ss={render:()=>e('span')};
     const z={error:message=>{throw Error(message)}};
-    const Z=async(command,args)=>new Promise(resolve=>{window.resolveReader=()=>resolve({success:true,data:{content:'正文 '+args.id,illustratedHtml:args.id==='chapter-2'?'<p>前文</p><figure class="renovel-inline-illustration"><img alt="插图" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=" /></figure><p>后文</p>':'',source:'original',wordCount:12}})});
+    const Z=async(command,args)=>new Promise(resolve=>{window[command==='get_chapter_reader_illustrations'?'resolveImages':'resolveReader']=()=>resolve({success:true,data:{content:'正文 '+args.id,illustratedHtml:args.id==='chapter-2'?'<p>前文</p><figure class="renovel-inline-illustration"><img alt="插图" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=" /></figure><p>后文</p>':'',source:'original',wordCount:12}})});
     ${component}
     const chapter=K({id:'chapter-2',title:'第三章'});window.selectChapter=id=>{chapter.value={id,title:id}};
     const app=createApp({setup:()=>()=>D(Rn,{projectId:'qa',selectedChapter:chapter.value})});
@@ -99,6 +142,9 @@ test("legacy merge renderer mounts text and illustrations after async loading an
   })()`});
   await page.waitForFunction(()=>Boolean(window.resolveReader));
   await page.evaluate(()=>window.resolveReader());
+  await page.getByText('正文 chapter-2',{exact:true}).waitFor();
+  assert.equal(await page.locator('.renovel-inline-illustration img').count(),0,'text must appear before delayed illustrations');
+  await page.evaluate(()=>window.resolveImages());
   await page.locator('.renovel-inline-illustration img').waitFor();
   assert.equal(await page.locator('.prose-content').innerText(),'前文\n\n后文');
   await page.evaluate(()=>window.selectChapter('chapter-1'));
@@ -109,6 +155,9 @@ test("legacy merge renderer mounts text and illustrations after async loading an
   await page.evaluate(()=>window.selectChapter('chapter-2'));
   await page.waitForFunction(()=>document.querySelector('.chapter-title')?.textContent==='chapter-2');
   await page.evaluate(()=>window.resolveReader());
+  await page.getByText('正文 chapter-2',{exact:true}).waitFor();
+  assert.equal(await page.locator('.renovel-inline-illustration img').count(),0,'text must appear before delayed illustrations');
+  await page.evaluate(()=>window.resolveImages());
   await page.locator('.renovel-inline-illustration img').waitFor();
   assert.deepEqual(errors,[]);
 });

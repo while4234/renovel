@@ -22,7 +22,10 @@ export function AssetImage({ asset, client, label, className = "", thumbnail = f
   useEffect(() => {
     if (!container.current) return;
     if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
-    const observer = new IntersectionObserver(entries => setVisible(entries.some(entry => entry.isIntersecting)), { rootMargin: "200px" });
+    // Web keeps a displayed image mounted while scrolling. Native keeps its
+    // established visibility-driven lifecycle; the host cache is Web-only too.
+    const web = Boolean((window as Window & { __RENOVEL_WEB_IMPORT__?: boolean }).__RENOVEL_WEB_IMPORT__);
+    const observer = new IntersectionObserver(entries => setVisible(previous => (web && previous) || entries.some(entry => entry.isIntersecting)), { rootMargin: "200px" });
     observer.observe(container.current);
     return () => observer.disconnect();
   }, []);

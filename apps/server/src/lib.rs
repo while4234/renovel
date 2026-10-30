@@ -282,6 +282,10 @@ fn base_router() -> Router<AppState> {
             "/api/projects/{project_id}/exports/preview",
             post(preview_export),
         )
+        .route(
+            "/api/projects/{project_id}/exports/statistics",
+            post(export_statistics),
+        )
         .route("/api/projects/{project_id}/exports", post(create_export))
         .route("/api/exports/{snapshot_id}", get(get_export_snapshot))
         .route(
@@ -2410,9 +2414,43 @@ async fn preview_export(
     }
 }
 
+async fn export_statistics(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(request): Json<runtime_core::ExportRequest>,
+) -> impl IntoResponse {
+    if request.project_id != project_id {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "export project does not match route"})),
+        );
+    }
+    // Parsing/counting a large book must not block unrelated reader requests.
+    match tokio::task::spawn_blocking(move || {
+        state
+            .service
+            .export()
+            .map(|export| export.overview(&request))
+    })
+    .await
+    {
+        Ok(Some(Ok(statistics))) => (StatusCode::OK, Json(json!({"statistics": statistics}))),
+        Ok(Some(Err(error))) => export_error_response(error),
+        Ok(None) => (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "export storage is not configured"})),
+        ),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("export statistics worker failed: {error}")})),
+        ),
+    }
+}
+
 async fn create_export(
     State(state): State<AppState>,
     Path(project_id): Path<EntityId>,
+    Query(query): Query<CompactSourceQuery>,
     Json(mut request): Json<runtime_core::ExportRequest>,
 ) -> impl IntoResponse {
     let Some(export) = state.service.export() else {
@@ -2429,6 +2467,26 @@ async fn create_export(
     }
     request.destination = runtime_core::ExportDestination::BrowserDownload;
     match export.export(&request) {
+        Ok(result) if query.compact => {
+            // Download binary files separately; JSON byte arrays and the frozen
+            // novel snapshot used to multiply every export's network payload.
+            let artifacts: Vec<_> = result.artifacts.iter().map(|artifact| {
+                let filename = match artifact.format.as_str() {
+                    "merged_txt" => "renovel-export.txt",
+                    "merged_epub" => "renovel-export.epub",
+                    "chapters_zip" => "renovel-export-chapters.zip",
+                    "summary_markdown" => "renovel-export-summary.md",
+                    _ => "renovel-export-summary.json",
+                };
+                json!({"filename": artifact.filename, "format": artifact.format,
+                    "byteLen": artifact.byte_len, "sha256": artifact.sha256,
+                    "downloadPath": format!("/api/exports/{}/files/{filename}", result.snapshot.id)})
+            }).collect();
+            (
+                StatusCode::CREATED,
+                Json(json!({"result": {"artifacts": artifacts}})),
+            )
+        }
         Ok(result) => (StatusCode::CREATED, Json(json!({"result": result}))),
         Err(error) => export_error_response(error),
     }
@@ -8484,6 +8542,75 @@ mod tests {
                 idempotency_key: "workbench-snapshot".to_owned(),
             })
             .expect("snapshot");
+        // An untouched novel is exportable on every host. Metadata responses
+        // stay small and the file endpoint returns the exact original bytes.
+        let app = router_with_storage(RuntimeService::new(HostKind::Web), storage.clone());
+        for format in ["txt", "epub"] {
+            let request = json!({"projectId": snapshot.project_id, "sourceId": source.id,
+                "sourceRevision": source_revision.revision, "splitRevision": split_revision.revision,
+                "mergedTxt": format == "txt", "mergedEpub": format == "epub",
+                "filenameStem": "原文测试"});
+            for route in ["statistics", "?compact=true"] {
+                let path = if route.starts_with('?') {
+                    format!("/api/projects/{}/exports{route}", snapshot.project_id)
+                } else {
+                    format!("/api/projects/{}/exports/{route}", snapshot.project_id)
+                };
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(path)
+                            .method("POST")
+                            .header("content-type", "application/json")
+                            .body(Body::from(request.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(response.status().is_success());
+                let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                assert!(bytes.len() < 1024);
+                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                if route == "statistics" {
+                    assert_eq!(value["statistics"]["total"], 2);
+                    assert_eq!(value["statistics"]["rewritten"], 0);
+                    assert_eq!(value["statistics"]["original"], 2);
+                    assert_eq!(
+                        value["statistics"]["originalCount"],
+                        value["statistics"]["outputCount"]
+                    );
+                    assert!(value["statistics"]["outputCount"].as_u64().unwrap() > 0);
+                } else {
+                    let artifact = &value["result"]["artifacts"][0];
+                    let response = app
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .uri(artifact["downloadPath"].as_str().unwrap())
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let downloaded = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                    assert_eq!(
+                        downloaded.len() as u64,
+                        artifact["byteLen"].as_u64().unwrap()
+                    );
+                    assert_eq!(
+                        sha256_hex(&downloaded),
+                        artifact["sha256"].as_str().unwrap()
+                    );
+                    if format == "txt" {
+                        assert_eq!(&downloaded[..], b"Chapter 1\nold\nChapter 2\ntext");
+                    } else {
+                        assert!(downloaded.starts_with(b"PK"));
+                    }
+                }
+            }
+        }
         let summary_run = storage
             .start_summary_run(
                 snapshot.project_id,

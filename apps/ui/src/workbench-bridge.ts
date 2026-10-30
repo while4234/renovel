@@ -1,6 +1,7 @@
 import { beginCreationWorkflow } from "./background-creation";
 import { DEFAULT_SUMMARY_PROMPT } from "./default-summary-prompt";
 import { createWorkbenchReadCache } from "./workbench-read-cache";
+import { WebRevisionCache } from "./web-revision-cache";
 import { createIllustrationBridge } from "./illustration-bridge";
 import { illustrationReaderHtml } from "./illustration-reader";
 import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, resolveDesktopBundleDefaults, type DesktopBundleDefaults, type DesktopBundleModel, type DesktopBundleTemplate, type ImportedBundleModel } from "./desktop-bundle";
@@ -554,8 +555,9 @@ async function writeProjectSettings(
   requestJson: RequestJson,
   projectId: string,
   patch: ProjectSettingsPatch,
+  knownSettings?: ProjectSettingsResponse["settings"],
 ): Promise<ProjectSettingsResponse["settings"]> {
-  const settings = await readProjectSettings(requestJson, projectId);
+  const settings = knownSettings ?? await readProjectSettings(requestJson, projectId);
   const ai = parseJson(settings.aiJson);
   const hasExplicitRoleBindings = Boolean(
     stringValue(ai.rewriteModelId ?? ai.rewrite_model_id).trim()
@@ -1320,7 +1322,7 @@ type BridgeOptions = {
 
 export function createWorkbenchBridge(options: BridgeOptions) {
   const compactWebImport = !isNativeRuntime();
-  const readCache = createWorkbenchReadCache(options.requestJson);
+  const readCache = createWorkbenchReadCache(options.requestJson, Date.now, !isNativeRuntime());
   const illustrationBridge = createIllustrationBridge(options.requestJson, options.authFetch);
   const catalogCoverUrls = new Map<string, { assetId: string; url: string }>();
   let readerRequestSequence = 0;
@@ -1333,6 +1335,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const sourceUploads = new Map<string, Promise<StoredSource>>();
   const splitPreviews = new Map<string, Promise<{ preview: Record<string, unknown>; options: Record<string, unknown> }>>();
   const templates = new Map<string, LegacyTemplate>();
+  const webTemplateDocuments = compactWebImport ? new WebRevisionCache() : null;
   const state: { draftId: string; defaultModelId?: string; selectedTemplateId?: string; selectedSummaryTemplateId?: string; selectedRewriteTemplateId?: string; projectSources: Map<string, StoredSource> } = {
     draftId: id(),
     projectSources: new Map(),
@@ -1363,6 +1366,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return "";
   };
   const chapterDetails = new Map<string, { version: string; chapter: Record<string, unknown> }>();
+  const exportStatisticsLoading = new Map<string, Promise<Record<string, unknown>>>();
   const projectChapter = (projectId: string, workspace: Record<string, unknown>, raw: Record<string, unknown>, categories: Record<string, unknown>[], skipped: ReadonlySet<string>, full = false) => {
     hydrateRewriteResumeState(projectId);
     const rewrite = record(raw.currentRewrite);
@@ -2194,10 +2198,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     snapshot?: Record<string, unknown>,
     init?: RequestInit,
     role: "summary" | "rewrite" = "rewrite",
+    knownSettings?: ProjectSettingsResponse["settings"],
   ): Promise<Record<string, unknown>> => {
     try {
-      const settings = await options.requestJson<ProjectSettingsResponse>(`/api/projects/${encodeURIComponent(projectId)}/settings`, init);
-      const strategy = parseJson(settings.settings.strategyJson);
+      const settings = knownSettings ?? (await options.requestJson<ProjectSettingsResponse>(`/api/projects/${encodeURIComponent(projectId)}/settings`, init)).settings;
+      const strategy = parseJson(settings.strategyJson);
       const localDocument = record(strategy[role === "summary" ? "summaryTemplateDocument" : "rewriteTemplateDocument"] ?? strategy.templateDocument);
       if (stringValue(localDocument.systemPrompt) || stringValue(localDocument.name) || Object.keys(localDocument.identification ?? {}).length > 0) {
         return localDocument;
@@ -3169,13 +3174,26 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "list_prompt_templates": {
           const payload = await options.requestJson<{ templates?: unknown[] }>("/api/templates");
           const list: LegacyTemplate[] = [];
-          for (const raw of payload.templates ?? []) {
+          const rows = payload.templates ?? [];
+          const loadTemplate = async (raw: unknown, index: number) => {
             const meta = record(raw);
             const templateId = stringValue(meta.id);
-            const document = await fetchDocument(templateId).catch(() => null);
+            const revision = meta.currentRevision ?? meta.current_revision;
+            if (revision !== undefined) webTemplateDocuments?.observe(templateId, String(revision));
+            const document = await (webTemplateDocuments && revision !== undefined
+              ? webTemplateDocuments.read(templateId, () => fetchDocument(templateId))
+              : fetchDocument(templateId)).catch(() => null);
             const template = document ? legacyTemplate(document, meta) : legacyTemplateFallback(meta);
             templates.set(template.id, template);
-            list.push(template);
+            list[index] = template;
+          };
+          if (webTemplateDocuments) {
+            let next = 0;
+            await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
+              while (next < rows.length) { const index = next++; await loadTemplate(rows[index], index); }
+            }));
+          } else {
+            for (let index = 0; index < rows.length; index++) await loadTemplate(rows[index], index);
           }
           return result({ templates: list });
         }
@@ -3274,7 +3292,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                     illustrationBridge.releaseAssetUrl({ projectId, ...previousCover, thumbnail: true });
                     catalogCoverUrls.delete(projectId);
                   }
-                  if (cover.id) {
+                  if (cover.id && !isNativeRuntime()) {
+                    // Cookie-authenticated Web images can load independently of
+                    // the catalogue. A slow/broken cover must not block projects.
+                    const coverImage = `/api/projects/${encodeURIComponent(projectId)}/illustrations/assets/${encodeURIComponent(String(cover.id))}/content?thumbnail=true`;
+                    normalized.bookMetadata = { ...record(normalized.bookMetadata), coverImage, thumbnailCrop: project.thumbnailCrop };
+                  } else if (cover.id) {
                     let image = catalogCoverUrls.get(projectId);
                     if (!image) {
                       const acquired = await illustrationBridge.assetUrl({ projectId, assetId: cover.id, thumbnail: true });
@@ -3458,13 +3481,22 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const content = stringValue(record(reader.source).text ?? reader.displayText);
           return result({ id: chapterId, chapterId, content, wordCount: countGraphemesNonWhitespace(content), qualityMetricVersion });
         }
+        case "get_chapter_reader_illustrations":
         case "get_chapter_reader_content": {
           const requestSequence = ++readerRequestSequence;
           const chapterId = stringValue(value.id ?? value.chapterId);
           if (!chapterId) throw new Error("章节 ID 不能为空");
           const projectId = resolveChapterProject(chapterId, stringValue(value.projectId));
-          const reader = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/chapters/${encodeURIComponent(chapterId)}/reader`);
-          const illustrated = await illustrationBridge.request({ path: `/api/projects/${encodeURIComponent(projectId)}/illustrations/chapters/${encodeURIComponent(chapterId)}/reader` });
+          const reader = command === "get_chapter_reader_illustrations" ? {} : await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/chapters/${encodeURIComponent(chapterId)}/reader`);
+          let illustrated: unknown = {};
+          let illustrationWarning = "";
+          if (value.textOnly !== true) {
+            try {
+              illustrated = await illustrationBridge.request({ path: `/api/projects/${encodeURIComponent(projectId)}/illustrations/chapters/${encodeURIComponent(chapterId)}/reader` });
+            } catch {
+              illustrationWarning = "插图加载失败，已保留正文；请重新选择章节重试。";
+            }
+          }
           const blocks = record(record(illustrated).reader).blocks;
           const acquiredUrls = new Map<string, { projectId: string; assetId: string; url: string }>();
           const illustratedHtml = Array.isArray(blocks) && blocks.some(block => record(block).type === "image")
@@ -3494,6 +3526,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             title: stringValue(reader.title, chapterId),
             content,
             illustratedHtml,
+            illustrationWarning,
             unresolvedPlacementIds: record(record(illustrated).reader).unresolvedPlacementIds ?? [],
             source: useRewrite ? "rewrite" : "original",
             originalContent: stringValue(record(reader.source).text),
@@ -3606,9 +3639,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             projectErrorOverrides.delete(projectId);
             return invoke("get_project", { id: projectId });
           }
-          const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          const workspacePath = `/api/projects/${encodeURIComponent(projectId)}/workspace${isNativeRuntime() ? "" : "?view=index"}`;
+          const [workspace, currentSettings] = isNativeRuntime()
+            ? [await options.requestJson<Record<string, unknown>>(workspacePath), await readProjectSettings(options.requestJson, projectId)]
+            : await Promise.all([options.requestJson<Record<string, unknown>>(workspacePath), readProjectSettings(options.requestJson, projectId)]);
           const currentProject = record(workspace.project);
-          const currentSettings = await readProjectSettings(options.requestJson, projectId);
           const currentBase = parseJson(currentSettings.baseJson);
           const nextProjectName = stringValue(data.name).trim();
           const currentProjectName = stringValue(currentProject.name).trim();
@@ -3619,10 +3654,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const currentSummaryTemplateId = stringValue(currentBase.summaryTemplateId ?? currentRewriteTemplateId).trim();
           const currentRewriteDocument = selectedRewriteTemplateId && selectedRewriteTemplateId !== currentRewriteTemplateId
             ? await fetchDocument(selectedRewriteTemplateId)
-            : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot), undefined, "rewrite");
+            : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot), undefined, "rewrite", isNativeRuntime() ? undefined : currentSettings);
           const currentSummaryDocument = selectedSummaryTemplateId && selectedSummaryTemplateId !== currentSummaryTemplateId
             ? await fetchDocument(selectedSummaryTemplateId)
-            : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot), undefined, "summary");
+            : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot), undefined, "summary", isNativeRuntime() ? undefined : currentSettings);
           const selectedRewriteTemplateRevision = numberValue(
             data.rewriteTemplateRevision ?? (!stringValue(data.rewriteTemplateId).trim() ? data.templateRevision : undefined),
             selectedRewriteTemplateId && selectedRewriteTemplateId !== currentRewriteTemplateId
@@ -3664,7 +3699,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           };
           let savedSettings: ProjectSettingsResponse["settings"] | undefined;
           try {
-            savedSettings = await writeProjectSettings(options.requestJson, projectId, settingsPatch);
+            savedSettings = await writeProjectSettings(options.requestJson, projectId, settingsPatch, isNativeRuntime() ? undefined : currentSettings);
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             const summaryLock = /locked for summary|summary and scene identification are running/i.test(message);
@@ -3689,7 +3724,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // This keeps a failed CAS/validation response from replacing the
           // in-memory project with a partial DTO and makes the returned
           // snapshot the exact binding used by the next run.
-          const refreshed = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+          // A confirmed settings write must not be reported as failed merely
+          // because the optional Web read-back was interrupted by a proxy.
+          const refreshed: Record<string, unknown> = await options.requestJson<Record<string, unknown>>(workspacePath).catch(error => {
+            if (isNativeRuntime()) throw error;
+            return { ...workspace, project: { ...currentProject, ...(nextProjectName ? { name: nextProjectName } : {}) } };
+          });
           const project = legacyProject(record(refreshed.project), record(refreshed.snapshot), { title: stringValue(record(refreshed.project).name), totalChapters: Array.isArray(refreshed.chapters) ? refreshed.chapters.length : 0, totalWords: 0 }, savedSettings);
           // Settings refreshes are also issued immediately after the legacy
           // stage-5 Continue action. Keep the in-memory stage/status override
@@ -3702,6 +3742,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.id);
           if (!projectId) throw new Error("项目 ID 不能为空");
           await options.requestJson(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
+          illustrationBridge.invalidateProject(projectId);
           return result(true);
         }
         case "cancel_wizard": {
@@ -4002,20 +4043,23 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         case "get_export_statistics": {
           const projectId = stringValue(value.projectId);
-          const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
-          const source = record(workspace.source);
-          const split = record(workspace.split);
-          const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/exports/preview`, {
-            method: "POST",
-            body: JSON.stringify({ projectId, sourceId: source.id, sourceRevision: source.revision, splitRevision: split.revision,
-              mode: "full_with_original_fallback", includeShortCandidates: true, mergedTxt: true, mergedEpub: false }),
-          });
-          const manifest = record(record(payload.preview).manifest);
-          const chapters = (Array.isArray(manifest.chapters) ? manifest.chapters : []).map(record);
-          const rewritten = chapters.filter((chapter) => chapter.source === "rewrite").length;
-          const statistics = record(manifest.statistics);
-          return result({ rewritten, original: chapters.length - rewritten, total: chapters.length,
-            originalCount: numberValue(statistics.sameScopeOriginalCount), outputCount: numberValue(statistics.outputCount) });
+          let pending = exportStatisticsLoading.get(projectId);
+          if (!pending) {
+            pending = (async () => {
+              const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
+              const source = record(workspace.source);
+              const split = record(workspace.split);
+              const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/exports/statistics`, {
+                method: "POST",
+                body: JSON.stringify({ projectId, sourceId: source.id, sourceRevision: source.revision, splitRevision: split.revision,
+                  mode: "full_with_original_fallback", includeShortCandidates: true, mergedTxt: true, mergedEpub: false }),
+              });
+              if (!payload.statistics || typeof record(payload.statistics).total !== "number") throw new Error("导出统计响应无效，请重试");
+              return record(payload.statistics);
+            })().finally(() => exportStatisticsLoading.delete(projectId));
+            exportStatisticsLoading.set(projectId, pending);
+          }
+          return result(await pending);
         }
         case "export_manual_project":
           return result(await exportProject(stringValue(value.projectId), false));
@@ -4751,7 +4795,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
   const exportProject = async (projectId: string, summaryOnly: boolean, requestedFormat?: "txt" | "epub"): Promise<string> => {
     if (!projectId) throw new Error("请选择项目");
-    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace`);
+    const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
     const source = record(workspace.source);
     const split = record(workspace.split);
     const project = record(workspace.project);
@@ -4764,7 +4808,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const name = rawName.replace(/[<>:"/\\|?*]+/g, "_").trim() || fallbackName;
     const mergedTxt = !summaryOnly && exportFormat === "txt";
     const mergedEpub = !summaryOnly && exportFormat === "epub";
-    const payload = await options.requestJson<{ result?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/exports`, {
+    const payload = await options.requestJson<{ result?: unknown }>(`/api/projects/${encodeURIComponent(projectId)}/exports?compact=true`, {
       method: "POST",
       body: JSON.stringify({
         projectId,
@@ -4789,7 +4833,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       : stringValue(item.format) === (exportFormat === "epub" ? "merged_epub" : "txt")
         || stringValue(item.filename).endsWith(`.${exportFormat}`));
     if (!artifact) throw new Error(summaryOnly ? "没有可导出的章节总结" : "没有可导出的完整小说");
-    const content = artifact.content;
+    let content = artifact.content;
+    if (typeof artifact.downloadPath === "string") {
+      if (!/^\/api\/exports\/[a-f0-9-]+\/files\/renovel-export(?:-summary|-chapters)?\.(?:txt|epub|zip|md|json)$/i.test(artifact.downloadPath)) throw new Error("导出下载地址无效");
+      const response = await options.authFetch(artifact.downloadPath);
+      if (!response.ok) throw new Error(`下载导出文件失败（${response.status}）`);
+      content = new Uint8Array(await response.arrayBuffer());
+    }
     const bytes = content instanceof Uint8Array
       ? content
       : typeof content === "string"

@@ -8,6 +8,7 @@ import { TemplateDocumentEditor, type TemplateDocumentState } from "./template-e
 import { NovelWorkbench } from "./workbench-frontend";
 import { appFetch, isAndroidRuntime, isNativeRuntime, listenMobileLifecycle, listenNativeClose, loadNativeCredential, mobileCreateDocument, mobilePickDocument, mobileWriteDocument, nativeInvoke, persistNativeCredential, removeNativeCredential } from "./native";
 import { sourceUploadHeaders } from "./source-upload";
+import { createWebRequestLoader } from "./web-request-loader";
 import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels, type ModelCapability, type ModelProtocol, type ReasoningSelection } from "./model-capabilities";
 import { isLocalHttpProviderUrl, normalizeProviderBaseUrl } from "./provider-url";
 
@@ -94,12 +95,19 @@ function readTheme(): Theme {
 function defaultDraft(id = newId()): WizardDraft {
   return { id, step: 1, projectName: "", parsedTitle: null, parsedAuthor: null, detectedEncoding: null, sourceId: null, sourceRevision: null, splitRevision: null, modelId: null, summaryModelId: null, rewriteModelId: null, templateId: null, templateRevision: null, summaryTemplateId: null, summaryTemplateRevision: null, rewriteTemplateId: null, rewriteTemplateRevision: null, mode: "semi_automatic", autoRetryCount: 3, concurrency: 4, targetCharacters: 1000, minSceneExpansionCharacters: 150, maxSceneExpansionCharacters: 0, idempotencyKey: "", createdAt: 0, updatedAt: 0, revision: 0 };
 }
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function readJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(url, init);
-  const payload = await response.json().catch(() => ({}));
+  const payload = await response.json().catch(() => {
+    if (!isNativeRuntime() && response.ok) throw Object.assign(new Error("服务器响应传输不完整，请重试。"), { code: "INCOMPLETE_RESPONSE" });
+    return {};
+  });
   if (typeof payload.csrfToken === "string") setCsrfToken(payload.csrfToken);
-  if (!response.ok) throw new Error(!isNativeRuntime() && response.status === 401 && !url.startsWith("/api/auth/") ? "登录已过期，请重新登录后重试，当前填写的配置会保留。" : payload.error ?? payload.message ?? `请求失败 (${response.status})`);
+  if (!response.ok) throw Object.assign(new Error(!isNativeRuntime() && response.status === 401 && !url.startsWith("/api/auth/") ? "登录已过期，请重新登录后重试，当前填写的配置会保留。" : payload.error ?? payload.message ?? `请求失败 (${response.status})`), { status: response.status });
   return payload as T;
+}
+const loadWebJson = createWebRequestLoader(readJson);
+function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  return isNativeRuntime() ? readJson<T>(url, init) : loadWebJson<T>(url, init);
 }
 
 type RawModel = Record<string, unknown>;

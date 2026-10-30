@@ -6,9 +6,9 @@
   // Legacy chunk names are fixed even when patched. Version the changed web
   // modules so an ordinary refresh also updates previously cached imports.
   var imports = {};
-  ["Wizard-DMWAeO_F.js", "project-CxYZdS6r.js"].forEach(function (name) {
+  ["Wizard-DMWAeO_F.js", "project-CxYZdS6r.js", "Progress-DLX7DR-T.js"].forEach(function (name) {
     var path = "/workbench/assets/" + name;
-    imports[path] = path + "?web-txt=20261030a";
+    imports[path] = path + "?web-txt=20261030-merge";
   });
   var map = document.createElement("script");
   map.type = "importmap";

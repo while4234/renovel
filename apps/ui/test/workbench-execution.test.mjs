@@ -61,16 +61,16 @@ test("explicit illustrated exports honor the chosen format and use native save w
     const bridge = createWorkbenchBridge({
       requestJson: async (url, init = {}) => {
         requests.push({url,init});
-        if (url.endsWith("/workspace")) return {project:{id:"qa",name:"验收"},source:{id:"source",revision:1},split:{revision:1}};
+        if (url.endsWith("/workspace?view=index")) return {project:{id:"qa",name:"验收"},source:{id:"source",revision:1},split:{revision:1}};
         if (url.endsWith("/settings")) return {settings:{configJson:JSON.stringify({exportFormat:"txt"})}};
-        if (url.endsWith("/exports") && init.method === "POST") {
+        if (url.endsWith("/exports?compact=true") && init.method === "POST") {
           const body=JSON.parse(init.body);
           const extension=body.mergedEpub?"epub":"txt";
-          return {result:{artifacts:[{format:body.mergedEpub?"merged_epub":"txt",filename:`验收.${extension}`,content:[65,66,67]}]}};
+          return {result:{artifacts:[{format:body.mergedEpub?"merged_epub":"txt",filename:`验收.${extension}`,downloadPath:`/api/exports/11111111-1111-4111-8111-111111111111/files/renovel-export.${extension}`}]}};
         }
         throw Error(`Unexpected request ${url}`);
       },
-      authFetch: async () => { throw Error("No provider call is permitted"); },
+      authFetch: async url => { assert.match(url, /^\/api\/exports\/[a-f0-9-]+\/files\/renovel-export\.(epub|txt)$/); return new Response(Uint8Array.from([65,66,67])); },
       iframe: () => ({contentWindow:{postMessage(){}}}),
     });
     for (const format of ["epub","txt"]) {
@@ -78,9 +78,9 @@ test("explicit illustrated exports honor the chosen format and use native save w
       assert.equal(response.success,true,JSON.stringify(response));
       assert.equal(response.data,`D:/qa/验收.${format}`);
     }
-    const exports=requests.filter(request=>request.url.endsWith('/exports')).map(request=>JSON.parse(request.init.body));
+    const exports=requests.filter(request=>request.url.endsWith('/exports?compact=true')).map(request=>JSON.parse(request.init.body));
     assert.deepEqual(exports.map(body=>[body.mergedEpub,body.mergedTxt,body.mode]),[[true,false,"full_with_original_fallback"],[false,true,"full_with_original_fallback"]]);
-    assert.ok(requests.every(request=>!request.init.method||request.url.endsWith('/exports')));
+    assert.ok(requests.every(request=>!request.init.method||request.url.endsWith('/exports?compact=true')));
     assert.deepEqual(nativeCalls.filter(call=>call.command==='native_write_file').map(call=>call.args.bytes),[[65,66,67],[65,66,67]]);
     const previousRequests=requests.length;
     assert.equal((await bridge.invoke("export_illustrated_project",{projectId:"qa",format:"pdf"})).success,false);

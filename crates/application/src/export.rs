@@ -131,6 +131,17 @@ pub struct ExportPreview {
     pub destination_notice: String,
 }
 
+/// Counts for the merge screen, without transferring a novel or rendering files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportOverview {
+    pub rewritten: usize,
+    pub original: usize,
+    pub total: usize,
+    pub original_count: usize,
+    pub output_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportArtifact {
@@ -202,6 +213,23 @@ impl ExportService {
             snapshot,
             manifest,
             destination_notice: destination_notice(&request.destination),
+        })
+    }
+
+    pub fn overview(&self, request: &ExportRequest) -> Result<ExportOverview, ExportError> {
+        let snapshot = self.build_snapshot(request)?;
+        let statistics = statistics(&snapshot);
+        let rewritten = snapshot
+            .chapters
+            .iter()
+            .filter(|chapter| chapter.source == ExportChapterSource::Rewrite)
+            .count();
+        Ok(ExportOverview {
+            rewritten,
+            original: snapshot.chapters.len() - rewritten,
+            total: snapshot.chapters.len(),
+            original_count: statistics.same_scope_original_count,
+            output_count: statistics.output_count,
         })
     }
 
@@ -649,7 +677,12 @@ fn render_full_scope(
     for (index, node) in nodes.iter().enumerate() {
         let id = chapter_id(node, index);
         original.push_str(&node.text);
-        if let Some(chapter) = by_id.get(id.as_str()) {
+        // Non-chapter indices can collide with chapter_index (e.g. a preface
+        // at node 0 and the first chapter numbered 0). Never substitute them.
+        if let Some(chapter) = (node.kind == DocumentNodeKind::Chapter)
+            .then(|| by_id.get(id.as_str()))
+            .flatten()
+        {
             for image in &chapter.images {
                 let mut image = image.clone();
                 image.after_byte += output.len();
@@ -705,7 +738,10 @@ fn render_selected_scope(
         }
         let id = chapter_id(node, index);
         original.push_str(&node.text);
-        if let Some(chapter) = by_id.get(id.as_str()) {
+        let chapter = (node.kind == DocumentNodeKind::Chapter)
+            .then(|| by_id.get(id.as_str()))
+            .flatten();
+        if let Some(chapter) = chapter {
             for image in &chapter.images {
                 let mut image = image.clone();
                 image.after_byte += output.len();
@@ -713,8 +749,7 @@ fn render_selected_scope(
             }
         }
         output.push_str(
-            by_id
-                .get(id.as_str())
+            chapter
                 .map(|chapter| chapter.output_text.as_str())
                 .unwrap_or(node.text.as_str()),
         );
@@ -1299,6 +1334,10 @@ mod tests {
     use tempfile::TempDir;
 
     fn setup() -> (TempDir, std::sync::Arc<Storage>, EntityId, EntityId) {
+        setup_text("第一章\n原文一。\n第二章\n原文二。\n第三章\n原文三。")
+    }
+
+    fn setup_text(text: &str) -> (TempDir, std::sync::Arc<Storage>, EntityId, EntityId) {
         let directory = TempDir::new().expect("directory");
         let storage = std::sync::Arc::new(
             Storage::open(
@@ -1309,7 +1348,6 @@ mod tests {
         );
         let project = storage.create_project("export").expect("project");
         let source = storage.create_source(project.id).expect("source");
-        let text = "第一章\n原文一。\n第二章\n原文二。\n第三章\n原文三。";
         storage
             .append_source_revision(source.id, 0, text.as_bytes(), "UTF-8")
             .expect("source revision");
@@ -1345,6 +1383,26 @@ mod tests {
     }
 
     #[test]
+    fn original_export_preserves_preface_volumes_and_separators_without_chapter_collisions() {
+        let text = "书名与简介\n\n第一卷 初入江湖\n\n第一章\n原文一。\n\n------------\n\n第二章\n原文二。\n\n------------\n\n第三章\n原文三。";
+        let (_directory, storage, project_id, source_id) = setup_text(text);
+        let service = ExportService::new(storage);
+        for mode in [ExportMode::FullWithOriginalFallback, ExportMode::Selected] {
+            let mut request = request(project_id, source_id, mode);
+            request.merged_epub = true;
+            let preview = service.preview(&request).unwrap();
+            assert_eq!(
+                preview.snapshot.scope_original_text,
+                preview.snapshot.scope_output_text
+            );
+            assert_eq!(preview.manifest.statistics.actual_delta, 0);
+            if mode == ExportMode::FullWithOriginalFallback {
+                assert_eq!(preview.snapshot.scope_output_text, text);
+            }
+        }
+    }
+
+    #[test]
     fn selected_stats_use_the_same_scope_baseline() {
         let (_directory, storage, project_id, source_id) = setup();
         let service = ExportService::new(storage);
@@ -1361,6 +1419,29 @@ mod tests {
             count_graphemes_non_whitespace("第一章\n原文一。\n第二章\n原文二。\n第三章\n原文三。")
         );
         assert_eq!(stats.actual_delta, 0);
+    }
+
+    #[test]
+    fn overview_counts_original_only_books_without_serializing_manuscript() {
+        let (_directory, storage, project_id, source_id) = setup();
+        let service = ExportService::new(storage);
+        for mode in [ExportMode::FullWithOriginalFallback, ExportMode::Selected] {
+            let request = request(project_id, source_id, mode);
+            let overview = service.overview(&request).unwrap();
+            let preview = service.preview(&request).unwrap();
+            assert_eq!(overview.rewritten, 0);
+            assert_eq!(overview.original, preview.snapshot.chapters.len());
+            assert_eq!(overview.total, overview.original);
+            assert!(overview.output_count > 0);
+            assert_eq!(overview.original_count, overview.output_count);
+            assert_eq!(
+                overview.output_count,
+                preview.manifest.statistics.output_count
+            );
+            let json = serde_json::to_string(&overview).unwrap();
+            assert!(json.len() < 200);
+            assert!(!json.contains("原文"));
+        }
     }
 
     #[test]

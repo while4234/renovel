@@ -1,4 +1,5 @@
 import { isAndroidRuntime, isNativeRuntime, mobileCreateDocument, mobileWriteDocument, nativeInvoke } from "./native";
+import { WebImageCache } from "./web-image-cache";
 
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
 type AuthFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -48,15 +49,22 @@ export function createIllustrationBridge(requestJson: RequestJson, authFetch: Au
     if (!response.ok) throw new Error(`读取图片失败（${response.status}）`);
     return response.blob();
   };
+  const webCache = isNativeRuntime() ? null : new WebImageCache(content);
+  const imageKey = (args: Record<string, unknown>) => ({ projectId: String(args.projectId ?? ""), assetId: String(args.assetId ?? ""), thumbnail: Boolean(args.thumbnail) });
   return {
     async request(args: Record<string, unknown>): Promise<unknown> {
       const path = illustrationApiPath(args.path);
       const method = String(args.method ?? "GET").toUpperCase();
       if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new Error("无效的插图请求方法");
-      return requestJson(path, { method, ...(args.body === undefined ? {} : { body: JSON.stringify(args.body) }) });
+      const response = await requestJson(path, { method, ...(args.body === undefined ? {} : { body: JSON.stringify(args.body) }) });
+      const deletedAsset = method === "DELETE" && path.match(/^\/api\/projects\/([^/]+)\/illustrations\/assets\/([^/?]+)$/);
+      if (deletedAsset) webCache?.invalidate(deletedAsset[1], deletedAsset[2]);
+      return response;
     },
+    invalidateProject(projectId: string): void { webCache?.invalidate(projectId); },
     pickImage,
     async assetUrl(args: Record<string, unknown>): Promise<{ url: string }> {
+      if (webCache) return webCache.assetUrl(imageKey(args));
       const key = `${args.projectId}/${args.assetId}/${Boolean(args.thumbnail)}`;
       const previous = urls.get(key);
       if (previous) { previous.users += 1; return { url: previous.url }; }
@@ -67,13 +75,14 @@ export function createIllustrationBridge(requestJson: RequestJson, authFetch: Au
       return { url };
     },
     releaseAssetUrl(args: Record<string, unknown>): void {
+      if (webCache) { webCache.release({ ...imageKey(args), url: typeof args.url === "string" ? args.url : undefined }); return; }
       const key = `${args.projectId}/${args.assetId}/${Boolean(args.thumbnail)}`;
       const entry = urls.get(key);
       if (!entry || (args.url && entry.url !== args.url)) return;
       if (--entry.users === 0) { URL.revokeObjectURL(entry.url); urls.delete(key); }
     },
     async saveAsset(args: Record<string, unknown>): Promise<{ saved: boolean }> {
-      const blob = await content(args);
+      const blob = webCache ? await webCache.content(imageKey(args)) : await content(args);
       const extension = blob.type === "image/jpeg" ? "jpg" : blob.type === "image/webp" ? "webp" : "png";
       const name = `renovel-${String(args.assetId)}.${extension}`;
       const bytes = new Uint8Array(await blob.arrayBuffer());

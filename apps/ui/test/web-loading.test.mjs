@@ -1,0 +1,158 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
+async function load(name) {
+  const bundle = await build({ entryPoints: [fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'node' });
+  return import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
+}
+const { WebImageCache } = await load('web-image-cache');
+const { createIllustrationBridge } = await load('illustration-bridge');
+const { createWorkbenchBridge } = await load('workbench-bridge');
+const { createWebRequestLoader } = await load('web-request-loader');
+const { WebRevisionCache } = await load('web-revision-cache');
+const key = (assetId = 'a', thumbnail = false) => ({ projectId: '11111111-1111-4111-8111-111111111111', assetId, thumbnail });
+const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+
+test('chapter cache reuses index-confirmed revisions, revalidates stale observations and rejects late writes', async () => {
+  let now = 0, reads = 0; const cache = new WebRevisionCache(() => now, 1000, 2);
+  const fetch = async () => ({ text: `body-${++reads}` });
+  cache.observe('one', 'v1'); assert.equal((await cache.read('one', fetch)).text, 'body-1');
+  now = 2000; assert.equal((await cache.read('one', fetch)).text, 'body-1');
+  now = 11000; assert.equal((await cache.read('one', fetch)).text, 'body-2');
+  cache.observe('one', 'v2'); assert.equal((await cache.read('one', fetch)).text, 'body-3');
+  const delayed = deferred(); cache.observe('two', 'v1'); const pending = cache.read('two', () => delayed.promise);
+  cache.clear(); delayed.resolve({ text: 'old' }); await pending;
+  cache.observe('two', 'v2'); assert.equal((await cache.read('two', fetch)).text, 'body-4');
+});
+
+test('Web images share in-flight reads, survive panel navigation and reuse original bytes for saving', async () => {
+  let calls = 0; const pending = deferred();
+  const cache = new WebImageCache(async () => { calls++; return pending.promise; });
+  const first = cache.assetUrl(key()), second = cache.assetUrl(key());
+  assert.equal(calls, 1);
+  pending.resolve(new Blob(['original'], { type: 'image/png' }));
+  const [a, b] = await Promise.all([first, second]); assert.equal(a.url, b.url);
+  cache.release({ ...key(), ...a }); cache.release({ ...key(), ...b });
+  const again = await cache.assetUrl(key()); assert.equal(again.url, a.url);
+  assert.equal(await (await cache.content(key())).text(), 'original'); assert.equal(calls, 1);
+  const thumb = await cache.assetUrl(key('a', true)); assert.notEqual(thumb.url, a.url); assert.equal(calls, 2);
+  cache.invalidate(key().projectId);
+});
+
+test('Web cache retries failures and rejects deleted in-flight images without reviving stale entries', async () => {
+  let calls = 0; const slow = deferred();
+  const cache = new WebImageCache(async () => { calls++; if (calls === 1) throw Error('network'); if (calls === 2) return slow.promise; return new Blob(['fresh']); });
+  await assert.rejects(cache.assetUrl(key()), /network/);
+  const old = cache.assetUrl(key()); const rejection = assert.rejects(old, /图片已更新/);
+  cache.invalidate(key().projectId, 'a');
+  const fresh = await cache.assetUrl(key()); slow.resolve(new Blob(['old'])); await rejection;
+  assert.equal((await cache.assetUrl(key())).url, fresh.url); assert.equal(calls, 3);
+  cache.invalidate(key().projectId);
+});
+
+test('Web cache bounds idle memory, protects mounted images and limits concurrent downloads', async () => {
+  let calls = 0;
+  const cache = new WebImageCache(async () => { calls++; return new Blob(['1234']); }, 8, 2);
+  const active = await cache.assetUrl(key('active'));
+  for (const id of ['old', 'new']) { const url = await cache.assetUrl(key(id)); cache.release({ ...key(id), ...url }); }
+  assert.equal((await cache.assetUrl(key('active'))).url, active.url);
+  await cache.assetUrl(key('old')); assert.equal(calls, 4);
+  cache.invalidate(key().projectId);
+  const gates = []; let running = 0, max = 0;
+  const bounded = new WebImageCache(async () => { const gate = deferred(); gates.push(gate); running++; max = Math.max(max, running); await gate.promise; running--; return new Blob(['x']); });
+  const downloads = Array.from({ length: 12 }, (_, i) => bounded.assetUrl(key(String(i))));
+  for (let i = 0; i < 12; i++) { while (!gates[i]) await new Promise(r => setImmediate(r)); gates[i].resolve(); }
+  await Promise.all(downloads); assert.equal(max, 4); bounded.invalidate(key().projectId);
+});
+
+test('bridge keeps native URL release behavior and invalidates Web deletes', async () => {
+  const previous = globalThis.window;
+  try {
+    for (const native of [true, false]) {
+      globalThis.window = native ? { __TAURI_INTERNALS__: {} } : {};
+      let calls = 0;
+      const bridge = createIllustrationBridge(async () => ({}), async () => { calls++; return new Response(new Blob(['x'])); });
+      const a = await bridge.assetUrl(key()); bridge.releaseAssetUrl({ ...key(), ...a });
+      const b = await bridge.assetUrl(key()); assert.equal(calls, native ? 2 : 1);
+      assert.equal(a.url === b.url, !native);
+      await bridge.request({ method: 'DELETE', path: `/api/projects/${key().projectId}/illustrations/assets/a` });
+      bridge.releaseAssetUrl({ ...key(), ...b });
+      await bridge.assetUrl(key()); assert.equal(calls, native ? 3 : 2);
+      bridge.invalidateProject(key().projectId);
+    }
+  } finally { globalThis.window = previous; }
+});
+
+test('Web catalogue returns projects without waiting for cover bytes', async () => {
+  const previous = globalThis.window; globalThis.window = { location: { origin: 'https://fixture.test' } };
+  try {
+    let downloads = 0;
+    const bridge = createWorkbenchBridge({ authFetch: async () => { downloads++; throw Error('slow cover'); }, requestJson: async url => {
+      if (url === '/api/projects/catalog') return { projects: [{ id: key().projectId, name: 'Book', cover: { id: 'cover' } }] };
+      if (url.endsWith('/settings')) return {};
+      throw Error('unexpected fallback');
+    } });
+    const result = await bridge.invoke('list_projects'); assert.equal(result.success, true);
+    assert.equal(result.data.projects.length, 1); assert.equal(downloads, 0);
+    assert.match(result.data.projects[0].bookMetadata.coverImage, /\/content\?thumbnail=true$/);
+  } finally { globalThis.window = previous; }
+});
+
+test('concurrent Web JSON reads share transport but not objects; writes and failures allow fresh reads', async () => {
+  let calls = 0; const waiting = deferred();
+  const request = createWebRequestLoader(async () => { calls++; if (calls === 1) return waiting.promise; return { value: calls }; });
+  const a = request('/api/models'), b = request('/api/models'); assert.equal(calls, 1);
+  await request('/api/models', { method: 'PUT' });
+  assert.equal((await request('/api/models')).value, 3);
+  waiting.resolve({ value: 1 }); const [x, y] = await Promise.all([a, b]); x.value = 90; assert.equal(y.value, 1);
+  assert.equal((await request('/api/models')).value, 4);
+  let attempts = 0; const retry = createWebRequestLoader(async () => { if (!attempts++) throw Error('offline'); return {}; });
+  await assert.rejects(retry('/api/templates'), /offline/); await retry('/api/templates'); assert.equal(attempts, 2);
+});
+
+test('Web retries interrupted reads but never repeats writes, authentication failures or endless 502s', async () => {
+  let calls = 0; const waits = [];
+  const loader = createWebRequestLoader(async () => { if (++calls < 3) throw Object.assign(Error('gateway'), { status: 502 }); return {}; }, async ms => waits.push(ms));
+  await Promise.all([loader('/api/models'), loader('/api/models')]); assert.equal(calls, 3); assert.deepEqual(waits, [250, 750]);
+  for (const [method, status, expected] of [['GET', 401, 1], ['PUT', 502, 1], ['GET', 502, 3]]) {
+    let attempts = 0; const fail = createWebRequestLoader(async () => { attempts++; throw Object.assign(Error('failed'), { status }); }, async () => {});
+    await assert.rejects(fail('/api/models', { method }), /failed/); assert.equal(attempts, expected);
+  }
+});
+
+test('Web project save reads no manuscript, reuses settings and keeps acknowledged writes successful after read-back failure', async () => {
+  const previous = globalThis.window; globalThis.window = { location: { origin: 'https://fixture.test' } };
+  try {
+    let reads = 0, workspaces = 0, writes = 0;
+    let settings = { revision: 1, baseJson: '{}', aiJson: '{}', strategyJson: JSON.stringify({ templateDocument: { name: 'Rules', systemPrompt: 'Saved rules' } }), configJson: '{}' };
+    const bridge = createWorkbenchBridge({ authFetch: async () => Response.json({}), requestJson: async (url, init = {}) => {
+      if (url.endsWith('/workspace?view=index')) { if (++workspaces > 1) throw Error('502'); return { project: { id: key().projectId, name: 'Book' }, snapshot: {}, chapters: [{ id: 'chapter-0' }] }; }
+      if (url.endsWith('/settings') && init.method === 'PUT') { writes++; const body = JSON.parse(init.body); assert.equal(body.expectedRevision, 1); settings = { ...settings, ...body, revision: 2 }; return { settings }; }
+      if (url.endsWith('/settings')) { reads++; return { settings }; }
+      throw Error(`unexpected request ${url}`);
+    } });
+    const result = await bridge.invoke('update_project', { id: key().projectId, data: { summaryModelId: 'new-summary' } });
+    assert.equal(result.success, true); assert.equal(reads, 1); assert.equal(writes, 1);
+    assert.equal(JSON.parse(settings.aiJson).summaryModelId, 'new-summary'); assert.equal(workspaces, 2);
+  } finally { globalThis.window = previous; }
+});
+
+test('Web prompt documents reuse catalogue revisions and keep ordered results with four concurrent readers', async () => {
+  const previous = globalThis.window; globalThis.window = {};
+  try {
+    const rows = Array.from({ length: 7 }, (_, i) => ({ id: `template-${i}`, name: `Rules ${i}`, currentRevision: 1 }));
+    let active = 0, max = 0, documents = 0;
+    const bridge = createWorkbenchBridge({ authFetch: async () => Response.json({}), requestJson: async url => {
+      if (url === '/api/templates') return { templates: rows };
+      assert.ok(url.endsWith('/document')); documents++; active++; max = Math.max(max, active);
+      await new Promise(r => setTimeout(r, 5)); active--;
+      const id = url.split('/')[3]; return { document: { id, name: id, systemPrompt: 'rules' } };
+    } });
+    const first = await bridge.invoke('list_prompt_templates'); assert.equal(first.success, true);
+    assert.equal(documents, 7); assert.equal(max, 4);
+    await bridge.invoke('list_prompt_templates'); assert.equal(documents, 7);
+    rows[2].currentRevision++; const changed = await bridge.invoke('list_prompt_templates');
+    assert.equal(documents, 8); assert.deepEqual(changed.data.templates.map(x => x.id), rows.map(x => x.id));
+  } finally { globalThis.window = previous; }
+});

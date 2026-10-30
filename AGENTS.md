@@ -31,6 +31,12 @@ repository.
 - A release is not complete until the corresponding Web build is deployed and
   verified, or a concrete Web deployment blocker is explicitly reported. Update
   the handoff/support matrix with all three platform results and exceptions.
+- Web loading changes must document retention, revision validation, eviction,
+  in-flight deduplication and mutation invalidation per feature. Verify repeated
+  navigation with actual authenticated network requests, including images,
+  chapter text, settings saves and background jobs. Keep Web transport/cache
+  policy separate from native resource lifetimes; never retry a mutation just
+  because a proxy interrupted its response. See `docs/deployment/web-loading.md`.
 
 ## Build and acceptance
 
