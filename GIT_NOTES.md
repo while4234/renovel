@@ -5,7 +5,8 @@
 - Added request-ID unit coverage and a rendered scene-generation regression fixture that removes `crypto.randomUUID` before clicking both prompt and image actions. The fixture is present but skipped in this checkout because the optional local Playwright module is not installed; the source/unit regression and production bundle checks pass.
 - Local validation passed: `npm.cmd run check:ci` (UI 516 tests: 379 passed, 137 browser-environment skips; skin 26 passed; Rust workspace passed), `git diff --check`, and production UI build. LAN browser verification reports `secure=false`, `randomUUID=undefined`, `getRandomValues=function`, the new workbench version `20261031-lan-request-id`, and no raw `crypto.randomUUID()` call in the served illustration bundle.
 - Rebuilt and copied `apps/ui/dist` into the ignored deployment UI root. The existing Web host remains running on `127.0.0.1:8790` / `192.168.1.6:8790` with the API on `127.0.0.1:4317`; both LAN and public URLs serve the new bundle SHA256 `601894EBC89D3947927DB04797E3719A210FF5CCB5254A2446BFA6CE8F5483C1`. Native Windows/Android packages are unchanged and were not rebuilt.
-- Implementation commit: `2f17404` (`fix: support image generation on LAN HTTP`).
+- Implementation commit: `e2094e2c3c7285cd4185c3dbace2dbcf32276498` (`fix: support image generation on LAN HTTP`).
+- Source push to `origin/main` completed. The local `gh` credential is rejected with HTTP 401 and the repository's unauthenticated Actions endpoint returns 404, so no remote CI URL or terminal conclusion is claimed from this checkout.
 
 # 2026-10-30 — Desktop/Web layout width and responsive acceptance
 
