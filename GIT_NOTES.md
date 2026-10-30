@@ -1,3 +1,9 @@
+# 2026-10-30 — Disk audit and old isolated build cleanup
+
+- Identified `.codex/listening-isolated-target`: 54,724 generated files, 47.534 GiB logical / approximately 28.355 GiB summed allocated, no reparse points, last write October 28. User explicitly authorized removal, then chose manual deletion after automatic approval rejected the native command before execution (`blocked by policy`). This task deleted zero files; manual deletion remains unverified.
+- Preserve delivered 1.0.1/1.0.2/1.0.3 plus active 1.0.4 with acceptance-cleanup `-Keep 4`; preview has zero obsolete packages. Registered running Windows installation remains in the 1.0.1 batch. Current build-cache compression belongs to the other development window.
+- Details: `docs/maintenance/disk-cleanup-2026-10-30.md`; local inventory/preflight/hash baseline under ignored `.codex/disk-cleanup-20261030/`. No product changes or native builds/tests. Maintenance documentation only is committed locally; MeloTTS edits are preserved.
+
 # 2026-10-30 — 1.0.3 delivered: defaults, live retries, Kokoro throughput
 
 - Accepted source6b564320d00a2ccbeb37098e13524b387bf94085 passed exact CI https://github.com/while4234/renovel/actions/runs/40913672997 and is pushed to origin/main.
