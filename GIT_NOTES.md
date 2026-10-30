@@ -1,4 +1,4 @@
-# 2026-10-30 — Same-LAN Web access (76e6f3f)
+# 2026-10-30 — Same-LAN Web access (source commit a257f6f)
 
 - Added the reusable `scripts/start-web-lan.ps1` profile, Vite LAN binding, deployment documentation, and the AGENTS.md project rule. The profile discovers the preferred LAN IPv4 address, keeps the Rust API on loopback, and serves the authenticated UI to same-network phones.
 - Validation: PowerShell parser, `npm.cmd --prefix apps/ui run typecheck`, direct Vite production build from `apps/ui`, Caddy validation, and live local LAN checks (`http://192.168.1.6:8790/`, `/api/health`, and auth-origin headers) passed.
