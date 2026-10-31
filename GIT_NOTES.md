@@ -1976,3 +1976,8 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Authenticated public project start/progress/stop was not executed because no Chrome tab was mounted to the browser-control provider and Windows Computer Use could not safely determine the current Chrome URL. No credentials, cookies, task data or database state were accessed or changed. Receipt: `.codex/acceptance-image/20261031-layout-category/acceptance-receipt.json`.
 
 - Source commit `77aed23` was pushed to `origin/main`. Exact GitHub Actions status remains unverified because the local `gh` credential returned HTTP 401; local `check:ci` is the recorded passing gate.
+
+## 2026-10-31 — Persistent Web browser preference
+
+- User preference: all future authenticated Web development/testing in new Codex windows must use the ChatGPT in-app browser (IAB) by default. Do not default to Chrome-profile takeover, native Chrome control, or Playwright runtime.
+- If the IAB is unauthenticated, stop at the login form and let the user enter the management password; never guess or extract credentials. The IAB tab for `https://renovel.top/` is marked deliverable.
