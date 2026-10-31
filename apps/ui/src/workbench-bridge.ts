@@ -1542,11 +1542,16 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   };
   const startWebExecutionHeartbeat = (projectId: string): void => {
     if (!compactWebImport || webExecutionHeartbeats.has(projectId)) return;
-    webExecutionHeartbeats.set(projectId, setInterval(() => {
+    const timer = setInterval(() => {
       void requestWebExecutionLease(projectId, "heartbeat")
         .then((active) => { if (!active) markWebExecutionLeaseLost(projectId); })
         .catch(() => markWebExecutionLeaseLost(projectId));
-    }, 5_000));
+    }, 5_000) as ReturnType<typeof setInterval> & { unref?: () => void };
+    // Browser timers must stay alive for the lease. Node-based bridge tests
+    // should not keep the process open merely because a deliberately pending
+    // execution is being observed.
+    timer.unref?.();
+    webExecutionHeartbeats.set(projectId, timer);
   };
   const stopWebExecutionHeartbeat = (projectId: string): void => {
     const timer = webExecutionHeartbeats.get(projectId);
