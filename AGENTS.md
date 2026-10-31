@@ -20,10 +20,13 @@ repository.
   system installer and local-device LAN discovery) must be clearly identified
   with an appropriate Web alternative or an explicit limitation; never claim
   identical functionality based only on shared source code.
-- Test authenticated Web through its actual HTTPS origin, including a mobile
-  browser viewport, source upload/preview, configuration import, model/prompt
-  persistence across a server restart, auth expiry/re-login, and downloads when
-  affected. Record observed results separately from code-only comparison.
+- For routine development and acceptance, test authenticated Web through the
+  local address by default (loopback or the supported same-LAN profile). Use
+  the public HTTPS origin only when the user explicitly requests a public Web
+  check. When a public check is requested, include a mobile browser viewport,
+  source upload/preview, configuration import, model/prompt persistence across
+  a server restart, auth expiry/re-login, and downloads when affected. Record
+  observed results separately from code-only comparison.
 - User-authorized Web-only fixes may rebuild/deploy only the Web UI and server
   when native behavior and packages remain unchanged. Guard Web-specific flows
   explicitly and run native compatibility regressions. Changes to shared native
@@ -53,6 +56,14 @@ repository.
   tokens. Verify day, night, system and light/dark custom glass modes, including
   theme switching while mounted. Check text contrast over bright/dark wallpaper;
   do not introduce a fixed dark fallback or a separate Web color palette.
+
+### Web browser control preference
+
+- Use the ChatGPT in-app browser (IAB) for Web development and testing by
+  default, including in new Codex windows. Do not default to taking over the
+  user's Chrome profile, native Chrome control, or a Playwright runtime.
+- If the IAB is unauthenticated, stop at the login form and let the user enter
+  the management password. Never guess, extract, copy, or persist credentials.
 
 ## Build and acceptance
 

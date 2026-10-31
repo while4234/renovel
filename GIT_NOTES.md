@@ -1985,3 +1985,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 ## 2026-10-31 — Local Web testing is the default
 
 - User preference: Web development/testing uses the local address by default. Use the public `https://renovel.top/` address only when the user explicitly requests public-address testing. Keep the in-app browser as the browser-control surface.
+
+## 2026-10-31 — AGENTS Web testing policy
+
+- `AGENTS.md` now records the user's explicit preference: routine Web development/testing uses the local address by default; the public HTTPS origin is used only on explicit request, and the ChatGPT in-app browser is the default browser-control surface.
