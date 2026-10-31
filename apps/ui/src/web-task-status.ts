@@ -3,6 +3,23 @@ import { WebTaskMonitor, stageStatus, taskFailureMessage, taskLabel, webFailureG
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
 const stageName = (stage: number) => ({ 2: "内容总结", 3: "场景识别", 4: "AI改写" })[stage] ?? "任务";
 
+function activityMessage(runStatus: string, activeCount: number): string {
+  if (activeCount > 0) return "当前任务";
+  switch (runStatus.trim().toLowerCase()) {
+    case "queued":
+      return "任务已排队，等待模型请求";
+    case "running":
+    case "processing":
+      return "任务仍在运行，等待下一批模型请求";
+    case "stopping":
+      return "任务正在收尾，等待已提交请求完成";
+    case "paused":
+      return "任务已暂停，已完成结果已保留";
+    default:
+      return "暂无正在执行的模型请求";
+  }
+}
+
 /** Mounted only by the authenticated browser host. Native markup and layout
  * keep their existing task display and local event transport. */
 export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJson, observed?: (activity?: WebActivity) => void) {
@@ -70,7 +87,7 @@ export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJ
       const completed = (key: "summaryStatus" | "identificationStatus" | "rewriteStatus") => chapters.filter(row => stageStatus(row[key]) === "completed").length;
       children.push(paragraph(`共 ${chapters.length} 章 · 总结 ${completed("summaryStatus")} · 识别 ${completed("identificationStatus")} · 改写 ${completed("rewriteStatus")}`));
       const active = tasks.filter(task => ["running", "queued", "retrying"].includes(task.status));
-      children.push(paragraph(active.length ? "当前任务" : state.activity.runStatus === "paused" ? "任务已暂停，已完成结果已保留" : "暂无正在执行的模型请求"));
+      children.push(paragraph(activityMessage(state.activity.runStatus, active.length)));
       const list = doc.createElement("ul"); list.setAttribute("data-active-tasks", "");
       const activeGroups = new Map<string, { task: typeof tasks[number]; names: string[] }>();
       for (const task of active) {

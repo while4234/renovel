@@ -148,7 +148,7 @@ test('Web task observer follows routes, keeps all skin modes readable and releas
     window.stopObserver = WebTaskStatus.installWebTaskStatus(document.querySelector('iframe'), async () => {
       window.observerReads++;
       if (window.observerFailure) throw new Error('fixture unavailable');
-      return { projectId: 'neutral', runStatus: 'paused', chapters: [{ id: 'one', summaryStatus: 'succeeded', identificationStatus: 'succeeded', rewriteStatus: 'pending', rewriteScenes: { total: 3, succeeded: 1, running: 0, pending: 0, failed: 2 } }], tasks: [0, 2].map(sceneIndex => ({ chapterId: 'one', chapterTitle: '第一章', stage: 4, status: 'error', kind: 'scene', windowId: `scene-${sceneIndex}`, sceneIndex, sceneCount: 3, message: 'provider fixture failure' })) };
+      return { projectId: 'neutral', runStatus: 'running', chapters: [{ id: 'one', summaryStatus: 'succeeded', identificationStatus: 'succeeded', rewriteStatus: 'pending', rewriteScenes: { total: 3, succeeded: 1, running: 0, pending: 0, failed: 2 } }], tasks: [0, 2].map(sceneIndex => ({ chapterId: 'one', chapterTitle: '第一章', stage: 4, status: 'error', kind: 'scene', windowId: `scene-${sceneIndex}`, sceneIndex, sceneCount: 3, message: 'provider fixture failure' })) };
     });
   });
   const frame = page.frames()[1];
@@ -158,6 +158,7 @@ test('Web task observer follows routes, keeps all skin modes readable and releas
   });
   await frame.getByText(/provider fixture failure/).first().waitFor();
   assert.match(await frame.locator('.renovel-web-task-status').innerText(), /总结 1.*识别 1.*改写 0/);
+  assert.match(await frame.locator('.renovel-web-task-status').innerText(), /任务仍在运行，等待下一批模型请求/);
   await frame.locator('.renovel-web-task-status summary').click();
   assert.match(await frame.locator('.renovel-web-task-status summary').innerText(), /1 章，2 个改写场景/);
   assert.match(await frame.locator('[data-task-failures]').innerText(), /场景已成功 1\/3，失败 2/);
