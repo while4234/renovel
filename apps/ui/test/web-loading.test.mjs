@@ -45,8 +45,12 @@ test('Web retry acknowledges immediately, coalesces double clicks and never read
     } });
     const first = bridge.invoke('retry_failed', { projectId: 'one', rewriteOnly: true });
     const second = bridge.invoke('retry_failed', { projectId: 'one', rewriteOnly: true });
-    assert.equal(first, second); assert.equal(calls, 1);
+    assert.equal(first, second);
     assert.equal(events[0].event, 'web-command-state'); assert.equal(events[0].payload.pending, true);
+    // Lease acquisition is asynchronous, including the no-DOM test bypass.
+    // Acknowledgement/deduplication stay synchronous; preparation follows it.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
     gate.resolve({ chapters: [] });
     assert.equal((await first).success, false);
     assert.match(events.at(-1).payload.error, /没有可重试/);

@@ -4235,6 +4235,48 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "get_project_category_config":
         case "get_category_config": {
           const projectId = stringValue(value.projectId);
+          if (compactWebImport) {
+            const [payload, settings] = await Promise.all([
+              options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`),
+              readProjectSettings(options.requestJson, projectId),
+            ]);
+            const strategy = parseJson(settings.strategyJson);
+            const localDocument = record(strategy.summaryTemplateDocument ?? strategy.templateDocument);
+            const localIdentification = record(localDocument.identification);
+            const localCategories = categoryEntries(localIdentification.categories);
+            const displayConfig = (identification: Record<string, unknown>) => {
+              const categories = categoryEntries(identification.categories);
+              const categoryMap = { ...record(identification.categoryMap ?? identification.category_map) };
+              const namedIds = new Set(categories.filter(category => categoryEntryName(category)
+                && categoryEntryName(category) !== categoryEntryId(category)).map(categoryEntryId));
+              for (const chapter of Array.isArray(payload.chapters) ? payload.chapters : []) {
+                const counts = record(chapter).sceneCategoryCounts;
+                for (const entry of Array.isArray(counts) ? counts : []) {
+                  const categoryId = categoryEntryId(entry);
+                  const mappedName = stringValue(categoryMap[categoryId]).trim();
+                  if (categoryId && !namedIds.has(categoryId) && (!mappedName || mappedName === categoryId)) {
+                    categoryMap[categoryId] = "未匹配分类";
+                  }
+                }
+              }
+              return { ...identification, categories, categoryMap };
+            };
+            if (localCategories.length || Object.keys(record(localIdentification.categoryMap ?? localIdentification.category_map)).length) {
+              return result(displayConfig(localIdentification));
+            }
+            // Legacy project editors can retain a named document with an empty
+            // catalogue. Resolve display labels from the bound summary template
+            // without changing the project's prompts or execution inputs.
+            const base = parseJson(settings.baseJson);
+            const snapshot = record(payload.snapshot);
+            const config = parseJson(snapshot.configJson ?? snapshot.config_json);
+            const templateId = stringValue(base.summaryTemplateId ?? base.summary_template_id
+              ?? config.summaryTemplateId ?? base.templateId ?? base.template_id
+              ?? snapshot.templateId ?? snapshot.template_id).trim();
+            const document = templateId ? await fetchDocument(templateId) : localDocument;
+            const identification = record(document.identification);
+            return result(displayConfig(identification));
+          }
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const document = await fetchProjectTemplateDocument(projectId, record(payload.snapshot), undefined, "summary");
           const identification = record(document.identification);

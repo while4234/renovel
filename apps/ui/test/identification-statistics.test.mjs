@@ -1,8 +1,85 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { build } from "esbuild";
 import { identificationStatistics } from "../public/workbench/identification-statistics.js";
+
+let bridgeModule;
+async function categoryBridge({ native = false, localCategories = [], failTemplate = false } = {}) {
+  bridgeModule ??= build({ entryPoints: [fileURLToPath(new URL('../src/workbench-bridge.ts', import.meta.url))], bundle: true, format: 'esm', platform: 'node', write: false })
+    .then(output => import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`));
+  const { createWorkbenchBridge } = await bridgeModule;
+  const calls = [];
+  const state = { name: '人物对话', summaryTemplateId: 'summary' };
+  const bridge = createWorkbenchBridge({
+    requestJson: async (url, init = {}) => {
+      calls.push(url);
+      assert.ok(!init.method || init.method === 'GET', 'label resolution must never mutate settings or restart tasks');
+      if (url.endsWith(native ? '/workspace?summaryOnly=true' : '/workspace?view=index')) return { snapshot: { templateId: 'rewrite', configJson: JSON.stringify({ summaryTemplateId: 'old-summary' }) }, chapters: [{ sceneCategoryCounts: [{ categoryId: 'cat_dialogue', count: 118 }, { categoryId: 'cat_unknown', count: 1 }] }] };
+      if (url.endsWith('/settings')) return { settings: { baseJson: JSON.stringify({ summaryTemplateId: state.summaryTemplateId, rewriteTemplateId: 'rewrite' }), strategyJson: JSON.stringify({ summaryTemplateDocument: { name: '项目识别副本', identification: { categories: localCategories } }, rewriteTemplateDocument: { identification: { categories: [{ id: 'cat_dialogue', name: '错误的改写分类' }] } } }) } };
+      if (url === `/api/templates/${state.summaryTemplateId}/document`) {
+        if (failTemplate) throw new Error('分类模板暂时不可用');
+        return { document: { identification: { categories: [{ id: 'cat_dialogue', name: state.name }] } } };
+      }
+      throw new Error(`Unexpected request ${url}`);
+    },
+    authFetch: async () => { throw new Error('No binary request expected'); },
+    iframe: () => null,
+  });
+  return { bridge, calls, state };
+}
+
+test('Web statistics resolve empty project catalogues from the bound summary template on each open', async () => {
+  const { bridge, calls, state } = await categoryBridge();
+  const source = await readFile(new URL('../public/workbench/assets/Progress-DLX7DR-T.js', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('function Lr('), source.indexOf('function ut('));
+  const context = vm.createContext({ console, K: value => ({ value }), S: get => ({ get value() { return get(); } }), Z: (command, args) => bridge.invoke(command, args) });
+  vm.runInContext(body + ';globalThis.loader=Lr("fixture")', context);
+  for (const name of ['人物对话', '更新后的分类']) {
+    state.name = name;
+    state.summaryTemplateId = name === '人物对话' ? 'summary' : 'new-summary';
+    await context.loader.loadCategoryConfig();
+    assert.deepEqual(identificationStatistics([{ needsRewrite: true, sceneCategoryCounts: [{ categoryId: 'cat_dialogue', count: 118 }] }], context.loader.getCategoryName), { total: 118, categories: { [name]: 118 } });
+    assert.deepEqual(identificationStatistics([{ needsRewrite: true, sceneCategoryCounts: [{ categoryId: 'cat_dialogue', count: 118 }, { categoryId: 'cat_unknown', count: 1 }] }], context.loader.getCategoryName), { total: 119, categories: { [name]: 118, 未匹配分类: 1 } });
+  }
+  assert.equal(calls.filter(url => url.endsWith('/settings')).length, 2);
+  assert.ok(calls.includes('/api/templates/new-summary/document'));
+  assert.ok(calls.every(url => !url.includes('summaryOnly') && !url.includes('old-summary') && !url.includes('/rewrite/')));
+});
+
+test('Web statistics preserve project-local category names and both command aliases', async () => {
+  const { bridge, calls } = await categoryBridge({ localCategories: [{ id: 'cat_dialogue', name: '项目自定义分类' }] });
+  for (const command of ['get_category_config', 'get_project_category_config']) {
+    const response = await bridge.invoke(command, { projectId: 'fixture' });
+    assert.equal(response.success, true);
+    assert.equal(response.data.categories[0].name, '项目自定义分类');
+  }
+  assert.ok(calls.every(url => !url.startsWith('/api/templates/')));
+});
+
+test('Web classification failures remain errors rather than fabricated labels', async () => {
+  const { bridge } = await categoryBridge({ failTemplate: true });
+  const response = await bridge.invoke('get_category_config', { projectId: 'fixture' });
+  assert.equal(response.success, false);
+  assert.match(response.error.message, /分类模板暂时不可用/);
+});
+
+test('native classification retains the existing project-document behavior', async () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { __TAURI_INTERNALS__: {} };
+  try {
+    const { bridge, calls } = await categoryBridge({ native: true });
+    const response = await bridge.invoke('get_category_config', { projectId: 'fixture' });
+    assert.equal(response.success, true);
+    assert.deepEqual(response.data.categories, []);
+    assert.ok(calls.some(url => url.endsWith('/workspace?summaryOnly=true')));
+    assert.ok(calls.every(url => !url.startsWith('/api/templates/')));
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});
 
 test("all compact chapters contribute, regardless of the hydrated page or detail", () => {
   const chapters = Array.from({ length: 117 }, (_, i) => ({
