@@ -1,3 +1,9 @@
+# 2026-10-31 — GitHub token override prevention
+
+- Removed the stale user-scope `GITHUB_TOKEN` and `GH_TOKEN` environment entries from this Windows host without reading or recording token values. The outer Codex process had already inherited the stale variable, so future `gh` calls must use the cleaned one-shot process described in `AGENTS.md`.
+- Added `AGENTS.md` GitHub authentication and push procedure: verify `git ls-remote`, deliver with `git push origin main`, isolate token variables before `gh`, switch to the valid keyring account, and distinguish CI API authentication errors from push failures.
+- The verified source commits `1ef6deb` and `6348681` are already on `origin/main`; their CI runs were observed as in progress after the valid account was selected.
+
 # 2026-10-31 — Web task activity state clarification
 
 - Local authenticated Web task `武林高手在校园-墨武` remains running in the Codex in-app browser at `http://127.0.0.1:8790/`; the sole task was left active after recovery.

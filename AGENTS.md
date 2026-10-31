@@ -188,6 +188,22 @@ repository.
 - Keep generated packages, databases, screenshots, logs, and test fixtures out
   of Git unless a tracked source file explicitly requires them.
 
+## GitHub authentication and push procedure
+
+- Keep source delivery and CI inspection as separate operations. The verified source delivery command is `git push origin main`; do not treat a GitHub CLI API error as a failed Git push.
+- On this Windows host, Git uses the configured credential helper while `gh` may also read `GITHUB_TOKEN` or `GH_TOKEN` from the process environment. A stale token can override the valid keyring login. Never print token values. Before any `gh` command, check only whether those variables are present, remove them from the current process, and remove stale user-scope entries when present:
+
+  ```powershell
+  Remove-Item Env:GITHUB_TOKEN,Env:GH_TOKEN -ErrorAction SilentlyContinue
+  [Environment]::SetEnvironmentVariable('GITHUB_TOKEN', $null, 'User')
+  [Environment]::SetEnvironmentVariable('GH_TOKEN', $null, 'User')
+  gh auth switch --user while4234
+  gh auth status
+  ```
+
+- Before pushing, verify `git status --short --branch` and `git ls-remote origin refs/heads/main`; after pushing, verify the remote hash with the same `git ls-remote` command. If `gh run list` returns 401 while `git push` succeeded, report an authentication-selection problem and rerun it in a process with both token variables removed.
+- If the outer automation host re-injects a token into new shells, use a one-shot cleaned process for each `gh` call and keep the source push on the Git credential-helper path. Do not write credentials, tokens, or their values into `AGENTS.md`, `GIT_NOTES.md`, or `.codex/HANDOFF.md`.
+
 ## CI failure prevention
 
 - Run `npm.cmd run check:ci` against the final intended source; under the
