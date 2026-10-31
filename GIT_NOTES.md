@@ -2024,3 +2024,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 
 
+
+# 2026-10-31 — Web lease timer test-process cleanup
+
+- Added `unref()` to the Web execution heartbeat timer when the runtime exposes it (Node tests only); browser lease heartbeats remain active and unchanged.
+- Typecheck and `git diff --check` passed. Commit: `3bbcb9e` (`test: unref web execution heartbeat timer`).
+- This follow-up does not restart or pause the running Web project.
