@@ -1,5 +1,7 @@
 # 2026-10-31 — Web identification category labels
 
+- Implementation commit: `ec302af` (`fix: resolve web identification category display names`); local full check:ci passed before source delivery. The documentation commit includes this delivery reference; final pushed hash and exact-commit CI URL/conclusion are in the ignored acceptance receipt and `.codex/HANDOFF.md`.
+
 - Cause: the project-local summary document had an empty category list, masking the 16-category catalogue in its bound summary template. Web statistics now prefer nonempty project categories and fall back to the explicit summary binding for display names. Rewrite templates, saved prompts and scene products are not changed.
 - Unknown historical category IDs are grouped as `未匹配分类`, preserving counts rather than guessing a similar ID. Actual local Web sample: 14 named groups plus one unmatched scene, 390 scenes total; returning to the project reloads the labels successfully.
 - Scope: authenticated Web only, guarded by `compactWebImport`. Windows/Android behavior and production 1.0.5 packages are unchanged; native rebuild/install acceptance and dual-source package publication are excluded. A native bridge regression confirms the existing path remains unchanged.
