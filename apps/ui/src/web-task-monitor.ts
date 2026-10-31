@@ -1,7 +1,7 @@
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
 export type WebTask = { chapterId: string; chapterTitle?: string; stage: number; status: string; windowId?: string; kind?: string; message?: string | null; retryCount?: number; sceneIndex?: number | null; sceneCount?: number | null };
 export type WebSceneProgress = { total: number; succeeded: number; running: number; failed: number; pending: number };
-export type WebActivity = { projectId: string; runStatus: string; sourceId: string; sourceRevision: number; splitRevision: number; chapters: Array<{ id: string; summaryStatus: string; identificationStatus: string; rewriteStatus: string; rewriteScenes?: WebSceneProgress }>; tasks: WebTask[] };
+export type WebActivity = { projectId: string; runStatus: string; processingMode?: string; sourceId: string; sourceRevision: number; splitRevision: number; chapters: Array<{ id: string; summaryStatus: string; identificationStatus: string; rewriteStatus: string; rewriteScenes?: WebSceneProgress }>; tasks: WebTask[] };
 export type WebTaskState = { activity?: WebActivity; error?: string; updatedAt?: number; loading: boolean };
 
 /** One bounded read at a time, separate from provider calls and scheduling.

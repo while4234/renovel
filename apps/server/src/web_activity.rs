@@ -2,6 +2,7 @@
 //! A phone can therefore observe work started by another browser without
 //! downloading chapter bodies, prompts or generated replacements on each tick.
 use super::*;
+use std::time::{Duration, Instant};
 
 fn failed(status: &str) -> bool {
     matches!(
@@ -21,6 +22,107 @@ fn failed(status: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct ActiveRequests(Mutex<HashMap<EntityId, (EntityId, Vec<serde_json::Value>)>>);
+
+const WEB_EXECUTION_LEASE: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub(super) struct ExecutionLeases(Mutex<HashMap<EntityId, ExecutionLease>>);
+
+struct ExecutionLease {
+    owner: String,
+    expires_at: Instant,
+}
+
+impl ExecutionLeases {
+    fn update(&self, project_id: EntityId, owner: &str, action: &str) -> bool {
+        let Ok(mut leases) = self.0.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        leases.retain(|_, lease| lease.expires_at > now);
+        match action {
+            "release" => {
+                if leases
+                    .get(&project_id)
+                    .is_some_and(|lease| lease.owner == owner)
+                {
+                    leases.remove(&project_id);
+                }
+                true
+            }
+            "heartbeat" => {
+                let Some(lease) = leases.get_mut(&project_id) else {
+                    return false;
+                };
+                if lease.owner != owner {
+                    return false;
+                }
+                lease.expires_at = now + WEB_EXECUTION_LEASE;
+                true
+            }
+            _ => match leases.entry(project_id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(ExecutionLease {
+                        owner: owner.to_owned(),
+                        expires_at: now + WEB_EXECUTION_LEASE,
+                    });
+                    true
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    if entry.get().owner != owner {
+                        return false;
+                    }
+                    entry.get_mut().expires_at = now + WEB_EXECUTION_LEASE;
+                    true
+                }
+            },
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ExecutionLeaseRequest {
+    owner_id: String,
+    #[serde(default)]
+    action: String,
+}
+
+pub async fn lease(
+    State(state): State<AppState>,
+    Path(project_id): Path<EntityId>,
+    Json(request): Json<ExecutionLeaseRequest>,
+) -> Response {
+    let Some(leases) = state.web_execution else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "Web 执行租约不可用"})),
+        )
+            .into_response();
+    };
+    let owner = request.owner_id.trim();
+    if owner.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "执行租约 ownerId 不能为空"})),
+        )
+            .into_response();
+    }
+    let action = match request.action.trim().to_ascii_lowercase().as_str() {
+        "release" => "release",
+        "heartbeat" => "heartbeat",
+        _ => "acquire",
+    };
+    let acquired = leases.update(project_id, owner, action);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "acquired": acquired,
+            "leaseMs": WEB_EXECUTION_LEASE.as_millis(),
+        })),
+    )
+        .into_response()
+}
 
 impl ActiveRequests {
     pub(super) fn begin(
@@ -255,6 +357,26 @@ pub(super) fn read(
                 "pending": total.saturating_sub(succeeded + running + failed)}})
     }).collect::<Vec<_>>();
     Ok(json!({"projectId": project_id, "runStatus": run_status,
+        "processingMode": snapshot.mode,
         "sourceId": snapshot.source_id, "sourceRevision": snapshot.source_revision, "splitRevision": snapshot.split_revision,
         "chapters": chapters, "tasks": tasks}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn execution_lease_allows_one_web_owner_and_fences_other_tabs() {
+        let leases = ExecutionLeases::default();
+        let project_id = EntityId::new_v4();
+
+        assert!(leases.update(project_id, "tab-a", "acquire"));
+        assert!(!leases.update(project_id, "tab-b", "acquire"));
+        assert!(!leases.update(project_id, "tab-b", "heartbeat"));
+        assert!(leases.update(project_id, "tab-a", "heartbeat"));
+        assert!(leases.update(project_id, "tab-b", "release"));
+        assert!(leases.update(project_id, "tab-a", "release"));
+        assert!(leases.update(project_id, "tab-b", "acquire"));
+    }
 }

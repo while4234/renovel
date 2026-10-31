@@ -1374,6 +1374,7 @@ type BridgeOptions = {
 export function createWorkbenchBridge(options: BridgeOptions) {
   const compactWebImport = !isNativeRuntime();
   const executionWorkspacePath = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/workspace${compactWebImport ? "?view=execution" : ""}`;
+  const networkRequest = options.requestJson;
   const readCache = createWorkbenchReadCache(options.requestJson, Date.now, !isNativeRuntime());
   const illustrationBridge = createIllustrationBridge(options.requestJson, options.authFetch);
   const catalogCoverUrls = new Map<string, { assetId: string; url: string }>();
@@ -1509,6 +1510,61 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // immediately while the durable stop request drains the worker safely.
   const summaryExecutions = new Map<string, SummaryExecution>();
   const identificationExecutions = new Map<string, SummaryExecution>();
+  // Web automatic execution is browser-owned, so a page reload can leave a
+  // durable run marked `running` with no scheduler left to dispatch rewrite
+  // work.  The server lease makes local and public Web tabs share one owner;
+  // native hosts keep their existing in-process execution path.
+  const webExecutionOwner = compactWebImport ? id() : "";
+  const webExecutionHeartbeats = new Map<string, ReturnType<typeof setInterval>>();
+  const webExecutionLeaseRefs = new Map<string, number>();
+  const webExecutionResumeCommands = new Map<string, Promise<void>>();
+  const webExecutionResumeCooldown = new Map<string, number>();
+  const webExecutionLeaseLost = new Set<string>();
+  const requestWebExecutionLease = async (projectId: string, action: "acquire" | "heartbeat" | "release"): Promise<boolean> => {
+    if (!compactWebImport || !webExecutionOwner) return true;
+    const response = await networkRequest<{ acquired?: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/activity/lease`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ownerId: webExecutionOwner, action }),
+    });
+    return response.acquired === true;
+  };
+  const markWebExecutionLeaseLost = (projectId: string): void => {
+    webExecutionLeaseLost.add(projectId);
+    const automatic = automaticExecutions.get(projectId);
+    if (automatic) automatic.cancelRequested = true;
+    const summary = summaryExecutions.get(projectId);
+    if (summary) summary.cancelRequested = true;
+    const identification = identificationExecutions.get(projectId);
+    if (identification) identification.cancelRequested = true;
+    const rewrite = rewriteExecutions.get(projectId);
+    if (rewrite) rewrite.cancelRequested = true;
+  };
+  const startWebExecutionHeartbeat = (projectId: string): void => {
+    if (!compactWebImport || webExecutionHeartbeats.has(projectId)) return;
+    webExecutionHeartbeats.set(projectId, setInterval(() => {
+      void requestWebExecutionLease(projectId, "heartbeat")
+        .then((active) => { if (!active) markWebExecutionLeaseLost(projectId); })
+        .catch(() => markWebExecutionLeaseLost(projectId));
+    }, 5_000));
+  };
+  const stopWebExecutionHeartbeat = (projectId: string): void => {
+    const timer = webExecutionHeartbeats.get(projectId);
+    if (timer !== undefined) clearInterval(timer);
+    webExecutionHeartbeats.delete(projectId);
+  };
+  const releaseWebExecutionLease = (projectId: string): void => {
+    if (!compactWebImport) return;
+    const references = webExecutionLeaseRefs.get(projectId) ?? 0;
+    if (references > 1) {
+      webExecutionLeaseRefs.set(projectId, references - 1);
+      return;
+    }
+    webExecutionLeaseRefs.delete(projectId);
+    stopWebExecutionHeartbeat(projectId);
+    webExecutionLeaseLost.delete(projectId);
+    void requestWebExecutionLease(projectId, "release").catch(() => undefined);
+  };
   // A manual chapter retry is a long-running request. Keep a small
   // project-level fence so a second click cannot submit the same chapter
   // while the first request still owns the server-side regeneration lock.
@@ -4920,13 +4976,47 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (pending) return pending;
     const message = command === "retry_failed" ? "已收到重试请求，正在处理；章节进展会显示在下方。" : "已收到任务请求，正在处理；章节进展会显示在下方。";
     emit("web-command-state", { projectId, key, pending: true, message }, true);
-    const running = invokeCore(command, args, transportOptions).then(response => {
+    const running = (async (): Promise<LegacyResult | boolean | null> => {
+      let leaseHeld = false;
+      if (projectId) {
+        try {
+          const acquired = await requestWebExecutionLease(projectId, "acquire");
+          if (!acquired) return result({ alreadyRunning: true, schedulerOwnedElsewhere: true });
+          leaseHeld = true;
+          webExecutionLeaseRefs.set(projectId, (webExecutionLeaseRefs.get(projectId) ?? 0) + 1);
+          webExecutionLeaseLost.delete(projectId);
+          startWebExecutionHeartbeat(projectId);
+        } catch (error) {
+          return failure(error, "WEB_EXECUTION_LEASE");
+        }
+      }
+      try {
+        return await invokeCore(command, args, transportOptions);
+      } finally {
+        if (leaseHeld) releaseWebExecutionLease(projectId);
+      }
+    })().then(response => {
       const result = record(response);
       emit("web-command-state", { projectId, key, pending: false, error: result.success === false ? stringValue(record(result.error).message, "任务请求失败") : undefined }, true);
       return response;
     }).finally(() => { if (webCommands.get(key) === running) webCommands.delete(key); });
     webCommands.set(key, running);
     return running;
+  };
+
+  const ensureWebExecution = (projectId: string, runStatus: string, processingMode: string): void => {
+    if (!compactWebImport || !projectId || processingMode.trim().toLowerCase() !== "automatic") return;
+    if (!["queued", "running", "processing"].includes(runStatus.trim().toLowerCase())) return;
+    if (automaticExecutions.has(projectId) || webExecutionResumeCommands.has(projectId)) return;
+    const cooldownUntil = webExecutionResumeCooldown.get(projectId) ?? 0;
+    if (cooldownUntil > Date.now()) return;
+    const command = Promise.resolve(invoke("start_pipeline", {
+      request: { projectId, action: "web-observer-resume" },
+    })).then(() => undefined).catch(() => undefined).finally(() => {
+      webExecutionResumeCommands.delete(projectId);
+      webExecutionResumeCooldown.set(projectId, Date.now() + 10_000);
+    });
+    webExecutionResumeCommands.set(projectId, command);
   };
 
   const exportProject = async (projectId: string, summaryOnly: boolean, requestedFormat?: "txt" | "epub"): Promise<string> => {
@@ -6557,8 +6647,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // rewrite-needed chapter back into the identification lane; the
           // rewrite worker will use the approved set as its source of truth.
           const approvedChapter = approvedRewriteChapterIds.has(chapterId);
+          // The progress-only Web workspace intentionally omits the full
+          // rewrite reason (and therefore reports `needsRewrite` as null),
+          // while the approved-scene set is the durable authorization for
+          // automatic rewrite.  Treat that set as sufficient evidence here;
+          // otherwise a page-resumed Web scheduler can keep dispatching
+          // summary/identification work forever and never admit stage 4.
           const approvedRewriteReady = approvedChapter
-            && chapterNeedsRewrite(chapter)
             && !chapterHasResumableRewrite(chapter);
           if (!approvedRewriteReady
             && identificationStatus === "error" && rawIdentificationStatus !== "succeeded_with_review") {
@@ -6658,7 +6753,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return Boolean(
             chapter
               && !skipped.has(chapterId)
-              && chapterNeedsRewrite(chapter)
+              && (approvedRewriteChapterIds.has(chapterId) || chapterNeedsRewrite(chapter))
               && !chapterHasResumableRewrite(chapter),
           );
         });
@@ -8592,6 +8687,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   return {
     invoke,
     observeWebActivity,
+    ensureWebExecution,
     get lastCommand() { return lastCommand; },
     get lastError() { return lastError; },
     get commandHistory() { return [...commandHistory]; },

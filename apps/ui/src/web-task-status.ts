@@ -1,4 +1,4 @@
-import { WebTaskMonitor, stageStatus, taskFailureMessage, taskLabel, webFailureGroups, type WebTaskState, type WebActivity } from "./web-task-monitor";
+import { WebTaskMonitor, stageStatus, taskFailureMessage, taskLabel, webFailureGroups, type WebTask, type WebTaskState, type WebActivity } from "./web-task-monitor";
 
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
 const stageName = (stage: number) => ({ 2: "内容总结", 3: "场景识别", 4: "AI改写" })[stage] ?? "任务";
@@ -20,12 +20,89 @@ function activityMessage(runStatus: string, activeCount: number): string {
   }
 }
 
+function objectValue(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function textValue(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value.trim() || fallback : fallback;
+}
+
+function numberValue(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** Convert the shared bridge's local progress frame into the same task shape
+ * used by the server activity endpoint. This keeps Web task rows as useful as
+ * the native footer while the server is between provider requests. */
+export function activeTaskLogsToWebTasks(value: unknown): WebTask[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw): WebTask[] => {
+    const item = objectValue(raw);
+    const operation = textValue(item.operation).toLowerCase();
+    const stageValue = numberValue(item.stage);
+    const stage = stageValue === 2 || operation === "summary"
+      ? 2
+      : stageValue === 3 || operation === "identification"
+        ? 3
+        : 4;
+    const chapterId = textValue(item.chapterId ?? item.chapter_id);
+    if (!chapterId) return [];
+    const chapterTitle = textValue(item.chapterTitle ?? item.chapter_title, chapterId);
+    const label = textValue(item.label);
+    const suppliedKind = textValue(item.kind).toLowerCase();
+    const kind = suppliedKind === "scene" || suppliedKind === "allocation"
+      ? suppliedKind
+      : stage === 4 && /字数分配/.test(label)
+        ? "allocation"
+        : stage === 4 && /场景改写/.test(label)
+          ? "scene"
+          : undefined;
+    const taskId = textValue(item.taskId ?? item.task_id ?? item.windowId ?? item.window_id ?? item.sceneId ?? item.scene_id);
+    const sceneMatch = label.match(/场景改写\s*(\d+)/);
+    const sceneIndex = numberValue(item.sceneIndex ?? item.scene_index)
+      ?? (sceneMatch ? Number(sceneMatch[1]) - 1 : undefined);
+    const rawStatus = textValue(item.status).toLowerCase();
+    const status = rawStatus === "queued" || rawStatus === "retrying" || rawStatus === "running"
+      ? rawStatus
+      : "running";
+    if (["completed", "reused", "error", "failed"].includes(rawStatus)) return [];
+    return [{
+      chapterId,
+      chapterTitle,
+      stage,
+      status,
+      ...(taskId ? { windowId: taskId } : {}),
+      ...(kind ? { kind } : {}),
+      ...(textValue(item.message) ? { message: textValue(item.message) } : {}),
+      ...(numberValue(item.retryCount ?? item.retry_count) !== undefined ? { retryCount: numberValue(item.retryCount ?? item.retry_count) } : {}),
+      ...(sceneIndex !== undefined ? { sceneIndex } : {}),
+      ...(numberValue(item.sceneCount ?? item.scene_count) !== undefined ? { sceneCount: numberValue(item.sceneCount ?? item.scene_count) } : {}),
+    }];
+  });
+}
+
+function taskKey(task: WebTask): string {
+  return `${task.stage}:${task.chapterId}:${task.kind ?? ""}:${task.windowId ?? task.sceneIndex ?? ""}`;
+}
+
+function mergeTaskSources(serverTasks: WebTask[], localTasks: WebTask[]): WebTask[] {
+  const merged = [...localTasks];
+  const keys = new Set(localTasks.map(taskKey));
+  for (const task of serverTasks) {
+    const key = taskKey(task);
+    if (!keys.has(key)) { keys.add(key); merged.push(task); }
+  }
+  return merged;
+}
+
 /** Mounted only by the authenticated browser host. Native markup and layout
  * keep their existing task display and local event transport. */
 export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJson, observed?: (activity?: WebActivity) => void) {
   const win = frame.contentWindow, doc = frame.contentDocument;
   if (!win || !doc) return () => undefined;
   let projectId = "", monitor: WebTaskMonitor | undefined;
+  let localTasks: WebTask[] = [];
   let state: WebTaskState = { loading: true };
   let signatures = new Map<string, string>();
   const commands = new Map<string, string>();
@@ -83,7 +160,8 @@ export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJ
     if (state.error && state.updatedAt) children.push(paragraph(`以下为 ${new Date(state.updatedAt).toLocaleTimeString()} 的最近状态`));
     for (const message of commands.values()) children.push(paragraph(message, "data-command-state"));
     if (state.activity) {
-      const { chapters, tasks } = state.activity;
+      const { chapters } = state.activity;
+      const tasks = mergeTaskSources(state.activity.tasks, localTasks);
       const completed = (key: "summaryStatus" | "identificationStatus" | "rewriteStatus") => chapters.filter(row => stageStatus(row[key]) === "completed").length;
       children.push(paragraph(`共 ${chapters.length} 章 · 总结 ${completed("summaryStatus")} · 识别 ${completed("identificationStatus")} · 改写 ${completed("rewriteStatus")}`));
       const active = tasks.filter(task => ["running", "queued", "retrying"].includes(task.status));
@@ -139,13 +217,22 @@ export function installWebTaskStatus(frame: HTMLIFrameElement, request: RequestJ
     if (next === projectId) { render(); return; }
     monitor?.stop(); monitor = undefined; panel.remove(); doc.documentElement.removeAttribute("data-renovel-web-tasks");
     observed?.();
-    projectId = next; signatures = new Map(); commands.clear(); state = { loading: true };
+    projectId = next; signatures = new Map(); commands.clear(); localTasks = []; state = { loading: true };
     if (projectId) { monitor = new WebTaskMonitor(request, projectId, changed); if (!doc.hidden) monitor.start(); render(); }
   };
   const visibility = () => { if (doc.hidden) monitor?.stop(); else { monitor?.start(); render(); } };
   const refresh = () => { if (!doc.hidden) void monitor?.refresh(); };
   const message = (event: MessageEvent) => {
     if (event.origin !== window.location.origin || event.source !== window || event.data?.type !== "renovel:workbench:event" || event.data.payload?.projectId !== projectId) return;
+    if (event.data.event === "pipeline-progress") {
+      localTasks = activeTaskLogsToWebTasks(event.data.payload?.activeTaskLogs);
+      render();
+    }
+    if (event.data.event === "pipeline-project-status") {
+      const status = String(event.data.payload?.status ?? "").toLowerCase();
+      if (["paused", "stopping", "completed", "completed_with_issues", "error", "failed"].includes(status)) localTasks = [];
+      render();
+    }
     if (event.data.event === "web-rewrite-reset") monitor?.resetFailedChapters(event.data.payload.chapterIds);
     if (event.data.event === "web-command-state") {
       const { key, pending, message } = event.data.payload;

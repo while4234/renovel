@@ -165,6 +165,13 @@ test('Web task observer follows routes, keeps all skin modes readable and releas
   assert.match(await frame.locator('[data-task-failures]').innerText(), /场景 3：provider fixture failure/);
   await page.evaluate(() => {
     const target = document.querySelector('iframe').contentWindow;
+    target.postMessage({ type: 'renovel:workbench:event', event: 'pipeline-progress', payload: {
+      projectId: 'neutral', activeTaskLogs: [{ stage: 4, operation: 'rewrite', chapterId: 'one', chapterTitle: '第一章', taskId: 'scene-1', status: 'running', label: 'AI改写：第一章 场景改写2' }],
+    } }, location.origin);
+  });
+  await frame.getByText(/场景 2 · 进行中/).waitFor();
+  await page.evaluate(() => {
+    const target = document.querySelector('iframe').contentWindow;
     target.postMessage({ type: 'renovel:workbench:event', event: 'web-command-state', payload: { projectId: 'neutral', key: 'retry-one', pending: true, message: '正在提交重试请求' } }, location.origin);
   });
   await frame.getByRole('status').getByText('正在提交重试请求').waitFor();

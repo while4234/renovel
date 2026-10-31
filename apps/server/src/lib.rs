@@ -79,6 +79,7 @@ pub struct AppState {
     sync: Option<Arc<sync::SyncCoordinator>>,
     background_work: Arc<BackgroundWork>,
     web_activity: Option<Arc<web_activity::ActiveRequests>>,
+    web_execution: Option<Arc<web_activity::ExecutionLeases>>,
 }
 
 /// Connect the stop route to the provider transport, including cancellation
@@ -159,6 +160,7 @@ impl AppState {
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
             web_activity: None,
+            web_execution: None,
         }
     }
 
@@ -173,6 +175,7 @@ impl AppState {
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
             web_activity: Some(Arc::new(web_activity::ActiveRequests::default())),
+            web_execution: Some(Arc::new(web_activity::ExecutionLeases::default())),
         }
     }
 }
@@ -219,6 +222,10 @@ pub fn secure_router_with_secrets(
         .route(
             "/api/projects/{project_id}/activity/retry",
             post(web_activity::retry),
+        )
+        .route(
+            "/api/projects/{project_id}/activity/lease",
+            post(web_activity::lease),
         )
         .layer(middleware::from_fn_with_state(
             middleware_state,

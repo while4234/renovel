@@ -24,7 +24,13 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
     const frame = frameRef.current;
     if (!frame) return;
     let stop: (() => void) | undefined;
-    const load = () => { stop?.(); stop = installWebTaskStatus(frame, requestJson, activity => bridgeRef.current?.observeWebActivity(activity?.projectId ?? "", activity?.tasks)); };
+    const load = () => {
+      stop?.();
+      stop = installWebTaskStatus(frame, requestJson, activity => {
+        bridgeRef.current?.observeWebActivity(activity?.projectId ?? "", activity?.tasks);
+        if (activity) bridgeRef.current?.ensureWebExecution(activity.projectId, activity.runStatus, activity.processingMode ?? "");
+      });
+    };
     frame.addEventListener("load", load);
     if (frame.contentDocument?.readyState === "complete") load();
     return () => { frame.removeEventListener("load", load); stop?.(); };
