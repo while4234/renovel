@@ -2030,3 +2030,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Added `unref()` to the Web execution heartbeat timer when the runtime exposes it (Node tests only); browser lease heartbeats remain active and unchanged.
 - Typecheck and `git diff --check` passed. Commit: `3bbcb9e` (`test: unref web execution heartbeat timer`).
 - This follow-up does not restart or pause the running Web project.
+
+# 2026-10-31 — Web lease coordination runtime guard
+
+- Web execution lease/activity coordination is now enabled only when the bridge has a real browser DOM. Node bridge fixtures may provide a `window` shim but no `document`; they keep the native-style in-process path and do not call browser-only lease/activity endpoints.
+- Explicit start and retry activity resets use the same DOM-gated Web path, while the authenticated browser continues to use owner-fenced leases and heartbeats.
+- Source commit: `edc583b` (`fix: isolate web lease coordination from node tests`).
