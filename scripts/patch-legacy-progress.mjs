@@ -1420,6 +1420,24 @@ if (!hydratedProgress.includes(navigationWatcherReplacement)) {
     source = source.replace(wrappedCategory, 'u.success&&u.data?r.value=u.data.categoryConfig||u.data');
     await writeFile(assetPath, source, "utf8");
   }
+  // Category IDs are the only values allowed in the provider response. The
+  // display label belongs to the project template, and older bundles only
+  // looked at categories[].id/name. Accept the newer snake_case fields and
+  // the category map returned by imported or older templates as well.
+  const categoryLookupReplacement = 'n=g=>{const u=s(),v=u?.identification??u,I=typeof g==="object"&&g!==null?String(g.id??g.categoryId??g.category_id??"").trim():String(g??"").trim(),b=v?.categoryMap??v?.category_map,C=b&&typeof b==="object"?b[I] : "",R=Array.isArray(v?.categories)?v.categories:[],T=R.find(y=>String(y?.id??y?.categoryId??y?.category_id??"").trim()===I),N=T?String(T.name??T.categoryName??T.category_name??T.label??"").trim():"";return typeof C==="string"&&C.trim()?C.trim():N||I}';
+  const categoryLookupPreviousReplacement = 'n=g=>{const u=s(),v=u?.identification??u,b=v?.categoryMap??v?.category_map,C=b&&typeof b==="object"?b[String(g??"").trim()] : "",R=Array.isArray(v?.categories)?v.categories:[],T=R.find(y=>String(y?.id??y?.categoryId??y?.category_id??"").trim()===String(g??"").trim()),N=T?String(T.name??T.categoryName??T.category_name??T.label??"").trim():"";return typeof C==="string"&&C.trim()?C.trim():N||String(g??"")}';
+  const categoryLookupMarker = 'n=g=>{const u=s();return u&&u.categories.find(y=>y.id===g)?.name||g}';
+  if (!source.includes(categoryLookupReplacement)) {
+    if (source.includes(categoryLookupPreviousReplacement)) {
+      source = source.replace(categoryLookupPreviousReplacement, categoryLookupReplacement);
+      await writeFile(assetPath, source, "utf8");
+    } else if (source.includes(categoryLookupMarker)) {
+      source = source.replace(categoryLookupMarker, categoryLookupReplacement);
+      await writeFile(assetPath, source, "utf8");
+    } else {
+      throw new Error("legacy Progress asset is not at the expected revision (category display name lookup)");
+    }
+  }
   const marker = 'Bo=ie({__name:"StagePanelIdentify"';
   const start = source.indexOf(marker), end = source.indexOf('}),zo=le(Bo', start);
   if (start < 0 || end < 0) throw new Error("identify statistics panel missing");

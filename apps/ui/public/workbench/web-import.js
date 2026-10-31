@@ -8,7 +8,7 @@
   var imports = {};
   ["Wizard-DMWAeO_F.js", "project-CxYZdS6r.js", "Progress-DLX7DR-T.js"].forEach(function (name) {
     var path = "/workbench/assets/" + name;
-    imports[path] = path + "?web-txt=20261030-merge";
+    imports[path] = path + "?web-txt=20261031-layout-category";
   });
   var map = document.createElement("script");
   map.type = "importmap";

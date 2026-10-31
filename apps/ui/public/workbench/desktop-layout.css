@@ -13,6 +13,16 @@
     --management-content-width: min(var(--desktop-content-max), calc(100% - 2 * var(--management-gutter)));
   }
 
+  html[data-renovel-platform="web"] .content-container .prompt-management,
+  html[data-renovel-platform="windows"] .content-container .prompt-management {
+    --management-gutter: 24px;
+  }
+
+  html[data-renovel-platform="web"] .content-container .model-management,
+  html[data-renovel-platform="windows"] .content-container .model-management {
+    --management-gutter: 32px;
+  }
+
   html[data-renovel-platform="web"] .content-container:has(:is(.prompt-management, .model-management)) .mgmt-body,
   html[data-renovel-platform="windows"] .content-container:has(:is(.prompt-management, .model-management)) .mgmt-body {
     grid-template-columns: clamp(280px, 20vw, 400px) minmax(0, 1fr) !important;
@@ -164,6 +174,10 @@
 
   html[data-renovel-platform="web"] .pipeline-header,
   html[data-renovel-platform="windows"] .pipeline-header {
+    width: 100%;
+    max-width: var(--desktop-content-max);
+    margin-inline: auto;
+    box-sizing: border-box;
     padding-inline: max(14px, calc((100% - var(--desktop-content-max)) / 2 + 14px));
   }
 
@@ -178,12 +192,31 @@
 
   html[data-renovel-platform="web"] .renovel-web-task-status,
   html[data-renovel-platform="windows"] .renovel-web-task-status {
+    width: 100%;
+    max-width: var(--desktop-content-max);
+    box-sizing: border-box;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 16px;
-    margin: 8px 0;
+    margin: 8px auto !important;
     padding: 10px 14px;
+  }
+
+  /* Transfer/default controls are injected at different legacy DOM depths.
+   * Give every injected panel the same centered measure as .mgmt-inner so
+   * Web and Windows management pages keep one left and right edge. */
+  html[data-renovel-platform="web"] .content-container :is(.prompt-management, .model-management) :is(.renovel-transfer-panel, .renovel-default-settings),
+  html[data-renovel-platform="windows"] .content-container :is(.prompt-management, .model-management) :is(.renovel-transfer-panel, .renovel-default-settings) {
+    box-sizing: border-box;
+    width: 100% !important;
+    max-width: min(var(--desktop-content-max), 1400px) !important;
+    margin: 12px auto 0 !important;
+  }
+
+  html[data-renovel-platform="web"] .content-container :is(.prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings),
+  html[data-renovel-platform="windows"] .content-container :is(.prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings) {
+    width: min(calc(100% - 2 * var(--management-gutter)), 1400px) !important;
   }
 
   html[data-renovel-platform="web"] .renovel-web-task-status > p,

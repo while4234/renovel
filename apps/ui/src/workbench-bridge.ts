@@ -128,7 +128,7 @@ function normalizeRewriteReason(value: unknown): Record<string, unknown> {
     }
     if (Array.isArray(candidate.categories)) {
       candidate.categories.forEach((category) => {
-        const categoryId = stringValue(category).trim();
+        const categoryId = categoryEntryId(category) || stringValue(category).trim();
         if (categoryId) categories.add(categoryId);
       });
     }
@@ -140,7 +140,7 @@ function normalizeRewriteReason(value: unknown): Record<string, unknown> {
       source.categoryId ?? source.category_id ?? item.categoryId ?? item.category_id,
     ).trim();
     if (categoryId) categories.add(categoryId);
-    const categoryName = stringValue(item.categoryName ?? item.category_name).trim();
+    const categoryName = categoryEntryName(item);
     if (categoryId && categoryName && !categoryMap[categoryId]) categoryMap[categoryId] = categoryName;
   }
   return {
@@ -155,6 +155,35 @@ function normalizeRewriteReason(value: unknown): Record<string, unknown> {
 
 function stringValue(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
+}
+
+function categoryEntryId(value: unknown): string {
+  const item = record(value);
+  const raw = item.id ?? item.categoryId ?? item.category_id;
+  return (typeof raw === "string" ? raw : typeof raw === "number" ? String(raw) : "").trim();
+}
+
+function categoryEntryName(value: unknown, fallback = ""): string {
+  const item = record(value);
+  const raw = item.name ?? item.categoryName ?? item.category_name ?? item.label ?? item.displayName ?? item.display_name;
+  return stringValue(raw, fallback).trim();
+}
+
+function categoryEntries(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) return value.map((raw) => {
+    if (typeof raw === "string") return { id: raw.trim(), name: raw.trim() };
+    return record(raw);
+  }).filter((item) => Boolean(categoryEntryId(item) || categoryEntryName(item)));
+  const map = record(value);
+  return Object.entries(map).map(([id, raw]) => {
+    const item = record(raw);
+    const name = typeof raw === "string" ? raw.trim() : categoryEntryName(item);
+    return {
+      ...item,
+      ...(categoryEntryId(item) ? {} : { id }),
+      ...(categoryEntryName(item) || !name ? {} : { name }),
+    };
+  }).filter((item) => Boolean(categoryEntryId(item) || categoryEntryName(item)));
 }
 
 export type ProcessingMode = "semi_automatic" | "automatic";
@@ -429,7 +458,7 @@ function baseTemplate(name: string, templateId = id()): Record<string, unknown> 
 function legacyTemplate(document: Record<string, unknown>, metadata?: Record<string, unknown>): LegacyTemplate {
   const identification = record(document.identification);
   const rewriting = record(document.rewriting);
-  const categories = Array.isArray(identification.categories) ? identification.categories : [];
+  const categories = categoryEntries(identification.categories);
   const categoryPrompts = record(rewriting.categoryPrompts ?? rewriting.category_prompts);
   return {
     id: stringValue(metadata?.id, stringValue(document.id, id())),
@@ -472,7 +501,7 @@ function templateDocument(template: LegacyTemplate, data?: Record<string, unknow
     systemPrompt: stringValue(data?.breakthroughTemplate ?? data?.breakthroughPrompt, template.breakthroughTemplate),
     systemPromptAfter: stringValue(data?.breakthroughTemplateAfter ?? data?.breakthroughPromptAfter ?? data?.systemPromptAfter, template.breakthroughTemplateAfter),
     summaryPrompt: stringValue(data?.summaryTemplate ?? data?.summaryPrompt, template.summaryTemplate),
-    identification: { categories: Array.isArray(identify.categories) ? identify.categories : [] },
+    identification: { categories: categoryEntries(identify.categories) },
     rewriting: {
       commonPrompt: stringValue(rewrite.commonPrompt, SAFE_COMMON_PROMPT),
       categoryPrompts: record(rewrite.categoryPrompts ?? rewrite.category_prompts),
@@ -1114,19 +1143,24 @@ function legacyChapter(
   const needsRewrite = !summarySkipped && (hasSummary
     ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
     : (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : false));
-  const categoryById = new Map(categories.map((category) => [stringValue(category.id), category]));
+  const categoryById = new Map(
+    categories
+      .map((category) => [categoryEntryId(category), category] as const)
+      .filter(([categoryId]) => Boolean(categoryId)),
+  );
+  const categoryMap = record(rewriteReason.categoryMap ?? rewriteReason.category_map);
   const scenes = Array.isArray(rewriteReason.scenes) ? rewriteReason.scenes : [];
   const markers = scenes.map((scene) => {
     const sceneRecord = record(scene);
     const source = record(sceneRecord.source);
     const categoryId = stringValue(
       source.categoryId ?? source.category_id ?? sceneRecord.categoryId ?? sceneRecord.category_id,
-    );
+    ).trim();
     const category = categoryById.get(categoryId) ?? {};
     const categoryName = stringValue(
       sceneRecord.categoryName ?? sceneRecord.category_name,
-      stringValue(category.name, categoryId || "场景识别"),
-    );
+      categoryEntryName(category, stringValue(categoryMap[categoryId], categoryId || "场景识别")),
+    ).trim();
     const evidence = stringValue(
       source.evidence
         ?? sceneRecord.evidence
@@ -1161,6 +1195,21 @@ function legacyChapter(
   const locationError = unresolvedMarkers.length
     ? `${stringValue(chapter.title, stringValue(chapter.id))} 有 ${unresolvedMarkers.length} 个场景无法唯一匹配原文：${unresolvedMarkers.map((marker) => `${marker.categoryName}（${marker.startParagraphId || "无段落编号"} → ${marker.endParagraphId || "无段落编号"}）`).join("；")}`
     : "";
+  const sceneCategoryCounts = Array.isArray(chapter.sceneCategoryCounts)
+    ? chapter.sceneCategoryCounts.map((entry) => {
+      const item = record(entry);
+      const categoryId = stringValue(item.categoryId ?? item.category_id ?? item.id).trim();
+      const category = categoryById.get(categoryId);
+      const categoryName = categoryEntryName(item)
+        || stringValue(categoryMap[categoryId]).trim()
+        || categoryEntryName(category);
+      return {
+        ...item,
+        ...(categoryId ? { categoryId } : {}),
+        ...(categoryName ? { categoryName } : {}),
+      };
+    })
+    : undefined;
   const stageStatus = {
     1: { status: "completed" },
     2: summarySkipped
@@ -1227,7 +1276,7 @@ function legacyChapter(
     summary: Object.keys(summaryJson).length > 0 ? JSON.stringify(summaryJson) : null,
     identification: Object.keys(identificationJson).length > 0 ? identificationJson : null,
     rewriteReason: legacyRewriteReason,
-    sceneCategoryCounts: Array.isArray(chapter.sceneCategoryCounts) ? chapter.sceneCategoryCounts : undefined,
+    sceneCategoryCounts,
     stageStatus,
   };
 }
@@ -2306,15 +2355,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     try {
       const document = await fetchProjectTemplateDocument(projectId, snapshot, init, "summary");
       const identification = record(document.identification);
-      categories = (Array.isArray(identification.categories) ? identification.categories : [])
-        .map((category) => {
-          const item = record(category);
-          const categoryId = stringValue(item.id).trim();
-          const categoryName = stringValue(item.name, categoryId || "场景识别").trim();
+      categories = categoryEntries(identification.categories)
+        .map((item) => {
+          const categoryId = categoryEntryId(item);
+          const categoryName = categoryEntryName(item, categoryId || "场景识别");
           const rule = stringValue(item.rule ?? item.conditions, "按原文证据范围进行安全改写").trim();
           return { id: categoryId, name: categoryName, rule: rule || "按原文证据范围进行安全改写", enabled: item.enabled !== false };
         })
-        .filter((category) => stringValue(category.id));
+        .filter((category) => categoryEntryId(category));
     } catch {
       categories = [];
     }
@@ -3460,7 +3508,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (mode) query.set("mode", mode);
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?${query.toString()}`);
           const skippedChapterIds = summarySkipChapterIdsFromWorkspace(payload);
-          const chapters = (Array.isArray(payload.chapters) ? payload.chapters : []).map((chapter) => projectChapter(projectId, payload, record(chapter), [], skippedChapterIds));
+          const chapters = (Array.isArray(payload.chapters) ? payload.chapters : [])
+            .map((chapter) => projectChapter(projectId, payload, record(chapter), [], skippedChapterIds));
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
             rememberChapterProject(chapterId, projectId);
@@ -3517,7 +3566,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const snapshot = record(payload.snapshot);
           const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot, undefined, "summary");
           const identification = record(projectTemplateDocument.identification);
-          categories = Array.isArray(identification.categories) ? identification.categories.map(record) : [];
+          categories = categoryEntries(identification.categories);
           const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
           return result(projectChapter(projectId, payload, rawChapter, categories, skippedChapterIds, true));
         }
@@ -4122,7 +4171,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectId = stringValue(value.projectId);
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const document = await fetchProjectTemplateDocument(projectId, record(payload.snapshot), undefined, "summary");
-          return result(record(document.identification));
+          const identification = record(document.identification);
+          return result({
+            ...identification,
+            categories: categoryEntries(identification.categories),
+          });
         }
         case "start_pipeline": {
           const startRequest = record(value.request);
@@ -7337,15 +7390,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       try {
         const document = await fetchProjectTemplateDocument(projectId, snapshot, { signal }, "summary");
         const identification = record(document.identification);
-        categories = (Array.isArray(identification.categories) ? identification.categories : [])
-          .map((category) => {
-            const item = record(category);
-            const categoryId = stringValue(item.id).trim();
-            const categoryName = stringValue(item.name, categoryId || "场景识别").trim();
+        categories = categoryEntries(identification.categories)
+          .map((item) => {
+            const categoryId = categoryEntryId(item);
+            const categoryName = categoryEntryName(item, categoryId || "场景识别");
             const rule = stringValue(item.rule ?? item.conditions, "按原文证据范围进行安全改写").trim();
             return { id: categoryId, name: categoryName, rule: rule || "按原文证据范围进行安全改写", enabled: item.enabled !== false };
           })
-          .filter((category) => stringValue(category.id));
+          .filter((category) => categoryEntryId(category));
       } catch {
         categories = [];
       }

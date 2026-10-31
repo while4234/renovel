@@ -60,6 +60,9 @@ test("desktop workbench layout is explicitly scoped away from Android", async ()
   assert.match(desktopCss, /@media \(min-width: 901px\)/);
   assert.match(desktopCss, /html\[data-renovel-platform="web"\]/);
   assert.match(desktopCss, /html\[data-renovel-platform="windows"\]/);
+  assert.match(desktopCss, /\.pipeline-header[\s\S]*max-width: var\(--desktop-content-max\)/);
+  assert.match(desktopCss, /\.renovel-web-task-status[\s\S]*max-width: var\(--desktop-content-max\)/);
+  assert.match(desktopCss, /\.renovel-transfer-panel, \.renovel-default-settings[\s\S]*max-width: min\(var\(--desktop-content-max\), 1400px\)/);
   assert.doesNotMatch(desktopCss, /html\[data-renovel-platform="android"\][^{]*\{[^}]*grid-template-columns/);
 });
 
