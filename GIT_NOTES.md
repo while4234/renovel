@@ -1981,3 +1981,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 - User preference: all future authenticated Web development/testing in new Codex windows must use the ChatGPT in-app browser (IAB) by default. Do not default to Chrome-profile takeover, native Chrome control, or Playwright runtime.
 - If the IAB is unauthenticated, stop at the login form and let the user enter the management password; never guess or extract credentials. The IAB tab for `https://renovel.top/` is marked deliverable.
+
+## 2026-10-31 — Local Web testing is the default
+
+- User preference: Web development/testing uses the local address by default. Use the public `https://renovel.top/` address only when the user explicitly requests public-address testing. Keep the in-app browser as the browser-control surface.
