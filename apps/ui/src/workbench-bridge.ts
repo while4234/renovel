@@ -12,6 +12,7 @@ import { sourceUploadHeaders } from "./source-upload";
 import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels } from "./model-capabilities";
 import { isLocalHttpProviderUrl, normalizeProviderBaseUrl } from "./provider-url";
 import { createRequestId } from "./request-id";
+import { downloadWebFile } from "./web-download";
 
 declare global {
   interface Window {
@@ -184,6 +185,43 @@ function categoryEntries(value: unknown): Record<string, unknown>[] {
       ...(categoryEntryName(item) || !name ? {} : { name }),
     };
   }).filter((item) => Boolean(categoryEntryId(item) || categoryEntryName(item)));
+}
+
+// Presentation only: persisted scene IDs and execution documents remain intact.
+function webChapterCategoryLabels(chapter: Record<string, unknown>, config: Record<string, unknown>): Record<string, unknown> {
+  const reason = normalizeRewriteReason(chapter.rewriteReason ?? chapter.rewrite_reason);
+  const names = { ...record(config.categoryMap ?? config.category_map) };
+  for (const category of categoryEntries(config.categories)) {
+    const id = categoryEntryId(category);
+    const name = categoryEntryName(category);
+    if (id && name && name !== id) names[id] = name;
+  }
+  const historicalNames = record(reason.categoryMap ?? reason.category_map);
+  const resolveName = (id: string, explicit: string): string => {
+    const historical = stringValue(historicalNames[id]).trim();
+    const configured = stringValue(names[id]).trim();
+    return (explicit && explicit !== id ? explicit : "")
+      || (historical && historical !== id ? historical : "")
+      || (configured && configured !== id ? configured : "")
+      || "未匹配分类";
+  };
+  const scenes = (Array.isArray(reason.scenes) ? reason.scenes : []).map((raw) => {
+    const scene = record(raw);
+    const source = record(scene.source);
+    const id = stringValue(source.categoryId ?? source.category_id ?? scene.categoryId ?? scene.category_id).trim();
+    return { ...scene, categoryName: resolveName(id, categoryEntryName(scene)) };
+  });
+  const counts = chapter.sceneCategoryCounts;
+  return {
+    ...chapter,
+    rewriteReason: scenes.length ? {
+      ...reason, scenes, markers: scenes,
+    } : reason,
+    ...(Array.isArray(counts) ? { sceneCategoryCounts: counts.map((raw) => {
+      const entry = record(raw);
+      return { ...entry, categoryName: resolveName(categoryEntryId(entry), categoryEntryName(entry)) };
+    }) } : {}),
+  };
 }
 
 export type ProcessingMode = "semi_automatic" | "automatic";
@@ -2383,6 +2421,41 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return fetchDocument(templateId, init);
   };
 
+  const fetchWebCategoryDisplayConfig = async (
+    workspace: Record<string, unknown>,
+    settings: ProjectSettingsResponse["settings"],
+  ): Promise<Record<string, unknown>> => {
+    const strategy = parseJson(settings.strategyJson);
+    const localDocument = record(strategy.summaryTemplateDocument ?? strategy.templateDocument);
+    let identification = record(localDocument.identification);
+    if (!categoryEntries(identification.categories).length
+      && !Object.keys(record(identification.categoryMap ?? identification.category_map)).length) {
+      // Empty project copies must not hide labels in their bound summary template.
+      const base = parseJson(settings.baseJson);
+      const snapshot = record(workspace.snapshot);
+      const config = parseJson(snapshot.configJson ?? snapshot.config_json);
+      const templateId = stringValue(base.summaryTemplateId ?? base.summary_template_id
+        ?? config.summaryTemplateId ?? base.templateId ?? base.template_id
+        ?? snapshot.templateId ?? snapshot.template_id).trim();
+      if (templateId) identification = record((await fetchDocument(templateId)).identification);
+    }
+    const categories = categoryEntries(identification.categories);
+    const categoryMap = { ...record(identification.categoryMap ?? identification.category_map) };
+    const namedIds = new Set(categories.filter(category => categoryEntryName(category)
+      && categoryEntryName(category) !== categoryEntryId(category)).map(categoryEntryId));
+    for (const chapter of Array.isArray(workspace.chapters) ? workspace.chapters : []) {
+      const counts = record(chapter).sceneCategoryCounts;
+      for (const entry of Array.isArray(counts) ? counts : []) {
+        const categoryId = categoryEntryId(entry);
+        const mappedName = stringValue(categoryMap[categoryId]).trim();
+        if (categoryId && !namedIds.has(categoryId) && (!mappedName || mappedName === categoryId)) {
+          categoryMap[categoryId] = "未匹配分类";
+        }
+      }
+    }
+    return { ...identification, categories, categoryMap };
+  };
+
   /**
    * Persist the conservative default review for the legacy automatic flow.
    *
@@ -3628,6 +3701,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (!payload || !rawChapter || !projectId) throw new Error("章节不存在");
           currentProjectId = projectId;
           rememberChapterProject(chapterId, projectId);
+          if (compactWebImport) {
+            const settings = await readProjectSettings(options.requestJson, projectId);
+            const identification = await fetchWebCategoryDisplayConfig(payload, settings);
+            return result(projectChapter(projectId, payload, webChapterCategoryLabels(rawChapter, identification),
+              categoryEntries(identification.categories), summarySkipChapterIdsFromSettings(settings), true));
+          }
           let categories: Record<string, unknown>[] = [];
           const snapshot = record(payload.snapshot);
           const projectTemplateDocument = await fetchProjectTemplateDocument(projectId, snapshot, undefined, "summary");
@@ -4240,42 +4319,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`),
               readProjectSettings(options.requestJson, projectId),
             ]);
-            const strategy = parseJson(settings.strategyJson);
-            const localDocument = record(strategy.summaryTemplateDocument ?? strategy.templateDocument);
-            const localIdentification = record(localDocument.identification);
-            const localCategories = categoryEntries(localIdentification.categories);
-            const displayConfig = (identification: Record<string, unknown>) => {
-              const categories = categoryEntries(identification.categories);
-              const categoryMap = { ...record(identification.categoryMap ?? identification.category_map) };
-              const namedIds = new Set(categories.filter(category => categoryEntryName(category)
-                && categoryEntryName(category) !== categoryEntryId(category)).map(categoryEntryId));
-              for (const chapter of Array.isArray(payload.chapters) ? payload.chapters : []) {
-                const counts = record(chapter).sceneCategoryCounts;
-                for (const entry of Array.isArray(counts) ? counts : []) {
-                  const categoryId = categoryEntryId(entry);
-                  const mappedName = stringValue(categoryMap[categoryId]).trim();
-                  if (categoryId && !namedIds.has(categoryId) && (!mappedName || mappedName === categoryId)) {
-                    categoryMap[categoryId] = "未匹配分类";
-                  }
-                }
-              }
-              return { ...identification, categories, categoryMap };
-            };
-            if (localCategories.length || Object.keys(record(localIdentification.categoryMap ?? localIdentification.category_map)).length) {
-              return result(displayConfig(localIdentification));
-            }
-            // Legacy project editors can retain a named document with an empty
-            // catalogue. Resolve display labels from the bound summary template
-            // without changing the project's prompts or execution inputs.
-            const base = parseJson(settings.baseJson);
-            const snapshot = record(payload.snapshot);
-            const config = parseJson(snapshot.configJson ?? snapshot.config_json);
-            const templateId = stringValue(base.summaryTemplateId ?? base.summary_template_id
-              ?? config.summaryTemplateId ?? base.templateId ?? base.template_id
-              ?? snapshot.templateId ?? snapshot.template_id).trim();
-            const document = templateId ? await fetchDocument(templateId) : localDocument;
-            const identification = record(document.identification);
-            return result(displayConfig(identification));
+            return result(await fetchWebCategoryDisplayConfig(payload, settings));
           }
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
           const document = await fetchProjectTemplateDocument(projectId, record(payload.snapshot), undefined, "summary");
@@ -8727,6 +8771,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
     if (path.startsWith("renovel-download://") || path.startsWith("browser-download://")) {
       const filename = path.replace(/^\w[\w-]*:\/\//, "") || "renovel-export.txt";
+      if (!isNativeRuntime()) {
+        downloadWebFile(data, filename.split(/[\\/]/).pop() || "renovel-export.txt");
+        return result(true);
+      }
       const blob = new Blob([data], { type: "application/octet-stream" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");

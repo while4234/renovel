@@ -228,7 +228,11 @@ test('Web exports only the encrypted server envelope as a browser download reada
   t.after(() => { globalThis.document = previousDocument; URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke; });
   URL.createObjectURL = blob => { downloadedBlob = blob; return 'blob:fixture'; };
   URL.revokeObjectURL = () => {};
-  globalThis.document = { createElement: () => ({ click() { filename = this.download; } }) };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.document = {
+    body: { appendChild() {} },
+    createElement: () => ({ setAttribute() {}, append() {}, remove() {}, click() { filename = this.download; } }),
+  };
   const source = harness(t, { source: true, web: true });
   const exported = await source.bridge.invoke('export_desktop_bundle');
   assert.equal(exported.success, true, JSON.stringify(exported.error));
@@ -240,4 +244,6 @@ test('Web exports only the encrypted server envelope as a browser download reada
   const destination = harness(t);
   assert.equal((await destination.importBytes(bytes)).success, true);
   assert.equal(destination.savedCredentials.get('imported-credential-1'), 'fixture-text-secret');
+  t.mock.timers.tick(5 * 60_000);
+  t.mock.timers.tick(60_000);
 });

@@ -7,7 +7,7 @@ import { build } from "esbuild";
 import { identificationStatistics } from "../public/workbench/identification-statistics.js";
 
 let bridgeModule;
-async function categoryBridge({ native = false, localCategories = [], failTemplate = false } = {}) {
+async function categoryBridge({ native = false, localCategories = [], failTemplate = false, chapter } = {}) {
   bridgeModule ??= build({ entryPoints: [fileURLToPath(new URL('../src/workbench-bridge.ts', import.meta.url))], bundle: true, format: 'esm', platform: 'node', write: false })
     .then(output => import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`));
   const { createWorkbenchBridge } = await bridgeModule;
@@ -17,6 +17,9 @@ async function categoryBridge({ native = false, localCategories = [], failTempla
     requestJson: async (url, init = {}) => {
       calls.push(url);
       assert.ok(!init.method || init.method === 'GET', 'label resolution must never mutate settings or restart tasks');
+      if (chapter && (url.endsWith(`/workspace?chapterId=${chapter.id}`) || url.endsWith('/workspace?view=index'))) {
+        return { snapshot: {}, source: { hash: 'source-v1' }, split: { revision: 1 }, chapters: [chapter] };
+      }
       if (url.endsWith(native ? '/workspace?summaryOnly=true' : '/workspace?view=index')) return { snapshot: { templateId: 'rewrite', configJson: JSON.stringify({ summaryTemplateId: 'old-summary' }) }, chapters: [{ sceneCategoryCounts: [{ categoryId: 'cat_dialogue', count: 118 }, { categoryId: 'cat_unknown', count: 1 }] }] };
       if (url.endsWith('/settings')) return { settings: { baseJson: JSON.stringify({ summaryTemplateId: state.summaryTemplateId, rewriteTemplateId: 'rewrite' }), strategyJson: JSON.stringify({ summaryTemplateDocument: { name: '项目识别副本', identification: { categories: localCategories } }, rewriteTemplateDocument: { identification: { categories: [{ id: 'cat_dialogue', name: '错误的改写分类' }] } } }) } };
       if (url === `/api/templates/${state.summaryTemplateId}/document`) {
@@ -79,6 +82,64 @@ test('native classification retains the existing project-document behavior', asy
   } finally {
     globalThis.window = previousWindow;
   }
+});
+
+function completedChapter() {
+  return {
+    id: 'chapter-2', text: '原文内容', needsRewrite: true,
+    currentRewrite: { id: 'rewrite-1', resultHash: 'result-v1', text: '已完成的改写内容', status: 'succeeded' },
+    summary: { summaryStatus: 'succeeded', identificationStatus: 'succeeded' },
+    rewriteReason: {
+      categoryMap: { cat_history: '历史分类名称' },
+      scenes: [
+        { source: { categoryId: 'cat_dialogue', evidence: '原文证据' }, categoryName: 'cat_dialogue', startByte: 0, endByte: 6 },
+        { category_id: 'cat_unknown', category_name: 'cat_unknown' },
+        { categoryId: 'cat_history' },
+        { categoryId: 'cat_dialogue', categoryName: '已保存的具体名称' },
+      ],
+    },
+    sceneCategoryCounts: [{ categoryId: 'cat_dialogue', count: 2 }],
+  };
+}
+
+test('Web completed rewrite details resolve ID-only scene labels before caching, without changing products', async () => {
+  const chapter = completedChapter();
+  const before = structuredClone(chapter);
+  const { bridge, calls, state } = await categoryBridge({ chapter });
+  const response = await bridge.invoke('get_chapter', { projectId: 'fixture', id: chapter.id });
+  assert.equal(response.success, true, JSON.stringify(response));
+  const detail = response.data;
+  assert.deepEqual(detail.rewriteReason.markers.map(marker => marker.categoryName), ['人物对话', '未匹配分类', '历史分类名称', '已保存的具体名称']);
+  assert.equal(detail.originalContent, chapter.text);
+  assert.equal(detail.rewrittenContent, chapter.currentRewrite.text);
+  assert.equal(detail.rewriteReason.markers[0].categoryId, 'cat_dialogue');
+  assert.equal(detail.rewriteReason.markers[0].startByte, 0);
+  assert.equal(detail.rewriteReason.markers[0].endByte, 6);
+  assert.deepEqual(chapter, before, 'display projection must not mutate persisted scenes or content');
+  assert.equal(calls.filter(url => url.endsWith('/settings')).length, 1);
+  assert.equal(calls.filter(url => url.includes('/workspace')).length, 1, 'detail should fetch only its chapter');
+  const directory = await bridge.invoke('list_chapters', { projectId: 'fixture' });
+  assert.deepEqual(directory.data.chapters[0].rewriteReason.markers, detail.rewriteReason.markers, 'directory polling retains hydrated display labels');
+  state.name = '更新后的具体分类';
+  const reopened = await bridge.invoke('get_chapter_context', { projectId: 'fixture', chapterId: chapter.id });
+  assert.equal(reopened.data.rewriteReason.markers[0].categoryName, state.name, 'reopening revalidates the bound template');
+});
+
+test('Web chapter detail honors local category maps while native detail keeps its existing projection', async () => {
+  const chapter = completedChapter();
+  const { bridge, calls } = await categoryBridge({ chapter, localCategories: { cat_dialogue: '项目内的名称' } });
+  const web = await bridge.invoke('get_chapter', { projectId: 'fixture', id: chapter.id });
+  assert.equal(web.data.rewriteReason.markers[0].categoryName, '项目内的名称');
+  assert.ok(calls.every(url => !url.startsWith('/api/templates/')));
+  const previousWindow = globalThis.window;
+  globalThis.window = { __TAURI_INTERNALS__: {} };
+  try {
+    const { bridge: nativeBridge } = await categoryBridge({ native: true, chapter });
+    const native = await nativeBridge.invoke('get_chapter', { projectId: 'fixture', id: chapter.id });
+    assert.equal(native.success, true, JSON.stringify(native));
+    assert.equal(native.data.rewriteReason.markers[0].categoryName, 'cat_dialogue');
+    assert.equal(native.data.rewrittenContent, chapter.currentRewrite.text);
+  } finally { globalThis.window = previousWindow; }
 });
 
 test("all compact chapters contribute, regardless of the hydrated page or detail", () => {
