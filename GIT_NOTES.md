@@ -1974,3 +1974,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Validation: targeted category/layout tests 38/38; `npm.cmd run check:ci` passed (UI381, skin26, Rust workspace, production build; 137 optional browser skips because the Playwright module/browser is unavailable); `git diff --check` passed.
 - Native acceptance: Windows installer rebuilt and portable EXE launched (`2234B195E7D9F415ECA81FB1345BCC75A0C5C6770E55AE6F28CC9F046FE2B879`); Android emulator UI-only APK installed/launched (`3B104A8F512F5957D3AB4F0957568145CF96380EBC0882264C0AB69E7627C535`).
 - Authenticated public project start/progress/stop was not executed because no Chrome tab was mounted to the browser-control provider and Windows Computer Use could not safely determine the current Chrome URL. No credentials, cookies, task data or database state were accessed or changed. Receipt: `.codex/acceptance-image/20261031-layout-category/acceptance-receipt.json`.
+
+- Source commit `77aed23` was pushed to `origin/main`. Exact GitHub Actions status remains unverified because the local `gh` credential returned HTTP 401; local `check:ci` is the recorded passing gate.
