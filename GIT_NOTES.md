@@ -5,6 +5,7 @@
 - Diagnosis: a prior Web page reload reset the browser-memory automatic scheduler while the durable server run stayed `running`; counters stalled at summary 86 / identification 85 / rewrite 48 with no provider connection. Pause then Start rehydrated the scheduler. Live IAB verification then showed active rewrite scenes and progress to summary 87 / identification 86 / rewrite 50.
 - Source changes: `apps/ui/src/web-task-status.ts`, `apps/ui/test/web-parity-ui.test.mjs`. UI typecheck, targeted test, `git diff --check`, production UI build, and local IAB verification passed. Four optional Playwright browser fixtures remain skipped because the local Playwright module is not installed; IAB verification covered the affected screen.
 - This is a Web status/diagnostic change; native Windows and Android packages were not rebuilt.
+- Implementation commit: 1ef6deb pushed to origin/main. gh run list --commit 1ef6deb returned HTTP 401 (Bad credentials), so remote CI status could not be inspected from this checkout.
 # 2026-10-31 — Local Web task left running
 
 - In the ChatGPT in-app browser at `http://127.0.0.1:8790/`, the sole project `武林高手在校园-墨武` was resumed.
@@ -2003,4 +2004,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 ## 2026-10-31 — AGENTS Web testing policy
 
 - `AGENTS.md` now records the user's explicit preference: routine Web development/testing uses the local address by default; the public HTTPS origin is used only on explicit request, and the ChatGPT in-app browser is the default browser-control surface.
+
 
