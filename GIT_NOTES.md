@@ -2020,6 +2020,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Web resilience in the same delivery: owner-fenced server execution leases with heartbeat, automatic resume after a page reload, and queued/waiting Web activity rows. Native Windows/Android packages and native execution paths were not changed.
 - Validation: UI typecheck, production UI build, tracked Web parity test, and `git diff --check` passed. The deployed local/public IAB pages both remained `进行中`; rewrite counts advanced 83 → 95 → 99 → 101 → 110 → 114 → 116 → 118 while active AI rewrite scene/allocation rows were visible on both origins. One later observation query timed out without sending any task control.
 - Deployment: rebuilt `apps/ui/dist` was copied to `.codex/web-deployment/app/ui`; API/proxy stayed running. The sole project was left running in the IAB.
-- Source delivery commit: `c7f9d84` (`fix: resume web rewrite scheduling from approved scenes`).
+- Source delivery commit: `ff6b815` (`fix: resume web rewrite scheduling from approved scenes`).
+
 
 
