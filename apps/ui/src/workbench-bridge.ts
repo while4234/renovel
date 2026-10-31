@@ -12,7 +12,7 @@ import { sourceUploadHeaders } from "./source-upload";
 import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapability, reasoningLabels } from "./model-capabilities";
 import { isLocalHttpProviderUrl, normalizeProviderBaseUrl } from "./provider-url";
 import { createRequestId } from "./request-id";
-import { downloadWebFile } from "./web-download";
+import { downloadWebExport, downloadWebFile } from "./web-download";
 
 declare global {
   interface Window {
@@ -5155,9 +5155,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       : stringValue(item.format) === (exportFormat === "epub" ? "merged_epub" : "txt")
         || stringValue(item.filename).endsWith(`.${exportFormat}`));
     if (!artifact) throw new Error(summaryOnly ? "没有可导出的章节总结" : "没有可导出的完整小说");
+    const extension = summaryOnly ? "md" : exportFormat;
+    const filename = stringValue(artifact.filename, `${name}.${extension}`);
     let content = artifact.content;
     if (typeof artifact.downloadPath === "string") {
       if (!/^\/api\/exports\/[a-f0-9-]+\/files\/renovel-export(?:-summary|-chapters)?\.(?:txt|epub|zip|md|json)$/i.test(artifact.downloadPath)) throw new Error("导出下载地址无效");
+      if (compactWebImport) {
+        downloadWebExport(`${artifact.downloadPath}?filename=${encodeURIComponent(filename)}`, filename);
+        return `browser-download://${filename}`;
+      }
       const response = await options.authFetch(artifact.downloadPath);
       if (!response.ok) throw new Error(`下载导出文件失败（${response.status}）`);
       content = new Uint8Array(await response.arrayBuffer());
@@ -5170,8 +5176,6 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           ? Uint8Array.from(content.filter((item): item is number => typeof item === "number"))
           : new Uint8Array();
     if (!bytes.length) throw new Error("导出文件内容为空");
-    const extension = summaryOnly ? "md" : exportFormat;
-    const filename = stringValue(artifact.filename, `${name}.${extension}`);
     const selectedPath = await openFile(true, {
       title: summaryOnly ? "保存章节总结" : `导出完整小说（${exportFormat.toUpperCase()}）`,
       defaultPath: filename,

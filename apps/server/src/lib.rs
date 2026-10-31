@@ -3066,9 +3066,34 @@ async fn stream_pipeline_events(
         .into_response()
 }
 
+#[derive(Deserialize, Default)]
+struct ExportDownloadQuery {
+    filename: Option<String>,
+}
+
+fn export_download_disposition(filename: &str, requested_name: Option<&str>) -> HeaderValue {
+    let fallback = format!("attachment; filename=\"{filename}\"");
+    let Some(name) = requested_name else {
+        return HeaderValue::from_str(&fallback).expect("validated export filename");
+    };
+    let extension = filename.rsplit('.').next().unwrap_or_default();
+    let clean: String = name
+        .chars()
+        .filter(|character| !character.is_control() && !"/\\<>:\"|?*".contains(*character))
+        .take(200)
+        .collect();
+    if !clean.ends_with(&format!(".{extension}")) {
+        return HeaderValue::from_str(&fallback).expect("validated export filename");
+    }
+    let encoded: String = clean.bytes().map(|byte| format!("%{byte:02X}")).collect();
+    HeaderValue::from_str(&format!("{fallback}; filename*=UTF-8''{encoded}"))
+        .expect("percent-encoded download name is ASCII")
+}
+
 async fn download_export_file(
     State(state): State<AppState>,
     Path((snapshot_id, filename)): Path<(EntityId, String)>,
+    Query(query): Query<ExportDownloadQuery>,
 ) -> Response {
     if filename.is_empty()
         || filename.contains('/')
@@ -3129,8 +3154,7 @@ async fn download_export_file(
     );
     response.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("attachment; filename=\"{}\"", filename))
-            .expect("validated export filename is a valid header"),
+        export_download_disposition(&filename, query.filename.as_deref()),
     );
     response
 }
@@ -7203,6 +7227,28 @@ mod tests {
     use tower::util::ServiceExt;
 
     use super::*;
+
+    #[test]
+    fn export_download_names_preserve_native_headers_and_support_unicode_browser_saves() {
+        let native = "attachment; filename=\"renovel-export.txt\"";
+        assert_eq!(
+            export_download_disposition("renovel-export.txt", None),
+            native
+        );
+        assert_eq!(
+            export_download_disposition("renovel-export.txt", Some("书.txt")),
+            "attachment; filename=\"renovel-export.txt\"; filename*=UTF-8''%E4%B9%A6%2E%74%78%74"
+        );
+        assert_eq!(
+            export_download_disposition("renovel-export.txt", Some("书.html")),
+            native
+        );
+        let sanitized = export_download_disposition("renovel-export.txt", Some("书/\\\r\n.txt"));
+        assert_eq!(
+            sanitized,
+            export_download_disposition("renovel-export.txt", Some("书.txt"))
+        );
+    }
 
     #[test]
     fn summary_process_request_accepts_explicit_current_model_recovery() {

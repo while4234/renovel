@@ -104,6 +104,10 @@ test("Web exports keep attached download links usable after asynchronous prepara
     click() {
       if (this.tagName !== 'a') return this.onclick?.();
       assert.equal(this.parent?.parent, document.body, 'download anchor must be attached to the active document');
+      if (this.href.startsWith('/api/exports/')) {
+        downloads.push(Promise.resolve({ path: this.href }));
+        return;
+      }
       downloads.push(new Promise(resolve => setImmediate(resolve)).then(async () => {
         const response = await fetch(this.href);
         return new Uint8Array(await response.arrayBuffer());
@@ -113,7 +117,9 @@ test("Web exports keep attached download links usable after asynchronous prepara
   globalThis.window = { location: { origin: 'http://renovel.test' } };
   globalThis.document = { body: new Element('body'), createElement: tag => new Element(tag) };
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let downloadStatus = 200;
+  let exportError;
+  let directDownload = false;
+  let invalidPath = false;
   try {
     const bridge = createWorkbenchBridge({
       requestJson: async (url, init = {}) => {
@@ -121,13 +127,16 @@ test("Web exports keep attached download links usable after asynchronous prepara
         if (url.endsWith('/workspace?view=index')) return { project: { name: '导出验收' }, source: { id: 'source', revision: 1 }, split: { revision: 1 } };
         if (url.endsWith('/settings')) return { settings: { configJson: '{"exportFormat":"txt"}' } };
         if (url.endsWith('/exports?compact=true')) {
+          if (exportError) throw exportError;
           const body = JSON.parse(init.body);
           const extension = body.summaryMarkdown ? 'md' : body.mergedEpub ? 'epub' : 'txt';
-          return { result: { artifacts: [{ filename: `导出验收.${extension}`, downloadPath: `/api/exports/11111111-1111-4111-8111-111111111111/files/renovel-export.${extension}` }] } };
+          return { result: { artifacts: [{ filename: `导出验收.${extension}`, ...(directDownload
+            ? { downloadPath: invalidPath ? 'https://invalid.test/file.txt' : `/api/exports/11111111-1111-4111-8111-111111111111/files/renovel-export.${extension}` }
+            : { content: '已完成的正文' }) }] } };
         }
         throw Error(`Unexpected request ${url}`);
       },
-      authFetch: async () => new Response(new TextEncoder().encode('已完成的正文'), { status: downloadStatus }),
+      authFetch: async () => { throw new TypeError('Load failed: Web exports must not fetch large binary bodies into JavaScript'); },
       iframe: () => null,
     });
     for (const [command, format, extension] of [['export_manual_project', undefined, 'txt'], ['export_illustrated_project', 'epub', 'epub'], ['export_chapter_summary', undefined, 'md']]) {
@@ -145,7 +154,7 @@ test("Web exports keep attached download links usable after asynchronous prepara
       assert.equal(new TextDecoder().decode(await downloads.at(-1)), '已完成的正文');
       assert.equal(requests.length, requestCount, 'manual download reuses bytes without repeating export mutations');
     }
-    downloadStatus = 401;
+    exportError = Object.assign(new Error('登录已过期 (401)'), { status: 401 });
     const failed = await bridge.invoke('export_manual_project', { projectId: 'qa' });
     assert.equal(failed.success, false);
     assert.match(failed.error.message, /401/);
@@ -155,7 +164,7 @@ test("Web exports keep attached download links usable after asynchronous prepara
     assert.ok((await fetch(urls.at(-1))).ok, 'dismiss retains a grace period for pending downloads');
     t.mock.timers.tick(60_000);
     for (const url of urls) await assert.rejects(fetch(url), 'closed and replaced URLs are eventually revoked');
-    downloadStatus = 200;
+    exportError = undefined;
     await bridge.invoke('export_manual_project', { projectId: 'qa' });
     await downloads.at(-1);
     const expiring = document.body.children[0].children.find(child => child.tagName === 'a').href;
@@ -163,6 +172,25 @@ test("Web exports keep attached download links usable after asynchronous prepara
     assert.equal(document.body.children.length, 0);
     t.mock.timers.tick(60_000);
     await assert.rejects(fetch(expiring), 'unused URLs expire too');
+    directDownload = true;
+    for (const format of ['txt', 'epub']) {
+      const exported = await bridge.invoke('export_illustrated_project', { projectId: 'qa', format });
+      assert.equal(exported.success, true, JSON.stringify(exported));
+      const link = document.body.children[0].children.find(child => child.tagName === 'a');
+      assert.equal(link.href, `/api/exports/11111111-1111-4111-8111-111111111111/files/renovel-export.${format}?filename=${encodeURIComponent(`导出验收.${format}`)}`);
+      assert.equal(link.download, `导出验收.${format}`);
+      assert.doesNotMatch(link.href, /token|password|localhost|127\.0\.0\.1/, 'only the current origin and its HttpOnly session authenticate the device download');
+      const before = requests.length;
+      link.click();
+      assert.deepEqual(await downloads.at(-1), { path: link.href });
+      assert.equal(requests.length, before, 'manual retries reuse the snapshot GET, never the export POST');
+    }
+    invalidPath = true;
+    const unsafe = await bridge.invoke('export_illustrated_project', { projectId: 'qa', format: 'txt' });
+    assert.equal(unsafe.success, false);
+    assert.match(unsafe.error.message, /下载地址无效/);
+    t.mock.timers.tick(5 * 60_000);
+    assert.equal(document.body.children.length, 0);
   } finally {
     t.mock.timers.reset();
     globalThis.window = previousWindow;

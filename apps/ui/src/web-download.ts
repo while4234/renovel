@@ -4,6 +4,16 @@ let dismissCurrentDownload: (() => void) | undefined;
 
 export function downloadWebFile(data: Uint8Array, filename: string): void {
   const url = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+  showWebDownload(url, filename, () => URL.revokeObjectURL(url));
+}
+
+export function downloadWebExport(path: string, filename: string): void {
+  // Same-origin navigation sends the existing HttpOnly session cookie. Keep
+  // large TXT/EPUB bodies in the device's download manager, not fetch memory.
+  showWebDownload(path, filename);
+}
+
+function showWebDownload(url: string, filename: string, release?: () => void): void {
   dismissCurrentDownload?.();
   const notice = document.createElement("section");
   notice.className = "web-download-notice";
@@ -30,7 +40,7 @@ export function downloadWebFile(data: Uint8Array, filename: string): void {
     notice.remove();
     if (dismissCurrentDownload === dismiss) dismissCurrentDownload = undefined;
     // Closing/replacing the notice must not abort a just-started download.
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    if (release) setTimeout(release, 60_000);
   };
   const expiry = setTimeout(dismiss, 5 * 60_000);
   dismissCurrentDownload = dismiss;
