@@ -1,3 +1,10 @@
+# 2026-10-31 — Local Web task left running
+
+- In the ChatGPT in-app browser at `http://127.0.0.1:8790/`, the sole project `武林高手在校园-墨武` was resumed.
+- Live observations confirmed the task changed from paused to `进行中`; the rewrite queue reached `37/39` (95%) and showed active scene processing. Earlier observations recorded summary 58→59, identification 56→59 and rewrite 33→37.
+- The local task was intentionally left running when development ended. No credential or session data was recorded.
+- Documentation commit: `2c750a4` (`docs: record local web task status`).
+
 # 2026-10-31 — LAN HTTP image-generation prompt fix
 
 - Root cause confirmed on the live local and public origins: `http://192.168.1.6:8790` is an insecure browser context where `crypto.randomUUID` and `crypto.subtle` are unavailable, while `https://renovel.top` is secure. The one-click prompt handler called `crypto.randomUUID()` before its `try` block, so the HTTP click failed synchronously without rendering an error. Image submission had the same unguarded request-ID dependency.
