@@ -1373,6 +1373,11 @@ type BridgeOptions = {
 
 export function createWorkbenchBridge(options: BridgeOptions) {
   const compactWebImport = !isNativeRuntime();
+  // Node-based bridge tests intentionally provide a small `window` shim but
+  // no DOM. Browser-only execution coordination must not make those fixtures
+  // call the Web lease/activity endpoints; the real Web iframe always has a
+  // document and keeps the lease path enabled.
+  const webExecutionLeaseEnabled = compactWebImport && typeof document !== "undefined";
   const executionWorkspacePath = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/workspace${compactWebImport ? "?view=execution" : ""}`;
   const networkRequest = options.requestJson;
   const readCache = createWorkbenchReadCache(options.requestJson, Date.now, !isNativeRuntime());
@@ -1514,14 +1519,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // durable run marked `running` with no scheduler left to dispatch rewrite
   // work.  The server lease makes local and public Web tabs share one owner;
   // native hosts keep their existing in-process execution path.
-  const webExecutionOwner = compactWebImport ? id() : "";
+  const webExecutionOwner = webExecutionLeaseEnabled ? id() : "";
   const webExecutionHeartbeats = new Map<string, ReturnType<typeof setInterval>>();
   const webExecutionLeaseRefs = new Map<string, number>();
   const webExecutionResumeCommands = new Map<string, Promise<void>>();
   const webExecutionResumeCooldown = new Map<string, number>();
   const webExecutionLeaseLost = new Set<string>();
   const requestWebExecutionLease = async (projectId: string, action: "acquire" | "heartbeat" | "release"): Promise<boolean> => {
-    if (!compactWebImport || !webExecutionOwner) return true;
+    if (!webExecutionLeaseEnabled || !webExecutionOwner) return true;
     const response = await networkRequest<{ acquired?: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/activity/lease`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1541,7 +1546,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     if (rewrite) rewrite.cancelRequested = true;
   };
   const startWebExecutionHeartbeat = (projectId: string): void => {
-    if (!compactWebImport || webExecutionHeartbeats.has(projectId)) return;
+    if (!webExecutionLeaseEnabled || webExecutionHeartbeats.has(projectId)) return;
     const timer = setInterval(() => {
       void requestWebExecutionLease(projectId, "heartbeat")
         .then((active) => { if (!active) markWebExecutionLeaseLost(projectId); })
@@ -1559,7 +1564,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     webExecutionHeartbeats.delete(projectId);
   };
   const releaseWebExecutionLease = (projectId: string): void => {
-    if (!compactWebImport) return;
+    if (!webExecutionLeaseEnabled) return;
     const references = webExecutionLeaseRefs.get(projectId) ?? 0;
     if (references > 1) {
       webExecutionLeaseRefs.set(projectId, references - 1);
@@ -4311,7 +4316,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // Start is a fresh retry boundary for unfinished work. Preserve
           // successful plans, allocations, and scenes while resetting only
           // the persisted retry counters used by pending tasks.
-          if (compactWebImport) await resetWebRewriteActivity(projectId);
+          if (webExecutionLeaseEnabled) await resetWebRewriteActivity(projectId);
           clearRewriteRetryCounts(projectId);
           resetRewriteFailureState(projectId);
           // A new explicit Start owns the next execution epoch. Do not let a
@@ -4474,7 +4479,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const rewriteExecution = rewriteExecutions.get(projectId);
             const newIds = new Set([...requestedIds].filter(chapterId => !automaticExecution.retrying.has(`4:${chapterId}`)
               && !rewriteExecution?.activeChapterIds.has(chapterId) && !rewriteExecution?.pendingChapters?.has(chapterId)));
-            if (compactWebImport) {
+            if (webExecutionLeaseEnabled) {
               await resetWebRewriteActivity(projectId, newIds);
               if (automaticExecutions.get(projectId) !== automaticExecution || automaticExecution.terminal) {
                 return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
@@ -4549,7 +4554,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const chapters = new Map((Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record).map(chapter => [stringValue(chapter.id), chapter]));
               if ([...requestedIds].some(chapterId => !chapters.has(chapterId))) return failure("重试章节不存在，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
               const newIds = new Set([...requestedIds].filter(chapterId => !execution.activeChapterIds.has(chapterId) && !execution.retryChapterIds.has(chapterId)));
-              if (compactWebImport) {
+              if (webExecutionLeaseEnabled) {
                 await resetWebRewriteActivity(projectId, newIds);
                 if (rewriteExecutions.get(projectId) !== execution) {
                   return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
@@ -4682,7 +4687,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // Technical retry starts a new independent retry budget for the
           // selected unfinished chapters while retaining their successful
           // scene products and allocation checkpoint.
-          if (compactWebImport) await resetWebRewriteActivity(projectId, requestedIds.size ? requestedIds : undefined);
+          if (webExecutionLeaseEnabled) await resetWebRewriteActivity(projectId, requestedIds.size ? requestedIds : undefined);
           clearRewriteRetryCounts(projectId, requestedIds.size ? requestedIds : undefined);
           resetRewriteFailureState(projectId, requestedIds.size ? requestedIds : undefined);
           projectStatusOverrides.set(projectId, "running");
