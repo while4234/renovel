@@ -3,7 +3,7 @@
 - In the ChatGPT in-app browser at `http://127.0.0.1:8790/`, the sole project `武林高手在校园-墨武` was resumed.
 - Live observations confirmed the task changed from paused to `进行中`; the rewrite queue reached `37/39` (95%) and showed active scene processing. Earlier observations recorded summary 58→59, identification 56→59 and rewrite 33→37.
 - The local task was intentionally left running when development ended. No credential or session data was recorded.
-- Documentation commit: `2c750a4` (`docs: record local web task status`).
+- Documentation commit: `e34f67e` (`docs: record local web task status`).
 
 # 2026-10-31 — LAN HTTP image-generation prompt fix
 
