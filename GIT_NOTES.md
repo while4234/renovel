@@ -2082,3 +2082,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - `npm.cmd run check:ci` passed. Release commit: current HEAD; final hash is recorded in the project handoff.
 
 
+
+## 2026-11-06 — 1.0.6 publication completed
+
+- Source commit `fa37eebdda0d61430fda5580baa848d076f30333` was pushed to `origin/main`.
+- `npm.cmd run release:publish -- .codex/acceptance-image/20261106-1.0.6-context/acceptance-receipt.json --publish-before-ci --allow-android-ui-acceptance` completed successfully and verified every GitHub/Gitee attachment hash.
+- GitHub Actions exact-commit CI passed: https://github.com/while4234/renovel/actions/runs/42169089363.
+- Published v1.0.6 update artifacts: Windows installer `15b0041294f8ad7b81235e10bfd65c8ec33ee9043d6c7102d814db6473c36e94`; Android arm64 APK `95f543c088555dc99696fb42b60376428d3786dd29aa978ad19241fe4cad9060`.
+- Phone update remains user-owned for final install, speech runtime and restart behavior. The production APK was rebuilt after the emulator UI-only acceptance build.
