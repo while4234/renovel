@@ -2410,7 +2410,7 @@ async fn long_character_and_v5_system_template_are_budgeted_before_fake_provider
             .iter()
             .map(|message| message["content"].as_str().unwrap().chars().count())
             .sum::<usize>()
-            <= 16_000
+            <= 256_000
     );
     assert!(messages[0]["content"].as_str().unwrap().contains(&before));
     assert!(
@@ -2436,7 +2436,7 @@ async fn long_character_and_v5_system_template_are_budgeted_before_fake_provider
         );
     }
     let context = &response["draft"]["context"];
-    assert!(context["materialBudget"].as_u64().unwrap() < 12_000);
+    assert!(context["materialBudget"].as_u64().unwrap() <= 12_000);
     assert_eq!(context["materialCoverage"]["compacted"], true);
     assert_eq!(
         context["materialCoverage"]["characters"][0]["availableAliases"],

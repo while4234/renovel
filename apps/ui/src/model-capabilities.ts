@@ -81,6 +81,16 @@ export function inferModelCapability(provider: string, modelIdValue: string, _pr
       : modelId;
 
   const candidates: Array<ModelCapability | null> = [
+    familyCapability("family.grok-4.7-build-fast-reasoning", "Grok 4.7 Fast 思考模型", ["low", "medium", "high", "xhigh"], "high", "optional", ["grok-4.7-build-fast", "grok-4.7-fast"], hintedModelId),
+    familyCapability("family.grok-4.7-reasoning", "Grok 4.7 思考模型", ["low", "medium", "high", "xhigh"], "high", "optional", ["grok-4.7"], hintedModelId),
+    familyCapability("family.grok-4.6-reasoning", "Grok 4.6 思考模型", ["low", "medium", "high", "xhigh"], "high", "optional", ["grok-4.6"], hintedModelId),
+    familyCapability("family.grok-4.5-reasoning", "Grok 4.5 思考模型", ["low", "medium", "high"], "high", "optional", ["grok-4.5"], hintedModelId),
+    familyCapability("family.grok-4.3-reasoning", "Grok 4.3 思考模型", ["none", "low", "medium", "high"], "low", "optional", ["grok-4.3"], hintedModelId),
+    familyCapability("family.grok-4.20-multi-agent", "Grok 4.20 多智能体", ["low", "medium", "high", "xhigh"], "high", "optional", ["grok-4.20-multi-agent"], hintedModelId),
+    familyCapability("family.grok-3-mini-reasoning", "Grok 3 Mini 思考模型", ["low", "high"], "high", "optional", ["grok-3-mini"], hintedModelId),
+    familyCapability("family.grok-4.20-reasoning-fixed", "Grok 4.20 Reasoning（固定思考）", [], "default", "always_on", ["grok-4.20-0309-reasoning"], hintedModelId),
+    familyCapability("family.grok-4.20-non-reasoning", "Grok 4.20 Non-Reasoning", [], "none", "locked_default", ["grok-4.20-0309-non-reasoning"], hintedModelId),
+    familyCapability("family.grok-build-fixed", "Grok Build 0.1（固定思考）", [], "default", "always_on", ["grok-build", "grok-code-fast"], hintedModelId),
     familyCapability("family.claude-opus-reasoning", "Claude Opus 思考模型", ["low", "medium", "high", "xhigh", "max"], "medium", "adaptive", ["claude-opus"], hintedModelId),
     familyCapability("family.deepseek-reasoning", "DeepSeek 思考模型", ["none", "low", "high", "max"], "high", "optional", ["deepseek-v4", "deepseek-flash", "deepseek-reasoner", "deepseek-r1"], hintedModelId),
     familyCapability("family.kimi-k3-reasoning", "Kimi K3 思考模型", ["low", "high", "max"], "max", "always_on", ["kimi-k3"], hintedModelId),

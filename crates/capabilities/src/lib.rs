@@ -14,12 +14,12 @@ use uuid::Uuid;
 pub mod images;
 
 pub const REGISTRY_VERSION: &str = "capabilities.v1";
-pub const REGISTRY_REVISION: u64 = 2;
+pub const REGISTRY_REVISION: u64 = 3;
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 300;
 pub const MIN_TIMEOUT_SECONDS: u64 = 10;
 pub const MAX_TIMEOUT_SECONDS: u64 = 1_800;
 pub const MAX_REQUEST_TOKENS: u32 = 1_000_000;
-const CHECKED_AT: &str = "2026-09-30";
+const CHECKED_AT: &str = "2026-11-06";
 
 /// The protocol dialect is part of a profile lookup.  A model name alone is
 /// not enough to decide which wire fields may be sent.
@@ -981,6 +981,125 @@ impl CapabilityRegistry {
                 ThinkingMode::Optional,
                 TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
             ),
+            keyword_profile(
+                "family.grok-4.7-build-fast-reasoning",
+                "Grok 4.7 Fast 思考模型",
+                &["grok-4.7-build-fast", "grok-4.7-fast"],
+                &[
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Xhigh,
+                ],
+                ReasoningSelection::High,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-4.7-reasoning",
+                "Grok 4.7 思考模型",
+                &["grok-4.7"],
+                &[
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Xhigh,
+                ],
+                ReasoningSelection::High,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-4.6-reasoning",
+                "Grok 4.6 思考模型",
+                &["grok-4.6"],
+                &[
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Xhigh,
+                ],
+                ReasoningSelection::High,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-4.5-reasoning",
+                "Grok 4.5 思考模型",
+                &["grok-4.5"],
+                &[
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                ],
+                ReasoningSelection::High,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-4.3-reasoning",
+                "Grok 4.3 思考模型",
+                &["grok-4.3"],
+                &[
+                    ReasoningSelection::None,
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                ],
+                ReasoningSelection::Low,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-4.20-multi-agent",
+                "Grok 4.20 多智能体",
+                &["grok-4.20-multi-agent"],
+                &[
+                    ReasoningSelection::Low,
+                    ReasoningSelection::Medium,
+                    ReasoningSelection::High,
+                    ReasoningSelection::Xhigh,
+                ],
+                ReasoningSelection::High,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-3-mini-reasoning",
+                "Grok 3 Mini 思考模型",
+                &["grok-3-mini"],
+                &[ReasoningSelection::Low, ReasoningSelection::High],
+                ReasoningSelection::High,
+                ThinkingMode::Optional,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-4.20-reasoning-fixed",
+                "Grok 4.20 Reasoning（固定思考）",
+                &["grok-4.20-0309-reasoning"],
+                &[],
+                ReasoningSelection::Default,
+                ThinkingMode::AlwaysOn,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-4.20-non-reasoning",
+                "Grok 4.20 Non-Reasoning",
+                &["grok-4.20-0309-non-reasoning"],
+                &[],
+                ReasoningSelection::None,
+                ThinkingMode::LockedDefault,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
+            keyword_profile(
+                "family.grok-build-fixed",
+                "Grok Build 0.1（固定思考）",
+                &["grok-build", "grok-code-fast"],
+                &[],
+                ReasoningSelection::Default,
+                ThinkingMode::AlwaysOn,
+                TemperaturePolicy::Editable { min: 0.0, max: 2.0 },
+            ),
         ]);
         if let Some(profile) = profiles
             .iter_mut()
@@ -1380,6 +1499,48 @@ mod tests {
                 Dialect::OpenAiChatCompletions,
                 "family.glm-reasoning",
             ),
+            (
+                "ai2api",
+                "grok-4.7",
+                Dialect::OpenAiResponses,
+                "family.grok-4.7-reasoning",
+            ),
+            (
+                "ai2api",
+                "grok-4.6",
+                Dialect::OpenAiChatCompletions,
+                "family.grok-4.6-reasoning",
+            ),
+            (
+                "ai2api",
+                "grok-4.5",
+                Dialect::OpenAiChatCompletions,
+                "family.grok-4.5-reasoning",
+            ),
+            (
+                "ai2api",
+                "grok-4.3",
+                Dialect::OpenAiChatCompletions,
+                "family.grok-4.3-reasoning",
+            ),
+            (
+                "ai2api",
+                "grok-4.20-multi-agent-0309",
+                Dialect::OpenAiChatCompletions,
+                "family.grok-4.20-multi-agent",
+            ),
+            (
+                "ai2api",
+                "grok-build-0.1",
+                Dialect::OpenAiChatCompletions,
+                "family.grok-build-fixed",
+            ),
+            (
+                "ai2api",
+                "grok-4.20-0309-reasoning",
+                Dialect::OpenAiChatCompletions,
+                "family.grok-4.20-reasoning-fixed",
+            ),
         ] {
             let resolved = registry.resolve(Some(provider), model, Some(dialect));
             assert!(resolved.is_verified_profile(), "{provider}/{model}");
@@ -1394,6 +1555,54 @@ mod tests {
                 )
                 .is_verified_profile()
         );
+        assert!(
+            !registry
+                .resolve(
+                    Some("ai2api"),
+                    "grok-4.2",
+                    Some(Dialect::OpenAiChatCompletions),
+                )
+                .is_verified_profile()
+        );
+    }
+
+    #[test]
+    fn grok_reasoning_profiles_keep_model_specific_effort_ranges() {
+        let registry = CapabilityRegistry::bundled();
+        let profile = registry.resolve(Some("ai2api"), "grok-4.7", None);
+        assert_eq!(
+            profile.profile().reasoning_options,
+            vec![
+                ReasoningSelection::Low,
+                ReasoningSelection::Medium,
+                ReasoningSelection::High,
+                ReasoningSelection::Xhigh,
+            ]
+        );
+        assert_eq!(
+            profile.profile().default_reasoning,
+            ReasoningSelection::High
+        );
+        let profile = registry.resolve(Some("ai2api"), "grok-4.3", None);
+        assert_eq!(
+            profile.profile().reasoning_options,
+            vec![
+                ReasoningSelection::None,
+                ReasoningSelection::Low,
+                ReasoningSelection::Medium,
+                ReasoningSelection::High,
+            ]
+        );
+        let profile = registry.resolve(Some("ai2api"), "grok-4.5", None);
+        assert!(
+            !profile
+                .profile()
+                .reasoning_options
+                .contains(&ReasoningSelection::Xhigh)
+        );
+        let profile = registry.resolve(Some("ai2api"), "grok-build-0.1", None);
+        assert!(profile.profile().reasoning_options.is_empty());
+        assert_eq!(profile.profile().thinking_mode, ThinkingMode::AlwaysOn);
     }
 
     #[test]

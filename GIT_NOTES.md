@@ -2072,3 +2072,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Web execution lease/activity coordination is now enabled only when the bridge has a real browser DOM. Node bridge fixtures may provide a `window` shim but no `document`; they keep the native-style in-process path and do not call browser-only lease/activity endpoints.
 - Explicit start and retry activity resets use the same DOM-gated Web path, while the authenticated browser continues to use owner-fenced leases and heartbeats.
 - Source commit: `edc583b` (`fix: isolate web lease coordination from node tests`).
+
+## 2026-11-06 — Illustration context limit and 1.0.6 native release
+
+- Raised `apps/server/src/illustration_prompts.rs` `MAX_CONTEXT_CHARS` from 16,000 to 256,000. Existing template versions, prompt ordering and legacy template compatibility remain unchanged.
+- Updated only the affected context-budget test fixtures/boundaries so the full suite exercises the new limit; no template-aware production logic was added.
+- Rebuilt Windows and Android LITE packages at version 1.0.6 / Android versionCode 1000006. Formal package hashes are recorded in `.codex/HANDOFF.md` and the ignored acceptance receipt.
+- Windows portable launched successfully. Android UI-only acceptance APK installed/launched on the documented emulator path; formal Android APK was rebuilt afterward and is the only package eligible for publication.
+- `npm.cmd run check:ci` passed. Release commit: current HEAD; final hash is recorded in the project handoff.
+
+

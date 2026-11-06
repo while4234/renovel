@@ -10,6 +10,16 @@ import { build } from "esbuild";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const compiled = await build({ absWorkingDir: root, entryPoints: ["apps/ui/src/illustrations/model-state.ts"], bundle: true, platform: "node", format: "esm", write: false });
 const state = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
+const capabilityBundle = await build({ absWorkingDir: root, entryPoints: ["apps/ui/src/model-capabilities.ts"], bundle: true, platform: "node", format: "esm", write: false });
+const capabilities = await import(`data:text/javascript;base64,${Buffer.from(capabilityBundle.outputFiles[0].text).toString("base64")}`);
+
+test("Grok model families expose their documented reasoning ranges", () => {
+  assert.deepEqual(capabilities.inferModelCapability("custom", "grok-4.7", "openai_responses").reasoningOptions, ["default", "low", "medium", "high", "xhigh"]);
+  assert.deepEqual(capabilities.inferModelCapability("ai2api", "grok-4.5", "openai_chat_completions").reasoningOptions, ["default", "low", "medium", "high"]);
+  assert.deepEqual(capabilities.inferModelCapability("ai2api", "grok-4.3", "openai_chat_completions").reasoningOptions, ["default", "none", "low", "medium", "high"]);
+  assert.equal(capabilities.inferModelCapability("ai2api", "grok-build-0.1", "openai_chat_completions").reasoningSupported, false);
+  assert.equal(capabilities.inferModelCapability("ai2api", "grok-4.2", "openai_chat_completions").reasoningSupported, false);
+});
 
 test("image bindings follow the exact selected ID until explicitly overridden", () => {
   let form = state.changeGenerationBinding(state.newModelForm(), "vendor:gpt-image-2");

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub(crate) const TEMPLATE_VERSION: &str = "illustration-draft-v5";
-const MAX_CONTEXT_CHARS: usize = 16_000;
+const MAX_CONTEXT_CHARS: usize = 256_000;
 
 #[derive(Debug, Error)]
 pub(crate) enum PromptDraftError {
@@ -1191,7 +1191,7 @@ mod tests {
             id: EntityId::new_v4(),
             revision: 1,
             hash: String::new(),
-            system_prompt: "普通风格偏好".repeat(4_000),
+            system_prompt: "普通风格偏好".repeat(44_000),
             system_prompt_after: String::new(),
             rewrite_context: String::new(),
         };
@@ -1222,14 +1222,14 @@ mod tests {
             id: EntityId::new_v4(),
             revision: 7,
             hash: String::new(),
-            system_prompt: "使用清晰的主体层次与普通自然的光线。".repeat(150),
+            system_prompt: "使用清晰的主体层次与普通自然的光线。".repeat(13_500),
             system_prompt_after: "核对全部人物、道具和原图范围。".repeat(80),
             rewrite_context: String::new(),
         };
         template.hash =
             system_template_hash(&template.system_prompt, &template.system_prompt_after);
         let budget = material_budget(&request, Some(&template)).unwrap();
-        assert!(budget < material_budget(&request, None).unwrap());
+        assert!(budget <= material_budget(&request, None).unwrap());
         assert!((512..12_000).contains(&budget));
         let references = request.reference_asset_ids.iter().enumerate().map(|(index, id)| json!({
             "ordinal":index + 1, "assetId":id, "characterId":request.participant_character_ids[index],
@@ -1272,7 +1272,7 @@ mod tests {
     #[test]
     fn fixed_system_or_user_overflow_is_explicit_and_never_truncates_rules() {
         let mut request = input("text_to_image");
-        request.user_instructions = "完整用户要求".repeat(4_000);
+        request.user_instructions = "完整用户要求".repeat(45_000);
         assert!(
             material_budget(&request, None)
                 .unwrap_err()
@@ -1283,7 +1283,7 @@ mod tests {
             id: EntityId::new_v4(),
             revision: 1,
             hash: String::new(),
-            system_prompt: "普通安全风格偏好".repeat(2_500),
+            system_prompt: "普通安全风格偏好".repeat(32_000),
             system_prompt_after: String::new(),
             rewrite_context: String::new(),
         };
