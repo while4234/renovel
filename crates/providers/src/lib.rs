@@ -70,8 +70,11 @@ pub enum Protocol {
 pub enum PromptCacheCapability {
     #[default]
     Disabled,
+    #[serde(rename = "ai2api_codex")]
     Ai2ApiCodex,
+    #[serde(rename = "ai2api_grok_cli")]
     Ai2ApiGrokCli,
+    #[serde(rename = "openai_native")]
     OpenAiNative,
 }
 
@@ -1808,6 +1811,26 @@ mod tests {
             prompt_cache_scope_id: None,
             revision: 1,
         }
+    }
+
+    #[test]
+    fn prompt_cache_capabilities_match_saved_model_config_names() {
+        assert_eq!(
+            serde_json::from_str::<PromptCacheCapability>("\"ai2api_codex\"").unwrap(),
+            PromptCacheCapability::Ai2ApiCodex
+        );
+        assert_eq!(
+            serde_json::from_str::<PromptCacheCapability>("\"ai2api_grok_cli\"").unwrap(),
+            PromptCacheCapability::Ai2ApiGrokCli
+        );
+        assert_eq!(
+            serde_json::to_string(&PromptCacheCapability::Ai2ApiCodex).unwrap(),
+            "\"ai2api_codex\""
+        );
+        assert_eq!(
+            serde_json::to_string(&PromptCacheCapability::Ai2ApiGrokCli).unwrap(),
+            "\"ai2api_grok_cli\""
+        );
     }
 
     #[tokio::test]
