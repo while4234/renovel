@@ -2107,3 +2107,10 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Safe ignored evidence: `.codex/renovel-live-cache-pipeline-proxy-fix-20261107.json` and `.codex/ai2api-reverse-proxy-observations-20261107.jsonl`. No raw prompts, chapter text, secrets, cookies, cache keys, databases or complete responses were recorded; no AI2API files or release artifacts were published.
 - Source commit `8f0d7c1f7c975ddc22685997c4325e88ad121db9` was pushed to `origin/main`; GitHub Actions exact-commit CI passed: https://github.com/while4234/renovel/actions/runs/42361820270.
 - After the documentation follow-up, the formal Android lite arm64 release APK was rebuilt and v2-verified locally (`C870A4623EDA04C96918C33F016653C1AA38EF8EB81D49A215D65994AC16E2FE`); `npm.cmd run release:check` passed for source commit `06fbd738215468cdbe6d75a3c7bb81ac3b2731a5`. The package was not published.
+
+## 2026-11-07 — 1.0.7 management layout fix in progress
+
+- Commit `608fdf7` aligns dynamic model/prompt management import/export and default panels inside the shared `.mgmt-inner` shell for Web and Windows, with responsive edge-alignment regression coverage.
+- Version metadata is synchronized to 1.0.7; Android versionCode is 1000007. Release notes are in `docs/release/1.0.7.md`.
+- UI build, UI typecheck, contract checks, bridge syntax check, and source diff checks passed. Optional Playwright management tests are currently skipped because the local Playwright module is unavailable.
+- Native 1.0.7 builds, installed acceptance, full CI, release packaging, and GitHub/Gitee publication remain pending.
