@@ -2147,3 +2147,10 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - GitHub/Gitee update manifests report version 1.0.7. Windows installer SHA-256 `7f97ee3e1f6ad0f1eff28809dfe53b5dc31f1cc4400cb5f6926557adeeee202c`; Android arm64 APK SHA-256 `643ca0d6a6b0d21417934dca0a5ef6d2e0dbcf52e029ca3af8fee2534b8368b0`. The publication script anonymously verified every attachment on both sources.
 - Web deployment was refreshed locally from the final UI/server artifacts. The authenticated IAB visual check remains user-owned because the page requested the management password; no credential was entered.
 - Android native install, speech runtime and restart behavior remain user-owned. The published APK is the formal signed LITE package, not the emulator UI-only package.
+
+## 2026-11-08 — MiMo reasoning capability adaptation 1.0.8 in progress
+
+- Source commit `16d1602` adds current MiMo V2.6 profiles, fuzzy gateway matching for V2.6/V2.5 aliases, minimal/ultra reasoning values, speech-model exclusions, and shared UI/server/provider mapping.
+- Release metadata is prepared as 1.0.8 / Android versionCode 1000008; release notes are `docs/release/1.0.8.md`.
+- Official capability evidence is summarized in `docs/rebuild-plan/MIMO_MODEL_CAPABILITIES_2026-11-08.md`.
+- Pre-release `npm.cmd run check:ci` passed before the version-only metadata update; final 1.0.8 checks and native packages remain pending.
