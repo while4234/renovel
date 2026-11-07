@@ -2167,3 +2167,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Source implementation commits are `16d1602`, `fc73e5b`, and `27a5ae2`; the final documentation commit will be the source state used for packaging and publication.
 
 - Final `check:ci` rerun after the documentation update passed: UI 391 passed / 138 optional skips, skin 26 passed, Rust workspace and production UI/server build passed. Acceptance cleanup retained `20261108-1.0.8-mimo`, `20261029-v1.0.1-image-recovery` and `20261106-1.0.6-context`; removed 10 obsolete package files (266,859,715 bytes), reclaiming 266,870,784 bytes.
+
+## 2026-11-08 — 1.0.8 MiMo publication completed
+
+- Source commit `414465412a54f80f0b0befced80df21328d082cf` was pushed to `origin/main`; remote hash was verified. Exact-commit GitHub Actions CI passed: https://github.com/while4234/renovel/actions/runs/42398254608.
+- Published stable v1.0.8 to both sources. GitHub: https://github.com/while4234/renovel-releases/releases/tag/v1.0.8. Gitee: https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.8.
+- Publication verified every GitHub/Gitee attachment anonymously and confirmed both stable update manifests report 1.0.8. Windows installer SHA-256 `5654f23e500cf800afa06bc26bdd0944485bd036f75ae053fb50ea6b7c0843b0`; Android arm64 LITE APK SHA-256 `3334a995ea1fbaa028b294dd2619bea8a4bafbc01833dfd8959e7eeb2dc79197`.
+- The published Android artifact is the formal signed LITE package. The emulator-ui APK was used only for non-speech layout evidence and was not uploaded. The x86_64 emulator's production `libonnxruntime.so` startup crash, phone/speech testing and final business-function smoke remain user-owned.
+- Local Web deployment is current and returns HTTP 200; IAB reached the management-password form without entering a credential. The public Cloudflare tunnel is disconnected because edge TCP/QUIC connectivity is blocked, so authenticated/public Web visual verification remains explicitly blocked rather than claimed as passed.
