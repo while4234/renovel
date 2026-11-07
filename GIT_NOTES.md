@@ -2114,3 +2114,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Version metadata is synchronized to 1.0.7; Android versionCode is 1000007. Release notes are in `docs/release/1.0.7.md`.
 - UI build, UI typecheck, contract checks, bridge syntax check, and source diff checks passed. Optional Playwright management tests are currently skipped because the local Playwright module is unavailable.
 - Native 1.0.7 builds, installed acceptance, full CI, release packaging, and GitHub/Gitee publication remain pending.
+
+## 2026-11-07 — 1.0.7 management alignment release preparation
+
+- Rust lockfile was synchronized to 1.0.7 in commit `b0eba3d` after the first full build refreshed package versions; source was pushed to `origin/main` at that hash.
+- Current release scope remains the shared Web/Windows model-management alignment fix with responsive regression coverage. Android formal package rebuild is required for the requested 1.0.7 update publication.
+- Full local `npm.cmd run check:ci` passed before the lockfile-only sync commit; the final exact commit must still receive its remote CI result before publication unless the explicit publish-before-CI path is used with a truthful pending receipt.
