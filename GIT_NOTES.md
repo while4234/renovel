@@ -2130,3 +2130,12 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 
 - The first final `check:ci` run exposed one stale assertion in `ui-baseline.test.mjs` that still expected the removed hard-coded 1400px expression; the production CSS was correct. The assertion now checks the shared `--management-content-width` contract, and the targeted baseline/management tests pass (33 passed / 5 optional browser skips).
 
+
+## 2026-11-07 — 1.0.7 fullscreen management alignment final release preparation
+
+- Final source commits `ee4cf2b` and `b628662` align the model-management import/export/default controls with the shared `.mgmt-inner` shell in fullscreen and windowed layouts; the stale hard-coded desktop width assertion was updated to the shared content-width contract.
+- Formal 1.0.7 LITE artifacts were rebuilt after the final source fix: Windows portable SHA-256 `e0b06e6ace516d2fc39f7ca130eb365463b8e25285adde7704d23d1f6ddf3426`, Windows NSIS SHA-256 `7f97ee3e1f6ad0f1eff28809df53b5dc31f1cc4400cb5f6926557adeeee202c`, Android arm64 release APK SHA-256 `643ca0d6a6b0d21417934dca0a5ef6d2e0dbcf52e029ca3af8fee2534b8368b0`; Android v2 signing and LITE voice-runtime checks passed.
+- Windows 1.0.7 installer upgraded the retained per-user 1.0.6 installation in place and launched the model-management page at windowed and 2560x1392 fullscreen sizes. Evidence: `.codex/acceptance-image/20261107-1.0.7-management/`.
+- Final local `npm.cmd run check:ci` passed on the UI fix before this documentation-only release note; release packaging and strict release check passed for the same application source. The exact post-note commit will be rechecked before publication.
+- Local authenticated Web deployment was refreshed from `apps/ui/dist` and `target/release/renovel-server.exe`; local HTTP workbench/index.html and `/api/auth/status` returned 200. IAB visual verification reached the management-password login and is intentionally recorded as pending user authentication; no credential was read or entered.
+- Android native device/emulator was unavailable for this run; publication will use the documented desktop-emulation layout fallback and leave phone installation/speech/runtime verification to the user.
