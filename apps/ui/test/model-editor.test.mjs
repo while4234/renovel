@@ -108,6 +108,28 @@ test("text round trip preserves parameters, protocol and credential reference wh
   for (const field of ["temperature", "maxTokens", "reasoning", "retryDelaySeconds"]) assert.equal(field in image, false);
 });
 
+test("prompt cache settings round trip through the shared model editor state", () => {
+  const saved = {
+    provider: "ai2api",
+    protocol: "openai_responses",
+    model: "gpt-5.6-sol",
+    configJson: JSON.stringify({
+      promptCacheCapability: "ai2api_codex",
+      promptCacheLayout: "stable_system_v2",
+      promptCacheScopeId: "codex-pool-a",
+    }),
+  };
+  const form = state.modelFormFromRecord(saved);
+  assert.equal(form.promptCacheCapability, "ai2api_codex");
+  assert.equal(form.promptCacheLayout, "stable_system_v2");
+  assert.equal(form.promptCacheScopeId, "codex-pool-a");
+  const config = state.modelConfig(form, "saved", null);
+  assert.equal(config.promptCacheCapability, "ai2api_codex");
+  assert.equal(config.promptCacheLayout, "stable_system_v2");
+  assert.equal(config.promptCacheScopeId, "codex-pool-a");
+  assert.equal(state.modelConfig({ ...form, promptCacheScopeId: "" }, "saved", null).promptCacheScopeId, "");
+});
+
 test("both retained catalog actions route all model kinds into the shared editor", async () => {
   const source = await readFile(new URL("../public/workbench/assets/ModelManagement-CGJkAAxC.js", import.meta.url), "utf8");
   const actions = source.match(/Z=\(\)=>\{window\.__RENOVEL_REFRESH_MODELS__=q;window\.__RENOVEL_OPEN_MODEL_EDITOR__\(\{provider:"custom"\}\)\},Q=a=>\{window\.__RENOVEL_REFRESH_MODELS__=q;window\.__RENOVEL_OPEN_MODEL_EDITOR__\(\{modelId:a.id,provider:a.provider\}\)\}/)?.[0];

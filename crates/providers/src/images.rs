@@ -862,6 +862,9 @@ mod tests {
                 models_route: None,
                 allow_insecure_http: true,
                 timeout_seconds: 1,
+                prompt_cache_capability: crate::PromptCacheCapability::Disabled,
+                prompt_cache_layout: crate::PromptCacheLayout::Legacy,
+                prompt_cache_scope_id: None,
                 revision: 1,
             },
             secrets,
@@ -1321,6 +1324,7 @@ mod tests {
                     temperature: None,
                     reasoning_effort: None,
                     response_format: None,
+                    prompt_cache: None,
                 },
                 &CancellationToken::new(),
             )

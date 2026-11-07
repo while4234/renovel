@@ -43,6 +43,12 @@ pub struct CharacterMergeBatch {
     pub status: String,
     pub input_tokens: usize,
     pub reported_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub reported_cached_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_ratio_bps: Option<u16>,
+    #[serde(default)]
+    pub cache_key_hash: Option<String>,
     pub attempts: usize,
     pub edges: Vec<CharacterMergeEdge>,
 }

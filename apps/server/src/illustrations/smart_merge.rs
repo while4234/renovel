@@ -51,7 +51,24 @@ fn view(run: &CharacterMergeAnalysis) -> Value {
             }
         }
     }
-    json!({"id":run.id,"projectId":run.project_id,"revision":run.revision,"status":run.status,"stage":run.stage,"modelName":run.model_name,"modelId":run.model_id,"modelRevision":run.model_revision,"minimumAppearancePercent":run.minimum_appearance_percent,"projectCharacterCount":run.project_character_count.max(run.cards.len()),"characterCount":run.cards.len(),"completedBatches":run.batches.iter().filter(|b|b.status=="completed").count(),"totalBatches":run.batches.iter().filter(|b|b.status!="superseded").count(),"suggestionCount":run.proposals.len(),"appliedCount":run.applied_source_ids.len(),"errorMessage":run.error_message,"inputTokenLimit":run.input_token_limit,"maxInputTokens":run.batches.iter().map(|b|b.input_tokens).max().unwrap_or(0),"tokenizer":run.tokenizer,"groups":groups})
+    let reported_input_tokens = run
+        .batches
+        .iter()
+        .filter_map(|batch| batch.reported_input_tokens)
+        .sum::<u64>();
+    let reported_cached_input_tokens = run
+        .batches
+        .iter()
+        .filter_map(|batch| batch.reported_cached_input_tokens)
+        .sum::<u64>();
+    let cache_ratio_bps = (reported_input_tokens > 0).then(|| {
+        (reported_cached_input_tokens
+            .min(reported_input_tokens)
+            .saturating_mul(10_000)
+            / reported_input_tokens)
+            .min(10_000) as u16
+    });
+    json!({"id":run.id,"projectId":run.project_id,"revision":run.revision,"status":run.status,"stage":run.stage,"modelName":run.model_name,"modelId":run.model_id,"modelRevision":run.model_revision,"minimumAppearancePercent":run.minimum_appearance_percent,"projectCharacterCount":run.project_character_count.max(run.cards.len()),"characterCount":run.cards.len(),"completedBatches":run.batches.iter().filter(|b|b.status=="completed").count(),"totalBatches":run.batches.iter().filter(|b|b.status!="superseded").count(),"suggestionCount":run.proposals.len(),"appliedCount":run.applied_source_ids.len(),"errorMessage":run.error_message,"inputTokenLimit":run.input_token_limit,"maxInputTokens":run.batches.iter().map(|b|b.input_tokens).max().unwrap_or(0),"reportedInputTokens":reported_input_tokens,"reportedCachedInputTokens":reported_cached_input_tokens,"cacheRatioBps":cache_ratio_bps,"tokenizer":run.tokenizer,"groups":groups})
 }
 
 fn default_model(store: &Storage) -> Result<renovel_storage::ModelRecord, String> {
@@ -383,6 +400,15 @@ async fn analyze_batch(
             return Some((index, batch, Some(("分析已取消。".into(), false))));
         }
         let mut request = request_for_batch(&run.cards, &batch, &run.model_name);
+        let template_hash = super::prompt_cache_sha256_hex("character-merge-v1");
+        request.prompt_cache = super::prompt_cache_request(
+            client,
+            run.project_id,
+            &run.model_name,
+            super::PromptCacheRole::CharacterMerge,
+            &template_hash,
+            None,
+        );
         if let Some((previous, _)) = &error {
             request.messages[0].content.push_str(&format!(
                 "\n上次响应格式错误：{previous}。请返回约定完整JSON和双方evidenceIds。"
@@ -415,6 +441,9 @@ async fn analyze_batch(
             Err(error) => return Some((index, batch, Some((error.safe_summary(), false)))),
         };
         batch.reported_input_tokens = output.usage.input_tokens;
+        batch.reported_cached_input_tokens = output.usage.cached_input_tokens;
+        batch.cache_ratio_bps = output.usage.cache_ratio_bps;
+        batch.cache_key_hash = output.usage.cache_key_hash.clone();
         if output
             .usage
             .input_tokens

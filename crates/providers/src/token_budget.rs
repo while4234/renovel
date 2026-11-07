@@ -67,7 +67,7 @@ pub fn count_request(request: &ProviderRequest) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Message, MessageRole};
+    use crate::{Message, MessageRole, PromptCacheRequest};
 
     #[test]
     fn packing_margin_rounds_down_without_overflow() {
@@ -109,10 +109,34 @@ mod tests {
             temperature: None,
             reasoning_effort: None,
             response_format: None,
+            prompt_cache: None,
         };
         let baseline = count_request(&request);
         request.system = Some("判断同一人物。".repeat(100));
         assert!(count_request(&request) > baseline + 100);
         assert!(baseline > count_text(&request.model, "角色"));
+    }
+
+    #[test]
+    fn cache_metadata_is_not_counted_as_prompt_tokens() {
+        let request = ProviderRequest {
+            model: "gpt-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: MessageRole::User,
+                content: "固定任务".into(),
+            }],
+            max_tokens: Some(2048),
+            temperature: None,
+            reasoning_effort: None,
+            response_format: None,
+            prompt_cache: None,
+        };
+        let baseline = count_request(&request);
+        let mut with_cache = request.clone();
+        with_cache.prompt_cache = Some(PromptCacheRequest::new(
+            "renovel-pc-v2-a-safe-opaque-key".to_owned(),
+        ));
+        assert_eq!(count_request(&with_cache), baseline);
     }
 }

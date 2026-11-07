@@ -277,6 +277,16 @@ function retryDelayMsFromConfig(config: Record<string, unknown>, fallbackSeconds
   return Math.round(Math.max(0, Math.min(3_600, seconds)) * 1_000);
 }
 
+function promptCacheCapabilityFromConfig(config: Record<string, unknown>, value?: unknown): "disabled" | "ai2api_codex" | "ai2api_grok_cli" | "openai_native" {
+  const candidate = value ?? config.promptCacheCapability ?? config.prompt_cache_capability;
+  return candidate === "ai2api_codex" || candidate === "ai2api_grok_cli" || candidate === "openai_native" ? candidate : "disabled";
+}
+
+function promptCacheLayoutFromConfig(config: Record<string, unknown>, value?: unknown): "legacy" | "stable_system_v2" {
+  const candidate = value ?? config.promptCacheLayout ?? config.prompt_cache_layout;
+  return candidate === "stable_system_v2" ? candidate : "legacy";
+}
+
 // A published rewrite body is a usable checkpoint even when its measured
 // growth is below the requested target. `too_short` is a quality warning that
 // may be repaired explicitly; it is not a technical failure and must not
@@ -2751,6 +2761,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       timeout: timeoutSeconds > 0 ? timeoutSeconds : 300,
       retryDelaySeconds,
       reasoning,
+      promptCacheCapability: promptCacheCapabilityFromConfig(config, raw.promptCacheCapability ?? raw.prompt_cache_capability),
+      promptCacheLayout: promptCacheLayoutFromConfig(config, raw.promptCacheLayout ?? raw.prompt_cache_layout),
+      promptCacheScopeId: stringValue(raw.promptCacheScopeId ?? raw.prompt_cache_scope_id ?? config.promptCacheScopeId ?? config.prompt_cache_scope_id),
       reasoningSupported: capability.reasoningSupported,
       reasoningOptions: capability.reasoningOptions,
       reasoningLabel: capability.reasoningSupported ? reasoningLabels[reasoning] : "不可配置",
@@ -2878,7 +2891,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       maxTokens: numberValue(data.maxTokens, 128_000),
       timeoutSeconds: Math.max(1, numberValue(data.timeout, 300)),
       retryDelaySeconds: Math.max(0, Math.min(3_600, numberValue(data.retryDelaySeconds, Number(existingConfig.retryDelaySeconds ?? existingConfig.retry_delay_seconds ?? existingConfig.retryDelay ?? 5)))),
+      promptCacheCapability: promptCacheCapabilityFromConfig(existingConfig, data.promptCacheCapability),
+      promptCacheLayout: promptCacheLayoutFromConfig(existingConfig, data.promptCacheLayout),
     } as Record<string, unknown>;
+    if (typeof data.promptCacheScopeId === "string") {
+      const scopeId = data.promptCacheScopeId.trim();
+      if (scopeId) nextConfig.promptCacheScopeId = scopeId;
+      else delete nextConfig.promptCacheScopeId;
+    }
     if (protocol === "openai_images") {
       nextConfig.modelKind = "image";
       nextConfig.generationModelId = stringValue(data.generationModelId, requestedModelId);
@@ -2975,6 +2995,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         timeout: Math.max(1, numberValue(model.timeoutSeconds ?? model.timeout_seconds ?? model.timeout ?? config.timeoutSeconds ?? config.timeout_seconds, 300)),
         retryDelaySeconds: Math.max(0, Math.min(3_600, numberValue(model.retryDelaySeconds ?? model.retry_delay_seconds ?? model.retryDelay ?? config.retryDelaySeconds ?? config.retry_delay_seconds ?? config.retryDelay, 5))),
         reasoning: normalizeReasoningSelection(model.reasoning ?? config.reasoning ?? config.reasoningEffort ?? config.reasoning_effort),
+        promptCacheCapability: promptCacheCapabilityFromConfig(config, model.promptCacheCapability ?? model.prompt_cache_capability),
+        promptCacheLayout: promptCacheLayoutFromConfig(config, model.promptCacheLayout ?? model.prompt_cache_layout),
+        ...(stringValue(model.promptCacheScopeId ?? model.prompt_cache_scope_id ?? config.promptCacheScopeId ?? config.prompt_cache_scope_id).trim() ? {
+          promptCacheScopeId: stringValue(model.promptCacheScopeId ?? model.prompt_cache_scope_id ?? config.promptCacheScopeId ?? config.prompt_cache_scope_id).trim(),
+        } : {}),
         apiKey: secret ?? "",
       });
     }
@@ -3044,6 +3069,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         timeout: numberValue(model.timeout, 300),
         retryDelaySeconds: numberValue(model.retryDelaySeconds ?? model.retry_delay_seconds ?? model.retryDelay, 5),
         reasoning: normalizeReasoningSelection(model.reasoning),
+        promptCacheCapability: promptCacheCapabilityFromConfig(model, model.promptCacheCapability),
+        promptCacheLayout: promptCacheLayoutFromConfig(model, model.promptCacheLayout),
+        promptCacheScopeId: stringValue(model.promptCacheScopeId ?? model.prompt_cache_scope_id),
       });
       const importedId = stringValue(imported.id).trim();
       const modelKind = protocol === "openai_images" ? "image" : "text";

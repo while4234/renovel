@@ -22,7 +22,7 @@ pub use images::{
 };
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     future::Future,
     sync::{Arc, RwLock},
@@ -33,6 +33,7 @@ use async_trait::async_trait;
 use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -62,6 +63,24 @@ pub enum Protocol {
     AnthropicMessages,
     #[serde(rename = "openai_images")]
     OpenAiImages,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptCacheCapability {
+    #[default]
+    Disabled,
+    Ai2ApiCodex,
+    Ai2ApiGrokCli,
+    OpenAiNative,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptCacheLayout {
+    #[default]
+    Legacy,
+    StableSystemV2,
 }
 
 impl Protocol {
@@ -95,6 +114,12 @@ pub struct ProviderConfig {
     pub allow_insecure_http: bool,
     #[serde(default = "default_timeout_seconds")]
     pub timeout_seconds: u64,
+    #[serde(default)]
+    pub prompt_cache_capability: PromptCacheCapability,
+    #[serde(default)]
+    pub prompt_cache_layout: PromptCacheLayout,
+    #[serde(default)]
+    pub prompt_cache_scope_id: Option<String>,
     pub revision: i64,
 }
 
@@ -192,6 +217,59 @@ pub struct ProviderRequest {
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     pub response_format: Option<Value>,
+    #[serde(skip, default)]
+    pub prompt_cache: Option<PromptCacheRequest>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PromptCacheRequest {
+    pub prompt_cache_key: String,
+    pub metadata: BTreeMap<String, String>,
+    /// Internal observation context. These fields are never serialized into
+    /// a provider request or forwarded upstream.
+    pub role: Option<String>,
+    pub layout_version: Option<String>,
+}
+
+impl fmt::Debug for PromptCacheRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PromptCacheRequest")
+            .field("cache_key_hash", &self.key_hash())
+            .field("metadata_keys", &self.metadata.keys().collect::<Vec<_>>())
+            .field("role", &self.role)
+            .field("layout_version", &self.layout_version)
+            .finish()
+    }
+}
+
+impl PromptCacheRequest {
+    pub fn new(prompt_cache_key: String) -> Self {
+        let mut metadata = BTreeMap::new();
+        metadata.insert("session_id".to_owned(), prompt_cache_key.clone());
+        Self {
+            prompt_cache_key,
+            metadata,
+            role: None,
+            layout_version: None,
+        }
+    }
+
+    pub fn key_hash(&self) -> String {
+        let digest = Sha256::digest(self.prompt_cache_key.as_bytes());
+        digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn metadata_for_wire(&self) -> BTreeMap<&str, &str> {
+        self.metadata
+            .get("session_id")
+            .map(|session_id| BTreeMap::from([("session_id", session_id.as_str())]))
+            .unwrap_or_default()
+    }
 }
 
 impl ProviderRequest {
@@ -237,6 +315,63 @@ pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    #[serde(default)]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_ratio_bps: Option<u16>,
+    #[serde(default)]
+    pub cache_key_hash: Option<String>,
+}
+
+impl Usage {
+    fn with_cache_context(mut self, cache: Option<&PromptCacheRequest>) -> Self {
+        let cache_key_hash = cache.map(PromptCacheRequest::key_hash);
+        self.cache_key_hash = cache_key_hash.clone();
+        if let (Some(input), Some(cached)) = (self.input_tokens, self.cached_input_tokens) {
+            if cached > input {
+                tracing::debug!(
+                    target: "renovel.prompt_cache",
+                    cache_key_hash = cache_key_hash.as_deref().unwrap_or("unknown"),
+                    input_tokens = input,
+                    cached_input_tokens = cached,
+                    anomaly = "cached_exceeds_input",
+                    "prompt cache usage anomaly"
+                );
+            }
+            let cached = cached.min(input);
+            self.cached_input_tokens = Some(cached);
+            self.cache_ratio_bps =
+                (input > 0).then(|| ((cached.saturating_mul(10_000)) / input).min(10_000) as u16);
+        }
+        self
+    }
+}
+
+fn trace_prompt_cache_event(
+    config: &ProviderConfig,
+    request: &ProviderRequest,
+    attempt: usize,
+    outcome: &'static str,
+    usage: Option<&Usage>,
+) {
+    let Some(cache) = request.prompt_cache.as_ref() else {
+        return;
+    };
+    tracing::debug!(
+        target: "renovel.prompt_cache",
+        role = cache.role.as_deref().unwrap_or("unknown"),
+        layout_version = cache.layout_version.as_deref().unwrap_or("unknown"),
+        provider_id = %config.id,
+        protocol = ?config.protocol,
+        model = %request.model,
+        cache_key_hash = %cache.key_hash(),
+        attempt,
+        input_tokens = usage.and_then(|value| value.input_tokens),
+        cached_input_tokens = usage.and_then(|value| value.cached_input_tokens),
+        cache_ratio_bps = usage.and_then(|value| value.cache_ratio_bps),
+        outcome,
+        "prompt cache observation"
+    );
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +659,9 @@ pub struct ProviderInput {
     pub models_route: Option<String>,
     pub allow_insecure_http: bool,
     pub timeout_seconds: u64,
+    pub prompt_cache_capability: PromptCacheCapability,
+    pub prompt_cache_layout: PromptCacheLayout,
+    pub prompt_cache_scope_id: Option<String>,
 }
 
 #[async_trait]
@@ -561,6 +699,9 @@ impl ProviderRepository for InMemoryProviderRepository {
             models_route: input.models_route,
             allow_insecure_http: input.allow_insecure_http,
             timeout_seconds: input.timeout_seconds,
+            prompt_cache_capability: input.prompt_cache_capability,
+            prompt_cache_layout: input.prompt_cache_layout,
+            prompt_cache_scope_id: input.prompt_cache_scope_id,
             revision: 1,
         };
         let mut providers = self
@@ -610,6 +751,9 @@ impl ProviderRepository for InMemoryProviderRepository {
             models_route: input.models_route,
             allow_insecure_http: input.allow_insecure_http,
             timeout_seconds: input.timeout_seconds,
+            prompt_cache_capability: input.prompt_cache_capability,
+            prompt_cache_layout: input.prompt_cache_layout,
+            prompt_cache_scope_id: input.prompt_cache_scope_id,
             revision: expected_revision + 1,
         };
         providers.insert(id, provider.clone());
@@ -654,6 +798,9 @@ fn validate_provider_input(input: &ProviderInput) -> Result<(), ProviderStoreErr
         models_route: input.models_route.clone(),
         allow_insecure_http: input.allow_insecure_http,
         timeout_seconds: input.timeout_seconds,
+        prompt_cache_capability: input.prompt_cache_capability,
+        prompt_cache_layout: input.prompt_cache_layout,
+        prompt_cache_scope_id: input.prompt_cache_scope_id.clone(),
         revision: 1,
     };
     config
@@ -722,8 +869,14 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
             .secrets
             .get(&self.config.credential_ref)
             .await
-            .map_err(|_| ProviderError::SecretStore)?
-            .ok_or(ProviderError::MissingCredential)?;
+            .map_err(|_| {
+                trace_prompt_cache_event(&self.config, &request, 0, "error", None);
+                ProviderError::SecretStore
+            })?
+            .ok_or_else(|| {
+                trace_prompt_cache_event(&self.config, &request, 0, "error", None);
+                ProviderError::MissingCredential
+            })?;
         let url = self.completion_url()?;
         let mut transient_attempt = 0;
         for attempt in 0..=MAX_EMPTY_COMPLETION_RETRIES {
@@ -739,16 +892,45 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
                             && is_transient_completion_error(&error) =>
                     {
                         transient_attempt += 1;
+                        trace_prompt_cache_event(&self.config, &request, attempt, "retry", None);
                         tokio::select! {
-                            _ = cancellation.cancelled() => return Err(ProviderError::Cancelled),
+                            _ = cancellation.cancelled() => {
+                                trace_prompt_cache_event(&self.config, &request, attempt, "cancelled", None);
+                                return Err(ProviderError::Cancelled);
+                            }
                             _ = tokio::time::sleep(TRANSIENT_COMPLETION_RETRY_DELAY) => {}
                         }
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        trace_prompt_cache_event(
+                            &self.config,
+                            &request,
+                            attempt,
+                            if matches!(&error, ProviderError::Cancelled) {
+                                "cancelled"
+                            } else {
+                                "error"
+                            },
+                            None,
+                        );
+                        return Err(error);
+                    }
                 }
             };
             match parse_completion_response(self.config.protocol, &body) {
-                Ok(response) => return Ok(response),
+                Ok(mut response) => {
+                    response.usage = response
+                        .usage
+                        .with_cache_context(request.prompt_cache.as_ref());
+                    trace_prompt_cache_event(
+                        &self.config,
+                        &request,
+                        attempt,
+                        "success",
+                        Some(&response.usage),
+                    );
+                    return Ok(response);
+                }
                 Err(error)
                     if attempt < MAX_EMPTY_COMPLETION_RETRIES
                         && matches!(
@@ -758,14 +940,38 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
                                 | ProviderError::Decode
                         ) =>
                 {
+                    trace_prompt_cache_event(&self.config, &request, attempt, "retry", None);
                     tokio::select! {
-                        _ = cancellation.cancelled() => return Err(ProviderError::Cancelled),
+                        _ = cancellation.cancelled() => {
+                            trace_prompt_cache_event(&self.config, &request, attempt, "cancelled", None);
+                            return Err(ProviderError::Cancelled);
+                        }
                         _ = tokio::time::sleep(EMPTY_COMPLETION_RETRY_DELAY) => {}
                     }
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    trace_prompt_cache_event(
+                        &self.config,
+                        &request,
+                        attempt,
+                        if matches!(&error, ProviderError::Cancelled) {
+                            "cancelled"
+                        } else {
+                            "error"
+                        },
+                        None,
+                    );
+                    return Err(error);
+                }
             }
         }
+        trace_prompt_cache_event(
+            &self.config,
+            &request,
+            MAX_EMPTY_COMPLETION_RETRIES,
+            "error",
+            None,
+        );
         Err(ProviderError::EmptyResponse {
             finish_reason: None,
         })
@@ -882,8 +1088,12 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
     ) -> Result<RequestBuilder, ProviderError> {
         let mut builder = self.build_auth_request(Method::POST, url, secret)?;
         let body = match self.config.protocol {
-            Protocol::OpenAiChatCompletions => chat_body(request),
-            Protocol::OpenAiResponses => responses_body(request),
+            Protocol::OpenAiChatCompletions => {
+                chat_body(request, self.config.prompt_cache_capability)
+            }
+            Protocol::OpenAiResponses => {
+                responses_body(request, self.config.prompt_cache_capability)
+            }
             Protocol::AnthropicMessages => anthropic_body(request)?,
             Protocol::OpenAiImages => {
                 return Err(ProviderError::InvalidRequest(
@@ -922,7 +1132,7 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
     }
 }
 
-fn chat_body(request: &ProviderRequest) -> Value {
+fn chat_body(request: &ProviderRequest, capability: PromptCacheCapability) -> Value {
     let mut messages =
         Vec::with_capacity(request.messages.len() + usize::from(request.system.is_some()));
     if let Some(system) = &request.system {
@@ -949,10 +1159,22 @@ fn chat_body(request: &ProviderRequest) -> Value {
         "response_format",
         request.response_format.clone(),
     );
+    if matches!(
+        capability,
+        PromptCacheCapability::Ai2ApiCodex | PromptCacheCapability::Ai2ApiGrokCli
+    ) {
+        if let Some(cache) = &request.prompt_cache {
+            let metadata = cache.metadata_for_wire();
+            if !metadata.is_empty() {
+                body["metadata"] =
+                    serde_json::to_value(metadata).expect("cache metadata is serializable");
+            }
+        }
+    }
     body
 }
 
-fn responses_body(request: &ProviderRequest) -> Value {
+fn responses_body(request: &ProviderRequest, capability: PromptCacheCapability) -> Value {
     let input: Vec<_> = request
         .messages
         .iter()
@@ -979,6 +1201,26 @@ fn responses_body(request: &ProviderRequest) -> Value {
     }
     if let Some(format) = &request.response_format {
         body["text"] = json!({ "format": format });
+    }
+    if let Some(cache) = &request.prompt_cache {
+        if matches!(
+            capability,
+            PromptCacheCapability::Ai2ApiCodex
+                | PromptCacheCapability::Ai2ApiGrokCli
+                | PromptCacheCapability::OpenAiNative
+        ) {
+            body["prompt_cache_key"] = Value::String(cache.prompt_cache_key.clone());
+        }
+        if matches!(
+            capability,
+            PromptCacheCapability::Ai2ApiCodex | PromptCacheCapability::Ai2ApiGrokCli
+        ) {
+            let metadata = cache.metadata_for_wire();
+            if !metadata.is_empty() {
+                body["metadata"] =
+                    serde_json::to_value(metadata).expect("cache metadata is serializable");
+            }
+        }
     }
     body
 }
@@ -1308,6 +1550,9 @@ fn parse_anthropic_response(payload: Value) -> Result<UnifiedResponse, ProviderE
         input_tokens: payload["usage"]["input_tokens"].as_u64(),
         output_tokens: payload["usage"]["output_tokens"].as_u64(),
         total_tokens: None,
+        cached_input_tokens: payload["usage"]["cache_read_input_tokens"].as_u64(),
+        cache_ratio_bps: None,
+        cache_key_hash: None,
     };
     Ok(UnifiedResponse {
         id: payload["id"].as_str().map(str::to_owned),
@@ -1343,6 +1588,12 @@ fn usage_from_openai(value: &Value) -> Usage {
             .as_u64()
             .or_else(|| value["output_tokens"].as_u64()),
         total_tokens: value["total_tokens"].as_u64(),
+        cached_input_tokens: value["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .or_else(|| value["input_tokens_details"]["cached_tokens"].as_u64())
+            .or_else(|| value["cached_tokens"].as_u64()),
+        cache_ratio_bps: None,
+        cache_key_hash: None,
     }
 }
 
@@ -1552,6 +1803,9 @@ mod tests {
             models_route: None,
             allow_insecure_http: true,
             timeout_seconds: 2,
+            prompt_cache_capability: PromptCacheCapability::Disabled,
+            prompt_cache_layout: PromptCacheLayout::Legacy,
+            prompt_cache_scope_id: None,
             revision: 1,
         }
     }
@@ -1664,6 +1918,7 @@ mod tests {
             temperature: Some(0.2),
             reasoning_effort: Some(ReasoningEffort::High),
             response_format: Some(json!({"type":"json_object"})),
+            prompt_cache: None,
         }
     }
 
@@ -1724,10 +1979,72 @@ mod tests {
     fn explicit_none_reasoning_is_distinct_from_omitted_effort() {
         let mut request = request();
         request.reasoning_effort = Some(ReasoningEffort::None);
-        let chat = chat_body(&request);
+        let chat = chat_body(&request, PromptCacheCapability::Disabled);
         assert_eq!(chat["reasoning_effort"], "none");
-        let responses = responses_body(&request);
+        let responses = responses_body(&request, PromptCacheCapability::Disabled);
         assert_eq!(responses["reasoning"]["effort"], "none");
+    }
+
+    #[test]
+    fn prompt_cache_identity_is_scoped_to_supported_wire_protocols() {
+        let mut request = request();
+        let cache = PromptCacheRequest::new("renovel-pc-v2-example".to_owned());
+        request.prompt_cache = Some(cache.clone());
+
+        let chat = chat_body(&request, PromptCacheCapability::Ai2ApiCodex);
+        assert_eq!(chat["metadata"]["session_id"], cache.prompt_cache_key);
+        assert!(chat.get("prompt_cache_key").is_none());
+
+        let responses = responses_body(&request, PromptCacheCapability::Ai2ApiCodex);
+        assert_eq!(responses["prompt_cache_key"], cache.prompt_cache_key);
+        assert_eq!(responses["metadata"]["session_id"], cache.prompt_cache_key);
+
+        let grok_chat = chat_body(&request, PromptCacheCapability::Ai2ApiGrokCli);
+        assert_eq!(grok_chat["metadata"]["session_id"], cache.prompt_cache_key);
+        let grok_responses = responses_body(&request, PromptCacheCapability::Ai2ApiGrokCli);
+        assert_eq!(grok_responses["prompt_cache_key"], cache.prompt_cache_key);
+        assert_eq!(
+            grok_responses["metadata"]["session_id"],
+            cache.prompt_cache_key
+        );
+
+        let native_responses = responses_body(&request, PromptCacheCapability::OpenAiNative);
+        assert_eq!(native_responses["prompt_cache_key"], cache.prompt_cache_key);
+        assert!(native_responses.get("metadata").is_none());
+
+        let disabled = chat_body(&request, PromptCacheCapability::Disabled);
+        assert!(disabled.get("metadata").is_none());
+        request.max_tokens = Some(4_096);
+        let anthropic = anthropic_body(&request).expect("anthropic body");
+        assert!(anthropic.get("prompt_cache_key").is_none());
+        assert!(anthropic.get("metadata").is_none());
+
+        assert_eq!(cache.key_hash().len(), 16);
+        let debug = format!("{cache:?}");
+        assert!(!debug.contains(&cache.prompt_cache_key));
+        assert!(debug.contains("cache_key_hash"));
+    }
+
+    #[test]
+    fn usage_keeps_cached_tokens_ratio_and_safe_key_hash() {
+        let usage = usage_from_openai(&json!({
+            "prompt_tokens": 100,
+            "completion_tokens": 20,
+            "total_tokens": 120,
+            "prompt_tokens_details": {"cached_tokens": 150}
+        }))
+        .with_cache_context(Some(&PromptCacheRequest::new(
+            "renovel-pc-v2-example".to_owned(),
+        )));
+        assert_eq!(usage.input_tokens, Some(100));
+        assert_eq!(usage.cached_input_tokens, Some(100));
+        assert_eq!(usage.cache_ratio_bps, Some(10_000));
+        assert_eq!(usage.cache_key_hash.as_deref().map(str::len), Some(16));
+
+        let missing = usage_from_openai(&json!({"prompt_tokens": 100})).with_cache_context(None);
+        assert_eq!(missing.cached_input_tokens, None);
+        assert_eq!(missing.cache_ratio_bps, None);
+        assert_eq!(missing.cache_key_hash, None);
     }
 
     #[tokio::test]
@@ -1749,7 +2066,7 @@ mod tests {
                 assert!(value.get("thinking").is_some());
                 assert_eq!(value["output_config"]["effort"], "high");
                 assert!(value.get("temperature").is_none());
-                axum::Json(json!({"id":"msg-1","model":"demo","content":[{"type":"text","text":"anthropic"}],"stop_reason":"end_turn","usage":{"input_tokens":6,"output_tokens":7}}))
+                axum::Json(json!({"id":"msg-1","model":"demo","content":[{"type":"text","text":"anthropic"}],"stop_reason":"end_turn","usage":{"input_tokens":6,"output_tokens":7,"cache_read_input_tokens":2}}))
             }));
         let (base, handle) = test_server(app).await;
         let secrets = Arc::new(PlatformSecretStore::default());
@@ -1773,14 +2090,12 @@ mod tests {
                 .expect("client");
         let mut anthropic_request = request();
         anthropic_request.max_tokens = Some(4_096);
-        assert_eq!(
-            anthropic_client
-                .complete(anthropic_request, &CancellationToken::new())
-                .await
-                .expect("response")
-                .text,
-            "anthropic"
-        );
+        let anthropic_response = anthropic_client
+            .complete(anthropic_request, &CancellationToken::new())
+            .await
+            .expect("response");
+        assert_eq!(anthropic_response.text, "anthropic");
+        assert_eq!(anthropic_response.usage.cached_input_tokens, Some(2));
         handle.abort();
     }
 
@@ -2200,6 +2515,9 @@ mod tests {
             models_route: None,
             allow_insecure_http: false,
             timeout_seconds: 300,
+            prompt_cache_capability: PromptCacheCapability::Disabled,
+            prompt_cache_layout: PromptCacheLayout::Legacy,
+            prompt_cache_scope_id: None,
         };
         let provider = repository.create(input.clone()).await.expect("create");
         assert_eq!(provider.revision, 1);

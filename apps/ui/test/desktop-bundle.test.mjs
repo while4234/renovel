@@ -14,7 +14,7 @@ const [{ DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle }, {
   moduleAt('apps/ui/src/desktop-bundle.ts'), moduleAt('apps/ui/src/workbench-bridge.ts'),
 ]);
 const passphrase = 'fixture-passphrase';
-const model = (sourceId, image = false) => ({ sourceId, provider: image ? 'custom_image' : 'custom', modelId: image ? 'remote-image' : 'remote-text', displayName: '同名连接', protocol: image ? 'openai_images' : 'openai_responses', modelKind: image ? 'image' : 'text', ...(image ? { generationModelId: 'remote-image', editModelId: 'remote-edit', editModelFollowsGeneration: false, imageCapability: { maxReferenceImages: 16 } } : {}), baseUrl: 'http://127.0.0.1:8787/v1', temperature: 0.7, maxTokens: 32000, timeout: 600, retryDelaySeconds: 5, reasoning: 'default', apiKey: image ? 'fixture-image-secret' : 'fixture-text-secret' });
+const model = (sourceId, image = false) => ({ sourceId, provider: image ? 'custom_image' : 'custom', modelId: image ? 'remote-image' : 'remote-text', displayName: '同名连接', protocol: image ? 'openai_images' : 'openai_responses', modelKind: image ? 'image' : 'text', ...(image ? { generationModelId: 'remote-image', editModelId: 'remote-edit', editModelFollowsGeneration: false, imageCapability: { maxReferenceImages: 16 } } : { promptCacheCapability: 'ai2api_codex', promptCacheLayout: 'stable_system_v2', promptCacheScopeId: 'codex-pool-a' }), baseUrl: 'http://127.0.0.1:8787/v1', temperature: 0.7, maxTokens: 32000, timeout: 600, retryDelaySeconds: 5, reasoning: 'default', apiKey: image ? 'fixture-image-secret' : 'fixture-text-secret' });
 const template = sourceId => ({ sourceId, name: '办公规则', content: JSON.stringify({ version: 2, id: `external-${sourceId}`, name: '办公规则', systemPrompt: '按照正常办公室场景起草提示词。', summaryPrompt: '总结事实。', identification: { categories: [] }, rewriting: { commonPrompt: '', categoryPrompts: {} } }) });
 const allDefaults = {
   imageModelId: 'source-image', illustrationPromptModelId: 'source-text', summaryModelId: 'source-text', rewriteModelId: 'source-text',
@@ -140,6 +140,10 @@ test('bridge export/import maps defaults after resource creation without overwri
   assert.equal(destination.savedCredentials.get('imported-credential-1'), 'fixture-text-secret');
   assert.equal(destination.savedCredentials.get('imported-credential-2'), 'fixture-image-secret');
   assert.equal(JSON.parse(destination.records[3].configJson).editModelFollowsGeneration, false);
+  const importedCache = JSON.parse(destination.records[2].configJson);
+  assert.equal(importedCache.promptCacheCapability, 'ai2api_codex');
+  assert.equal(importedCache.promptCacheLayout, 'stable_system_v2');
+  assert.equal(importedCache.promptCacheScopeId, 'codex-pool-a');
   assert.deepEqual(destination.requests.at(-1), { url: '/api/global-config', method: 'PUT' });
   assert.equal(destination.requests.filter(row => row.url === '/api/global-config' && row.method === 'PUT').length, 1);
 });

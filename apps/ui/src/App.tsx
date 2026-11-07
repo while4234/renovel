@@ -36,6 +36,9 @@ type Model = {
   isDefault: boolean;
   reasoning: ReasoningSelection;
   capability: ModelCapability;
+  promptCacheCapability: "disabled" | "ai2api_codex" | "ai2api_grok_cli" | "openai_native";
+  promptCacheLayout: "legacy" | "stable_system_v2";
+  promptCacheScopeId?: string;
   status?: "untested" | "testing" | "online" | "offline";
 };
 type Template = {
@@ -159,6 +162,12 @@ function normalizeModel(raw: RawModel): Model {
   const inferredCapability = inferModelCapability(provider, modelId, protocol);
   const capability = normalizeServerCapability(raw.capability, inferredCapability);
   const reasoning = normalizeReasoningSelection(raw.reasoning ?? config.reasoning ?? config.reasoningEffort ?? config.reasoning_effort ?? capability.reasoning);
+  const promptCacheCapabilityValue = readString(raw, "promptCacheCapability", "prompt_cache_capability") || readString(config, "promptCacheCapability", "prompt_cache_capability") || "disabled";
+  const promptCacheCapability = ["disabled", "ai2api_codex", "ai2api_grok_cli", "openai_native"].includes(promptCacheCapabilityValue)
+    ? promptCacheCapabilityValue as Model["promptCacheCapability"]
+    : "disabled";
+  const promptCacheLayoutValue = readString(raw, "promptCacheLayout", "prompt_cache_layout") || readString(config, "promptCacheLayout", "prompt_cache_layout") || "legacy";
+  const promptCacheLayout = promptCacheLayoutValue === "stable_system_v2" ? "stable_system_v2" : "legacy";
   const retryDelayValue = raw.retryDelaySeconds ?? raw.retry_delay_seconds ?? raw.retryDelay ?? config.retryDelaySeconds ?? config.retry_delay_seconds ?? config.retryDelay;
   const retryDelaySeconds = typeof retryDelayValue === "number" && Number.isFinite(retryDelayValue)
     ? Math.max(0, Math.min(3600, retryDelayValue))
@@ -178,6 +187,9 @@ function normalizeModel(raw: RawModel): Model {
     credentialRef: readString(raw, "credentialRef", "credential_ref") || undefined,
     isDefault: Boolean(raw.isDefault ?? raw.is_default ?? raw.default),
     reasoning,
+    promptCacheCapability,
+    promptCacheLayout,
+    promptCacheScopeId: readString(raw, "promptCacheScopeId", "prompt_cache_scope_id") || readString(config, "promptCacheScopeId", "prompt_cache_scope_id") || undefined,
     capability: { ...capability, reasoning },
     status: "untested",
   };
@@ -335,6 +347,9 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
   const [retryDelaySeconds, setRetryDelaySeconds] = useState(initial?.retryDelaySeconds ?? 5);
   const [apiKey, setApiKey] = useState("");
   const [reasoning, setReasoning] = useState<ReasoningSelection>(initial?.reasoning ?? "default");
+  const [promptCacheCapability, setPromptCacheCapability] = useState<Model["promptCacheCapability"]>(initial?.promptCacheCapability ?? "disabled");
+  const [promptCacheLayout, setPromptCacheLayout] = useState<Model["promptCacheLayout"]>(initial?.promptCacheLayout ?? "legacy");
+  const [promptCacheScopeId, setPromptCacheScopeId] = useState(initial?.promptCacheScopeId ?? "");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const inferredCapability = inferModelCapability(provider, modelId, protocol);
@@ -359,6 +374,9 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
       config.allowInsecureHttp = allowInsecureHttp;
       config.protocol = protocol;
       config.retryDelaySeconds = Math.max(0, Math.min(3600, Number.isFinite(retryDelaySeconds) ? retryDelaySeconds : 5));
+      config.promptCacheCapability = promptCacheCapability;
+      config.promptCacheLayout = promptCacheLayout;
+      if (promptCacheScopeId.trim()) config.promptCacheScopeId = promptCacheScopeId.trim();
       if (capability.reasoningSupported && selectedReasoning !== "default") config.reasoning = selectedReasoning;
       const body = {
         provider: provider.trim(),
@@ -397,6 +415,9 @@ function ModelEditorForm({ initial = null, submitLabel = "保存模型", onSaved
       {capability.reasoningSupported ? <label className="field"><span>思考深度</span><select className="text-input" value={selectedReasoning} onChange={(event) => setReasoning(normalizeReasoningSelection(event.target.value))}>{capability.reasoningOptions.map((option) => <option value={option} key={option}>{reasoningLabels[option]}</option>)}</select><span className="field-hint">已按模型关键词识别为“{capability.displayName}”；保存后会在对应协议请求中发送该档位。</span></label> : <div className="field"><span>思考深度</span><p className="field-hint">当前模型未识别到受支持的思考深度，保持模型默认行为。</p></div>}
       <TextField label="Base URL" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder={protocol === "anthropic_messages" ? "https://api.anthropic.com" : "https://api.example.com/v1"} hint={protocol === "anthropic_messages" ? "默认请求 /v1/messages；也支持兼容代理。" : "保存前会校验地址。"} />
       <TextField label="重试间隔（秒）" type="number" min={0} max={3600} value={retryDelaySeconds} onChange={(event) => setRetryDelaySeconds(Math.max(0, Math.min(3600, Number(event.target.value))))} hint="模型请求失败后的相邻重试等待时间，默认 5 秒；每个模型独立保存。" />
+      <label className="field"><span>Prompt Cache 能力</span><select className="text-input" value={promptCacheCapability} onChange={(event) => setPromptCacheCapability(event.target.value as Model["promptCacheCapability"])}><option value="disabled">关闭</option><option value="ai2api_codex">AI2API Codex</option><option value="ai2api_grok_cli">AI2API Grok CLI</option><option value="openai_native">原生 OpenAI</option></select><span className="field-hint">只对已确认支持的 provider 发送缓存身份字段。</span></label>
+      <label className="field"><span>Prompt Cache Prompt 布局</span><select className="text-input" value={promptCacheLayout} onChange={(event) => setPromptCacheLayout(event.target.value as Model["promptCacheLayout"])}><option value="legacy">兼容布局</option><option value="stable_system_v2">稳定 system 布局</option></select><span className="field-hint">稳定布局会固定分类规则和插画任务结构。</span></label>
+      <TextField label="Prompt Cache Scope（可选）" value={promptCacheScopeId} onChange={(event) => setPromptCacheScopeId(event.target.value)} placeholder="例如：codex-pool-a" hint="只参与本地哈希，用于账号池切换时隔离缓存。" />
       <TextField label={initial?.hasApiKey ? "API key（留空则保留现有 key）" : "API key"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={initial?.apiKeyMasked || "仅在需要时输入"} hint="页面只显示掩码，key 不写入向导草稿或 localStorage。" />
     </div>
     {error ? <p className="field-error" role="alert">{error}</p> : null}

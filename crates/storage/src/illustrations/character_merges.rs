@@ -650,6 +650,9 @@ mod tests {
             status: "completed".into(),
             input_tokens: 500,
             reported_input_tokens: Some(450),
+            reported_cached_input_tokens: None,
+            cache_ratio_bps: None,
+            cache_key_hash: None,
             attempts: 1,
             edges: vec![],
         });

@@ -7,6 +7,8 @@ export interface ImageCapabilityMetadata extends Record<string, unknown> {
   editModelId?: string | null;
 }
 export interface RemoteImageModel { id: string; group?: string; imageCapability?: ImageCapabilityMetadata | null }
+export type PromptCacheCapability = "disabled" | "ai2api_codex" | "ai2api_grok_cli" | "openai_native";
+export type PromptCacheLayout = "legacy" | "stable_system_v2";
 export interface ImageModelForm {
   name: string; baseUrl: string; apiKey: string; generationModelId: string; editModelId: string; timeout: number;
   editModelFollowsGeneration?: boolean; credentialRef?: string;
@@ -14,6 +16,7 @@ export interface ImageModelForm {
 export interface ModelForm extends ImageModelForm {
   provider: string; protocol: ModelProtocol; model: string; temperature: number; maxTokens: number;
   retryDelaySeconds: number; reasoning: ReasoningSelection; editModelFollowsGeneration: boolean;
+  promptCacheCapability: PromptCacheCapability; promptCacheLayout: PromptCacheLayout; promptCacheScopeId: string;
 }
 export const MODEL_PROVIDERS = [
   { id: "custom", label: "Custom (OpenAI Compatible)" },
@@ -27,19 +30,36 @@ export function isImageModel(value: Record<string, unknown>): boolean {
 export function newModelForm(provider = "custom_image"): ModelForm {
   return { name: "", provider, protocol: provider === "custom_image" ? "openai_images" : provider === "anthropic" ? "anthropic_messages" : "openai_chat_completions",
     baseUrl: provider === "ollama" ? "http://localhost:11434" : "", apiKey: "", model: "", generationModelId: "", editModelId: "",
-    editModelFollowsGeneration: true, timeout: 300, temperature: 0.7, maxTokens: 128000, retryDelaySeconds: 5, reasoning: "default" };
+    editModelFollowsGeneration: true, timeout: 300, temperature: 0.7, maxTokens: 128000, retryDelaySeconds: 5, reasoning: "default",
+    promptCacheCapability: "disabled", promptCacheLayout: "legacy", promptCacheScopeId: "" };
 }
 export function modelFormFromRecord(value: Record<string, unknown>): ModelForm {
   const image = isImageModel(value), provider = image ? "custom_image" : String(value.provider || "custom");
   const initial = newModelForm(provider);
+  const config = parseConfig(value.configJson ?? value.config_json);
   const generationModelId = String(value.generationModelId ?? value.model ?? ""), editModelId = String(value.editModelId ?? "");
   const explicitFollow = value.editModelFollowsGeneration;
+  const promptCacheCapability = normalizePromptCacheCapability(value.promptCacheCapability ?? value.prompt_cache_capability ?? config.promptCacheCapability ?? config.prompt_cache_capability);
+  const promptCacheLayout = normalizePromptCacheLayout(value.promptCacheLayout ?? value.prompt_cache_layout ?? config.promptCacheLayout ?? config.prompt_cache_layout);
   return { ...initial, name: String(value.name ?? value.displayName ?? ""), apiKey: "", baseUrl: String(value.baseUrl ?? initial.baseUrl),
     protocol: (value.protocol ?? initial.protocol) as ModelProtocol, credentialRef: String(value.credentialRef ?? ""),
     model: String(value.model ?? ""), generationModelId, editModelId,
     editModelFollowsGeneration: generationModelId !== "" && explicitFollow !== false && (generationModelId === editModelId || (explicitFollow === true && followingEditId(generationModelId, storedImageCapability(value)) === editModelId)),
     temperature: Number(value.temperature ?? initial.temperature), maxTokens: Number(value.maxTokens ?? initial.maxTokens), timeout: Number(value.timeout ?? initial.timeout),
-    retryDelaySeconds: Number(value.retryDelaySeconds ?? initial.retryDelaySeconds), reasoning: normalizeReasoningSelection(value.reasoning) };
+    retryDelaySeconds: Number(value.retryDelaySeconds ?? initial.retryDelaySeconds), reasoning: normalizeReasoningSelection(value.reasoning),
+    promptCacheCapability, promptCacheLayout,
+    promptCacheScopeId: String(value.promptCacheScopeId ?? value.prompt_cache_scope_id ?? config.promptCacheScopeId ?? config.prompt_cache_scope_id ?? "").trim() };
+}
+
+function parseConfig(value: unknown): Record<string, unknown> {
+  if (typeof value !== "string") return asRecord(value);
+  try { return asRecord(JSON.parse(value)); } catch { return {}; }
+}
+function normalizePromptCacheCapability(value: unknown): PromptCacheCapability {
+  return value === "ai2api_codex" || value === "ai2api_grok_cli" || value === "openai_native" ? value : "disabled";
+}
+function normalizePromptCacheLayout(value: unknown): PromptCacheLayout {
+  return value === "stable_system_v2" ? value : "legacy";
 }
 function followingEditId(id: string, capability?: ImageCapabilityMetadata | null): string {
   // Reviewed generation-only models have no edit endpoint to auto-fill. Keep
@@ -90,5 +110,7 @@ export function modelConfig(form: ModelForm, savedId: string, imageCapability: I
   return { name: form.name, provider: form.provider, protocol: form.protocol, modelKind: "text", model: form.model,
     baseUrl: form.baseUrl, apiKey: form.apiKey, temperature: form.temperature, maxTokens: form.maxTokens,
     timeout: form.timeout, retryDelaySeconds: form.retryDelaySeconds, reasoning: form.reasoning,
+    promptCacheCapability: form.promptCacheCapability, promptCacheLayout: form.promptCacheLayout,
+    promptCacheScopeId: form.promptCacheScopeId.trim(),
     ...(savedId ? { id: savedId, credentialRef: form.credentialRef } : {}) };
 }

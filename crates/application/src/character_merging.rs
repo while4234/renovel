@@ -111,6 +111,7 @@ fn request_for_characters(
         temperature: None,
         reasoning_effort: None,
         response_format: None,
+        prompt_cache: None,
     }
 }
 
@@ -122,6 +123,9 @@ fn batch(stage: &str) -> CharacterMergeBatch {
         status: "queued".into(),
         input_tokens: 0,
         reported_input_tokens: None,
+        reported_cached_input_tokens: None,
+        cache_ratio_bps: None,
+        cache_key_hash: None,
         attempts: 0,
         edges: Vec::new(),
     }

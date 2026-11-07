@@ -21,8 +21,9 @@ use renovel_capabilities::{
 };
 use renovel_domain::{EntityId, ProjectSnapshot, ProjectWizardDraft, RewriteChapter, RewritePlan};
 use renovel_providers::{
-    Message, MessageRole, PlatformSecretStore, Protocol, ProviderClient, ProviderConfig,
-    ProviderError, ProviderRequest, ReasoningEffort, SecretStore, SecretValue,
+    Message, MessageRole, PlatformSecretStore, PromptCacheCapability, PromptCacheLayout,
+    PromptCacheRequest, Protocol, ProviderClient, ProviderConfig, ProviderError, ProviderRequest,
+    ReasoningEffort, SecretStore, SecretValue,
 };
 use renovel_storage::{RewriteCheckpointUpsert, Storage};
 use renovel_templates::{
@@ -45,6 +46,7 @@ use runtime_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
@@ -1403,10 +1405,23 @@ async fn allocate_rewrite(
     let mut allocation_source = "model";
     for part in parts {
         let system_prompt = append_system_prompt_after(
-            rewrite_allocation_system_prompt(&template, &part.plan),
+            rewrite_allocation_system_prompt_for_layout(
+                &template,
+                &part.plan,
+                client.config().prompt_cache_layout,
+            ),
             &template.system_prompt_after,
         );
-        let prompt = rewrite_allocation_prompt(&part.plan, &part.chapters);
+        let prompt = rewrite_allocation_prompt_for_layout(
+            &part.plan,
+            &part.chapters,
+            client.config().prompt_cache_layout,
+        );
+        let template_hash = prompt_template_hash(
+            &template,
+            PromptCacheRole::RewriteAllocation,
+            client.config().prompt_cache_layout,
+        );
         let provider_request = ProviderRequest {
             model: model_name.clone(),
             system: Some(system_prompt),
@@ -1420,6 +1435,14 @@ async fn allocate_rewrite(
                 .flatten(),
             reasoning_effort: reasoning_effort_from_config(model_config_json),
             response_format: None,
+            prompt_cache: prompt_cache_request(
+                &client,
+                request.project_id,
+                &model_name,
+                PromptCacheRole::RewriteAllocation,
+                &template_hash,
+                None,
+            ),
         };
         let response = match client.complete(provider_request, &generation.token).await {
             Ok(response) => response,
@@ -1642,10 +1665,23 @@ async fn generate_rewrite(
                 .into_response();
         }
         let system_prompt = append_system_prompt_after(
-            rewrite_system_prompt(&template, &part.plan),
+            rewrite_system_prompt_for_layout(
+                &template,
+                &part.plan,
+                client.config().prompt_cache_layout,
+            ),
             &template.system_prompt_after,
         );
-        let prompt = rewrite_prompt(&part.plan, &part.chapters);
+        let prompt = rewrite_prompt_for_layout(
+            &part.plan,
+            &part.chapters,
+            client.config().prompt_cache_layout,
+        );
+        let template_hash = prompt_template_hash(
+            &template,
+            PromptCacheRole::RewriteScene,
+            client.config().prompt_cache_layout,
+        );
         let provider_request = ProviderRequest {
             model: model_name.clone(),
             system: Some(system_prompt),
@@ -1663,6 +1699,14 @@ async fn generate_rewrite(
                 .flatten(),
             reasoning_effort: reasoning_effort_from_config(model_config_json),
             response_format: None,
+            prompt_cache: prompt_cache_request(
+                &client,
+                request.project_id,
+                &model_name,
+                PromptCacheRole::RewriteScene,
+                &template_hash,
+                None,
+            ),
         };
         let parsed = {
             let mut last_error = None;
@@ -1725,6 +1769,38 @@ fn default_rewrite_allocation(plan: &RewritePlan) -> Vec<RewriteAllocationGroup>
         .collect()
 }
 
+fn rewrite_category_prompt_sections(template: &TemplateDocument) -> Vec<String> {
+    let mut category_ids = if template.identification.categories.is_empty() {
+        template
+            .rewriting
+            .category_prompts
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    } else {
+        template
+            .identification
+            .categories
+            .iter()
+            .filter(|category| category.enabled)
+            .map(|category| category.id.clone())
+            .collect::<Vec<_>>()
+    };
+    category_ids.sort();
+    category_ids.dedup();
+    category_ids
+        .into_iter()
+        .filter_map(|category_id| {
+            template
+                .rewriting
+                .category_prompts
+                .get(&category_id)
+                .filter(|prompt| !prompt.trim().is_empty())
+                .map(|prompt| format!("## 场景分类规则：{category_id}\n{}", prompt.trim()))
+        })
+        .collect()
+}
+
 fn rewrite_allocation_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> String {
     let mut sections = Vec::new();
     if !template.system_prompt.trim().is_empty() {
@@ -1755,6 +1831,39 @@ fn rewrite_allocation_system_prompt(template: &TemplateDocument, plan: &RewriteP
     sections.join("\n\n")
 }
 
+fn rewrite_allocation_system_prompt_stable(
+    template: &TemplateDocument,
+    _plan: &RewritePlan,
+) -> String {
+    let mut sections = Vec::new();
+    if !template.system_prompt.trim().is_empty() {
+        sections.push(template.system_prompt.trim().to_owned());
+    }
+    sections.push(format!("## 内置场景规划协议\n{REWRITE_ALLOCATION_CORE}"));
+    if !template.rewriting.common_prompt.trim().is_empty() {
+        sections.push(format!(
+            "## 通用改写规则（项目模板）\n{}",
+            template.rewriting.common_prompt.trim()
+        ));
+    }
+    sections.extend(rewrite_category_prompt_sections(template));
+    sections.push(RENOVEL_ALLOCATION_OUTPUT_OVERRIDE.to_owned());
+    sections.join("\n\n")
+}
+
+fn rewrite_allocation_system_prompt_for_layout(
+    template: &TemplateDocument,
+    plan: &RewritePlan,
+    layout: PromptCacheLayout,
+) -> String {
+    match layout {
+        PromptCacheLayout::Legacy => rewrite_allocation_system_prompt(template, plan),
+        PromptCacheLayout::StableSystemV2 => {
+            rewrite_allocation_system_prompt_stable(template, plan)
+        }
+    }
+}
+
 fn append_system_prompt_after(context: String, system_prompt_after: &str) -> String {
     let system_prompt_after = system_prompt_after.trim();
     if system_prompt_after.is_empty() {
@@ -1766,7 +1875,142 @@ fn append_system_prompt_after(context: String, system_prompt_after: &str) -> Str
     format!("{context}\n\n{system_prompt_after}")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromptCacheRole {
+    Summary,
+    Identification,
+    RewriteAllocation,
+    RewriteScene,
+    Illustration,
+    CharacterMerge,
+}
+
+impl PromptCacheRole {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Identification => "identification",
+            Self::RewriteAllocation => "rewrite_allocation",
+            Self::RewriteScene => "rewrite_scene",
+            Self::Illustration => "illustration",
+            Self::CharacterMerge => "character_merge",
+        }
+    }
+}
+
+fn prompt_cache_layout_label(layout: PromptCacheLayout) -> &'static str {
+    match layout {
+        PromptCacheLayout::Legacy => "legacy",
+        PromptCacheLayout::StableSystemV2 => "stable_system_v2",
+    }
+}
+
+fn prompt_cache_layout_version(role: PromptCacheRole, layout: PromptCacheLayout) -> &'static str {
+    match layout {
+        PromptCacheLayout::Legacy => "legacy",
+        PromptCacheLayout::StableSystemV2 => match role {
+            PromptCacheRole::Summary => "summary-v2",
+            PromptCacheRole::Identification => "identification-v2",
+            PromptCacheRole::RewriteAllocation => "rewrite-allocation-v2",
+            PromptCacheRole::RewriteScene => "rewrite-scene-v2",
+            PromptCacheRole::Illustration => "illustration-v2",
+            PromptCacheRole::CharacterMerge => "character-merge-v1",
+        },
+    }
+}
+
+fn prompt_cache_sha256_hex(value: impl AsRef<[u8]>) -> String {
+    Sha256::digest(value.as_ref())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn prompt_template_hash(
+    template: &TemplateDocument,
+    role: PromptCacheRole,
+    layout: PromptCacheLayout,
+) -> String {
+    let canonical = json!({
+        "schema": "renovel-template-hash-v1",
+        "role": role.as_str(),
+        "layout": prompt_cache_layout_label(layout),
+        "template": template,
+    });
+    prompt_cache_sha256_hex(
+        serde_json::to_vec(&canonical).expect("template identity is serializable"),
+    )
+}
+
+fn prompt_cache_request(
+    client: &ProviderClient<PlatformSecretStore>,
+    project_id: EntityId,
+    model: &str,
+    role: PromptCacheRole,
+    template_hash: &str,
+    variant_hash: Option<&str>,
+) -> Option<PromptCacheRequest> {
+    let config = client.config();
+    if matches!(
+        config.prompt_cache_capability,
+        PromptCacheCapability::Disabled
+    ) || matches!(
+        config.protocol,
+        Protocol::AnthropicMessages | Protocol::OpenAiImages
+    ) || matches!(
+        config.prompt_cache_capability,
+        PromptCacheCapability::OpenAiNative
+    ) && config.protocol != Protocol::OpenAiResponses
+    {
+        return None;
+    }
+    let provider_scope = format!(
+        "{}|{}|{}|{}|{}|{}",
+        config.id,
+        config.revision,
+        config.base_url.trim_end_matches('/'),
+        config.completion_route.as_deref().unwrap_or_default(),
+        config.credential_ref,
+        config.prompt_cache_scope_id.as_deref().unwrap_or_default(),
+    );
+    let provider_scope_hash = prompt_cache_sha256_hex(provider_scope);
+    let project_scope_hash = prompt_cache_sha256_hex(project_id.to_string());
+    let layout_version = prompt_cache_layout_version(role, config.prompt_cache_layout);
+    let canonical = json!({
+        "namespace": "renovel",
+        "schema": "prompt-cache-v2",
+        "project_scope_hash": project_scope_hash,
+        "provider_scope_hash": provider_scope_hash,
+        "model": model,
+        "protocol": config.protocol,
+        "capability": config.prompt_cache_capability,
+        "role": role.as_str(),
+        "template_hash": template_hash,
+        "layout_version": layout_version,
+        "variant_hash": variant_hash.unwrap_or_default(),
+    });
+    let key = format!(
+        "renovel-pc-v2-{}",
+        prompt_cache_sha256_hex(
+            serde_json::to_vec(&canonical).expect("cache identity is serializable")
+        )
+    );
+    let mut request = PromptCacheRequest::new(key);
+    request.role = Some(role.as_str().to_owned());
+    request.layout_version = Some(layout_version.to_owned());
+    Some(request)
+}
+
 fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> String {
+    rewrite_allocation_prompt_for_layout(plan, chapters, PromptCacheLayout::Legacy)
+}
+
+fn rewrite_allocation_prompt_for_layout(
+    plan: &RewritePlan,
+    chapters: &[RewriteGenerationChapter],
+    layout: PromptCacheLayout,
+) -> String {
+    let stable_layout = layout == PromptCacheLayout::StableSystemV2;
     let chapter_context = chapters
         .iter()
         .map(|chapter| {
@@ -1797,13 +2041,17 @@ fn rewrite_allocation_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationCh
         .windows
         .iter()
         .map(|window| {
-            let categories = window
-                .category_rules
-                .iter()
-                .filter(|rule| rule.enabled)
-                .map(|rule| format!("{}: {}", rule.name, rule.rule))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let categories = if stable_layout {
+                "（规则见 system，按本窗口列出的场景分类 ID 应用）".to_owned()
+            } else {
+                window
+                    .category_rules
+                    .iter()
+                    .filter(|rule| rule.enabled)
+                    .map(|rule| format!("{}: {}", rule.name, rule.rule))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
             format!(
                 "窗口 ID：{}\n字节范围：{}-{}\n原文窗口：\n{}\n前文上下文：\n{}\n后文上下文：\n{}\n场景分类：{}\n场景规则：\n{}",
                 window.window_id,
@@ -1993,6 +2241,15 @@ fn normalize_or_default_rewrite_allocation(
 }
 
 fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> String {
+    rewrite_prompt_for_layout(plan, chapters, PromptCacheLayout::Legacy)
+}
+
+fn rewrite_prompt_for_layout(
+    plan: &RewritePlan,
+    chapters: &[RewriteGenerationChapter],
+    layout: PromptCacheLayout,
+) -> String {
+    let stable_layout = layout == PromptCacheLayout::StableSystemV2;
     let target_delta = plan.total_target_delta.max(plan.target_delta);
     let chapter_context = chapters
         .iter()
@@ -2019,13 +2276,17 @@ fn rewrite_prompt(plan: &RewritePlan, chapters: &[RewriteGenerationChapter]) -> 
         .windows
         .iter()
         .map(|window| {
-            let categories = window
-                .category_rules
-                .iter()
-                .filter(|rule| rule.enabled)
-                .map(|rule| format!("{}: {}", rule.name, rule.rule))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let categories = if stable_layout {
+                "（规则见 system，按本窗口列出的场景分类 ID 应用）".to_owned()
+            } else {
+                window
+                    .category_rules
+                    .iter()
+                    .filter(|rule| rule.enabled)
+                    .map(|rule| format!("{}: {}", rule.name, rule.rule))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
             let fixed_facts = window
                 .fixed_facts
                 .iter()
@@ -2092,6 +2353,34 @@ fn rewrite_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> Str
     }
     sections.push(RENOVEL_REWRITE_OUTPUT_OVERRIDE.to_owned());
     sections.join("\n\n")
+}
+
+fn rewrite_system_prompt_stable(template: &TemplateDocument, _plan: &RewritePlan) -> String {
+    let mut sections = Vec::new();
+    if !template.system_prompt.trim().is_empty() {
+        sections.push(template.system_prompt.trim().to_owned());
+    }
+    if !template.rewriting.common_prompt.trim().is_empty() {
+        sections.push(format!(
+            "## 通用改写规则（项目模板）\n{}",
+            template.rewriting.common_prompt.trim()
+        ));
+    }
+    sections.push(format!("## 通用定点扩写执行协议\n{FLESHOUT_REWRITE_CORE}"));
+    sections.extend(rewrite_category_prompt_sections(template));
+    sections.push(RENOVEL_REWRITE_OUTPUT_OVERRIDE.to_owned());
+    sections.join("\n\n")
+}
+
+fn rewrite_system_prompt_for_layout(
+    template: &TemplateDocument,
+    plan: &RewritePlan,
+    layout: PromptCacheLayout,
+) -> String {
+    match layout {
+        PromptCacheLayout::Legacy => rewrite_system_prompt(template, plan),
+        PromptCacheLayout::StableSystemV2 => rewrite_system_prompt_stable(template, plan),
+    }
 }
 
 async fn publish_rewrite(
@@ -3567,7 +3856,16 @@ impl SummaryModel for ProviderSummaryModel {
             .map_err(|error| {
                 SummaryModelError::Transport(format!("summary template is unavailable: {error}"))
             })?;
-        let (system, user) = summary_prompt(&template, input);
+        let (system, user) =
+            summary_prompt_for_layout(&template, input, self.client.config().prompt_cache_layout);
+        let role = match input.task {
+            SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => PromptCacheRole::Summary,
+            SummaryTaskKind::Identification
+            | SummaryTaskKind::IdentificationAudit
+            | SummaryTaskKind::RepairIdentification => PromptCacheRole::Identification,
+        };
+        let template_hash =
+            prompt_template_hash(&template, role, self.client.config().prompt_cache_layout);
         let request = ProviderRequest {
             model: self.model_name.clone(),
             system: Some(system),
@@ -3585,6 +3883,16 @@ impl SummaryModel for ProviderSummaryModel {
             // active protocol, including Anthropic's thinking contract.
             reasoning_effort: self.reasoning_effort,
             response_format: None,
+            prompt_cache: snapshot_project_id(&self.snapshot).and_then(|project_id| {
+                prompt_cache_request(
+                    &self.client,
+                    project_id,
+                    &self.model_name,
+                    role,
+                    &template_hash,
+                    None,
+                )
+            }),
         };
         let response =
             match run_provider_sync(Arc::clone(&self.client), request, cancellation.clone()) {
@@ -3741,6 +4049,14 @@ fn load_snapshot_template_for_role(
 }
 
 fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (String, String) {
+    summary_prompt_for_layout(template, input, PromptCacheLayout::Legacy)
+}
+
+fn summary_prompt_for_layout(
+    template: &TemplateDocument,
+    input: &SummaryModelInput,
+    layout: PromptCacheLayout,
+) -> (String, String) {
     // Some older imported templates describe an earlier identification shape
     // (categoryName/expandDescription only).  The application cannot locate
     // those records safely; it needs paragraph and quote anchors.  Keep this
@@ -3763,26 +4079,49 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
             r#"{"scenes":[{"categoryId":"...","startParagraphId":"p...","endParagraphId":"p...","startQuote":"...","endQuote":"...","evidence":"..."}]}"#
         }
     };
+    let stable_layout = layout == PromptCacheLayout::StableSystemV2;
     let rule = match input.task {
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
             template.summary_prompt.clone()
         }
         SummaryTaskKind::Identification
         | SummaryTaskKind::IdentificationAudit
-        | SummaryTaskKind::RepairIdentification => template
-            .identification
-            .categories
-            .iter()
-            .filter(|category| category.enabled)
-            .map(|category| {
-                format!(
-                    "{} [{}]: {}",
-                    category.name, category.id, category.conditions
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        | SummaryTaskKind::RepairIdentification => {
+            let mut categories = template
+                .identification
+                .categories
+                .iter()
+                .filter(|category| category.enabled)
+                .collect::<Vec<_>>();
+            if stable_layout {
+                categories.sort_by(|left, right| {
+                    left.order
+                        .cmp(&right.order)
+                        .then_with(|| left.id.cmp(&right.id))
+                });
+            }
+            categories
+                .into_iter()
+                .map(|category| {
+                    format!(
+                        "{} [{}]: {}",
+                        category.name, category.id, category.conditions
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
     };
+    let identification_task = matches!(
+        input.task,
+        SummaryTaskKind::Identification
+            | SummaryTaskKind::IdentificationAudit
+            | SummaryTaskKind::RepairIdentification
+    );
+    let summary_task = matches!(
+        input.task,
+        SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary
+    );
     let repair = input
         .validation_error
         .as_deref()
@@ -3790,18 +4129,24 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
         .unwrap_or_default();
     let identification_protocol = match input.task {
         SummaryTaskKind::Identification => {
+            let contract = (!stable_layout).then_some(IDENTIFICATION_OUTPUT_CONTRACT);
             format!(
-                "\n执行协议：先逐类穷举整块原文中所有有直接证据的场景，再输出 JSON；每个不连续时间或地点窗口分别列出，不要只返回第一处。章节总结只作召回清单：总结中符合启用分类的事件必须回到本块原文定位后列出，不能把总结本身当作证据，也不能因为措辞委婉、属于过去、回忆或事后事实而省略。每个候选必须使用对应 [pN] 段落的逐字 startQuote/endQuote，并说明证据。{IDENTIFICATION_OUTPUT_CONTRACT}"
+                "\n执行协议：先逐类穷举整块原文中所有有直接证据的场景，再输出 JSON；每个不连续时间或地点窗口分别列出，不要只返回第一处。章节总结只作召回清单：总结中符合启用分类的事件必须回到本块原文定位后列出，不能把总结本身当作证据，也不能因为措辞委婉、属于过去、回忆或事后事实而省略。每个候选必须使用对应 [pN] 段落的逐字 startQuote/endQuote，并说明证据。{}",
+                contract.unwrap_or_default()
             )
         }
         SummaryTaskKind::IdentificationAudit => {
+            let contract = (!stable_layout).then_some(IDENTIFICATION_OUTPUT_CONTRACT);
             format!(
-                "\n执行协议：这是独立的覆盖复核，不是对上一轮候选的复述。章节总结作召回清单，上一轮场景候选只作去重参考；重新逐段、逐类扫描整块原文，补充总结已经提示且符合启用分类、但上一轮遗漏的场景。每个不连续时间或地点窗口分别列出，当前、过去、回忆、事后事实均按启用分类保留。不得凭空添加，所有候选必须用对应 [pN] 段落的逐字引用绑定。{IDENTIFICATION_OUTPUT_CONTRACT}"
+                "\n执行协议：这是独立的覆盖复核，不是对上一轮候选的复述。章节总结作召回清单，上一轮场景候选只作去重参考；重新逐段、逐类扫描整块原文，补充总结已经提示且符合启用分类、但上一轮遗漏的场景。每个不连续时间或地点窗口分别列出，当前、过去、回忆、事后事实均按启用分类保留。不得凭空添加，所有候选必须用对应 [pN] 段落的逐字引用绑定。{}",
+                contract.unwrap_or_default()
             )
         }
         SummaryTaskKind::RepairIdentification => {
+            let contract = (!stable_layout).then_some(IDENTIFICATION_OUTPUT_CONTRACT);
             format!(
-                "\n执行协议：修复格式或定位时仍要重新检查整块原文的覆盖范围；同时参考章节总结与上一轮场景候选，不要只修正已有候选而遗漏总结已经提示且符合启用分类的场景。保留当前、过去、回忆、事后事实，并为每个不连续窗口提供对应 [pN] 段落的逐字引用。{IDENTIFICATION_OUTPUT_CONTRACT}"
+                "\n执行协议：修复格式或定位时仍要重新检查整块原文的覆盖范围；同时参考章节总结与上一轮场景候选，不要只修正已有候选而遗漏总结已经提示且符合启用分类的场景。保留当前、过去、回忆、事后事实，并为每个不连续窗口提供对应 [pN] 段落的逐字引用。{}",
+                contract.unwrap_or_default()
             )
         }
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => String::new(),
@@ -3830,17 +4175,46 @@ fn summary_prompt(template: &TemplateDocument, input: &SummaryModelInput) -> (St
         ),
         SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => input.source_text.clone(),
     };
+    let mut system_sections = Vec::new();
+    if !template.system_prompt.trim().is_empty() {
+        system_sections.push(template.system_prompt.trim().to_owned());
+    }
+    if stable_layout && identification_task {
+        system_sections.push(format!(
+            "## 启用分类规则\n{}\n\n{}",
+            rule.trim(),
+            IDENTIFICATION_OUTPUT_CONTRACT.trim()
+        ));
+    }
+    if stable_layout && summary_task {
+        if !rule.trim().is_empty() {
+            system_sections.push(format!("## 章节总结规则\n{}", rule.trim()));
+        }
+        system_sections.push(format!(
+            "## 章节总结输出协议\n只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}"
+        ));
+    }
+    let system =
+        append_system_prompt_after(system_sections.join("\n\n"), &template.system_prompt_after);
+    let user_rule = if stable_layout && (identification_task || summary_task) {
+        String::new()
+    } else {
+        rule
+    };
+    let user_output_protocol = if stable_layout {
+        String::new()
+    } else {
+        format!("只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}")
+    };
     (
-        append_system_prompt_after(
-            template.system_prompt.clone(),
-            &template.system_prompt_after,
-        ),
+        system,
         format!(
-            "任务：{task}。只输出合法 JSON，不要 Markdown、解释或额外字段。输出格式：{schema}\n规则：{rule}{identification_protocol}{repair}{summary_context}{candidate_context}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
+            "任务：{task}。{user_output_protocol}\n规则：{rule}{identification_protocol}{repair}{summary_context}{candidate_context}\n章节编号：{}（第 {}/{} 个分块）\n章节原文：\n{}",
             input.chapter_id,
             input.chunk_index + 1,
             input.chunk_count,
             source,
+            rule = user_rule,
             identification_protocol = identification_protocol,
         ),
     )
@@ -5869,6 +6243,9 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "timeoutSeconds": config.get("timeoutSeconds").or_else(|| config.get("timeout_seconds")).and_then(serde_json::Value::as_u64).unwrap_or(300),
         "retryDelaySeconds": config.get("retryDelaySeconds").or_else(|| config.get("retry_delay_seconds")).or_else(|| config.get("retryDelay")).and_then(serde_json::Value::as_u64).unwrap_or(5).min(3_600),
         "allowInsecureHttp": config.get("allowInsecureHttp").or_else(|| config.get("allow_insecure_http")).and_then(serde_json::Value::as_bool).unwrap_or(false),
+        "promptCacheCapability": config.get("promptCacheCapability").or_else(|| config.get("prompt_cache_capability")).cloned().unwrap_or_else(|| json!("disabled")),
+        "promptCacheLayout": config.get("promptCacheLayout").or_else(|| config.get("prompt_cache_layout")).cloned().unwrap_or_else(|| json!("legacy")),
+        "promptCacheScopeId": config.get("promptCacheScopeId").or_else(|| config.get("prompt_cache_scope_id")).cloned(),
         "completionRoute": config.get("completionRoute").or_else(|| config.get("completion_route")),
         "modelsRoute": config.get("modelsRoute").or_else(|| config.get("models_route")),
         "reasoning": reasoning,
@@ -5978,6 +6355,14 @@ fn snapshot_json_role_model_id(snapshot: &serde_json::Value, role: &str) -> Opti
         .and_then(|value| value.parse::<EntityId>().ok())
 }
 
+fn snapshot_project_id(snapshot: &serde_json::Value) -> Option<EntityId> {
+    snapshot
+        .get("projectId")
+        .or_else(|| snapshot.get("project_id"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.parse::<EntityId>().ok())
+}
+
 fn snapshot_json_role_model_config(snapshot: &serde_json::Value, role: &str) -> Option<String> {
     let (key, legacy_key) = if role == "summary" {
         ("summaryModelConfig", "summary_model_config")
@@ -6049,6 +6434,24 @@ fn provider_client_for_record_with_config(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(300)
             .max(1),
+        prompt_cache_capability: config
+            .get("promptCacheCapability")
+            .or_else(|| config.get("prompt_cache_capability"))
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+        prompt_cache_layout: config
+            .get("promptCacheLayout")
+            .or_else(|| config.get("prompt_cache_layout"))
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+        prompt_cache_scope_id: config
+            .get("promptCacheScopeId")
+            .or_else(|| config.get("prompt_cache_scope_id"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned),
         revision: record.model.revision,
     };
     ProviderClient::new(provider, Arc::clone(secrets))
@@ -6107,6 +6510,7 @@ async fn probe_completion(
                         .then_some(ReasoningEffort::High)
                 }),
                 response_format: None,
+                prompt_cache: None,
             },
             &CancellationToken::new(),
         )
@@ -7301,6 +7705,9 @@ mod tests {
                     models_route: None,
                     allow_insecure_http: true,
                     timeout_seconds: 1,
+                    prompt_cache_capability: PromptCacheCapability::Disabled,
+                    prompt_cache_layout: PromptCacheLayout::Legacy,
+                    prompt_cache_scope_id: None,
                     revision: 1,
                 },
                 secrets,
@@ -7319,6 +7726,7 @@ mod tests {
                 temperature: None,
                 reasoning_effort: None,
                 response_format: None,
+                prompt_cache: None,
             };
             assert_eq!(
                 run_provider_sync(
@@ -7555,6 +7963,25 @@ mod tests {
     }
 
     #[test]
+    fn stable_rewrite_layout_uses_the_same_sorted_category_table_for_every_window() {
+        let template = prompt_test_template();
+        let first = rewrite_system_prompt_for_layout(
+            &template,
+            &prompt_test_plan(&["cat_z"]),
+            PromptCacheLayout::StableSystemV2,
+        );
+        let second = rewrite_system_prompt_for_layout(
+            &template,
+            &prompt_test_plan(&["cat_a"]),
+            PromptCacheLayout::StableSystemV2,
+        );
+        assert_eq!(first, second);
+        assert!(first.find("CATEGORY A").unwrap() < first.find("CATEGORY Z").unwrap());
+        assert!(first.find("CATEGORY Z").unwrap() < first.find("UNUSED").unwrap());
+        assert_eq!(first.matches("CATEGORY Z").count(), 1);
+    }
+
+    #[test]
     fn prompt_tail_is_appended_to_system_after_base_prompt() {
         let template = prompt_test_template();
         let input = SummaryModelInput {
@@ -7576,6 +8003,187 @@ mod tests {
         assert!(system.ends_with("AFTER"));
         assert!(user.contains("章节正文"));
         assert!(!user.contains("AFTER"));
+    }
+
+    #[test]
+    fn stable_identification_layout_moves_rules_and_contract_to_system() {
+        let mut template = prompt_test_template();
+        template
+            .identification
+            .categories
+            .push(renovel_templates::Category {
+                id: "cat_b".to_owned(),
+                name: "B".to_owned(),
+                conditions: "B conditions".to_owned(),
+                enabled: true,
+                order: 2,
+                extensions: Default::default(),
+            });
+        template
+            .identification
+            .categories
+            .push(renovel_templates::Category {
+                id: "cat_a".to_owned(),
+                name: "A".to_owned(),
+                conditions: "A conditions".to_owned(),
+                enabled: true,
+                order: 1,
+                extensions: Default::default(),
+            });
+        let input = SummaryModelInput {
+            task: SummaryTaskKind::Identification,
+            chapter_id: "chapter-stable".to_owned(),
+            chunk_index: 0,
+            chunk_count: 1,
+            source_hash: "source-hash".to_owned(),
+            source_text: "原文".to_owned(),
+            numbered_source_text: "[p1] 原文".to_owned(),
+            summary_json: None,
+            candidate_json: None,
+            validation_error: None,
+            snapshot_json: "{}".to_owned(),
+        };
+        let (system, user) =
+            summary_prompt_for_layout(&template, &input, PromptCacheLayout::StableSystemV2);
+        assert!(system.find("A conditions").unwrap() < system.find("B conditions").unwrap());
+        assert!(system.contains("Renovel服务端识别输出契约"));
+        assert!(!user.contains("A conditions"));
+        assert!(!user.contains("Renovel服务端识别输出契约"));
+        assert!(user.contains("[p1] 原文"));
+    }
+
+    #[test]
+    fn stable_summary_layout_keeps_rules_and_output_contract_in_system() {
+        let mut template = prompt_test_template();
+        template.summary_prompt = "SUMMARY RULE".to_owned();
+        let input = SummaryModelInput {
+            task: SummaryTaskKind::Summary,
+            chapter_id: "chapter-stable".to_owned(),
+            chunk_index: 0,
+            chunk_count: 1,
+            source_hash: "source-hash".to_owned(),
+            source_text: "原文".to_owned(),
+            numbered_source_text: String::new(),
+            summary_json: None,
+            candidate_json: None,
+            validation_error: None,
+            snapshot_json: "{}".to_owned(),
+        };
+        let (system, user) =
+            summary_prompt_for_layout(&template, &input, PromptCacheLayout::StableSystemV2);
+        assert!(system.contains("SUMMARY RULE"));
+        assert!(system.contains("\"characters\""));
+        assert!(!user.contains("SUMMARY RULE"));
+        assert!(!user.contains("输出格式：{\"characters\""));
+        assert!(user.contains("章节原文："));
+    }
+
+    #[test]
+    fn prompt_cache_identity_ignores_request_content_but_changes_with_scope_and_layout() {
+        let client = ProviderClient::new(
+            ProviderConfig {
+                id: uuid::Uuid::new_v4(),
+                display_name: "AI2API Codex".to_owned(),
+                protocol: Protocol::OpenAiResponses,
+                base_url: "https://ai2api.example.test/v1/".to_owned(),
+                credential_ref: "credential-ref".to_owned(),
+                completion_route: Some("responses".to_owned()),
+                models_route: None,
+                allow_insecure_http: false,
+                timeout_seconds: 30,
+                prompt_cache_capability: PromptCacheCapability::Ai2ApiCodex,
+                prompt_cache_layout: PromptCacheLayout::StableSystemV2,
+                prompt_cache_scope_id: Some("codex-pool-a".to_owned()),
+                revision: 7,
+            },
+            Arc::new(PlatformSecretStore::default()),
+        )
+        .expect("valid provider config");
+        let project_id = uuid::Uuid::new_v4();
+        let first = prompt_cache_request(
+            &client,
+            project_id,
+            "gpt-5.6-sol",
+            PromptCacheRole::Summary,
+            "template-hash",
+            None,
+        )
+        .expect("enabled cache identity");
+        let same = prompt_cache_request(
+            &client,
+            project_id,
+            "gpt-5.6-sol",
+            PromptCacheRole::Summary,
+            "template-hash",
+            None,
+        )
+        .expect("stable retry identity");
+        assert_eq!(first.prompt_cache_key, same.prompt_cache_key);
+
+        let variant = prompt_cache_request(
+            &client,
+            project_id,
+            "gpt-5.6-sol",
+            PromptCacheRole::Summary,
+            "template-hash",
+            Some("dynamic-variant"),
+        )
+        .expect("variant identity");
+        assert_ne!(first.prompt_cache_key, variant.prompt_cache_key);
+
+        let mut changed = client.config().clone();
+        changed.prompt_cache_scope_id = Some("codex-pool-b".to_owned());
+        let changed_client = ProviderClient::new(changed, Arc::new(PlatformSecretStore::default()))
+            .expect("changed provider config");
+        let changed_scope = prompt_cache_request(
+            &changed_client,
+            project_id,
+            "gpt-5.6-sol",
+            PromptCacheRole::Summary,
+            "template-hash",
+            None,
+        )
+        .expect("changed scope identity");
+        assert_ne!(first.prompt_cache_key, changed_scope.prompt_cache_key);
+
+        let grok = ProviderClient::new(
+            ProviderConfig {
+                prompt_cache_capability: PromptCacheCapability::Ai2ApiGrokCli,
+                ..client.config().clone()
+            },
+            Arc::new(PlatformSecretStore::default()),
+        )
+        .expect("grok provider config");
+        let changed_capability = prompt_cache_request(
+            &grok,
+            project_id,
+            "gpt-5.6-sol",
+            PromptCacheRole::Summary,
+            "template-hash",
+            None,
+        )
+        .expect("changed capability identity");
+        assert_ne!(first.prompt_cache_key, changed_capability.prompt_cache_key);
+
+        let disabled = ProviderClient::new(
+            ProviderConfig {
+                prompt_cache_capability: PromptCacheCapability::Disabled,
+                ..client.config().clone()
+            },
+            Arc::new(PlatformSecretStore::default()),
+        )
+        .expect("disabled provider config");
+        assert!(
+            prompt_cache_request(
+                &disabled,
+                project_id,
+                "gpt-5.6-sol",
+                PromptCacheRole::Summary,
+                "template-hash",
+                None,
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -7615,6 +8223,25 @@ mod tests {
         assert!(prompt.contains("targetDelta"));
         assert!(system.contains("为每个已批准窗口分配新增字数"));
         assert!(system.contains("不要自行应用每场景上下限"));
+
+        let stable_prompt = rewrite_allocation_prompt_for_layout(
+            &plan,
+            &[RewriteGenerationChapter {
+                chapter: RewriteChapter {
+                    chapter_id: "chapter-4".to_owned(),
+                    text: "完整章节".to_owned(),
+                    protected_ranges: Vec::new(),
+                    preceding_context: String::new(),
+                    following_context: String::new(),
+                },
+                title: "第四章".to_owned(),
+                summary: json!({"plot": "只读"}),
+                rewrite_reason: json!({"scenes": []}),
+            }],
+            PromptCacheLayout::StableSystemV2,
+        );
+        assert!(stable_prompt.contains("场景分类 ID"));
+        assert!(stable_prompt.contains("规则见 system"));
     }
 
     #[test]

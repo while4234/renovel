@@ -1903,15 +1903,6 @@ async fn run_prompt_attempt(
         )
     }
     .map_err(invalid)?;
-    let material_budget =
-        illustration_prompts::material_budget(&prompt_input, resolved.prompt_template.as_ref())
-            .map_err(invalid)?;
-    let mut context = if allow_unconfirmed_scene {
-        service.prepare_batch_prompt_context_with_budget(prompt_input.clone(), material_budget)
-    } else {
-        service.prepare_prompt_context_with_budget(prompt_input.clone(), material_budget)
-    }
-    .map_err(error)?;
     let client = provider_client_for_record_with_config(
         &resolved.record,
         &state.secrets,
@@ -1921,6 +1912,20 @@ async fn run_prompt_attempt(
     if client.config().protocol == Protocol::OpenAiImages {
         return Err(invalid("生图提示词模型不能使用图片模型"));
     }
+    let stable_layout =
+        client.config().prompt_cache_layout == super::PromptCacheLayout::StableSystemV2;
+    let material_budget = illustration_prompts::material_budget_for_layout(
+        &prompt_input,
+        resolved.prompt_template.as_ref(),
+        stable_layout,
+    )
+    .map_err(invalid)?;
+    let mut context = if allow_unconfirmed_scene {
+        service.prepare_batch_prompt_context_with_budget(prompt_input.clone(), material_budget)
+    } else {
+        service.prepare_prompt_context_with_budget(prompt_input.clone(), material_budget)
+    }
+    .map_err(error)?;
     context.model_id = Some(resolved.record.model.id);
     context.model_revision = Some(resolved.model_revision);
     context.model_scope = resolved.source.clone();
@@ -1928,7 +1933,25 @@ async fn run_prompt_attempt(
     context.template_version = illustration_prompts::TEMPLATE_VERSION.to_owned();
     context.prompt_template = resolved.prompt_template.clone();
     let messages =
-        illustration_prompts::build_messages(&prompt_input, &context).map_err(invalid)?;
+        illustration_prompts::build_messages_for_layout(&prompt_input, &context, stable_layout)
+            .map_err(invalid)?;
+    let template_hash = context
+        .prompt_template
+        .as_ref()
+        .map(|template| template.hash.as_str())
+        .unwrap_or(context.template_version.as_str());
+    let variant_hash = (!stable_layout).then(|| {
+        super::prompt_cache_sha256_hex(
+            serde_json::to_vec(&serde_json::json!({
+                "purpose": prompt_input.purpose,
+                "mode": prompt_input.mode,
+                "styleId": prompt_input.style_id,
+                "targetId": prompt_input.target_id,
+                "requestedSize": prompt_input.requested_size,
+            }))
+            .expect("illustration cache variant is serializable"),
+        )
+    });
     if token.is_cancelled() {
         return Err(invalid("提示词生成已取消；已保留原草稿"));
     }
@@ -1950,6 +1973,14 @@ async fn run_prompt_attempt(
                 ),
                 reasoning_effort: reasoning_effort_from_config(&resolved.config_json),
                 response_format: None,
+                prompt_cache: super::prompt_cache_request(
+                    &client,
+                    input.project_id,
+                    &resolved.model_name,
+                    super::PromptCacheRole::Illustration,
+                    template_hash,
+                    variant_hash.as_deref(),
+                ),
             },
             token,
         )
