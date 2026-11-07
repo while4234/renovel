@@ -4185,7 +4185,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-contracts"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -4193,7 +4193,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-core"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "renovel-domain",
  "renovel-providers",
