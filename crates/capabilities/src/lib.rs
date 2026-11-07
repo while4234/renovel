@@ -14,12 +14,12 @@ use uuid::Uuid;
 pub mod images;
 
 pub const REGISTRY_VERSION: &str = "capabilities.v1";
-pub const REGISTRY_REVISION: u64 = 3;
+pub const REGISTRY_REVISION: u64 = 4;
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 300;
 pub const MIN_TIMEOUT_SECONDS: u64 = 10;
 pub const MAX_TIMEOUT_SECONDS: u64 = 1_800;
 pub const MAX_REQUEST_TOKENS: u32 = 1_000_000;
-const CHECKED_AT: &str = "2026-11-06";
+const CHECKED_AT: &str = "2026-11-08";
 
 /// The protocol dialect is part of a profile lookup.  A model name alone is
 /// not enough to decide which wire fields may be sent.
@@ -40,11 +40,13 @@ pub enum ReasoningSelection {
     #[default]
     Default,
     None,
+    Minimal,
     Low,
     Medium,
     High,
     Xhigh,
     Max,
+    Ultra,
 }
 
 impl ReasoningSelection {
@@ -121,6 +123,11 @@ pub struct CapabilityProfile {
     /// nearby model's parameters by accident.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_keywords: Vec<String>,
+    /// Model fragments that must prevent a keyword profile from matching.
+    /// This keeps broad family aliases safe when a provider exposes sibling
+    /// models (for example MiMo speech models) under the same prefix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_model_keywords: Vec<String>,
     pub display_name: String,
     pub dialects: Vec<Dialect>,
     /// `Default` means the provider's own default is used and the field is
@@ -170,7 +177,11 @@ impl CapabilityProfile {
                 .model_keywords
                 .iter()
                 .any(|keyword| model_contains_keyword(model_id, keyword));
-        let model_matches = exact_match || keyword_match;
+        let excluded_match = self
+            .excluded_model_keywords
+            .iter()
+            .any(|keyword| model_contains_keyword(model_id, keyword));
+        let model_matches = !excluded_match && (exact_match || keyword_match);
         let dialect_matches = dialect.is_none_or(|value| self.dialects.contains(&value));
         scope_matches && model_matches && dialect_matches
     }
@@ -514,6 +525,7 @@ impl CapabilityRegistry {
                 exact_model_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
                 aliases: aliases.iter().map(|id| (*id).to_owned()).collect(),
                 model_keywords: Vec::new(),
+                excluded_model_keywords: Vec::new(),
                 display_name: display_name.to_owned(),
                 dialects: vec![Dialect::OpenAiChatCompletions, Dialect::OpenAiResponses],
                 default_reasoning,
@@ -646,6 +658,92 @@ impl CapabilityRegistry {
             profile.temperature_incompatible_with_reasoning = true;
         }
 
+        let mimo_reasoning = [
+            ReasoningSelection::None,
+            ReasoningSelection::Minimal,
+            ReasoningSelection::Low,
+            ReasoningSelection::Medium,
+            ReasoningSelection::High,
+            ReasoningSelection::Xhigh,
+            ReasoningSelection::Max,
+            ReasoningSelection::Ultra,
+        ];
+        let mimo_sources = vec![
+            source("S24", "https://mimo.mi.com/docs/en-US/api/chat/responses"),
+            source("S25", "https://mimo.mi.com/docs/en-US/quick-start/model"),
+            source("S26", "https://mimo.mi.com/docs/en-US/updates/deprecate"),
+        ];
+        profiles.push(CapabilityProfile {
+            profile_id: "mimo.v2.6-reasoning".to_owned(),
+            provider_scope: Some("mimo".to_owned()),
+            exact_model_ids: vec![
+                "mimo-v2.6-flash".to_owned(),
+                "mimo-v2.6-pro".to_owned(),
+                "mimo-v2.6-pro-ultraspeed".to_owned(),
+                "mimo-v2.6".to_owned(),
+            ],
+            aliases: vec!["mimo-v2-6".to_owned(), "mimo-v2,6".to_owned()],
+            model_keywords: Vec::new(),
+            excluded_model_keywords: Vec::new(),
+            display_name: "MiMo V2.6 思考模型".to_owned(),
+            dialects: vec![
+                Dialect::OpenAiChatCompletions,
+                Dialect::OpenAiResponses,
+                Dialect::AnthropicMessages,
+            ],
+            default_reasoning: ReasoningSelection::Default,
+            reasoning_options: mimo_reasoning.to_vec(),
+            thinking_mode: ThinkingMode::Optional,
+            temperature: TemperaturePolicy::Editable { min: 0.0, max: 1.5 },
+            max_output_tokens: Some(131_072),
+            structured_output: StructuredOutputSupport::Supported,
+            temperature_incompatible_with_reasoning: true,
+            source_urls: mimo_sources.clone(),
+            checked_at: CHECKED_AT.to_owned(),
+            evidence: EvidenceLevel::Documented,
+        });
+        // Gateways commonly rename or shorten MiMo model IDs.  Keep a broad
+        // family profile for those IDs, including the still-served V2.5
+        // compatibility routes, while excluding the V2.5 speech siblings.
+        profiles.push(CapabilityProfile {
+            profile_id: "family.mimo-v2-reasoning".to_owned(),
+            provider_scope: None,
+            exact_model_ids: Vec::new(),
+            aliases: Vec::new(),
+            model_keywords: vec![
+                "mimo-v2.6".to_owned(),
+                "mimo-v2-6".to_owned(),
+                "mimo-v2,6".to_owned(),
+                "mimo-v2.5".to_owned(),
+                "mimo-v2-5".to_owned(),
+                "mimo-v2,5".to_owned(),
+            ],
+            excluded_model_keywords: vec![
+                "mimo-v2.5-asr".to_owned(),
+                "mimo-v2.5-tts".to_owned(),
+                "mimo-v2-5-asr".to_owned(),
+                "mimo-v2-5-tts".to_owned(),
+                "mimo-v2,5-asr".to_owned(),
+                "mimo-v2,5-tts".to_owned(),
+            ],
+            display_name: "MiMo V2 系列思考模型（兼容中转）".to_owned(),
+            dialects: vec![
+                Dialect::OpenAiChatCompletions,
+                Dialect::OpenAiResponses,
+                Dialect::AnthropicMessages,
+            ],
+            default_reasoning: ReasoningSelection::Default,
+            reasoning_options: mimo_reasoning.to_vec(),
+            thinking_mode: ThinkingMode::Optional,
+            temperature: TemperaturePolicy::Editable { min: 0.0, max: 1.5 },
+            max_output_tokens: Some(131_072),
+            structured_output: StructuredOutputSupport::Supported,
+            temperature_incompatible_with_reasoning: true,
+            source_urls: mimo_sources,
+            checked_at: CHECKED_AT.to_owned(),
+            evidence: EvidenceLevel::ManuallyDeclared,
+        });
+
         let anthropic_source = vec![
             source(
                 "S11",
@@ -662,6 +760,7 @@ impl CapabilityRegistry {
             exact_model_ids: vec![id.to_owned()],
             aliases: Vec::new(),
             model_keywords: Vec::new(),
+            excluded_model_keywords: Vec::new(),
             display_name: display.to_owned(),
             dialects: vec![Dialect::AnthropicMessages],
             default_reasoning: ReasoningSelection::Medium,
@@ -737,6 +836,7 @@ impl CapabilityRegistry {
             exact_model_ids: vec!["kimi-k3".to_owned()],
             aliases: Vec::new(),
             model_keywords: Vec::new(),
+            excluded_model_keywords: Vec::new(),
             display_name: "Kimi K3".to_owned(),
             dialects: vec![Dialect::OpenAiChatCompletions],
             default_reasoning: ReasoningSelection::Max,
@@ -766,6 +866,7 @@ impl CapabilityRegistry {
             exact_model_ids: vec!["deepseek-flash".to_owned()],
             aliases: Vec::new(),
             model_keywords: Vec::new(),
+            excluded_model_keywords: Vec::new(),
             display_name: "DeepSeek V4.1 Flash".to_owned(),
             dialects: vec![Dialect::OpenAiChatCompletions],
             default_reasoning: ReasoningSelection::High,
@@ -793,6 +894,7 @@ impl CapabilityRegistry {
             exact_model_ids: vec!["deepseek-v4-pro".to_owned()],
             aliases: Vec::new(),
             model_keywords: Vec::new(),
+            excluded_model_keywords: Vec::new(),
             display_name: "DeepSeek Pro".to_owned(),
             dialects: vec![Dialect::OpenAiChatCompletions],
             default_reasoning: ReasoningSelection::Default,
@@ -815,6 +917,7 @@ impl CapabilityRegistry {
             exact_model_ids: vec!["gemini".to_owned()],
             aliases: Vec::new(),
             model_keywords: Vec::new(),
+            excluded_model_keywords: Vec::new(),
             display_name: "Gemini gateway (V1 locked default)".to_owned(),
             dialects: vec![Dialect::GeminiGateway],
             default_reasoning: ReasoningSelection::Default,
@@ -850,6 +953,7 @@ impl CapabilityRegistry {
                 exact_model_ids: Vec::new(),
                 aliases: Vec::new(),
                 model_keywords: keywords.iter().map(|value| (*value).to_owned()).collect(),
+                excluded_model_keywords: Vec::new(),
                 display_name: display_name.to_owned(),
                 dialects: vec![
                     Dialect::OpenAiChatCompletions,
@@ -1151,6 +1255,7 @@ impl CapabilityRegistry {
                 exact_model_ids: vec![model_id.to_owned()],
                 aliases: Vec::new(),
                 model_keywords: Vec::new(),
+                excluded_model_keywords: Vec::new(),
                 display_name: "Custom model (capabilities unverified)".to_owned(),
                 dialects: dialect.into_iter().collect(),
                 default_reasoning: ReasoningSelection::Default,
@@ -1389,11 +1494,13 @@ mod tests {
         let selections = [
             ReasoningSelection::Default,
             ReasoningSelection::None,
+            ReasoningSelection::Minimal,
             ReasoningSelection::Low,
             ReasoningSelection::Medium,
             ReasoningSelection::High,
             ReasoningSelection::Xhigh,
             ReasoningSelection::Max,
+            ReasoningSelection::Ultra,
         ];
         let encoded = selections
             .iter()
@@ -1404,11 +1511,13 @@ mod tests {
             vec![
                 json!("default"),
                 json!("none"),
+                json!("minimal"),
                 json!("low"),
                 json!("medium"),
                 json!("high"),
                 json!("xhigh"),
                 json!("max"),
+                json!("ultra"),
             ]
         );
         let value = serde_json::to_value(ParameterDraft::default()).expect("draft JSON");
@@ -1603,6 +1712,66 @@ mod tests {
         let profile = registry.resolve(Some("ai2api"), "grok-build-0.1", None);
         assert!(profile.profile().reasoning_options.is_empty());
         assert_eq!(profile.profile().thinking_mode, ThinkingMode::AlwaysOn);
+    }
+
+    #[test]
+    fn mimo_family_matches_current_and_gateway_aliases_without_speech_models() {
+        let registry = CapabilityRegistry::bundled();
+        let direct = registry.resolve(Some("mimo"), "mimo-v2.6-pro", None);
+        assert_eq!(direct.profile().profile_id, "mimo.v2.6-reasoning");
+        assert_eq!(direct.profile().max_output_tokens, Some(131_072));
+
+        for model in ["mimo-v2.6", "proxy/mimo-v2,6-fast", "mimo-v2.5-pro-compat"] {
+            let resolved = registry.resolve(Some("custom"), model, None);
+            assert_eq!(
+                resolved.profile().profile_id,
+                "family.mimo-v2-reasoning",
+                "{model}"
+            );
+            assert!(
+                resolved
+                    .profile()
+                    .reasoning_options
+                    .contains(&ReasoningSelection::Minimal)
+            );
+            assert!(
+                resolved
+                    .profile()
+                    .reasoning_options
+                    .contains(&ReasoningSelection::Ultra)
+            );
+        }
+
+        for model in ["mimo-v2.5-asr", "mimo-v2.5-tts-voiceclone"] {
+            assert!(
+                !registry
+                    .resolve(Some("custom"), model, None)
+                    .is_verified_profile()
+            );
+        }
+    }
+
+    #[test]
+    fn mimo_thinking_rejects_sampling_controls_when_enabled() {
+        let registry = CapabilityRegistry::bundled();
+        let profile = registry.resolve(Some("mimo"), "mimo-v2.6-flash", None);
+        assert!(matches!(
+            profile.validate(ParameterDraft {
+                reasoning: ReasoningSelection::Minimal,
+                temperature: Some(0.4),
+                ..ParameterDraft::default()
+            }),
+            Err(CapabilityError::TemperatureReasoningConflict)
+        ));
+        assert!(
+            profile
+                .validate(ParameterDraft {
+                    reasoning: ReasoningSelection::None,
+                    temperature: Some(0.4),
+                    ..ParameterDraft::default()
+                })
+                .is_ok()
+        );
     }
 
     #[test]

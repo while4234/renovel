@@ -5782,11 +5782,13 @@ fn parse_reasoning_selection(value: &str) -> Option<ReasoningSelection> {
     match value.trim().to_ascii_lowercase().as_str() {
         "default" | "auto" | "automatic" | "provider_default" => Some(ReasoningSelection::Default),
         "none" | "off" | "disabled" => Some(ReasoningSelection::None),
+        "minimal" | "minimum" => Some(ReasoningSelection::Minimal),
         "low" => Some(ReasoningSelection::Low),
         "medium" | "balanced" => Some(ReasoningSelection::Medium),
         "high" => Some(ReasoningSelection::High),
         "xhigh" | "extra_high" | "extra-high" => Some(ReasoningSelection::Xhigh),
         "max" | "maximum" => Some(ReasoningSelection::Max),
+        "ultra" | "ultrahigh" | "ultra_high" | "ultra-high" => Some(ReasoningSelection::Ultra),
         _ => None,
     }
 }
@@ -5827,11 +5829,13 @@ fn reasoning_effort_from_selection(selection: ReasoningSelection) -> Option<Reas
     match selection {
         ReasoningSelection::Default => None,
         ReasoningSelection::None => Some(ReasoningEffort::None),
+        ReasoningSelection::Minimal => Some(ReasoningEffort::Minimal),
         ReasoningSelection::Low => Some(ReasoningEffort::Low),
         ReasoningSelection::Medium => Some(ReasoningEffort::Medium),
         ReasoningSelection::High => Some(ReasoningEffort::High),
         ReasoningSelection::Xhigh => Some(ReasoningEffort::Xhigh),
         ReasoningSelection::Max => Some(ReasoningEffort::Max),
+        ReasoningSelection::Ultra => Some(ReasoningEffort::Ultra),
     }
 }
 
@@ -8611,6 +8615,25 @@ mod tests {
                 Protocol::OpenAiChatCompletions,
             ),
             Some(0.7)
+        );
+
+        let mimo_config = serde_json::json!({
+            "temperature": 0.7,
+            "reasoning": "minimal"
+        })
+        .to_string();
+        assert_eq!(
+            reasoning_effort_from_config(&mimo_config),
+            Some(ReasoningEffort::Minimal)
+        );
+        assert_eq!(
+            configured_temperature_for_model(
+                &mimo_config,
+                "custom",
+                "proxy/mimo-v2,6-fast",
+                Protocol::OpenAiResponses,
+            ),
+            None
         );
     }
 

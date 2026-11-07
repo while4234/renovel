@@ -1,6 +1,6 @@
 export type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages" | "openai_images";
 
-export type ReasoningSelection = "default" | "none" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ReasoningSelection = "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 
 export type ThinkingMode = "locked_default" | "optional" | "always_on" | "adaptive";
 
@@ -14,6 +14,7 @@ export type ModelCapability = {
   reasoningOptions: ReasoningSelection[];
   defaultReasoning: ReasoningSelection;
   reasoning: ReasoningSelection;
+  reasoningHint?: string;
 };
 
 const defaultCapability = (): ModelCapability => ({
@@ -26,6 +27,7 @@ const defaultCapability = (): ModelCapability => ({
   reasoningOptions: ["default"],
   defaultReasoning: "default",
   reasoning: "default",
+    reasoningHint: undefined,
 });
 
 function normalizeModelToken(value: string): string {
@@ -52,8 +54,11 @@ function familyCapability(
   thinkingMode: ThinkingMode,
   keywords: string[],
   modelId: string,
+  excludedKeywords: string[] = [],
+  reasoningHint?: string,
 ): ModelCapability | null {
   if (!keywords.some((keyword) => containsKeyword(modelId, keyword))) return null;
+  if (excludedKeywords.some((keyword) => containsKeyword(modelId, keyword))) return null;
   const reasoningOptions = ["default", ...options] as ReasoningSelection[];
   return {
     profileId,
@@ -65,6 +70,7 @@ function familyCapability(
     reasoningOptions,
     defaultReasoning,
     reasoning: "default",
+    reasoningHint,
   };
 }
 
@@ -81,6 +87,17 @@ export function inferModelCapability(provider: string, modelIdValue: string, _pr
       : modelId;
 
   const candidates: Array<ModelCapability | null> = [
+    familyCapability(
+      "family.mimo-v2-reasoning",
+      "MiMo V2 系列思考模型（兼容中转）",
+      ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+      "default",
+      "optional",
+      ["mimo-v2.6", "mimo-v2-6", "mimo-v2,6", "mimo-v2.5", "mimo-v2-5", "mimo-v2,5"],
+      hintedModelId,
+      ["mimo-v2.5-asr", "mimo-v2.5-tts", "mimo-v2-5-asr", "mimo-v2-5-tts", "mimo-v2,5-asr", "mimo-v2,5-tts"],
+      "MiMo 当前除“关闭思考”外均为启用思考；minimal 映射为 low，xhigh/max/ultra 映射为 high，档位强度暂不区分。",
+    ),
     familyCapability("family.grok-4.7-build-fast-reasoning", "Grok 4.7 Fast 思考模型", ["low", "medium", "high", "xhigh"], "high", "optional", ["grok-4.7-build-fast", "grok-4.7-fast"], hintedModelId),
     familyCapability("family.grok-4.7-reasoning", "Grok 4.7 思考模型", ["low", "medium", "high", "xhigh"], "high", "optional", ["grok-4.7"], hintedModelId),
     familyCapability("family.grok-4.6-reasoning", "Grok 4.6 思考模型", ["low", "medium", "high", "xhigh"], "high", "optional", ["grok-4.6"], hintedModelId),
@@ -108,11 +125,13 @@ export function inferModelCapability(provider: string, modelIdValue: string, _pr
 export function normalizeReasoningSelection(value: unknown): ReasoningSelection {
   const normalized = typeof value === "string" ? value.trim().toLowerCase().replace(/[- ]/g, "_") : "";
   if (["none", "off", "disabled"].includes(normalized)) return "none";
+  if (["minimal", "minimum"].includes(normalized)) return "minimal";
   if (normalized === "low") return "low";
   if (["medium", "balanced"].includes(normalized)) return "medium";
   if (normalized === "high") return "high";
   if (["xhigh", "extra_high"].includes(normalized)) return "xhigh";
   if (["max", "maximum"].includes(normalized)) return "max";
+  if (["ultra", "ultrahigh", "ultra_high"].includes(normalized)) return "ultra";
   return "default";
 }
 
@@ -138,15 +157,18 @@ export function normalizeServerCapability(raw: unknown, fallback: ModelCapabilit
     reasoningOptions,
     defaultReasoning,
     reasoning: reasoningOptions.includes(reasoning) ? reasoning : "default",
+    reasoningHint: typeof value.reasoningHint === "string" ? value.reasoningHint : fallback.reasoningHint,
   };
 }
 
 export const reasoningLabels: Record<ReasoningSelection, string> = {
   default: "默认（由模型决定）",
   none: "关闭思考",
+  minimal: "最小",
   low: "低",
   medium: "中",
   high: "高",
   xhigh: "超高",
   max: "最大",
+  ultra: "极高",
 };

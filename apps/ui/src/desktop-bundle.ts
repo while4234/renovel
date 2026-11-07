@@ -26,7 +26,7 @@ export type DesktopBundleModel = {
   maxTokens: number;
   timeout: number;
   retryDelaySeconds: number;
-  reasoning?: "default" | "none" | "low" | "medium" | "high" | "xhigh" | "max";
+  reasoning?: "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
   promptCacheCapability?: "disabled" | "ai2api_codex" | "ai2api_grok_cli" | "openai_native";
   promptCacheLayout?: "legacy" | "stable_system_v2";
   promptCacheScopeId?: string;

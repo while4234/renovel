@@ -21,6 +21,15 @@ test("Grok model families expose their documented reasoning ranges", () => {
   assert.equal(capabilities.inferModelCapability("ai2api", "grok-4.2", "openai_chat_completions").reasoningSupported, false);
 });
 
+test("MiMo V2 aliases expose the documented reasoning values and exclude speech siblings", () => {
+  const current = capabilities.inferModelCapability("custom", "proxy/mimo-v2,6-fast", "openai_responses");
+  assert.deepEqual(current.reasoningOptions, ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+  assert.match(current.reasoningHint, /minimal/);
+  assert.equal(capabilities.inferModelCapability("custom", "mimo-v2.5-pro-compat", "openai_chat_completions").reasoningSupported, true);
+  assert.equal(capabilities.inferModelCapability("custom", "mimo-v2.5-asr", "openai_chat_completions").reasoningSupported, false);
+  assert.equal(capabilities.inferModelCapability("custom", "mimo-v2.5-tts-voiceclone", "openai_chat_completions").reasoningSupported, false);
+});
+
 test("image bindings follow the exact selected ID until explicitly overridden", () => {
   let form = state.changeGenerationBinding(state.newModelForm(), "vendor:gpt-image-2");
   assert.equal(form.editModelId, "vendor:gpt-image-2");

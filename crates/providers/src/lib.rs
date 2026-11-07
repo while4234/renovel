@@ -186,22 +186,26 @@ pub struct Message {
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
     None,
+    Minimal,
     Low,
     Medium,
     High,
     Xhigh,
     Max,
+    Ultra,
 }
 
 impl ReasoningEffort {
     fn wire_name(self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
             Self::Xhigh => "xhigh",
             Self::Max => "max",
+            Self::Ultra => "ultra",
         }
     }
 }
@@ -1312,10 +1316,11 @@ fn anthropic_body(request: &ProviderRequest) -> Result<Value, ProviderError> {
 
 fn anthropic_thinking_budget(max_tokens: u32, effort: ReasoningEffort) -> u32 {
     let ratio = match effort {
+        ReasoningEffort::Minimal => 0.25,
         ReasoningEffort::Low => 0.25,
         ReasoningEffort::Medium => 0.5,
         ReasoningEffort::High => 0.75,
-        ReasoningEffort::Xhigh | ReasoningEffort::Max => 1.0,
+        ReasoningEffort::Xhigh | ReasoningEffort::Max | ReasoningEffort::Ultra => 1.0,
         ReasoningEffort::None => 0.0,
     };
     ((max_tokens as f32 * ratio).round() as u32)
