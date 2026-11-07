@@ -331,6 +331,20 @@
     return details;
   }
 
+  // ManagementPageShell owns the shared content measure. Dynamic controls
+  // must live inside that measure as well; placing them beside the shell
+  // makes their left edge drift on wide Web and Windows windows.
+  function managementContentHost(management) {
+    return management && management.querySelector(".mgmt-inner") || management;
+  }
+
+  function moveManagementControl(management, control) {
+    var host = managementContentHost(management);
+    if (!host || !control) return host;
+    if (control.parentNode !== host) host.insertBefore(control, host.firstChild || null);
+    return host;
+  }
+
   function templateInsertControls() {
     resetRoleSelectionsOnRouteChange();
     var dialog = projectDialog();
@@ -341,7 +355,10 @@
     var existing = dialog
       ? root.querySelector(".renovel-project-template-role-panel, .renovel-template-role-panel")
       : root.querySelector(management ? ".renovel-template-default-panel" : ".renovel-template-role-panel");
-    if (existing) return;
+    if (existing) {
+      if (management && !dialog) moveManagementControl(management, existing.closest(".renovel-default-settings") || existing);
+      return;
+    }
     var labels = Array.prototype.slice.call(root.querySelectorAll(".label,.select-label,label,h1,h3"));
     var templateLabel = labels.find(function (element) {
       var text = roleText(element);
@@ -411,7 +428,11 @@
       actions.appendChild(status);
       panel.appendChild(actions);
     }
-    anchor.insertBefore(management && !dialog ? collapsibleDefaults(panel, heading) : panel, anchor.firstChild || null);
+    if (management && !dialog) {
+      moveManagementControl(management, collapsibleDefaults(panel, heading));
+    } else {
+      anchor.insertBefore(panel, anchor.firstChild || null);
+    }
     Promise.all([
       roleTemplateList(),
       dialog
@@ -462,7 +483,13 @@
   function modelDefaultInsertControls() {
     if (projectDialog()) return;
     var management = document.querySelector(".model-management");
-    if (!management || management.querySelector(".renovel-model-default-panel")) return;
+    if (!management) return;
+    var existingPanel = management.querySelector(".renovel-model-default-panel");
+    var existingControl = existingPanel && (existingPanel.closest(".renovel-default-settings") || existingPanel);
+    if (existingControl) {
+      moveManagementControl(management, existingControl);
+      return;
+    }
     var panel = document.createElement("div");
     panel.className = "renovel-model-default-panel";
     panel.style.cssText = "margin:0 0 16px;padding:12px;border:1px solid var(--border-default);border-radius:10px;background:var(--surface-1);";
@@ -507,7 +534,7 @@
     actions.appendChild(saveButton);
     actions.appendChild(status);
     panel.appendChild(actions);
-    management.insertBefore(collapsibleDefaults(panel, heading), management.firstChild || null);
+    moveManagementControl(management, collapsibleDefaults(panel, heading));
     Promise.all([roleModelList(), imageModelList(), loadGlobalDefaults()]).then(function (values) {
       var models = values[0] || [];
       var imageModels = values[1] || [];
@@ -700,13 +727,18 @@
   function transferInsertControls() {
     [".model-management", ".prompt-management"].forEach(function (selector) {
       var root = document.querySelector(selector);
-      if (!root || root.querySelector(".renovel-transfer-panel")) return;
+      if (!root) return;
+      var existing = root.querySelector(".renovel-transfer-panel");
+      if (existing) {
+        moveManagementControl(root, existing);
+        return;
+      }
       var panel = document.createElement("div");
       panel.className = "renovel-transfer-panel";
       panel.style.cssText = "display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:0;margin:0 0 20px;border:0;background:transparent;";
       panel.appendChild(transferAction("导入配置", "import_desktop_bundle", "导入中…"));
       panel.appendChild(transferAction("导出配置", "export_desktop_bundle", "导出中…"));
-      root.insertBefore(panel, root.firstChild);
+      moveManagementControl(root, panel);
     });
   }
 

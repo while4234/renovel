@@ -166,3 +166,31 @@ test('desktop model rows keep long names readable beside persistent actions', { 
     assert.equal(await frame.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   }
 });
+
+test('management transfer controls share the shell edges on Web and Windows layouts', { skip: !chromium }, async t => {
+  for (const route of ['model-management', 'prompt-management']) {
+    const { page, frame } = await fixture(t, route);
+    await frame.locator('.renovel-transfer-panel').waitFor();
+    for (const [width, height] of [[960, 640], [1280, 800], [1440, 900], [2560, 1440], [390, 844], [844, 390]]) {
+      await page.setViewportSize({ width, height });
+      const metrics = await frame.evaluate(() => {
+        const root = document.querySelector('.model-management, .prompt-management');
+        const host = root?.querySelector('.mgmt-inner');
+        const header = host?.querySelector(':scope > .mgmt-header');
+        const transfer = host?.querySelector(':scope > .renovel-transfer-panel');
+        const defaults = host?.querySelector(':scope > .renovel-default-settings');
+        const rect = (element) => {
+          const value = element?.getBoundingClientRect();
+          return value ? { left: value.left, right: value.right, width: value.width } : null;
+        };
+        return { header: rect(header), transfer: rect(transfer), defaults: rect(defaults) };
+      });
+      assert.ok(metrics.header && metrics.transfer && metrics.defaults, `${route} ${width}: management controls mounted`);
+      for (const [name, value] of [['transfer', metrics.transfer], ['defaults', metrics.defaults]]) {
+        assert.ok(Math.abs(value.left - metrics.header.left) <= 1, `${route} ${width}: ${name} left edge aligns: ${JSON.stringify(metrics)}`);
+        assert.ok(Math.abs(value.right - metrics.header.right) <= 1, `${route} ${width}: ${name} right edge aligns: ${JSON.stringify(metrics)}`);
+      }
+      assert.equal(await frame.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${route} ${width}: no horizontal overflow`);
+    }
+  }
+});
