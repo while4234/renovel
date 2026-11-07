@@ -335,7 +335,8 @@
   // must live inside that measure as well; placing them beside the shell
   // makes their left edge drift on wide Web and Windows windows.
   function managementContentHost(management) {
-    return management && management.querySelector(".mgmt-inner") || management;
+    if (!management) return management;
+    return management.closest(".mgmt-inner") || management.querySelector(".mgmt-inner") || management;
   }
 
   function moveManagementControl(management, control) {

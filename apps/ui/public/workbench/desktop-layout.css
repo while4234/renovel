@@ -210,13 +210,13 @@
   html[data-renovel-platform="windows"] .content-container :is(.prompt-management, .model-management) :is(.renovel-transfer-panel, .renovel-default-settings) {
     box-sizing: border-box;
     width: 100% !important;
-    max-width: min(var(--desktop-content-max), 1400px) !important;
+    max-width: var(--management-content-width) !important;
     margin: 12px auto 0 !important;
   }
 
   html[data-renovel-platform="web"] .content-container :is(.prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings),
   html[data-renovel-platform="windows"] .content-container :is(.prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings) {
-    width: min(calc(100% - 2 * var(--management-gutter)), 1400px) !important;
+    width: min(calc(100% - 2 * var(--management-gutter)), var(--management-content-width)) !important;
   }
 
   html[data-renovel-platform="web"] .renovel-web-task-status > p,

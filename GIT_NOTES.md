@@ -2120,3 +2120,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Rust lockfile was synchronized to 1.0.7 in commit `b0eba3d` after the first full build refreshed package versions; source was pushed to `origin/main` at that hash.
 - Current release scope remains the shared Web/Windows model-management alignment fix with responsive regression coverage. Android formal package rebuild is required for the requested 1.0.7 update publication.
 - Full local `npm.cmd run check:ci` passed before the lockfile-only sync commit; the final exact commit must still receive its remote CI result before publication unless the explicit publish-before-CI path is used with a truthful pending receipt.
+## 2026-11-07 — 1.0.7 fullscreen management alignment correction
+
+- Root cause of the remaining Windows fullscreen offset was twofold: the injected controls were looking for `.mgmt-inner` only as a descendant even though `ManagementPageShell` owns it as an ancestor, and the desktop override retained a narrower hard-coded 1400px cap. The bridge now resolves the nearest parent shell (with a legacy descendant fallback), and the desktop rules use the shared `--management-content-width`.
+- Updated `apps/ui/test/management-scroll-ui.test.mjs` to measure the actual closest management shell and keep the Web/Windows edge-alignment regression meaningful.
+- The post-fix Windows fullscreen screenshot is `.codex/acceptance-image/20261107-1.0.7-management/desktop-model-management-fullscreen-2560x1392.jpg`; portable launch and model-management rendering completed successfully. The optional Playwright fixture remains unavailable locally, so the automated browser test is skipped.
+- Formal LITE artifacts rebuilt after the post-fix source changes: Windows portable `e26dc7df47242b4c0e8a123299c5986353a240be9a5f80977270e3f289bf764f`, NSIS installer `ccb05e9a42ea08a9380f19f612df296d4ee5c610e2d95412bbfc1f18839bec8b`, Android arm64 release APK `643ca0d6a6b0d21417934dca0a5ef6d2e0dbcf52e029ca3af8fee2534b8368b0`. The Android release package was built and signature-checked; no Android device/emulator was attached for this run.
+- Focused validation passed: bridge syntax, `git diff --check`, UI lint/typecheck, contract checks, and production UI build. Full CI and release packaging/publication remain pending until the final source commit is made.
+

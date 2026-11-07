@@ -175,7 +175,10 @@ test('management transfer controls share the shell edges on Web and Windows layo
       await page.setViewportSize({ width, height });
       const metrics = await frame.evaluate(() => {
         const root = document.querySelector('.model-management, .prompt-management');
-        const host = root?.querySelector('.mgmt-inner');
+        // ManagementPageShell owns the measure and renders the page component
+        // inside its default slot, so the shell is the page's closest parent.
+        // Keep the descendant fallback for older cached workbench shells.
+        const host = root?.closest('.mgmt-inner') || root?.querySelector('.mgmt-inner');
         const header = host?.querySelector(':scope > .mgmt-header');
         const transfer = host?.querySelector(':scope > .renovel-transfer-panel');
         const defaults = host?.querySelector(':scope > .renovel-default-settings');
