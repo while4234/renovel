@@ -2128,3 +2128,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Formal LITE artifacts rebuilt after the post-fix source changes: Windows portable `e26dc7df47242b4c0e8a123299c5986353a240be9a5f80977270e3f289bf764f`, NSIS installer `ccb05e9a42ea08a9380f19f612df296d4ee5c610e2d95412bbfc1f18839bec8b`, Android arm64 release APK `643ca0d6a6b0d21417934dca0a5ef6d2e0dbcf52e029ca3af8fee2534b8368b0`. The Android release package was built and signature-checked; no Android device/emulator was attached for this run.
 - Focused validation passed: bridge syntax, `git diff --check`, UI lint/typecheck, contract checks, and production UI build. Full CI and release packaging/publication remain pending until the final source commit is made.
 
+- The first final `check:ci` run exposed one stale assertion in `ui-baseline.test.mjs` that still expected the removed hard-coded 1400px expression; the production CSS was correct. The assertion now checks the shared `--management-content-width` contract, and the targeted baseline/management tests pass (33 passed / 5 optional browser skips).
+
