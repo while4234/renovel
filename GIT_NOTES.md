@@ -2139,3 +2139,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Final local `npm.cmd run check:ci` passed on the UI fix before this documentation-only release note; release packaging and strict release check passed for the same application source. The exact post-note commit will be rechecked before publication.
 - Local authenticated Web deployment was refreshed from `apps/ui/dist` and `target/release/renovel-server.exe`; local HTTP workbench/index.html and `/api/auth/status` returned 200. IAB visual verification reached the management-password login and is intentionally recorded as pending user authentication; no credential was read or entered.
 - Android native device/emulator was unavailable for this run; publication will use the documented desktop-emulation layout fallback and leave phone installation/speech/runtime verification to the user.
+
+## 2026-11-07 — 1.0.7 publication completed
+
+- Source commit `3af34946ad3bd5e3b04f993c89e6944e5f801f79` is pushed to `origin/main`; exact-commit GitHub Actions CI passed: https://github.com/while4234/renovel/actions/runs/42380722220.
+- Published stable release v1.0.7 to GitHub and Gitee. GitHub: https://github.com/while4234/renovel-releases/releases/tag/v1.0.7. Gitee: https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.7.
+- GitHub/Gitee update manifests report version 1.0.7. Windows installer SHA-256 `7f97ee3e1f6ad0f1eff28809dfe53b5dc31f1cc4400cb5f6926557adeeee202c`; Android arm64 APK SHA-256 `643ca0d6a6b0d21417934dca0a5ef6d2e0dbcf52e029ca3af8fee2534b8368b0`. The publication script anonymously verified every attachment on both sources.
+- Web deployment was refreshed locally from the final UI/server artifacts. The authenticated IAB visual check remains user-owned because the page requested the management password; no credential was entered.
+- Android native install, speech runtime and restart behavior remain user-owned. The published APK is the formal signed LITE package, not the emulator UI-only package.
