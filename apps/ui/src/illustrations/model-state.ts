@@ -110,7 +110,5 @@ export function modelConfig(form: ModelForm, savedId: string, imageCapability: I
   return { name: form.name, provider: form.provider, protocol: form.protocol, modelKind: "text", model: form.model,
     baseUrl: form.baseUrl, apiKey: form.apiKey, temperature: form.temperature, maxTokens: form.maxTokens,
     timeout: form.timeout, retryDelaySeconds: form.retryDelaySeconds, reasoning: form.reasoning,
-    promptCacheCapability: form.promptCacheCapability, promptCacheLayout: form.promptCacheLayout,
-    promptCacheScopeId: form.promptCacheScopeId.trim(),
     ...(savedId ? { id: savedId, credentialRef: form.credentialRef } : {}) };
 }

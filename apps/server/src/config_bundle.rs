@@ -105,9 +105,6 @@ async fn collect(state: &AppState) -> Result<Value, String> {
             "editModelId",
             "editModelFollowsGeneration",
             "imageCapability",
-            "promptCacheCapability",
-            "promptCacheLayout",
-            "promptCacheScopeId",
         ] {
             if let Some(value) = metadata.get(key).filter(|value| !value.is_null()) {
                 model[key] = value.clone();
@@ -318,15 +315,9 @@ mod tests {
         assert_eq!(payload["models"][0]["temperature"], 0.3);
         assert_eq!(payload["models"][0]["maxTokens"], 42000);
         assert_eq!(payload["models"][0]["timeout"], 600);
-        assert_eq!(
-            payload["models"][0]["promptCacheCapability"],
-            "ai2api_codex"
-        );
-        assert_eq!(
-            payload["models"][0]["promptCacheLayout"],
-            "stable_system_v2"
-        );
-        assert_eq!(payload["models"][0]["promptCacheScopeId"], "codex-pool-a");
+        assert!(payload["models"][0].get("promptCacheCapability").is_none());
+        assert!(payload["models"][0].get("promptCacheLayout").is_none());
+        assert!(payload["models"][0].get("promptCacheScopeId").is_none());
         assert!(decrypt(&exported["bundle"], "wrong-password").is_err());
         assert_eq!(
             post(

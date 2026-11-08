@@ -1131,10 +1131,12 @@
   var mergeReaderChapterOrderState = { projectId: "", chapters: null, loading: null };
   var mergeReaderContentState = { projectId: "", chapterId: "", loading: null };
   var mergeReaderProjectIdState = { id: "", loading: null };
-  var mergeReaderRestoreState = { projectId: "", attempted: false, inFlight: false };
+  var mergeReaderRestoreState = { projectId: "", attempted: false, inFlight: false, lastMismatchKey: "" };
   var mergeReaderRestoreTimer = 0;
   var mergeReaderLoadSequence = 0;
   var mergeReaderBodyInflight = new Map();
+  var mergeReaderScrollMemory = new Map();
+  var mergeReaderScrollListenerInstalled = false;
 
   function mergeReaderProgressKey(projectId) {
     return "renovel.merge-reader.last-chapter.v1." + String(projectId || "");
@@ -1232,6 +1234,10 @@
     } catch (_) {}
   }
 
+  function mergeReaderScrollKey(projectId, chapterId) {
+    return String(projectId || "") + "|" + String(chapterId || "");
+  }
+
   function mergeReaderChapterTitle(chapter) {
     if (!chapter || typeof chapter !== "object") return "";
     return String(chapter.title || chapter.name || chapter.chapterTitle || chapter.chapter_title || "").replace(/\s+/g, " ").trim();
@@ -1315,14 +1321,30 @@
       return;
     }
     if (mergeReaderRestoreState.projectId !== projectId) {
-      mergeReaderRestoreState = { projectId: projectId, attempted: false, inFlight: false };
+      mergeReaderRestoreState = { projectId: projectId, attempted: false, inFlight: false, lastMismatchKey: "" };
     }
-    if (mergeReaderRestoreState.attempted) return;
     var progress = mergeReaderReadProgress(projectId);
     if (!progress) {
       mergeReaderRestoreState.attempted = true;
       return;
     }
+    var current = document.querySelector(".stage-main-view");
+    var currentId = current && current.getAttribute("data-renovel-reader-chapter-id");
+    var targetId = progress.chapterId;
+    // A user click records its target before Vue finishes mounting the new
+    // chapter. Do not let the observer mistake that short transition for an
+    // external refresh and select the old chapter again.
+    if ((currentId && targetId && currentId === targetId)
+      || (mergeReaderContentState.loading && targetId && mergeReaderContentState.loading === targetId)) {
+      mergeReaderRestoreState.attempted = true;
+      mergeReaderRestoreState.lastMismatchKey = "";
+      return;
+    }
+    if (mergeReaderRestoreState.inFlight) return;
+    var mismatchKey = [targetId, currentId || "", progress.index === null ? "" : progress.index].join("|");
+    if (mergeReaderRestoreState.attempted && mergeReaderRestoreState.lastMismatchKey === mismatchKey) return;
+    mergeReaderRestoreState.lastMismatchKey = mismatchKey;
+    mergeReaderRestoreState.inFlight = true;
     mergeReaderChapterOrder(projectId).then(function (chapters) {
       if (!isMergeOutputView()) return;
       if (!Array.isArray(chapters) || chapters.length === 0) {
@@ -1340,10 +1362,14 @@
         : -1;
       if (index < 0 && progress.index !== null && progress.index < chapters.length) index = progress.index;
       if (index < 0) return;
-      var current = document.querySelector(".stage-main-view");
-      var currentId = current && current.getAttribute("data-renovel-reader-chapter-id");
-      if (currentId && currentId === mergeReaderChapterId(chapters[index])) return;
+      var targetChapterId = mergeReaderChapterId(chapters[index]);
+      var latest = document.querySelector(".stage-main-view");
+      var latestId = latest && latest.getAttribute("data-renovel-reader-chapter-id");
+      if ((latestId && latestId === targetChapterId)
+        || (mergeReaderContentState.loading && mergeReaderContentState.loading === targetChapterId)) return;
       mergeReaderSelectChapter(index);
+    }).finally(function () {
+      mergeReaderRestoreState.inFlight = false;
     });
   }
 
@@ -1465,7 +1491,82 @@
     }
   }
 
-  function mergeReaderAfterChapterChange() {
+  function mergeReaderCaptureContentScroll() {
+    var selectors = [".stage-content-scroll", ".stage-content-box", ".stage-main-view"];
+    var snapshot = selectors.map(function (selector) {
+      var element = document.querySelector(selector);
+      return { selector: selector, element: element, top: element ? element.scrollTop : 0, left: element ? element.scrollLeft : 0 };
+    });
+    var documentScroller = document.scrollingElement || document.documentElement || document.body;
+    return {
+      targets: snapshot,
+      documentTop: documentScroller ? documentScroller.scrollTop : 0,
+      windowTop: typeof window.scrollY === "number" ? window.scrollY : 0,
+    };
+  }
+
+  function mergeReaderRestoreContentScroll(snapshot) {
+    if (!snapshot) return;
+    var restore = function () {
+      snapshot.targets.forEach(function (entry) {
+        var element = entry.element && entry.element.isConnected
+          ? entry.element
+          : entry.selector && document.querySelector(entry.selector);
+        if (!element) return;
+        element.scrollTop = entry.top;
+        element.scrollLeft = entry.left;
+      });
+      var documentScroller = document.scrollingElement || document.documentElement || document.body;
+      if (documentScroller) documentScroller.scrollTop = snapshot.documentTop;
+      if (typeof window.scrollTo === "function" && snapshot.windowTop) {
+        try { window.scrollTo(0, snapshot.windowTop); } catch (_) {}
+      }
+    };
+    restore();
+    [0, 50, 180].forEach(function (delay) { window.setTimeout(restore, delay); });
+  }
+
+  function mergeReaderRememberContentScroll() {
+    var projectId = currentProjectId();
+    var stageMain = document.querySelector(".stage-main-view");
+    var chapterId = stageMain && stageMain.getAttribute("data-renovel-reader-chapter-id");
+    if (!projectId || !chapterId || !isMergeOutputView()) return;
+    var snapshot = mergeReaderCaptureContentScroll();
+    mergeReaderScrollMemory.set(mergeReaderScrollKey(projectId, chapterId), {
+      targets: snapshot.targets.map(function (entry) {
+        return { selector: entry.selector, top: entry.top, left: entry.left };
+      }),
+      documentTop: snapshot.documentTop,
+      windowTop: snapshot.windowTop,
+    });
+  }
+
+  function mergeReaderRememberedScroll(projectId, chapterId) {
+    var snapshot = mergeReaderScrollMemory.get(mergeReaderScrollKey(projectId, chapterId));
+    if (!snapshot) return null;
+    return {
+      targets: snapshot.targets.map(function (entry) {
+        return { selector: entry.selector, top: entry.top, left: entry.left };
+      }),
+      documentTop: snapshot.documentTop,
+      windowTop: snapshot.windowTop,
+    };
+  }
+
+  function installMergeReaderScrollMemory() {
+    if (mergeReaderScrollListenerInstalled || !document.body) return;
+    mergeReaderScrollListenerInstalled = true;
+    // Capture scrolling from both the WebView document and nested reader
+    // containers.  Only numeric offsets are retained, so a replaced stage
+    // can restore the same chapter without retaining chapter DOM or text.
+    document.addEventListener("scroll", mergeReaderRememberContentScroll, true);
+  }
+
+  function mergeReaderAfterChapterChange(preserveScroll) {
+    if (preserveScroll) {
+      mergeReaderRestoreContentScroll(preserveScroll);
+      return;
+    }
     mergeReaderResetContentScroll();
     [0, 50, 180].forEach(function (delay) {
       window.setTimeout(mergeReaderResetContentScroll, delay);
@@ -1475,11 +1576,13 @@
   function mergeReaderClickChapter(title, chapterId) {
     var item = mergeReaderMountedChapterItem(title, chapterId);
     if (!item) return false;
+    var current = document.querySelector(".stage-main-view");
+    var currentId = current && current.getAttribute("data-renovel-reader-chapter-id");
     item.click();
     if (typeof item.focus === "function") {
       try { item.focus({ preventScroll: true }); } catch (_) { item.focus(); }
     }
-    mergeReaderAfterChapterChange();
+    mergeReaderAfterChapterChange(currentId && chapterId && currentId === chapterId ? mergeReaderCaptureContentScroll() : null);
     return true;
   }
 
@@ -1537,6 +1640,9 @@
     var stageMain = document.querySelector(".stage-main-view");
     var prose = stageMain && stageMain.querySelector(".prose-content");
     if (!stageMain || !prose || !isMergeOutputView()) return false;
+    var previousChapterId = stageMain.getAttribute("data-renovel-reader-chapter-id");
+    var projectId = currentProjectId();
+    var scrollSnapshot = previousChapterId ? mergeReaderCaptureContentScroll() : null;
     var text = mergeReaderDisplayText(data);
     prose.textContent = "";
     if (data.illustratedHtml) {
@@ -1583,7 +1689,11 @@
     );
     mergeReaderSaveProgress(currentProjectId(), renderedChapterId, renderedIndex);
     removeSceneDecorations(prose);
-    mergeReaderAfterChapterChange();
+    var rememberedSnapshot = previousChapterId && previousChapterId === renderedChapterId
+      ? scrollSnapshot
+      : mergeReaderRememberedScroll(projectId, renderedChapterId);
+    mergeReaderAfterChapterChange(rememberedSnapshot);
+    if (rememberedSnapshot) mergeReaderRememberContentScroll();
     syncMergeReader();
     return true;
   }
@@ -1729,7 +1839,7 @@
         window.clearTimeout(mergeReaderRestoreTimer);
         mergeReaderRestoreTimer = 0;
       }
-      mergeReaderRestoreState = { projectId: "", attempted: false, inFlight: false };
+      mergeReaderRestoreState = { projectId: "", attempted: false, inFlight: false, lastMismatchKey: "" };
       mergeReaderProjectIdState = { id: "", loading: null };
       Array.prototype.slice.call(document.querySelectorAll("[data-renovel-reading-view=merge]")).forEach(function (root) {
         root.removeAttribute("data-renovel-reading-view");
@@ -2119,6 +2229,7 @@
       new MutationObserver(scheduleSceneAnnotations).observe(document.body, { childList: true, subtree: true });
       installSceneAnnotationChapterClicks();
       installMergeReaderChapterClicks();
+      installMergeReaderScrollMemory();
       installListeningReaderAdapter();
       window.addEventListener("hashchange", scheduleSceneAnnotations);
       scheduleSceneAnnotations();

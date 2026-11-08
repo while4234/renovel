@@ -141,9 +141,9 @@ test('bridge export/import maps defaults after resource creation without overwri
   assert.equal(destination.savedCredentials.get('imported-credential-2'), 'fixture-image-secret');
   assert.equal(JSON.parse(destination.records[3].configJson).editModelFollowsGeneration, false);
   const importedCache = JSON.parse(destination.records[2].configJson);
-  assert.equal(importedCache.promptCacheCapability, 'ai2api_codex');
-  assert.equal(importedCache.promptCacheLayout, 'stable_system_v2');
-  assert.equal(importedCache.promptCacheScopeId, 'codex-pool-a');
+  assert.equal('promptCacheCapability' in importedCache, false);
+  assert.equal('promptCacheLayout' in importedCache, false);
+  assert.equal('promptCacheScopeId' in importedCache, false);
   assert.deepEqual(destination.requests.at(-1), { url: '/api/global-config', method: 'PUT' });
   assert.equal(destination.requests.filter(row => row.url === '/api/global-config' && row.method === 'PUT').length, 1);
 });

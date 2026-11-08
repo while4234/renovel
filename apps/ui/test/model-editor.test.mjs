@@ -117,7 +117,7 @@ test("text round trip preserves parameters, protocol and credential reference wh
   for (const field of ["temperature", "maxTokens", "reasoning", "retryDelaySeconds"]) assert.equal(field in image, false);
 });
 
-test("prompt cache settings round trip through the shared model editor state", () => {
+test("prompt cache settings stay internal and are not exposed by the editor payload", () => {
   const saved = {
     provider: "ai2api",
     protocol: "openai_responses",
@@ -133,10 +133,18 @@ test("prompt cache settings round trip through the shared model editor state", (
   assert.equal(form.promptCacheLayout, "stable_system_v2");
   assert.equal(form.promptCacheScopeId, "codex-pool-a");
   const config = state.modelConfig(form, "saved", null);
-  assert.equal(config.promptCacheCapability, "ai2api_codex");
-  assert.equal(config.promptCacheLayout, "stable_system_v2");
-  assert.equal(config.promptCacheScopeId, "codex-pool-a");
-  assert.equal(state.modelConfig({ ...form, promptCacheScopeId: "" }, "saved", null).promptCacheScopeId, "");
+  assert.equal("promptCacheCapability" in config, false);
+  assert.equal("promptCacheLayout" in config, false);
+  assert.equal("promptCacheScopeId" in config, false);
+});
+
+test("prompt cache controls are absent from the shared and illustration model editors", async () => {
+  const [app, editor] = await Promise.all([
+    readFile(new URL("../src/App.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/illustrations/model-editor.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.doesNotMatch(app, /Prompt Cache 能力|Prompt Cache Prompt 布局|Prompt Cache Scope/);
+  assert.doesNotMatch(editor, /Prompt Cache 能力|Prompt Cache Prompt 布局|Prompt Cache Scope/);
 });
 
 test("both retained catalog actions route all model kinds into the shared editor", async () => {

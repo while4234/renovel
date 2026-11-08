@@ -170,7 +170,7 @@ test("legacy chapter navigation fallback keeps illustration order and replaces p
   const browser = await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});
   t.after(()=>browser.close());
   const page = await browser.newPage();
-  await page.setContent('<div class="stage-main-view"><h2 class="chapter-title"></h2><span class="source-tag"></span><div class="prose-content">旧章</div></div>');
+  await page.setContent('<div class="stage-main-view"><h2 class="chapter-title"></h2><span class="source-tag"></span><div class="stage-content-scroll" style="height:100px;overflow:auto"><div class="prose-content" style="min-height:1200px">旧章</div></div></div>');
   await page.addScriptTag({content:`
     const parentWindow=window,roleText=element=>element?.textContent||'',syncMergeReader=()=>{};
     // Load the production reader state and helpers as one unit, including
@@ -187,6 +187,18 @@ test("legacy chapter navigation fallback keeps illustration order and replaces p
   assert.equal(await page.locator('figure,.renovel-illustration-warning').count(),0);
   assert.equal(await page.locator('.source-tag').innerText(),'AI改写');
   assert.equal(await page.locator('.stage-main-view').getAttribute('data-renovel-reader-chapter-id'),'chapter-3');
+
+  // A background rewrite completion can cause the same selected chapter to
+  // be rendered again. The reader must keep the user's position in that
+  // chapter instead of applying the chapter-change reset.
+  await page.evaluate(() => {
+    const scroll = document.querySelector('.stage-content-scroll');
+    scroll.scrollTop = 180;
+    window.savedReaderScroll = scroll.scrollTop;
+  });
+  await page.evaluate(() => window.renderFallback({ content: '同章刷新后的正文', source: 'rewrite' }, { id: 'chapter-3', title: '第四章' }));
+  await page.waitForTimeout(220);
+  assert.equal(await page.locator('.stage-content-scroll').evaluate(element => element.scrollTop), await page.evaluate(() => window.savedReaderScroll));
 });
 
 test("merged reader removes only a confirmed placement, retries failure, and prevents duplicate deletion", {skip:!chromium}, async t => {

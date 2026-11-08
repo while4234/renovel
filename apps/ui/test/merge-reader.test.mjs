@@ -524,3 +524,16 @@ test("merge reader persists the last chapter and restores it after a reopen", as
   assert.match(bridge, /storage\.getItem/);
   assert.match(bridge, /storage\.setItem/);
 });
+
+test("merge reader keeps the active chapter and scroll position across background refreshes", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+  assert.match(bridge, /lastMismatchKey/);
+  assert.match(bridge, /mergeReaderContentState\.loading/);
+  assert.match(bridge, /function mergeReaderCaptureContentScroll/);
+  assert.match(bridge, /function mergeReaderRestoreContentScroll/);
+  assert.match(bridge, /mergeReaderScrollMemory/);
+  assert.match(bridge, /installMergeReaderScrollMemory/);
+  assert.match(bridge, /selector: entry\.selector/);
+  assert.match(bridge, /previousChapterId && previousChapterId === renderedChapterId/);
+  assert.match(bridge, /stage-content-scroll, \.stage-content-box, \.stage-main-view/);
+});

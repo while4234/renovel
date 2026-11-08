@@ -6247,9 +6247,6 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "timeoutSeconds": config.get("timeoutSeconds").or_else(|| config.get("timeout_seconds")).and_then(serde_json::Value::as_u64).unwrap_or(300),
         "retryDelaySeconds": config.get("retryDelaySeconds").or_else(|| config.get("retry_delay_seconds")).or_else(|| config.get("retryDelay")).and_then(serde_json::Value::as_u64).unwrap_or(5).min(3_600),
         "allowInsecureHttp": config.get("allowInsecureHttp").or_else(|| config.get("allow_insecure_http")).and_then(serde_json::Value::as_bool).unwrap_or(false),
-        "promptCacheCapability": config.get("promptCacheCapability").or_else(|| config.get("prompt_cache_capability")).cloned().unwrap_or_else(|| json!("disabled")),
-        "promptCacheLayout": config.get("promptCacheLayout").or_else(|| config.get("prompt_cache_layout")).cloned().unwrap_or_else(|| json!("legacy")),
-        "promptCacheScopeId": config.get("promptCacheScopeId").or_else(|| config.get("prompt_cache_scope_id")).cloned(),
         "completionRoute": config.get("completionRoute").or_else(|| config.get("completion_route")),
         "modelsRoute": config.get("modelsRoute").or_else(|| config.get("models_route")),
         "reasoning": reasoning,
@@ -6266,6 +6263,48 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "revision": record.model.revision,
         "configHash": record.config_hash,
     })
+}
+
+fn is_ai2api_cache_target(provider: &str, display_name: &str, base_url: &str) -> bool {
+    let identity = format!("{provider} {display_name} {base_url}").to_ascii_lowercase();
+    identity.contains("ai2api")
+        || identity.contains("reprise-gorgeous-undocked.ngrok-free.dev")
+        || identity.contains("stroller-robust-video.ngrok-free.dev")
+}
+
+fn internal_prompt_cache_settings(
+    provider: &str,
+    display_name: &str,
+    base_url: &str,
+    model_id: &str,
+    _protocol: Protocol,
+    configured_capability: PromptCacheCapability,
+    configured_layout: PromptCacheLayout,
+    configured_scope: Option<String>,
+) -> (PromptCacheCapability, PromptCacheLayout, Option<String>) {
+    if !is_ai2api_cache_target(provider, display_name, base_url) {
+        return (configured_capability, configured_layout, configured_scope);
+    }
+
+    // The private AI2API deployment is the only gateway that receives the
+    // internal cache identity.  Grok uses its conversation adapter; the
+    // remaining text models use the Codex-compatible identity path.  Keep
+    // this policy server-side so every desktop, Android and Web client gets
+    // the same behavior without exposing provider cache controls.
+    let model_lower = model_id.to_ascii_lowercase();
+    let capability = if model_lower.contains("grok") {
+        PromptCacheCapability::Ai2ApiGrokCli
+    } else {
+        PromptCacheCapability::Ai2ApiCodex
+    };
+    // The provider UUID, revision and credential reference already isolate
+    // accounts.  This opaque namespace keeps legacy user-entered scope IDs
+    // from changing the internal default and is never sent to the gateway.
+    (
+        capability,
+        PromptCacheLayout::StableSystemV2,
+        Some("renovel-ai2api-default-v1".to_owned()),
+    )
 }
 
 fn provider_client_for_record(
@@ -6411,6 +6450,35 @@ fn provider_client_for_record_with_config(
         .map(str::to_owned)
         .or_else(|| record.credential_ref.clone())
         .ok_or(ProviderError::MissingCredential)?;
+    let configured_prompt_cache_capability = config
+        .get("promptCacheCapability")
+        .or_else(|| config.get("prompt_cache_capability"))
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let configured_prompt_cache_layout = config
+        .get("promptCacheLayout")
+        .or_else(|| config.get("prompt_cache_layout"))
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let configured_prompt_cache_scope = config
+        .get("promptCacheScopeId")
+        .or_else(|| config.get("prompt_cache_scope_id"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
+    let (prompt_cache_capability, prompt_cache_layout, prompt_cache_scope_id) =
+        internal_prompt_cache_settings(
+            &record.model.provider,
+            &record.model.display_name,
+            base_url,
+            &record.model.model_id,
+            protocol,
+            configured_prompt_cache_capability,
+            configured_prompt_cache_layout,
+            configured_prompt_cache_scope,
+        );
     let provider = ProviderConfig {
         id: record.model.id,
         display_name: record.model.display_name.clone(),
@@ -6438,24 +6506,9 @@ fn provider_client_for_record_with_config(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(300)
             .max(1),
-        prompt_cache_capability: config
-            .get("promptCacheCapability")
-            .or_else(|| config.get("prompt_cache_capability"))
-            .cloned()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default(),
-        prompt_cache_layout: config
-            .get("promptCacheLayout")
-            .or_else(|| config.get("prompt_cache_layout"))
-            .cloned()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default(),
-        prompt_cache_scope_id: config
-            .get("promptCacheScopeId")
-            .or_else(|| config.get("prompt_cache_scope_id"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_owned),
+        prompt_cache_capability,
+        prompt_cache_layout,
+        prompt_cache_scope_id,
         revision: record.model.revision,
     };
     ProviderClient::new(provider, Arc::clone(secrets))
@@ -8188,6 +8241,49 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn private_ai2api_prompt_cache_policy_is_internal_and_model_aware() {
+        let (codex, layout, scope) = internal_prompt_cache_settings(
+            "custom",
+            "AI2API",
+            "http://127.0.0.1:8787/v1",
+            "gpt-5.6-sol",
+            Protocol::OpenAiResponses,
+            PromptCacheCapability::Disabled,
+            PromptCacheLayout::Legacy,
+            Some("user-entered-scope".to_owned()),
+        );
+        assert_eq!(codex, PromptCacheCapability::Ai2ApiCodex);
+        assert_eq!(layout, PromptCacheLayout::StableSystemV2);
+        assert_eq!(scope.as_deref(), Some("renovel-ai2api-default-v1"));
+
+        let (grok, _, _) = internal_prompt_cache_settings(
+            "custom",
+            "我的中转",
+            "https://reprise-gorgeous-undocked.ngrok-free.dev/v1",
+            "grok-4.6",
+            Protocol::OpenAiChatCompletions,
+            PromptCacheCapability::Disabled,
+            PromptCacheLayout::Legacy,
+            None,
+        );
+        assert_eq!(grok, PromptCacheCapability::Ai2ApiGrokCli);
+
+        let (other, other_layout, other_scope) = internal_prompt_cache_settings(
+            "custom",
+            "普通兼容网关",
+            "https://example.test/v1",
+            "gpt-4o-mini",
+            Protocol::OpenAiChatCompletions,
+            PromptCacheCapability::Disabled,
+            PromptCacheLayout::Legacy,
+            None,
+        );
+        assert_eq!(other, PromptCacheCapability::Disabled);
+        assert_eq!(other_layout, PromptCacheLayout::Legacy);
+        assert_eq!(other_scope, None);
     }
 
     #[test]

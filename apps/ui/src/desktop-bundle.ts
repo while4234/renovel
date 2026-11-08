@@ -27,9 +27,6 @@ export type DesktopBundleModel = {
   timeout: number;
   retryDelaySeconds: number;
   reasoning?: "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
-  promptCacheCapability?: "disabled" | "ai2api_codex" | "ai2api_grok_cli" | "openai_native";
-  promptCacheLayout?: "legacy" | "stable_system_v2";
-  promptCacheScopeId?: string;
   apiKey: string;
 };
 
@@ -93,9 +90,6 @@ function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundl
     if (typeof model.modelId !== "string" || !model.modelId.trim() || typeof model.provider !== "string" || !model.provider.trim()) throw new Error("电脑配置包包含无效模型");
     if (!["openai_chat_completions", "openai_responses", "anthropic_messages", "openai_images"].includes(String(model.protocol))) throw new Error("电脑配置包包含不支持的模型协议");
     if (current && model.modelKind !== undefined && model.modelKind !== bundleModelKind(model)) throw new Error("电脑配置包中的模型类型与协议不一致");
-    if (model.promptCacheCapability !== undefined && !["disabled", "ai2api_codex", "ai2api_grok_cli", "openai_native"].includes(String(model.promptCacheCapability))) throw new Error("电脑配置包包含不支持的 Prompt Cache 能力");
-    if (model.promptCacheLayout !== undefined && !["legacy", "stable_system_v2"].includes(String(model.promptCacheLayout))) throw new Error("电脑配置包包含不支持的 Prompt Cache 布局");
-    if (model.promptCacheScopeId !== undefined && typeof model.promptCacheScopeId !== "string") throw new Error("电脑配置包包含无效的 Prompt Cache Scope");
   }
   let defaults: DesktopBundleDefaults | undefined;
   if (payload.defaults !== undefined) {
