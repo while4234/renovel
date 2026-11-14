@@ -3,7 +3,7 @@
 - Added an application-owned rewrite prompt section in `apps/server/src/lib.rs` that keeps the Haruki identity, performs internal fact/window checks without requesting or emitting private chain-of-thought, removes Tavern/RP output assumptions, and requires only source-bound `replacements[].windowId/replacement` JSON.
 - Applied the section to both legacy and StableSystemV2 rewrite prompt layouts. Updated the prompt-order and legacy wire-compatibility tests.
 - Validation: `npm.cmd run check:ci` passed (UI 400 passed / 138 skipped, skin 26 passed, full Rust workspace and production UI/server build passed); targeted rewrite tests and `git diff --check` passed. No native package or installed acceptance was required for this server-only prompt contract change.
-- Source commit: `5e693df` (`fix: adapt rewrite thinking control to renovel`).
+- Source commit: `d3bb11a` (`fix: adapt rewrite thinking control to renovel`).
 
 # 2026-11-15 — queued rewrite promotion and illustration prompt-model selection
 
