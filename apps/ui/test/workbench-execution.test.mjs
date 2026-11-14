@@ -489,6 +489,44 @@ test("rewrite stage hydrates the published body from a summary-only workspace", 
   assert.equal(chapter?.stageStatus?.[4]?.status, "completed");
 });
 
+test("durable failed scene progress remains visible after a cold workspace read", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const requestJson = async (url) => {
+    if (url === "/api/projects/project-durable-failure/settings") return { settings: settings() };
+    if (url.startsWith("/api/projects/project-durable-failure/workspace")) {
+      return {
+        project: { id: "project-durable-failure", name: "失败场景可见性", status: "pending", currentStage: 4 },
+        snapshot: { configJson: "{}" },
+        chapters: [{
+          id: "chapter-0",
+          title: "失败章节",
+          order: 0,
+          text: "原文正文",
+          needsRewrite: false,
+          summary: summary("succeeded"),
+          rewriteScenes: { total: 3, succeeded: 1, failed: 1, running: 0, pending: 1, message: "provider fixture failure" },
+          rewriteFailure: { failed: 1, message: "provider fixture failure" },
+        }],
+      };
+    }
+    throw new Error(`unexpected fake backend request: ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+  const result = await bridge.invoke("list_chapters", { projectId: "project-durable-failure" });
+  const chapter = result.data?.chapters?.[0];
+  assert.equal(result.success, true);
+  assert.equal(chapter?.needsRewrite, true);
+  assert.equal(chapter?.stageStatus?.[4]?.status, "error");
+  assert.equal(chapter?.rewriteScenes?.failed, 1);
+  assert.equal(chapter?.rewriteFailure?.message, "provider fixture failure");
+  assert.equal(chapter?.stageStatus?.[4]?.errorInfo, "provider fixture failure");
+});
+
 test("chapter scene annotations preserve every legacy rewrite suggestion", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   globalThis.window ??= { location: { origin: "http://renovel.test" } };

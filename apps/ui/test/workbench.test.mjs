@@ -756,8 +756,12 @@ test("technical retry excludes too-short rewrite results", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
   assert.match(bridge, /const TECHNICAL_REWRITE_FAILURE_STATUSES = new Set/);
+  assert.match(bridge, /function chapterHasDurableRewriteFailure/);
+  assert.match(bridge, /rewriteScenes: Object\.keys\(rewriteScenes\)/);
+  assert.match(bridge, /qualityShortfall \|\| hasDurableRewriteFailure/);
   assert.match(bridge, /return TECHNICAL_REWRITE_FAILURE_STATUSES\.has\(status\) && qualityStatus !== "too_short"/);
-  assert.match(bridge, /if \(isTechnicalRewriteFailure\(rewrite\)\) requestedIds\.add\(chapterId\)/);
+  assert.match(bridge, /if \(isTechnicalRewriteFailure\(rewrite, chapter\)\) requestedIds\.add\(chapterId\)/);
+  assert.match(bridge, /isTechnicalRewriteFailure\(record\(chapter\.currentRewrite \?\? chapter\.current_rewrite\), chapter\)/);
   assert.match(bridge, /content_filter/);
   assert.match(progress, /g\.needsRewrite&&!isQualityTooShort\(h\.currentProject,g\)&&g\.stageStatus\?\.\[4\]\?\.status===x\.ERROR/);
 });

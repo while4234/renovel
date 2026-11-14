@@ -853,7 +853,20 @@ const TECHNICAL_REWRITE_FAILURE_STATUSES = new Set([
   "stale",
 ]);
 
-function isTechnicalRewriteFailure(rewrite: Record<string, unknown>): boolean {
+function rewriteSceneProgress(chapter: Record<string, unknown>): Record<string, unknown> {
+  return record(chapter.rewriteScenes ?? chapter.rewrite_scenes);
+}
+
+function chapterHasDurableRewriteFailure(chapter: Record<string, unknown>): boolean {
+  const scenes = rewriteSceneProgress(chapter);
+  const failure = record(chapter.rewriteFailure ?? chapter.rewrite_failure);
+  const failed = numberValue(scenes.failed ?? scenes.failedScenes ?? failure.failed, 0);
+  if (failed > 0) return true;
+  return TECHNICAL_REWRITE_FAILURE_STATUSES.has(stringValue(failure.status).toLowerCase());
+}
+
+function isTechnicalRewriteFailure(rewrite: Record<string, unknown>, chapter?: Record<string, unknown>): boolean {
+  if (chapter && chapterHasDurableRewriteFailure(chapter)) return true;
   const status = stringValue(rewrite.status).toLowerCase();
   const qualityStatus = stringValue(rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
   // Quality rejection is a completed model response. It belongs to the
@@ -1146,6 +1159,9 @@ function legacyChapter(
   // summary and scene identification have supplied an explicit decision.
   const qualityEvaluation = record(rewrite.qualityEvaluation ?? rewrite.quality_evaluation ?? rewrite.evaluation ?? rewrite.quality);
   const qualityStatus = stringValue(qualityEvaluation.status ?? rewrite.qualityStatus ?? rewrite.quality_status).toLowerCase();
+  const rewriteScenes = rewriteSceneProgress(chapter);
+  const rewriteFailure = record(chapter.rewriteFailure ?? chapter.rewrite_failure);
+  const hasDurableRewriteFailure = chapterHasDurableRewriteFailure(chapter);
   const qualityConfigChanged = Boolean(
     qualityEvaluation.configChanged
       ?? qualityEvaluation.config_changed
@@ -1172,15 +1188,20 @@ function legacyChapter(
   const targetDelta = numberValue(qualityEvaluation.targetDelta ?? qualityEvaluation.target_delta ?? rewrite.targetDelta ?? rewrite.target_delta, 0);
   const qualityMetric = stringValue(qualityEvaluation.metricVersion ?? qualityEvaluation.metric_version, qualityMetricVersion);
   const rewriteStatus = stringValue(rewrite.status).toLowerCase();
-  const rewriteError = stringValue(rewrite.error ?? rewrite.errorInfo ?? rewrite.error_info);
+  const rewriteError = stringValue(
+    rewrite.error ?? rewrite.errorInfo ?? rewrite.error_info,
+    stringValue(rewriteFailure.message),
+  );
   // A quality-rejected candidate is still a rewrite task that must remain in
   // the legacy queue. The bundle hides chapters without needsRewrite, so
   // deriving this only from scene identification made too-short candidates
   // disappear from the badge, statistics, and bulk retry action.
   const qualityShortfall = qualityStatus === "too_short";
   const needsRewrite = !summarySkipped && (hasSummary
-    ? (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
-    : (typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : false));
+    ? ((typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : hasRewriteReason)
+      || qualityShortfall || hasDurableRewriteFailure)
+    : ((typeof rawNeedsRewrite === "boolean" ? rawNeedsRewrite : false)
+      || qualityShortfall || hasDurableRewriteFailure));
   const categoryById = new Map(
     categories
       .map((category) => [categoryEntryId(category), category] as const)
@@ -1257,7 +1278,7 @@ function legacyChapter(
       ? { status: "completed", ignored: true, skipReason: "summary_failed_keep_original" }
       : { status: unresolvedMarkers.length ? "error" : stageCompleted(identificationStatus) && identificationStage === "completed" ? "completed" : identificationStage, ...(locationError || identificationStage === "error" && errorMessage ? { errorInfo: locationError || errorMessage, errorCode: locationError ? "SCENE_LOCATION_REPAIR_REQUIRED" : errorKind } : {}) },
     4: {
-      status: rewriteTextAvailable || text !== original ? "completed" : ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
+      status: rewriteTextAvailable || text !== original ? "completed" : hasDurableRewriteFailure || ["failed", "error", "cancelled", "stale"].includes(rewriteStatus) ? "error" : "pending",
       ...(qualityStatus ? { qualityStatus } : {}),
       qualityMetricVersion: qualityMetric,
       originalCount,
@@ -1298,6 +1319,8 @@ function legacyChapter(
       configChangeReason: qualityConfigChangeReason || null,
     },
     rewriteStatus: rewriteStatus || null,
+    rewriteScenes: Object.keys(rewriteScenes).length > 0 ? rewriteScenes : null,
+    rewriteFailure: Object.keys(rewriteFailure).length > 0 ? rewriteFailure : null,
     ignored: summarySkipped || chapter.ignored === true,
     summarySkipped,
     summaryStatus,
@@ -1467,7 +1490,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     hydrateRewriteResumeState(projectId);
     const rewrite = record(raw.currentRewrite);
     const summary = record(raw.summary);
-    const version = JSON.stringify([record(workspace.source).hash, record(workspace.split).revision, raw.sourceHash, rewrite.id, rewrite.resultHash, rewrite.qualityStatus, rewrite.qualityConfigChanged, summary.id, summary.revision, summary.summaryStatus, summary.identificationStatus, skipped.has(stringValue(raw.id))]);
+    const version = JSON.stringify([record(workspace.source).hash, record(workspace.split).revision, raw.sourceHash, rewrite.id, rewrite.resultHash, rewrite.qualityStatus, rewrite.qualityConfigChanged, raw.rewriteScenes, raw.rewriteFailure, summary.id, summary.revision, summary.summaryStatus, summary.identificationStatus, skipped.has(stringValue(raw.id))]);
     const key = `${projectId}:${stringValue(raw.id)}`;
     const chapter = applyRewriteOutcome(projectId, legacyChapter(raw, categories, skipped));
     const saved = chapterDetails.get(key);
@@ -4557,7 +4580,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             }
             const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
             for (const chapter of (Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record)) {
-              if (isTechnicalRewriteFailure(record(chapter.currentRewrite ?? chapter.current_rewrite))) requestedIds.add(stringValue(chapter.id));
+              if (isTechnicalRewriteFailure(record(chapter.currentRewrite ?? chapter.current_rewrite), chapter)) requestedIds.add(stringValue(chapter.id));
             }
             if (requestedIds.size === 0) return failure("没有可重试的改写章节，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
           }
@@ -4755,7 +4778,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const chapterId = stringValue(chapter.id);
               if (!chapterId) continue;
               const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
-              if (isTechnicalRewriteFailure(rewrite)) requestedIds.add(chapterId);
+              if (isTechnicalRewriteFailure(rewrite, chapter)) requestedIds.add(chapterId);
             }
           } catch {
             // Preserve explicit IDs when a workspace refresh races this read.

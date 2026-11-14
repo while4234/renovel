@@ -25,7 +25,7 @@ use renovel_providers::{
     PromptCacheRequest, Protocol, ProviderClient, ProviderConfig, ProviderError, ProviderRequest,
     ReasoningEffort, SecretStore, SecretValue,
 };
-use renovel_storage::{RewriteCheckpointUpsert, Storage};
+use renovel_storage::{RewriteActivity, RewriteCheckpointUpsert, Storage};
 use renovel_templates::{
     ConflictStrategy, TemplateDocument, TemplateError, TemplateFormat, TemplateManager,
     parse_template,
@@ -702,6 +702,81 @@ fn rewrite_status_is_complete(status: &str) -> bool {
         status.to_ascii_lowercase().as_str(),
         "completed" | "succeeded" | "passed" | "current"
     )
+}
+
+fn rewrite_checkpoint_is_failure(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "failed"
+            | "error"
+            | "refused"
+            | "truncated"
+            | "empty"
+            | "json_error"
+            | "schema_error"
+            | "context_budget_exceeded"
+            | "provider_error"
+            | "timeout"
+            | "cancelled"
+            | "stale"
+    )
+}
+
+fn rewrite_checkpoint_is_success(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "succeeded" | "completed" | "published" | "valid" | "reused"
+    )
+}
+
+/// Compact, source-safe rewrite checkpoint statistics for the chapter index.
+/// Replacement text and provider inputs stay in the dedicated checkpoint
+/// endpoint; the index only needs enough durable state to render pagination,
+/// failures, and the retry affordance after a cold restart.
+fn rewrite_activity_summary(rows: &[&RewriteActivity]) -> serde_json::Value {
+    let allocation = rows.iter().find(|row| row.kind == "allocation");
+    let scene_rows = rows
+        .iter()
+        .filter(|row| row.kind == "scene")
+        .collect::<Vec<_>>();
+    let succeeded = scene_rows
+        .iter()
+        .filter(|row| rewrite_checkpoint_is_success(&row.status))
+        .count();
+    let failed = rows
+        .iter()
+        .filter(|row| rewrite_checkpoint_is_failure(&row.status))
+        .count();
+    let running = rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.status.to_ascii_lowercase().as_str(),
+                "running" | "processing"
+            )
+        })
+        .count();
+    let total = allocation
+        .map(|row| row.window_ids.len())
+        .unwrap_or_default()
+        .max(scene_rows.len())
+        .max(succeeded + failed + running);
+    let pending = total.saturating_sub(succeeded + failed + running);
+    let message = rows
+        .iter()
+        .find(|row| rewrite_checkpoint_is_failure(&row.status))
+        .and_then(|row| row.error.as_ref())
+        .and_then(|error| error.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    json!({
+        "total": total,
+        "succeeded": succeeded,
+        "failed": failed,
+        "running": running,
+        "pending": pending,
+        "message": message,
+    })
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -4619,6 +4694,21 @@ fn build_project_workspace(
                     .into_iter()
                     .map(|revision| (revision.chapter_id.clone(), revision))
                     .collect::<HashMap<_, _>>();
+                let rewrite_activity = storage
+                    .rewrite_activity(
+                        snapshot.project_id,
+                        snapshot.source_id,
+                        snapshot.source_revision,
+                        snapshot.split_revision,
+                    )
+                    .unwrap_or_default();
+                let rewrite_activity_by_chapter = rewrite_activity.iter().fold(
+                    HashMap::<&str, Vec<&RewriteActivity>>::new(),
+                    |mut rows, row| {
+                        rows.entry(row.chapter_id.as_str()).or_default().push(row);
+                        rows
+                    },
+                );
                 let summary_by_chapter = summary_chapters
                     .iter()
                     .map(|task| (task.chapter_id.as_str(), task))
@@ -4638,10 +4728,16 @@ fn build_project_workspace(
                             return true;
                         }
                         let task = summary_by_chapter.get(chapter.id.as_str()).copied();
-                        let needs_rewrite = task
+                        let summary_needs_rewrite = task
                             .and_then(|task| summary_availability.get(&task.id))
                             .map(|availability| availability.2)
                             .unwrap_or(false);
+                        let has_current_rewrite =
+                            current_rewrites.get(&chapter.id).is_some_and(|revision| {
+                                revision.split_revision == snapshot.split_revision
+                            });
+                        let has_rewrite_activity =
+                            rewrite_activity_by_chapter.contains_key(chapter.id.as_str());
                         match stage {
                             // Summary and identification are review surfaces:
                             // keep every chapter in the navigation so an
@@ -4652,7 +4748,9 @@ fn build_project_workspace(
                             // by scene identification. Keep terminal rewrite
                             // rows in the result so an older project's
                             // completed output remains visible and reviewable.
-                            4 => needs_rewrite,
+                            4 => {
+                                summary_needs_rewrite || has_current_rewrite || has_rewrite_activity
+                            }
                             _ => true,
                         }
                     })
@@ -4687,6 +4785,9 @@ fn build_project_workspace(
                                         .unwrap_or(false),
                                     4 => current_rewrites
                                         .get(&chapter.id)
+                                        .filter(|revision| {
+                                            revision.split_revision == snapshot.split_revision
+                                        })
                                         .map(|revision| {
                                             rewrite_status_is_complete(&revision.status)
                                         })
@@ -4730,6 +4831,19 @@ fn build_project_workspace(
                         let original = if query.progress_only || index_view { String::new() } else { storage.read_split_chapter_text(node).unwrap_or_default() };
                         let current = current_rewrites.get(&chapter_id)
                             .filter(|revision| revision.split_revision == snapshot.split_revision);
+                        // A failed or partially completed scene batch has no
+                        // published revision yet. Keep its durable summary in
+                        // the index so a restart cannot hide the chapter or
+                        // turn the retry action into a whole-book rerun.
+                        let checkpoint_rows = rewrite_activity_by_chapter
+                            .get(chapter_id.as_str())
+                            .cloned()
+                            .unwrap_or_default();
+                        let checkpoint_summary = if current.is_none() && !checkpoint_rows.is_empty() {
+                            Some(rewrite_activity_summary(&checkpoint_rows))
+                        } else {
+                            None
+                        };
                         let history = if compact_workspace {
                             Vec::new()
                         } else {
@@ -4818,6 +4932,30 @@ fn build_project_workspace(
                                     summary_chapter_payload(storage, chapter, query.progress_only)
                                 }
                             });
+                        let summary_needs_rewrite = summary
+                            .as_ref()
+                            .and_then(|value| value.get("needsRewrite"))
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let quality_shortfall = current
+                            .is_some_and(|revision| revision.quality_status.eq_ignore_ascii_case("too_short"));
+                        let checkpoint_needs_rewrite = checkpoint_summary
+                            .as_ref()
+                            .and_then(|value| value.get("failed"))
+                            .and_then(serde_json::Value::as_u64)
+                            .is_some_and(|failed| failed > 0);
+                        let needs_rewrite = if summary.is_some()
+                            || quality_shortfall
+                            || checkpoint_summary.is_some()
+                        {
+                            json!(summary_needs_rewrite || quality_shortfall || checkpoint_needs_rewrite)
+                        } else {
+                            serde_json::Value::Null
+                        };
+                        let checkpoint_failure = checkpoint_summary.as_ref().and_then(|value| {
+                            let failed = value.get("failed").and_then(serde_json::Value::as_u64).unwrap_or_default();
+                            (failed > 0).then(|| value.clone())
+                        });
                         let summary_revision = summary.as_ref().and_then(|value| {
                             value
                                 .get("summaryRevision")
@@ -4844,8 +4982,10 @@ fn build_project_workspace(
                             "byteEnd": node.byte_end,
                             "sourceHash": node.source_hash,
                             "rewriteTextAvailable": current.is_some(),
-                            "needsRewrite": summary.as_ref().and_then(|value| value.get("needsRewrite")).cloned().unwrap_or(serde_json::Value::Null),
+                            "needsRewrite": needs_rewrite,
                             "currentRewrite": current_json,
+                            "rewriteScenes": checkpoint_summary,
+                            "rewriteFailure": checkpoint_failure,
                             "rewriteHistory": revisions,
                             "summary": summary,
                             // The workbench consumes this alias as
@@ -9799,6 +9939,36 @@ mod tests {
             progress["rewriteScenes"],
             json!({"total":3,"succeeded":1,"failed":1,"running":0,"pending":1})
         );
+        let rewrite_page = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/workspace?view=index&page=2&pageSize=1&stage=4",
+                        snapshot.project_id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rewrite_page.status(), StatusCode::OK);
+        let rewrite_page: serde_json::Value = serde_json::from_slice(
+            &to_bytes(rewrite_page.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rewrite_page["chapters"].as_array().unwrap().len(), 1);
+        assert_eq!(rewrite_page["chapters"][0]["id"], "chapter-1");
+        assert_eq!(rewrite_page["chapters"][0]["needsRewrite"], true);
+        assert_eq!(rewrite_page["chapters"][0]["rewriteFailure"]["failed"], 1);
+        assert_eq!(
+            rewrite_page["chapters"][0]["rewriteScenes"],
+            json!({"total":3,"succeeded":1,"failed":1,"running":0,"pending":1,"message":"provider fixture failure"})
+        );
+        assert_eq!(rewrite_page["pageInfo"]["total"], 2);
+        assert_eq!(rewrite_page["pageInfo"]["completed"], 1);
         assert!(
             storage
                 .reset_failed_rewrite_activity(snapshot.project_id, Some(&["unselected".into()]))
