@@ -4373,7 +4373,10 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
       order: 2,
       text: "第二个单章原文",
       needsRewrite: true,
-      currentRewrite: { status: "current", text: "旧的第二个改写正文", qualityStatus: "passed" },
+      // This chapter is already in the ordinary automatic backlog when the
+      // user clicks manual regeneration. The request must promote that
+      // reservation into the FIFO manual lane instead of being acknowledged
+      // as an already queued duplicate.
       summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
       rewriteReason: { scenes: [{ id: "scene-chapter-manual-two" }] },
     },

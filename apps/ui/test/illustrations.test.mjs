@@ -278,19 +278,25 @@ test("prompt action sends one text-draft request and never submits an image job"
   const calls = [];
   const client = new IllustrationClient(async (command, args) => { calls.push({ command, args }); return { success: true, data: { draft: { id: "draft", generatedPrompt: "画面", effectivePrompt: "画面" } } }; });
   const input = state.imageInput("p", "cover", null, state.initialDraft());
-  await client.prompt(input, "request-1", "selected-image-model", "selected-prompt-template");
+  await client.prompt(input, "request-1", "selected-image-model", "selected-prompt-template", "selected-prompt-model");
   assert.equal(calls.length, 1); assert.equal(calls[0].args.path, "/api/projects/p/illustration-prompt-drafts");
   assert.equal(calls[0].args.body.requestId, "request-1"); assert.equal(calls[0].args.body.modelId, undefined);
   assert.equal(calls[0].args.body.imageModelId, "selected-image-model");
+  assert.equal(calls[0].args.body.promptModelId, "selected-prompt-model");
   assert.equal(calls[0].args.body.promptTemplateId, "selected-prompt-template");
 });
 test("single character, scene and cover generation exposes the global prompt template fallback", async () => {
   const panel = await readFile(new URL("../src/illustrations/generation-panel.tsx", import.meta.url), "utf8");
   const settings = await readFile(new URL("../src/illustrations/generation-settings.tsx", import.meta.url), "utf8");
   assert.match(panel, /<PromptTemplateSelector value=\{draft.promptTemplateId/);
+  assert.match(panel, /<PromptModelSelector value=\{draft.promptModelId/);
   assert.match(settings, /生图提示词模板/);
   assert.match(settings, /使用默认生图提示词模板/);
+  assert.match(settings, /提示词模型/);
+  assert.match(settings, /使用默认提示词模型/);
   assert.match(panel, /list_prompt_templates/);
+  assert.match(panel, /list_ai_models/);
+  assert.match(panel, /illustrationPromptModelId/);
   assert.match(panel, /promptTemplateId/);
 });
 test("manual prompt saving uses its own draft endpoint and history deletion announces the tombstone", async () => {

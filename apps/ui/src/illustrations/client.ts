@@ -156,9 +156,9 @@ export class IllustrationClient {
       ? { parameter: resolution.parameter as NonNullable<Capabilities["resolution"]>["parameter"], options: resolution.options.map(item => ({ value: String(asRecord(item).value ?? ""), ...(Array.isArray(asRecord(item).sizes) ? { sizes: asRecord(item).sizes as string[] } : {}) })).filter(option => option.value) } : undefined;
     return { sizes, modes: array(value.modes ?? ["text_to_image", "image_to_image"]) as Capabilities["modes"], maxReferenceImages, ...(resolutionCapability ? { resolution: resolutionCapability } : {}), ...(referenceLimitSource ? { referenceLimitSource } : {}) };
   }
-  async prompt(input: ImageInput, requestId = createRequestId(), imageModelId?: string, promptTemplateId?: string): Promise<PromptDraft> {
+  async prompt(input: ImageInput, requestId = createRequestId(), imageModelId?: string, promptTemplateId?: string, promptModelId?: string): Promise<PromptDraft> {
     const payload = asRecord(await this.request("POST", `/api/projects/${encodeURIComponent(input.projectId)}/illustration-prompt-drafts`, {
-      ...input, requestId, ...(imageModelId ? { imageModelId } : {}), ...(promptTemplateId ? { promptTemplateId } : {}),
+      ...input, requestId, ...(imageModelId ? { imageModelId } : {}), ...(promptModelId ? { promptModelId } : {}), ...(promptTemplateId ? { promptTemplateId } : {}),
     }));
     return (payload.draft ?? payload.promptDraft ?? payload) as unknown as PromptDraft;
   }

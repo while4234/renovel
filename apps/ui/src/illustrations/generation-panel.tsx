@@ -1,4 +1,4 @@
-import { GenerationModeSelector, ImageDimensionFields, ImageStyleSelector, PromptTemplateSelector } from "./generation-settings";
+import { GenerationModeSelector, ImageDimensionFields, ImageStyleSelector, PromptModelSelector, PromptTemplateSelector } from "./generation-settings";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { historyChangeAffectsProject, type IllustrationClient, type ImageJobsChange } from "./client";
 import { IMAGE_JOBS_CHANGED_EVENT } from "./background-job-state";
@@ -13,11 +13,19 @@ import { createRequestId } from "../request-id";
 function loadPreferences(projectId: string): Partial<GeneratorDraft> {
   try {
     const value = JSON.parse(localStorage.getItem(`renovel.illustrations.preferences.v2.${projectId}`) ?? "{}");
-    return { ...(typeof value.requestedSize === "string" ? { requestedSize: value.requestedSize } : {}), ...(typeof value.modelId === "string" ? { modelId: value.modelId } : {}) };
+    return {
+      ...(typeof value.requestedSize === "string" ? { requestedSize: value.requestedSize } : {}),
+      ...(typeof value.modelId === "string" ? { modelId: value.modelId } : {}),
+      ...(typeof value.promptModelId === "string" ? { promptModelId: value.promptModelId } : {}),
+    };
   } catch { return {}; }
 }
 function savePreferences(projectId: string, draft: GeneratorDraft, sizeWasSelected: boolean): void {
-  try { localStorage.setItem(`renovel.illustrations.preferences.v2.${projectId}`, JSON.stringify({ ...(sizeWasSelected ? { requestedSize: draft.requestedSize } : {}), modelId: draft.modelId })); } catch { /* In restricted storage the current session retains the explicit choice. */ }
+  try { localStorage.setItem(`renovel.illustrations.preferences.v2.${projectId}`, JSON.stringify({
+    ...(sizeWasSelected ? { requestedSize: draft.requestedSize } : {}),
+    modelId: draft.modelId,
+    ...(draft.promptModelId ? { promptModelId: draft.promptModelId } : {}),
+  })); } catch { /* In restricted storage the current session retains the explicit choice. */ }
 }
 export interface DraftHistorySource { sourceJobId?: string; sourcePromptDraftId?: string | null }
 type PromptTemplateOption = { id: string; name: string };
@@ -50,6 +58,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
       : withPrimaryPortraits({ ...value, participantCharacterIds: selection.selectedIds }, characters, workspace.assets);
   });
   const [caps, setCaps] = useState<Capabilities>({ sizes: [], modes: [] });
+  const [promptModels, setPromptModels] = useState<PromptTemplateOption[]>([]);
   const [promptTemplates, setPromptTemplates] = useState<PromptTemplateOption[]>([]);
   const [capError, setCapError] = useState("");
   const [promptBusy, setPromptBusy] = useState(false);
@@ -66,6 +75,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   const savedSceneKey = useRef(scene?.draft?.charactersConfirmed ? JSON.stringify([savedSceneInstructions(scene), scene.draft.characterIds]) : "");
   const promptRequestId = useRef("");
   const modelEdited = useRef(false);
+  const promptModelEdited = useRef(false);
   const preferPortraitForModel = useRef(false);
   const sizeEdited = useRef(Boolean(loadPreferences(projectId).requestedSize || savedDraft?.requestedSize || initialJob?.request.requestedSize));
   const submitting = useRef(false);
@@ -135,6 +145,42 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   }, [client, projectId]);
   useEffect(() => {
     let active = true;
+    void Promise.all([
+      client.command<{ models?: unknown[] }>("list_ai_models"),
+      client.command<{ defaults?: { illustrationPromptModelId?: string } }>("get_global_defaults"),
+    ]).then(([catalog, defaults]) => {
+      if (!active) return;
+      const options = (Array.isArray(catalog.models) ? catalog.models : [])
+        .filter(item => {
+          const record = item && typeof item === "object" ? item as Record<string, unknown> : {};
+          const provider = String(record.provider ?? "").toLowerCase();
+          const protocol = String(record.protocol ?? "").toLowerCase();
+          return record.modelKind !== "image" && provider !== "custom_image" && protocol !== "openai_images";
+        })
+        .map(item => {
+          const record = item && typeof item === "object" ? item as Record<string, unknown> : {};
+          const id = typeof record.id === "string" ? record.id : "";
+          const name = typeof record.displayName === "string" && record.displayName.trim()
+            ? record.displayName
+            : typeof record.name === "string" && record.name.trim()
+              ? record.name
+              : typeof record.model === "string" && record.model.trim()
+                ? record.model
+                : id;
+          return { id, name };
+        })
+        .filter(item => item.id);
+      setPromptModels(options);
+      if (promptModelEdited.current || currentDraft.current.promptModelId) return;
+      const defaultId = defaults.defaults?.illustrationPromptModelId;
+      if (defaultId && options.some(option => option.id === defaultId)) {
+        setDraft(value => ({ ...value, promptModelId: defaultId }));
+      }
+    }).catch(() => { if (active) setPromptModels([]); });
+    return () => { active = false; };
+  }, [client, projectId]);
+  useEffect(() => {
+    let active = true;
     void client.command<{ templates?: unknown[] }>("list_prompt_templates").then(payload => {
       if (!active) return;
       const rows = Array.isArray(payload.templates) ? payload.templates : [];
@@ -173,6 +219,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
       modelEdited.current = true;
       preferPortraitForModel.current = patch.modelId !== draft.modelId;
     }
+    if (patch.promptModelId !== undefined) promptModelEdited.current = true;
     if (patch.requestedSize !== undefined) sizeEdited.current = true;
     guard.current.edit(); setError("");
     setDraft(value => ({ ...value, ...patch, ...(resetPrompt ? { effectivePrompt: "", promptDraft: null } : {}) }));
@@ -206,7 +253,13 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     try {
       await saveScene();
       if (!guard.current.accepts(ticket)) return;
-      const result = await client.prompt({ ...imageInput(projectId, purpose, targetId, draft), contextRevision: null }, requestId, draft.modelId, draft.promptTemplateId ?? undefined);
+      const result = await client.prompt(
+        { ...imageInput(projectId, purpose, targetId, draft), contextRevision: null },
+        requestId,
+        draft.modelId,
+        draft.promptTemplateId ?? undefined,
+        draft.promptModelId ?? undefined,
+      );
       if (!mounted.current) return;
       if (guard.current.accepts(ticket) && !removedDrafts.current.has(result.id)) {
         sourcePromptId.current = result.id; sourceJobId.current = undefined;
@@ -299,6 +352,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     {!sceneReady ? <Notice>当前场景的原文位置需要确认。请先在“识别待处理”阶段完成定位，再回来生成插图。</Notice> : null}
     <GenerationModeSelector mode={draft.mode} onChange={mode => { if (mode === draft.mode) return; stopPrompt(); guard.current.edit(); setDraft(value => { const next = changeMode(value, mode); return purpose === "scene" ? withPrimaryPortraits(next, characters, assets) : next; }); }} />
     <ImageDimensionFields models={workspace.models} modelId={draft.modelId} size={draft.requestedSize} sizes={sizes} resolution={draft.resolution ?? ""} resolutions={resolutions} onModel={modelId => update({ modelId })} onSize={requestedSize => update({ requestedSize }, true)} onResolution={resolution => { stopPrompt(); update({ resolution, requestedSize: sizeForNewResolution(caps, draft.requestedSize, resolution) }, true); }} />
+    <PromptModelSelector value={draft.promptModelId ?? ""} options={promptModels} onChange={id => update({ promptModelId: id || null }, true)} />
     <PromptTemplateSelector value={draft.promptTemplateId ?? ""} options={promptTemplates} onChange={id => update({ promptTemplateId: id || null }, true)} />
     <p className="ri-hint">支持选择分辨率的模型默认使用最低档位；切换模型后会重新选择最低档位。</p>
     <p className="ri-hint">切换模型时优先选择竖屏 2:3，不支持时自动选择其他可用比例。所选比例和尺寸将一并带入提示词与生图请求；修改尺寸后请重新起草提示词。</p>
@@ -323,7 +377,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
     </section> : null}
     <label className="ri-field"><span>{purpose === "scene" ? "场景生成要求（可选）" : "生成要求（可选）"}</span><textarea rows={3} value={draft.userInstructions} onChange={event => update({ userInstructions: event.target.value }, true)} placeholder="补充构图、服饰、动作或希望修改的内容" /></label>
     <p className="ri-hint">生成要求会保存在当前设备的草稿中，不修改已识别场景。文生图和图生图都会先使用当前提示词模板的改写规则，再叠加本次补充；这些要求优先于剧情设定。图生图不重复描述参考图角色的静态外貌，角色立绘默认沿用参考图表情；场景插画会按剧情和高优先级改写要求描述表情，模板可以修改或禁止表情，模型会按规则处理。未绑定参考图的路人等角色仍可按剧情描述外貌。</p>
-    <div className="ri-prompt-heading"><div><h3>生成提示词</h3><p className="ri-hint">使用全局“提示词默认模型”起草，生成后可以继续编辑。可在模型配置中单独设置。</p></div><button type="button" disabled={!canPrompt} onClick={() => void createPrompt()}>{promptBusy ? "正在起草…" : "一键生成提示词"}</button>{promptBusy ? <button type="button" onClick={() => { stopPrompt(); setNotice("已停止等待提示词，当前内容保持不变。"); }}>停止等待</button> : null}</div>
+    <div className="ri-prompt-heading"><div><h3>生成提示词</h3><p className="ri-hint">使用当前提示词模型起草，默认来自模型设置中的“提示词默认模型”；生成后可以继续编辑。</p></div><button type="button" disabled={!canPrompt} onClick={() => void createPrompt()}>{promptBusy ? "正在起草…" : "一键生成提示词"}</button>{promptBusy ? <button type="button" onClick={() => { stopPrompt(); setNotice("已停止等待提示词，当前内容保持不变。"); }}>停止等待</button> : null}</div>
     <label className="ri-field"><span className="ri-sr-only">可编辑的生成提示词</span><textarea rows={7} value={draft.effectivePrompt} onChange={event => update({ effectivePrompt: event.target.value })} placeholder="点击一键生成提示词，或在此输入你希望使用的提示词" /></label>
     {draft.promptDraft ? <p className="ri-hint" role="status">已从 {draft.promptDraft.context.materialCoverage?.availableChapters ?? draft.promptDraft.context.availableChapters ?? draft.promptDraft.context.includedChapters ?? 0} 章资料中选取 {draft.promptDraft.context.materialCoverage?.includedChapters ?? draft.promptDraft.context.includedChapters ?? 0} 章起草 · 草稿修订 {draft.promptDraft.revision}{draft.promptDraft.context.materialCoverage?.compacted ? "。已按本次用途精简资料，原始资料仍保留。" : ""}</p> : null}
     {legacyPrompt ? <Notice>这份历史提示词使用旧版模板。原稿仍可查看和编辑，请重新起草以纳入当前比例和尺寸后再生成。</Notice> : null}

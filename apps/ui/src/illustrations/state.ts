@@ -61,7 +61,7 @@ export function resolveDraftCharacters(draft: GeneratorDraft, redirects: Record<
 export function initialDraft(saved: Partial<GeneratorDraft> = {}): GeneratorDraft {
   const draft: GeneratorDraft = {
     mode: "text_to_image", styleId: "photorealistic", requestedSize: DEFAULT_ILLUSTRATION_SIZE,
-    modelId: "", promptTemplateId: null, userInstructions: "", effectivePrompt: "", promptDraft: null,
+    modelId: "", promptModelId: null, promptTemplateId: null, userInstructions: "", effectivePrompt: "", promptDraft: null,
     referenceAssetIds: [], participantCharacterIds: [], unknownStyleConfirmed: false, ...saved,
   };
   return draft.mode === "image_to_image" ? { ...draft, styleId: null } : draft;

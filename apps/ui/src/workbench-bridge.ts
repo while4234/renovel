@@ -1550,6 +1550,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     forceChapterIds?: Set<string>;
     rewritePriority?: 4 | 5 | 6;
     taskLogs?: Map<string, ActiveTaskLog>;
+    /** Resolves only after the worker has released its project map entry. */
+    completion?: Promise<boolean>;
     modelRequest?: <T>(
       priority: 2 | 3 | 4 | 5 | 6,
       operation: () => Promise<T>,
@@ -4629,12 +4631,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // configured pool. Priority 6 is reserved for this explicit user
             // action and is admitted before retry and ordinary rewrite work.
             const rewriteExecution = rewriteExecutions.get(projectId);
+            // A chapter can already have a scheduler reservation or sit in the
+            // ordinary rewrite backlog when the user clicks “重新改写”.  That
+            // reservation is not a manual request: promote it into the FIFO
+            // user lane instead of acknowledging it as an already-queued
+            // duplicate.  Only a chapter whose worker has actually started is
+            // a duplicate at this point.
             const newIds = new Set([...requestedIds].filter((chapterId) => (
               !automaticExecution.manualRewriteOrder.includes(chapterId)
-              && !automaticExecution.activeTasks.has(`4:${chapterId}`)
-              && !automaticExecution.queuedRewrite.has(`4:${chapterId}`)
               && !rewriteExecution?.activeChapterIds.has(chapterId)
-              && !rewriteExecution?.pendingChapters?.has(chapterId)
             )));
             if (newIds.size === 0) return result({ queued: true, chapterIds: [...requestedIds], alreadyQueued: true, priority: "user" });
             for (const chapterId of newIds) {
@@ -4649,6 +4654,48 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const attempts = rewriteSceneResults.get(projectId);
             const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
             rewriteChapterOutcomes.set(projectId, outcomes);
+            if (rewriteExecution) {
+              rewriteExecution.pendingChapters ??= new Map();
+              rewriteExecution.pendingPriorities ??= new Set();
+              rewriteExecution.forceChapterIds ??= new Set();
+              const queuedChapterIds = new Set(
+                [...newIds].filter((chapterId) => !rewriteExecution.activeChapterIds.has(chapterId)),
+              );
+              let workspaceChapters = new Map<string, Record<string, unknown>>();
+              if ([...queuedChapterIds].some((chapterId) => !rewriteExecution.pendingChapters?.has(chapterId))) {
+                const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
+                workspaceChapters = new Map(
+                  (Array.isArray(workspace.chapters) ? workspace.chapters : [])
+                    .map(record)
+                    .map((chapter) => [stringValue(chapter.id), chapter]),
+                );
+              }
+              for (const chapterId of queuedChapterIds) {
+                if (rewriteExecution.activeChapterIds.has(chapterId)) continue;
+                const chapter = rewriteExecution.pendingChapters.get(chapterId) ?? workspaceChapters.get(chapterId);
+                if (!chapter) continue;
+                rewriteExecution.chapterIds?.add(chapterId);
+                rewriteExecution.pendingChapters.set(chapterId, chapter);
+                rewriteExecution.pendingPriorities.add(chapterId);
+                rewriteExecution.forceChapterIds.add(chapterId);
+                // The dynamic worker now owns this queue entry. Keep the
+                // manual order for FIFO ranking, but do not leave the
+                // scheduler's terminal check blocked by a stale manual flag.
+                automaticExecution.manualRewriteQueue.delete(chapterId);
+                automaticExecution.queuedRewrite.add(`4:${chapterId}`);
+                const chapterTitle = stringValue(chapter.title, chapterId);
+                for (const [key, task] of automaticExecution.rewriteTaskLogs) {
+                  if (task.chapterId === chapterId) automaticExecution.rewriteTaskLogs.delete(key);
+                }
+                automaticExecution.rewriteTaskLogs.set(
+                  activeTaskLogKey(activeTaskLog(4, chapterId, chapterTitle, "queued")),
+                  activeTaskLog(4, chapterId, chapterTitle, "queued"),
+                );
+              }
+              rewriteExecution.acceptingWork = true;
+              rewriteExecution.publishProgress?.();
+              rewriteExecution.onWorkAvailable?.();
+            }
             for (const chapterId of newIds) {
               attempts?.delete(chapterId);
               automaticExecution.terminalRewriteSceneFailures.delete(chapterId);
@@ -4685,9 +4732,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               return failure("任务已暂停，请重新开始后重试", "REWRITE_CANCELLED");
             }
             if (execution.acceptingWork === false) {
-              await new Promise((resolve) => setTimeout(resolve, 0));
+              // The worker may have observed an empty queue in the same turn
+              // that this command arrived. Wait for its completion fence so a
+              // manual request is handed to the next worker instead of being
+              // left as a UI-only queued row.
+              await execution.completion?.catch(() => undefined);
               if (rewriteExecutions.get(projectId) !== execution) return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
-              return failure("上一轮改写正在结束，请稍后重试", "REWRITE_BUSY");
+              if (execution.cancelRequested) return failure("任务已暂停，请重新开始后重试", "REWRITE_CANCELLED");
             }
             const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
             const chapters = new Map((Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record).map((chapter) => [stringValue(chapter.id), chapter]));
@@ -4695,7 +4746,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             const newIds = new Set([...requestedIds].filter((chapterId) => (
               !execution.activeChapterIds.has(chapterId)
               && !execution.retryChapterIds.has(chapterId)
-              && !execution.pendingChapters?.has(chapterId)
+              // An ordinary queued chapter can be promoted to the manual
+              // priority lane. A chapter already marked as prioritized is a
+              // genuine duplicate click.
               && !execution.pendingPriorities?.has(chapterId)
             )));
             if (newIds.size === 0) return result({ queued: true, chapterIds: [...requestedIds], alreadyQueued: true, priority: "user" });
@@ -8744,23 +8797,27 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       ...executionOptions,
     };
     rewriteExecutions.set(projectId, execution);
-    try {
-      return await runRewrite(projectId, execution);
-    } finally {
-      if (execution.automatic) {
-        const automaticExecution = automaticExecutions.get(projectId);
-        if (automaticExecution?.epoch === execution.epoch) {
-          // Reservations belong to this batch, including dynamically added
-          // chapters. An unplanned chapter must become discoverable by the
-          // next batch instead of leaving an orphaned queue key forever.
-          for (const chapterId of execution.chapterIds ?? []) {
-            automaticExecution.queuedRewrite.delete(`4:${chapterId}`);
+    const completion = (async (): Promise<boolean> => {
+      try {
+        return await runRewrite(projectId, execution);
+      } finally {
+        if (execution.automatic) {
+          const automaticExecution = automaticExecutions.get(projectId);
+          if (automaticExecution?.epoch === execution.epoch) {
+            // Reservations belong to this batch, including dynamically added
+            // chapters. An unplanned chapter must become discoverable by the
+            // next batch instead of leaving an orphaned queue key forever.
+            for (const chapterId of execution.chapterIds ?? []) {
+              automaticExecution.queuedRewrite.delete(`4:${chapterId}`);
+            }
+            automaticExecution.wakeScheduler?.();
           }
-          automaticExecution.wakeScheduler?.();
         }
+        if (rewriteExecutions.get(projectId) === execution) rewriteExecutions.delete(projectId);
       }
-      if (rewriteExecutions.get(projectId) === execution) rewriteExecutions.delete(projectId);
-    }
+    })();
+    execution.completion = completion;
+    return await completion;
   };
 
   const emit = (event: string, payload: unknown, force = false, sourceEpoch?: number) => {

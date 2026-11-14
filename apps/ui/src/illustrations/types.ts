@@ -117,6 +117,7 @@ export interface Capabilities {
 }
 export interface GeneratorDraft {
   mode: GenerationMode; styleId: StyleId | null; requestedSize: string; modelId: string;
+  promptModelId?: string | null;
   promptTemplateId?: string | null;
   resolution?: string;
   userInstructions: string; effectivePrompt: string; promptDraft: PromptDraft | null;
