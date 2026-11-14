@@ -7,6 +7,7 @@
 - Android 1.0.10 production arm64 APK rebuilt after UI-only acceptance and verified with V2 signature; SHA256 `B654B8E4CEE3B531B30B567221D752DF02A3E300407FE4477B188F1ECB6F0890`, 28,800,891 bytes, sherpa-onnx 2.0.1 lite runtime with no default model. The UI-only emulator APK was used only for layout screenshots; the documented production APK ONNX crash on x86_64 emulators remains a known limitation. UI-only screenshots cover 320x740, 390x844, 402x874 and 440x956; emulator landscape remained portrait-locked and is not claimed.
 - Local Web server/UI LAN startup passed and IAB reached the initialization/login page. No management password was entered, so authenticated browser acceptance is explicitly pending; no credentials are recorded. LAN processes were stopped after the check.
 - Release notes: `docs/release/1.0.10.md`. Evidence and the final publication receipt will remain under the ignored acceptance directory; stable attachments must use the new 1.0.10 version.
+- Publication targets for this delivery: GitHub `https://github.com/while4234/renovel-releases/releases/tag/v1.0.10` and Gitee `https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.10`; the URLs are recorded here before publication so the source digest stays bound to the release receipt.
 
 # 2026-10-31 — Public TXT/EPUB device downloads
 
