@@ -2250,7 +2250,9 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
   `.codex/disk-cleanup-candidates-20261114.csv` (ignored). It includes large
   old files, cache directories and exact duplicate files in Downloads for user
   review; no candidate from that report was deleted.
-- C drive verification after cleanup: approximately 12.34 GB free (5.5%).
+- C drive verification after cleanup: approximately 12.29 GB free (5.5%).
 - This is a documentation and local-environment rule change; no application
   rebuild or native acceptance was needed.
 - Documentation commit: `87c2dbf` (`docs: record D-drive emulator storage rule`).
+- Exact-commit GitHub Actions CI for pushed commit `a9fd74a` passed:
+  https://github.com/while4234/renovel/actions/runs/43598995078.
