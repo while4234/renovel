@@ -2253,3 +2253,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - C drive verification after cleanup: approximately 12.34 GB free (5.5%).
 - This is a documentation and local-environment rule change; no application
   rebuild or native acceptance was needed.
+- Documentation commit: `87c2dbf` (`docs: record D-drive emulator storage rule`).
