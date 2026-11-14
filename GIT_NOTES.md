@@ -1,3 +1,10 @@
+# 2026-11-15 — reNovel Haruki rewrite thinking control
+
+- Added an application-owned rewrite prompt section in `apps/server/src/lib.rs` that keeps the Haruki identity, performs internal fact/window checks without requesting or emitting private chain-of-thought, removes Tavern/RP output assumptions, and requires only source-bound `replacements[].windowId/replacement` JSON.
+- Applied the section to both legacy and StableSystemV2 rewrite prompt layouts. Updated the prompt-order and legacy wire-compatibility tests.
+- Validation: `npm.cmd run check:ci` passed (UI 400 passed / 138 skipped, skin 26 passed, full Rust workspace and production UI/server build passed); targeted rewrite tests and `git diff --check` passed. No native package or installed acceptance was required for this server-only prompt contract change.
+- Source commit: `5e693df` (`fix: adapt rewrite thinking control to renovel`).
+
 # 2026-11-15 — queued rewrite promotion and illustration prompt-model selection
 
 - Fixed manual rewrite requests that target an ordinary queued/reserved chapter: the request is promoted into the FIFO manual lane, attached to the active worker, and forced to regenerate instead of being acknowledged as an already-queued duplicate. Added a completion fence so a request arriving during worker shutdown is handed to the next worker.
@@ -2284,3 +2291,4 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows installed acceptance used the actual maximized 2560x1392 window. Project-level retry produced 16 queued quality-short rewrite chapters; model and prompt management edges aligned in fullscreen. Evidence is under `.codex/acceptance-image/20261114-v1.0.15/`.
 - The Web standalone deployment was restarted after the final artifact copy; local API/proxy, public `renovel.top`, and public auth status returned HTTP 200, and the named tunnel was connected. Final Web server SHA-256 `fe7124f87cbdb204127c131e276c397d41f9dae86d4c89fcadcc777d026e1cde`.
 - A transient final GitHub latest-endpoint timeout occurred after publication uploads; direct GitHub/Gitee release and manifest checks completed successfully. Authenticated Web interaction and production Android runtime remain user-owned; the documented x86_64 emulator ONNX startup limitation remains.
+
