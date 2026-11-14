@@ -1,0 +1,28 @@
+# RENovel Web Operations Notes
+
+## Web restart requirement
+
+- After every source, UI bundle, server, deployment-artifact, or configuration
+  fix, restart the authenticated Web host before checking the result.
+- Restart the existing `RENovel-Web-Standalone` scheduled task (or use the
+  existing `.codex/web-deployment/standalone-host.ps1` workflow) so the Rust
+  API, Caddy proxy, and named tunnel are started as one owned process tree.
+- Verify all three layers after restart: local `127.0.0.1:4317` API,
+  local `127.0.0.1:8790` proxy, and `https://renovel.top` through the named
+  tunnel. Record HTTP status and response completeness before claiming Web
+  availability.
+- Do not treat a stale `host-state.json` or `named-tunnel-state.json` PID as a
+  running service; confirm the process identity and listening port.
+
+## Incident 2026-11-14
+
+- Observed local ports 4317 and 8790 refused connections while the Cloudflare
+  connector process and its metrics port 20248 remained alive. The public
+  origin returned HTTP 530, so the tunnel had no healthy origin.
+- The deployment logs show the API/proxy had started earlier, then their
+  recorded PIDs became stale. The named tunnel repeatedly failed to bind the
+  configured WLAN IPv6 source address (`The requested address is not valid in
+  its context`), leaving an orphaned connector retrying without an origin.
+- This is a service-lifecycle/origin availability failure, separate from the
+  Web UI retry-selection code. Restart the complete standalone host after the
+  next accepted build and recheck local plus public responses.

@@ -15,6 +15,27 @@ test('merge patches are repeatable and refuse unknown source', async () => {
   assert.throws(() => patchMergeOutput('changed bundle'), /anchor missing/);
 });
 
+test('merge statistics refresh only on stable revisions and illustration updates keep正文 mounted', async () => {
+  const source = await readFile(new URL('../public/workbench/assets/Progress-DLX7DR-T.js', import.meta.url), 'utf8');
+  const bridge = await readFile(new URL('../src/workbench-bridge.ts', import.meta.url), 'utf8');
+  const patched = patchMergeOutput(source);
+  assert.match(patched, /statsInFlight=null,statsProjectId/);
+  assert.match(patched, /const refreshMergeStats=\(\)=>loadMergeStats\(!0\)/);
+  assert.match(patched, /get_export_statistics",\{projectId,force\}/);
+  assert.match(patched, /const stopStats=q\(mergeStatsRevision,\(\)=>loadMergeStats\(!0\)/);
+  assert.match(patched, /window\.addEventListener\("pipeline-stage-complete",onMergeStatsStage\)/);
+  assert.match(patched, /Number\.isFinite\(stage\)&&stage<4\)return/);
+  assert.doesNotMatch(patched, /window\.addEventListener\("pipeline-project-status",onMergeStatsStage\)/);
+  assert.doesNotMatch(patched, /q\(\(\)=>\[r\.currentProject\?\.id,r\.currentChapters\],loadMergeStats/);
+  assert.match(patched, /const loadMergeIllustrationsForChapter=async/);
+  assert.match(patched, /onMergeIllustrationsChanged/);
+  assert.doesNotMatch(patched, /window\.addEventListener\("renovel:illustrations:changed",P\)/);
+  assert.equal((patched.match(/window\.addEventListener\("renovel:illustrations:changed",onMergeIllustrationsChanged\)/g) || []).length, 1);
+  assert.equal((patched.match(/window\.removeEventListener\("renovel:illustrations:changed",onMergeIllustrationsChanged\)/g) || []).length, 1);
+  assert.match(bridge, /if \(value\.force === true\) exportStatisticsLoading\.delete\(projectId\)/);
+  assert.match(bridge, /exportStatisticsLoading\.get\(projectId\) === pending/);
+});
+
 test('native and Web share coalesced, retryable statistics for untouched books', async () => {
   const previous = globalThis.window;
   try {

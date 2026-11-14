@@ -13,16 +13,6 @@
     --management-content-width: min(var(--desktop-content-max), calc(100% - 2 * var(--management-gutter)));
   }
 
-  html[data-renovel-platform="web"] .content-container .prompt-management,
-  html[data-renovel-platform="windows"] .content-container .prompt-management {
-    --management-gutter: 24px;
-  }
-
-  html[data-renovel-platform="web"] .content-container .model-management,
-  html[data-renovel-platform="windows"] .content-container .model-management {
-    --management-gutter: 32px;
-  }
-
   html[data-renovel-platform="web"] .content-container:has(:is(.prompt-management, .model-management)) .mgmt-body,
   html[data-renovel-platform="windows"] .content-container:has(:is(.prompt-management, .model-management)) .mgmt-body {
     grid-template-columns: clamp(280px, 20vw, 400px) minmax(0, 1fr) !important;
@@ -216,7 +206,9 @@
 
   html[data-renovel-platform="web"] .content-container :is(.prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings),
   html[data-renovel-platform="windows"] .content-container :is(.prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings) {
-    width: min(calc(100% - 2 * var(--management-gutter)), var(--management-content-width)) !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin-inline: 0 !important;
   }
 
   html[data-renovel-platform="web"] .renovel-web-task-status > p,
@@ -298,6 +290,20 @@
     padding: 12px 0 4px;
     background: var(--surface-0);
     border-top: 1px solid var(--border-default);
+  }
+
+  /* Runtime controls can be mounted on the legacy root or the Vue shell.
+   * Normalize both placements to the same shell width so fullscreen desktop
+   * keeps import/default controls aligned with the management panel. */
+  html[data-renovel-platform="web"] .content-container:has(:is(.prompt-management, .model-management)) :is(.mgmt-page, .mgmt-inner, .prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings),
+  html[data-renovel-platform="windows"] .content-container:has(:is(.prompt-management, .model-management)) :is(.mgmt-page, .mgmt-inner, .prompt-management, .model-management) > :is(.renovel-transfer-panel, .renovel-default-settings),
+  html[data-renovel-platform="web"] .content-container:has(:is(.prompt-management, .model-management)) > :is(.renovel-transfer-panel, .renovel-default-settings),
+  html[data-renovel-platform="windows"] .content-container:has(:is(.prompt-management, .model-management)) > :is(.renovel-transfer-panel, .renovel-default-settings) {
+    box-sizing: border-box;
+    width: 100% !important;
+    max-width: none !important;
+    margin-inline: 0 !important;
+    align-self: stretch !important;
   }
 }
 

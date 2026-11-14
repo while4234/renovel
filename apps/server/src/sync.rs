@@ -299,6 +299,27 @@ struct TransferTask {
     actions: Vec<renovel_sync::SyncPlanItem>,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct TransferProgressMetrics {
+    completed_chunks: u64,
+    total_chunks: u64,
+    completed_bytes: u64,
+    total_bytes: u64,
+}
+
+impl TransferProgressMetrics {
+    fn normalized(self) -> Self {
+        let total_chunks = self.total_chunks.max(self.completed_chunks);
+        let total_bytes = self.total_bytes.max(self.completed_bytes);
+        Self {
+            completed_chunks: self.completed_chunks.min(total_chunks),
+            total_chunks,
+            completed_bytes: self.completed_bytes.min(total_bytes),
+            total_bytes,
+        }
+    }
+}
+
 impl SyncCoordinator {
     pub fn new(storage: Arc<Storage>, display_name: impl Into<String>) -> Result<Self, String> {
         Self::with_secrets(
@@ -470,12 +491,17 @@ impl SyncCoordinator {
             ]) % 8000,
         );
         let mut listener = None;
+        // Native unit tests only need an in-process loopback connection. Keep
+        // the production listener on all interfaces for phone/LAN pairing,
+        // but avoid asking Windows Firewall for a new rule on every hashed
+        // test executable produced by Cargo.
+        let bind_host = if cfg!(test) { "127.0.0.1" } else { "0.0.0.0" };
         for port in preferred
             .into_iter()
             .chain(std::iter::once(derived))
             .chain(derived.saturating_add(1)..derived.saturating_add(16))
         {
-            if let Ok(candidate) = TcpListener::bind(("0.0.0.0", port)).await {
+            if let Ok(candidate) = TcpListener::bind((bind_host, port)).await {
                 listener = Some(candidate);
                 break;
             }
@@ -834,11 +860,11 @@ impl SyncCoordinator {
                 "phase": "transfer",
                 "status": "running",
                 "completed": 0,
-                "total": actions.len().saturating_mul(4),
+                "total": 0,
                 "message": "同步任务已启动"
             }),
         );
-        self.update_transfer_progress(&transfer_id, 0, actions.len().saturating_mul(4).max(1));
+        self.update_transfer_progress_metrics(&transfer_id, TransferProgressMetrics::default());
         let task = TransferTask {
             transfer_id: transfer_id.clone(),
             peer,
@@ -877,11 +903,7 @@ impl SyncCoordinator {
             self.finish_transfer(&transfer_id, "cancelled", None, Some("同步任务已取消"));
             return;
         }
-        self.emit_plan_progress(
-            &transfer_id,
-            &task.actions,
-            task.actions.len().saturating_mul(4).max(1),
-        );
+        self.emit_plan_progress(&transfer_id, &task.actions, 0);
         let outcome: Result<SyncReport, String> = match task.direction {
             SyncDirection::SendToPeer => {
                 async {
@@ -944,6 +966,7 @@ impl SyncCoordinator {
                             task.peer_device_id.as_deref(),
                             task.grant_id.as_deref(),
                             entities,
+                            Some(&transfer_id),
                         )
                         .await?;
                     Ok(report)
@@ -972,6 +995,7 @@ impl SyncCoordinator {
                             task.peer_device_id.as_deref(),
                             task.grant_id.as_deref(),
                             keys,
+                            Some(&transfer_id),
                         )
                         .await?;
                     let mut entities = entities;
@@ -1004,11 +1028,35 @@ impl SyncCoordinator {
                 let status = if failed { "failed" } else { "completed" };
                 self.emit_report_progress(&transfer_id, &report, status == "completed");
                 if status == "completed" {
-                    self.update_transfer_progress(
-                        &transfer_id,
-                        task.actions.len().saturating_mul(4).max(1),
-                        task.actions.len().saturating_mul(4).max(1),
-                    );
+                    let current = self
+                        .storage
+                        .get_sync_transfer(&transfer_id)
+                        .ok()
+                        .map(|record| parse_transfer_payload(&record.completed_chunks_json))
+                        .unwrap_or_else(|| json!({}));
+                    let progress = current
+                        .get("progress")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let metrics = TransferProgressMetrics {
+                        completed_chunks: progress
+                            .get("totalChunks")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                        total_chunks: progress
+                            .get("totalChunks")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                        completed_bytes: progress
+                            .get("totalBytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                        total_bytes: progress
+                            .get("totalBytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                    };
+                    self.update_transfer_progress_metrics(&transfer_id, metrics);
                 }
                 self.finish_transfer(&transfer_id, status, Some(report), None);
             }
@@ -1055,11 +1103,33 @@ impl SyncCoordinator {
         let current_progress = current
             .get("progress")
             .cloned()
-            .unwrap_or_else(|| json!({ "completed": 0, "total": 1 }));
+            .unwrap_or_else(|| json!({ "completed": 0, "total": 0, "completedChunks": 0, "totalChunks": 0, "completedBytes": 0, "totalBytes": 0 }));
+        let progress = if status == "completed" {
+            let mut progress = current_progress;
+            if let Some(object) = progress.as_object_mut() {
+                let total_chunks = object
+                    .get("totalChunks")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                let total_bytes = object
+                    .get("totalBytes")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                let total_units = total_chunks.max(1);
+                object.insert("completedChunks".to_owned(), json!(total_units));
+                object.insert("totalChunks".to_owned(), json!(total_units));
+                object.insert("completedBytes".to_owned(), json!(total_bytes));
+                object.insert("completed".to_owned(), json!(total_units));
+                object.insert("total".to_owned(), json!(total_units));
+            }
+            progress
+        } else {
+            current_progress
+        };
         let mut payload = json!({
             "transferId": transfer_id,
             "status": status,
-            "progress": if status == "completed" { json!({ "completed": 1, "total": 1 }) } else { current_progress },
+            "progress": progress,
             "projects": report.as_ref().map(|value| value.projects.iter().map(sync_project_progress_value).collect::<Vec<_>>()).unwrap_or_default(),
         });
         if let Some(error) = error {
@@ -1113,7 +1183,12 @@ impl SyncCoordinator {
         );
     }
 
-    fn update_transfer_progress(&self, transfer_id: &str, completed: usize, total: usize) {
+    fn update_transfer_progress_metrics(
+        &self,
+        transfer_id: &str,
+        metrics: TransferProgressMetrics,
+    ) {
+        let metrics = metrics.normalized();
         let Ok(record) = self.storage.get_sync_transfer(transfer_id) else {
             return;
         };
@@ -1123,7 +1198,14 @@ impl SyncCoordinator {
         };
         payload.insert(
             "progress".to_owned(),
-            json!({ "completed": completed.min(total), "total": total.max(1) }),
+            json!({
+                "completed": metrics.completed_chunks,
+                "total": metrics.total_chunks,
+                "completedChunks": metrics.completed_chunks,
+                "totalChunks": metrics.total_chunks,
+                "completedBytes": metrics.completed_bytes,
+                "totalBytes": metrics.total_bytes,
+            }),
         );
         let encoded = serde_json::Value::Object(payload).to_string();
         let _ = self
@@ -1153,7 +1235,7 @@ impl SyncCoordinator {
                 .and_then(|value| value.get("chapterCount"))
                 .and_then(|value| value.as_i64())
                 .unwrap_or(0);
-            for data_type in ["original", "summary", "scene", "rewrite"] {
+            for data_type in ["original", "summary", "scene", "rewrite", "illustration"] {
                 self.record_transfer_event(
                     transfer_id,
                     json!({
@@ -1171,14 +1253,13 @@ impl SyncCoordinator {
                 );
             }
         }
-        self.update_transfer_progress(
+        self.update_transfer_progress_metrics(
             transfer_id,
-            if completed {
-                total_units
-            } else {
-                (total_units / 4).max(1)
+            TransferProgressMetrics {
+                completed_chunks: if completed { total_units as u64 } else { 0 },
+                total_chunks: total_units as u64,
+                ..TransferProgressMetrics::default()
             },
-            total_units.max(1),
         );
     }
 
@@ -1192,7 +1273,7 @@ impl SyncCoordinator {
             .iter()
             .filter(|item| item.scope == SyncScope::Projects && item.entity_kind == "project")
         {
-            for data_type in ["original", "summary", "scene", "rewrite"] {
+            for data_type in ["original", "summary", "scene", "rewrite", "illustration"] {
                 self.record_transfer_event(
                     transfer_id,
                     json!({
@@ -1209,12 +1290,18 @@ impl SyncCoordinator {
                 );
             }
         }
-        self.update_transfer_progress(transfer_id, 0, total_units.max(1));
+        self.update_transfer_progress_metrics(
+            transfer_id,
+            TransferProgressMetrics {
+                total_chunks: total_units as u64,
+                ..TransferProgressMetrics::default()
+            },
+        );
     }
 
     fn emit_report_progress(&self, transfer_id: &str, report: &SyncReport, completed: bool) {
         for project in &report.projects {
-            for data_type in ["original", "summary", "scene", "rewrite"] {
+            for data_type in ["original", "summary", "scene", "rewrite", "illustration"] {
                 self.record_transfer_event(transfer_id, json!({
                     "time": now_seconds(),
                     "phase": "project",
@@ -1667,6 +1754,7 @@ impl SyncCoordinator {
                     &code,
                     preamble.grant_id.as_deref(),
                     entities,
+                    None,
                 )
                 .await?;
                 return Ok(());
@@ -1868,6 +1956,7 @@ impl SyncCoordinator {
         peer_device_id: Option<&str>,
         grant_id: Option<&str>,
         entities: Vec<SyncEntityRecord>,
+        progress_transfer_id: Option<&str>,
     ) -> Result<SyncReport, String> {
         let sent = entities.len();
         let mut stream = tokio::time::timeout(
@@ -1880,8 +1969,15 @@ impl SyncCoordinator {
         let mut transport = self
             .open_initiator(&mut stream, code, peer_device_id, grant_id)
             .await?;
-        self.send_entity_chunks(&mut stream, &mut transport, code, grant_id, entities)
-            .await?;
+        self.send_entity_chunks(
+            &mut stream,
+            &mut transport,
+            code,
+            grant_id,
+            entities,
+            progress_transfer_id,
+        )
+        .await?;
         let encrypted = read_frame(&mut stream).await?;
         if let Some(error) = decode_wire_error(&encrypted) {
             return Err(format_wire_error(&error));
@@ -1906,11 +2002,31 @@ impl SyncCoordinator {
         code: &str,
         grant_id: Option<&str>,
         entities: Vec<SyncEntityRecord>,
+        progress_transfer_id: Option<&str>,
     ) -> Result<(), String> {
         let code = effective_wire_code(code, grant_id);
         let secrets = self.collect_sync_secrets(&entities).await;
         let transfer_id = Uuid::new_v4().to_string();
+        let total_bytes = entities.iter().map(|entity| entity.byte_len).sum::<u64>();
+        let total_chunks = entities
+            .iter()
+            .map(|entity| {
+                entity.payload_json.as_deref().map_or(1, |payload| {
+                    payload.len().div_ceil(WIRE_FRAME_PAYLOAD_BYTES) as u64
+                })
+            })
+            .sum::<u64>();
+        let mut metrics = TransferProgressMetrics {
+            total_chunks,
+            total_bytes,
+            ..TransferProgressMetrics::default()
+        };
+        let mut last_reported_bytes = 0_u64;
+        let mut last_reported_at = std::time::Instant::now();
         for entity in entities {
+            if progress_transfer_id.is_some_and(|id| self.transfer_cancel_requested(id)) {
+                return Err("同步任务已取消".to_owned());
+            }
             let payload = entity
                 .payload_json
                 .clone()
@@ -1938,9 +2054,23 @@ impl SyncCoordinator {
                         chunk_index: 0,
                         chunk_count: 0,
                         payload_base64: None,
+                        total_chunks: Some(total_chunks),
+                        total_bytes: Some(total_bytes),
                     },
                 )
                 .await?;
+                metrics.completed_chunks = metrics.completed_chunks.saturating_add(1);
+                if let Some(id) = progress_transfer_id {
+                    metrics.completed_bytes =
+                        metrics.completed_bytes.saturating_add(entity.byte_len);
+                    if metrics.completed_bytes.saturating_sub(last_reported_bytes) >= 256 * 1024
+                        || last_reported_at.elapsed() >= std::time::Duration::from_millis(250)
+                    {
+                        self.update_transfer_progress_metrics(id, metrics);
+                        last_reported_bytes = metrics.completed_bytes;
+                        last_reported_at = std::time::Instant::now();
+                    }
+                }
                 continue;
             }
             for (chunk_index, chunk) in payload
@@ -1948,6 +2078,9 @@ impl SyncCoordinator {
                 .chunks(WIRE_FRAME_PAYLOAD_BYTES)
                 .enumerate()
             {
+                if progress_transfer_id.is_some_and(|id| self.transfer_cancel_requested(id)) {
+                    return Err("同步任务已取消".to_owned());
+                }
                 self.send_encrypted(
                     stream,
                     transport,
@@ -1966,10 +2099,27 @@ impl SyncCoordinator {
                         chunk_index: chunk_index as u32,
                         chunk_count,
                         payload_base64: Some(BASE64.encode(chunk)),
+                        total_chunks: Some(total_chunks),
+                        total_bytes: Some(total_bytes),
                     },
                 )
                 .await?;
+                metrics.completed_chunks = metrics.completed_chunks.saturating_add(1);
+                metrics.completed_bytes =
+                    metrics.completed_bytes.saturating_add(chunk.len() as u64);
+                if let Some(id) = progress_transfer_id {
+                    if metrics.completed_bytes.saturating_sub(last_reported_bytes) >= 256 * 1024
+                        || last_reported_at.elapsed() >= std::time::Duration::from_millis(250)
+                    {
+                        self.update_transfer_progress_metrics(id, metrics);
+                        last_reported_bytes = metrics.completed_bytes;
+                        last_reported_at = std::time::Instant::now();
+                    }
+                }
             }
+        }
+        if let Some(id) = progress_transfer_id {
+            self.update_transfer_progress_metrics(id, metrics);
         }
         self.send_encrypted(
             stream,
@@ -2121,6 +2271,7 @@ impl SyncCoordinator {
         peer_device_id: Option<&str>,
         grant_id: Option<&str>,
         keys: Vec<RemoteEntityKey>,
+        progress_transfer_id: Option<&str>,
     ) -> Result<(Vec<SyncEntityRecord>, Vec<SyncSecretEnvelope>), String> {
         let mut stream = tokio::time::timeout(
             std::time::Duration::from_secs(3),
@@ -2144,7 +2295,13 @@ impl SyncCoordinator {
         .await?;
         let mut chunks = std::collections::BTreeMap::<String, ChunkedEntity>::new();
         let mut transfer = None;
+        let mut metrics = TransferProgressMetrics::default();
+        let mut last_reported_bytes = 0_u64;
+        let mut last_reported_at = std::time::Instant::now();
         loop {
+            if progress_transfer_id.is_some_and(|id| self.transfer_cancel_requested(id)) {
+                return Err("同步任务已取消".to_owned());
+            }
             let encrypted = read_frame(&mut stream).await?;
             if let Some(error) = decode_wire_error(&encrypted) {
                 return Err(format_wire_error(&error));
@@ -2172,6 +2329,8 @@ impl SyncCoordinator {
                     chunk_index,
                     chunk_count,
                     payload_base64,
+                    total_chunks,
+                    total_bytes,
                     ..
                 } => {
                     if transfer.as_ref().is_some_and(|id| id != &transfer_id) {
@@ -2179,6 +2338,27 @@ impl SyncCoordinator {
                     }
                     transfer = Some(transfer_id);
                     let key = format!("{scope}/{entity_kind}/{entity_id}");
+                    if let Some(total) = total_chunks {
+                        metrics.total_chunks = total;
+                    }
+                    if let Some(total) = total_bytes {
+                        metrics.total_bytes = total;
+                    }
+                    if total_chunks.is_none() && !chunks.contains_key(&key) {
+                        metrics.total_chunks = metrics
+                            .total_chunks
+                            .saturating_add(chunk_count.max(1) as u64);
+                        metrics.total_bytes = metrics.total_bytes.saturating_add(byte_len);
+                    }
+                    let chunk_bytes = payload_base64
+                        .as_deref()
+                        .map(|payload| {
+                            BASE64
+                                .decode(payload)
+                                .map(|bytes| bytes.len() as u64)
+                                .unwrap_or_default()
+                        })
+                        .unwrap_or(byte_len);
                     let entry = chunks.entry(key).or_insert_with(|| {
                         ChunkedEntity::new(
                             scope,
@@ -2193,6 +2373,17 @@ impl SyncCoordinator {
                         )
                     });
                     entry.push(chunk_index, chunk_count, payload_base64)?;
+                    metrics.completed_chunks = metrics.completed_chunks.saturating_add(1);
+                    metrics.completed_bytes = metrics.completed_bytes.saturating_add(chunk_bytes);
+                    if let Some(id) = progress_transfer_id {
+                        if metrics.completed_bytes.saturating_sub(last_reported_bytes) >= 256 * 1024
+                            || last_reported_at.elapsed() >= std::time::Duration::from_millis(250)
+                        {
+                            self.update_transfer_progress_metrics(id, metrics);
+                            last_reported_bytes = metrics.completed_bytes;
+                            last_reported_at = std::time::Instant::now();
+                        }
+                    }
                 }
                 WireMessage::ApplyEnd {
                     transfer_id,
@@ -2748,6 +2939,10 @@ enum WireMessage {
         chunk_index: u32,
         chunk_count: u32,
         payload_base64: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_chunks: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_bytes: Option<u64>,
     },
     ApplyEnd {
         device_id: String,

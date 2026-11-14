@@ -53,3 +53,13 @@ test("legacy workbench bundle uses the shared grapheme metric for quality retry 
   assert.equal(helpers.isQualityTooShort({ expandWordCount: 1000 }, { rewrittenContent: candidate, wordCount: ge(original), stageStatus: { 4: { qualityStatus: "passed", actualDelta: 1000 } } }), false);
   assert.equal(helpers.isQualityTooShort({ expandWordCount: 1000 }, { rewrittenContent: candidate, wordCount: ge(original), stageStatus: { 4: { qualityStatus: "too_short", actualDelta: 999 } } }), true);
 });
+
+test("quality retry uses persisted status when compact index omits rewrite text", async () => {
+  const source = await readFile(new URL("../public/workbench/assets/Progress-DLX7DR-T.js", import.meta.url), "utf8");
+  const start = source.indexOf("function ge(c){");
+  const end = source.indexOf("const us=", start);
+  const helpers = Function(`${source.slice(start, end)}; return { isQualityTooShort };`)();
+  assert.equal(helpers.isQualityTooShort({}, { rewrittenContent: "", stageStatus: { 4: { qualityStatus: "too_short" } } }), true);
+  assert.equal(helpers.isQualityTooShort({}, { rewrittenContent: "", qualityStatus: "too_short" }), true);
+  assert.equal(helpers.isQualityTooShort({}, { rewrittenContent: "", stageStatus: { 4: { qualityStatus: "passed" } } }), false);
+});

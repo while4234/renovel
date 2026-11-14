@@ -313,6 +313,21 @@ test("pausing a running rewrite cancels its queued manual retry", async () => {
   } finally { f.release(); await f.execution; }
 });
 
+test("manual regeneration joins an already running semi-automatic rewrite worker", async () => {
+  const f = await runningRewriteRetryFixture(1, false);
+  try {
+    const queued = await f.bridge.invoke("regenerate_rewrite", { projectId: f.projectId, chapterIds: ["failed"] });
+    assert.equal(queued.success, true);
+    assert.equal(queued.data?.queued, true);
+    assert.equal(queued.data?.priority, "user");
+    assert.equal(f.generations.filter((id) => id === "failed").length, 1, "the active worker keeps the replacement queued");
+    f.release();
+    await f.waitFor(() => f.published.has("failed"));
+    assert.equal((await f.execution).success, true);
+    assert.deepEqual([...f.published].sort(), ["failed", "normal"]);
+  } finally { f.release(); await f.execution; }
+});
+
 function neutralChapter(id, status = "running", title = id) {
   return {
     id,
@@ -4325,8 +4340,7 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
   const generationCalls = [];
   const stopCalls = [];
   let releaseNormal;
-  let normalPublished = false;
-  let manualPublished = false;
+  const publishedChapters = new Set();
   const candidate = (chapterId) => ({
     id: `scene-${chapterId}`,
     chapterId,
@@ -4353,6 +4367,16 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
       summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
       rewriteReason: { scenes: [{ id: "scene-chapter-manual" }] },
     },
+    manualTwo: {
+      id: "chapter-manual-two",
+      title: "第二个重新改写章节",
+      order: 2,
+      text: "第二个单章原文",
+      needsRewrite: true,
+      currentRewrite: { status: "current", text: "旧的第二个改写正文", qualityStatus: "passed" },
+      summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
+      rewriteReason: { scenes: [{ id: "scene-chapter-manual-two" }] },
+    },
   };
   const run = { id: runId, status: "completed", sourceId: "source-auto-single-rewrite", sourceRevision: 1, splitRevision: 1 };
   const settingsPayload = {
@@ -4367,8 +4391,7 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
     summaryRun: run,
     chapters: Object.values(chapters).map((chapter) => ({
       ...chapter,
-      ...(chapter.id === "chapter-normal" && normalPublished ? { currentRewrite: { status: "current", text: "新的普通正文", qualityStatus: "passed" } } : {}),
-      ...(chapter.id === "chapter-manual" && manualPublished ? { currentRewrite: { status: "current", text: "新的单章正文", qualityStatus: "passed" } } : {}),
+      ...(publishedChapters.has(chapter.id) ? { currentRewrite: { status: "current", text: `新的${chapter.title}正文`, qualityStatus: "passed" } } : {}),
     })),
   });
   const requestJson = async (url, init = {}) => {
@@ -4382,7 +4405,7 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
       return { candidates: chapterId ? [candidate(chapterId)] : Object.keys(chapters).map((id) => candidate(`chapter-${id}`)) };
     }
     if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) {
-      return { set: { scenes: [candidate("chapter-normal"), candidate("chapter-manual")], categoryRules: [] } };
+      return { set: { scenes: [candidate("chapter-normal"), candidate("chapter-manual"), candidate("chapter-manual-two")], categoryRules: [] } };
     }
     if (url === "/api/rewrite/plan" && method === "POST") {
       const body = JSON.parse(init.body ?? "{}");
@@ -4401,8 +4424,7 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
     }
     if (url === "/api/rewrite/publish" && method === "POST") {
       const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
-      if (chapterId === "chapter-normal") normalPublished = true;
-      if (chapterId === "chapter-manual") manualPublished = true;
+      publishedChapters.add(chapterId);
       return { result: { quality: [{ chapterId, evaluation: { status: "passed", actualDelta: 500 } }] } };
     }
     if (url === `/api/summary-runs/${runId}/stop` && method === "POST") {
@@ -4424,19 +4446,22 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.deepEqual(generationCalls, ["chapter-normal"], "the normal rewrite occupies the only pool slot first");
-    const queued = await bridge.invoke("regenerate_rewrite", { projectId, chapterIds: ["chapter-manual"] });
+    const queued = await bridge.invoke("regenerate_rewrite", { projectId, chapterIds: ["chapter-manual-two", "chapter-manual"] });
     assert.equal(queued.success, true);
     assert.equal(queued.data?.queued, true);
     assert.deepEqual(stopCalls, [], "a single-chapter regeneration must not stop the automatic run");
     assert.deepEqual(generationCalls, ["chapter-normal"], "the user request waits behind the occupied slot");
+    const duplicate = await bridge.invoke("regenerate_rewrite", { projectId, chapterIds: ["chapter-manual-two"] });
+    assert.equal(duplicate.success, true);
+    assert.equal(duplicate.data?.alreadyQueued, true, "duplicate manual clicks are acknowledged without a second queue entry");
     releaseNormal?.();
     for (let attempt = 0; attempt < 200 && !generationCalls.includes("chapter-manual"); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.deepEqual(generationCalls, ["chapter-normal", "chapter-manual"], "the queued user request runs before another automatic rewrite");
+    assert.deepEqual(generationCalls, ["chapter-normal", "chapter-manual-two", "chapter-manual"], "manual chapters run in click FIFO order before another automatic rewrite");
     const result = await execution;
     assert.equal(result.success, true);
-    assert.deepEqual(planCalls, ["chapter-normal", "chapter-manual"]);
+    assert.deepEqual(planCalls, ["chapter-normal", "chapter-manual-two", "chapter-manual"]);
     assert.ok(events.some((event) => event.event === "pipeline-chapter-status"
       && event.payload.chapterId === "chapter-manual"
       && event.payload.status === "queued"

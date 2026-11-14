@@ -743,6 +743,17 @@ test("rewrite statistics stay project-wide across paged chapter navigation", asy
   assert.match(patch, /project-wide quality retry chapters/);
 });
 
+test("rewrite chapter navigation retains compact rows after a cold restart", async () => {
+  const patch = await read("scripts/patch-legacy-progress.mjs");
+  assert.match(patch, /isRewriteChapter=J=>/);
+  assert.match(patch, /J\.currentRewrite!=null/);
+  assert.match(patch, /J\.rewriteTextAvailable===!0/);
+  assert.match(patch, /J\.rewriteScenes!=null/);
+  assert.match(patch, /J\.rewriteFailure!=null/);
+  assert.match(patch, /B!=null&&W!=="pending"/);
+  assert.match(patch, /same chapter universe/);
+});
+
 test("retaining a chapter error cannot turn a running automatic project into pending", async () => {
   const project = await read("apps/ui/public/workbench/assets/project-CxYZdS6r.js");
   const start = project.indexOf("mergeProjectError=") + "mergeProjectError=".length;
@@ -998,6 +1009,21 @@ test("automatic concurrency refreshes after pause and shares the project pool ac
   assert.match(bridge, /const automaticExecutions = new Map<string, AutomaticExecution>\(\)/);
   assert.match(summary, /project_concurrency\(&self\.storage, run\.project_id/);
   assert.match(summary, /get\("concurrency"\)/);
+});
+
+test("manual rewrite requests stay FIFO, deduplicated, and enqueue into an active worker", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const patch = await read("scripts/patch-legacy-progress.mjs");
+  assert.match(bridge, /manualRewriteOrder: string\[\]/);
+  assert.match(bridge, /manualRewriteOrder\.includes\(chapterId\)/);
+  assert.match(bridge, /const manualRewriteRank = new Map/);
+  assert.match(bridge, /const manualRank = new Map/);
+  assert.match(bridge, /command === "regenerate_rewrite" && rewriteExecutions\.has\(projectId\)/);
+  assert.match(bridge, /alreadyQueued: true/);
+  assert.match(bridge, /automaticExecution\.terminal/);
+  assert.match(bridge, /priority: "user", manual: true/);
+  assert.match(patch, /Explicit chapter regeneration is a FIFO user queue/);
+  assert.match(patch, /disabled:!n\.value,onClick:N/);
 });
 
 test("automatic pause and resume fences stale command completions by execution epoch", async () => {

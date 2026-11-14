@@ -2220,7 +2220,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Formal v1.0.9 artifacts passed local release checks: Windows portable `1485ad5d5791246cb4683492f3177a74f2ece2524c078ac8c1f0729d0ac610e2`; Windows NSIS `58E02D275207CD73DC3E9AA3F4C0AE6CC5D5BBDFD14F3EB4C571FD7142E302C9`; installer signature `B9DA783E63F8F3F3CAC4CB8EC75FCD5D2E8D576BED0030BC43994B5EF98906DA`; Android arm64 LITE `4D6C1C261A512457438E7B72949E8C138B9C54535DA23AC2D938140311B3FDC8` with v2 signer `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
 - Windows installer was installed into `.codex/acceptance-image/20261108-1.0.9/installed-windows/` and launched. The model-management screen showed no Prompt Cache controls. Local Web deployment was refreshed into `.codex/web-deployment/app/ui`; `/workbench/`, `/assets/index-DklezqwL.js`, `/workbench/bridge.js` and `/api/auth/status` returned HTTP 200. IAB reached the management-password form without entering credentials.
 - `npm.cmd run check:ci`, contract checks, UI build, desktop installer build, Android release build and release checks passed locally. Browser Playwright checks remained optional/skipped where the local module was unavailable; physical Android and authenticated Web functional acceptance remain user-owned. The x86_64 emulator production ONNX startup limitation is unchanged.
-- No credential, token, cookie, raw prompt, chapter text, cache key or complete provider response was recorded. Source commit and dual-source publication remain pending after the final documentation update.
+- No credential, token, cookie, raw prompt, chapter text, cache key or complete provider response was recorded. Final Web server artifact SHA-256 is `fe7124f87cbdb204127c131e276c397d41f9dae86d4c89fcadcc777d026e1cde`; source commit and dual-source publication remain pending after the final documentation update.
 
 ## 2026-11-08 — 1.0.9 internal Prompt Cache and reader continuity publication completed
 
@@ -2256,3 +2256,15 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Documentation commit: `87c2dbf` (`docs: record D-drive emulator storage rule`).
 - Exact-commit GitHub Actions CI for pushed commit `a9fd74a` passed:
   https://github.com/while4234/renovel/actions/runs/43598995078.
+
+## 2026-11-14 — 1.0.15 quality retry, rewrite queue, sync progress and fullscreen management
+
+- Fixed cold-start project-level quality-short retry by using persisted compact quality status; the actual Windows smoke project entered a running/queued state for all 16 quality-short chapters after one click.
+- Added FIFO manual rewrite queueing with duplicate suppression, running-state admission, end-race fencing, failure continuation and durable resume behavior. The visible task panel still caps queued rows at three.
+- Fixed rewrite navigation visibility, export statistics refresh/fencing and illustration-only reader updates; regenerated legacy Progress resources and made merge patching idempotent.
+- Sync progress now reports real chunk/byte totals and a separate illustration row; desktop fullscreen model/prompt management controls align with their management shells.
+- Test listener binding is loopback-only under cfg(test), removing the repeated Windows Firewall prompt for hashed Rust test binaries without changing production LAN sync.
+- Validation: `npm.cmd run check:ci` passed (UI 400 passed / 138 skipped, skin 26 passed, Rust workspace passed); targeted queue, merge-output, quality and UI tests passed; Windows fullscreen smoke and real 16-chapter retry evidence is under `.codex/acceptance-image/20261114-v1.0.15/`.
+- Artifacts: Windows portable `da640c118fdd40b684936ad6e149023babccc584bef4b5bf82307ef77682db50`; Windows NSIS `b0e7be716e924baf4f41dc04362e428df44370f4ee32396460ef32ee6aa7c70c`; Android arm64 lite `e8d8e75d09c4c8c64119f999734a9db5cba249efd19108ca42a2e3b772438260`, v2 signer `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
+- Final Web artifacts were copied to the standalone deployment and restarted; local API/proxy and public `renovel.top` plus auth status returned 200, named tunnel connected.
+- Final Web server artifact SHA-256 is `fe7124f87cbdb204127c131e276c397d41f9dae86d4c89fcadcc777d026e1cde`; source commit and dual-source publication remain pending after the final documentation update.

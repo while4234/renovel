@@ -63,6 +63,9 @@ test("desktop workbench layout is explicitly scoped away from Android", async ()
   assert.match(desktopCss, /\.pipeline-header[\s\S]*max-width: var\(--desktop-content-max\)/);
   assert.match(desktopCss, /\.renovel-web-task-status[\s\S]*max-width: var\(--desktop-content-max\)/);
   assert.match(desktopCss, /\.renovel-transfer-panel, \.renovel-default-settings[\s\S]*max-width: var\(--management-content-width\)/);
+  assert.match(desktopCss, /> :is\(\.renovel-transfer-panel, \.renovel-default-settings\)[\s\S]*width: 100% !important[\s\S]*max-width: none !important[\s\S]*margin-inline: 0 !important/);
+  assert.match(desktopCss, /content-container:has\(:is\(\.prompt-management, \.model-management\)\)[\s\S]*align-self: stretch !important/);
+  assert.doesNotMatch(desktopCss, /\.content-container \.model-management\s*\{\s*--management-gutter: 32px/);
   assert.doesNotMatch(desktopCss, /html\[data-renovel-platform="android"\][^{]*\{[^}]*grid-template-columns/);
 });
 
@@ -198,6 +201,9 @@ test("sync transfer UI keeps trusted grants authoritative and polls resumable ev
   assert.match(extension, /renovel-sync-project-progress/);
   assert.match(extension, /renovel-sync-transfer-log/);
   assert.match(extension, /renovel-sync-transfer-errors/);
+  assert.match(extension, /dataTypeLabels|typeLabels/);
+  assert.match(extension, /illustration/);
+  assert.match(extension, /renovel-sync-project-data-types/);
   assert.match(extension, /sync_transfer_state/);
   assert.match(extension, /sync_transfer_events/);
   assert.match(extension, /afterSeq/);

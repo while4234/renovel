@@ -245,13 +245,24 @@
     return ["completed", "failed", "cancelled"].indexOf(transferStatus(payload)) >= 0;
   }
 
+  function formatBytes(value) {
+    var bytes = Math.max(0, Number(value) || 0);
+    if (bytes < 1024) return Math.round(bytes) + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  }
+
   function numericProgress(payload) {
     var source = transferRecord(payload);
     var direct = Number(source.progress);
     if (Number.isFinite(direct)) return direct <= 1 ? direct * 100 : Math.max(0, Math.min(100, direct));
     var progress = source.progress && typeof source.progress === "object" ? source.progress : {};
-    var completed = Number(progress.completed ?? progress.done ?? source.completed ?? source.completedUnits ?? source.completedChapters);
-    var total = Number(progress.total ?? source.total ?? source.totalUnits ?? source.totalChapters);
+    var completedBytes = Number(progress.completedBytes ?? source.completedBytes);
+    var totalBytes = Number(progress.totalBytes ?? source.totalBytes);
+    if (Number.isFinite(completedBytes) && Number.isFinite(totalBytes) && totalBytes > 0) return Math.max(0, Math.min(100, completedBytes / totalBytes * 100));
+    var completed = Number(progress.completedChunks ?? progress.completed ?? progress.done ?? source.completed ?? source.completedUnits ?? source.completedChapters);
+    var total = Number(progress.totalChunks ?? progress.total ?? source.total ?? source.totalUnits ?? source.totalChapters);
     if (Number.isFinite(completed) && Number.isFinite(total) && total > 0) return Math.max(0, Math.min(100, completed / total * 100));
     return transferStatus(source) === "completed" ? 100 : 0;
   }
@@ -329,10 +340,15 @@
     }
     if (idNode) idNode.textContent = activeTransferId || source.transferId || "—";
     if (summary) {
+      var completedBytes = source.completedBytes ?? (source.progress && source.progress.completedBytes);
+      var totalBytes = source.totalBytes ?? (source.progress && source.progress.totalBytes);
       var completed = source.completed ?? source.completedUnits ?? source.completedChapters ?? (source.progress && source.progress.completed);
       var total = source.total ?? source.totalUnits ?? source.totalChapters ?? (source.progress && source.progress.total);
       var phase = source.phase || source.currentPhase || source.stage || "";
-      summary.textContent = (Number.isFinite(Number(completed)) && Number.isFinite(Number(total)) ? "已完成 " + completed + " / " + total : "") + (phase ? " · 当前阶段：" + phase : "");
+      var bytesText = Number.isFinite(Number(completedBytes)) && Number.isFinite(Number(totalBytes)) && Number(totalBytes) > 0
+        ? "已传输 " + formatBytes(completedBytes) + " / " + formatBytes(totalBytes)
+        : (Number.isFinite(Number(completed)) && Number.isFinite(Number(total)) ? "已完成 " + completed + " / " + total : "");
+      summary.textContent = bytesText + (phase ? " · 当前阶段：" + phase : "");
     }
     var projects = document.querySelector("#renovel-sync-project-progress");
     if (projects) {
@@ -350,6 +366,22 @@
         var chapters = row.chapters || row.chapterProgress || {};
         var counts = Number.isFinite(Number(chapters.completed)) ? Number(chapters.completed) + "/" + (Number(chapters.total) || "?") : (row.completedChapters !== undefined ? String(row.completedChapters) + "/" + (row.totalChapters || "?") : "");
         detail.textContent = [counts ? "章节 " + counts : "", phase ? "阶段 " + phase : "", chapter ? "当前 " + chapter : "", row.error || ""].filter(Boolean).join(" · ");
+        var typeProgress = document.createElement("div");
+        typeProgress.className = "renovel-sync-project-data-types";
+        var typeLabels = { original: "原文", summary: "总结", scene: "场景", rewrite: "改写", illustration: "插画" };
+        ["original", "summary", "scene", "rewrite", "illustration"].forEach(function (dataType) {
+          var event = transferEvents.slice().reverse().find(function (candidate) {
+            return String(candidate && (candidate.projectId || candidate.project_id) || "") === String(row.projectId || row.id || "")
+              && String(candidate && (candidate.dataType || candidate.data_type) || "") === dataType;
+          });
+          if (!event) return;
+          var typeItem = document.createElement("span");
+          typeItem.className = "renovel-sync-project-data-type" + (event.status === "failed" ? " is-danger" : event.status === "completed" ? " is-success" : "");
+          var typeCompleted = Number(event.completed);
+          var typeTotal = Number(event.total);
+          typeItem.textContent = typeLabels[dataType] + (Number.isFinite(typeCompleted) && Number.isFinite(typeTotal) && typeTotal > 0 ? " " + typeCompleted + "/" + typeTotal : " · " + (event.status || "同步中"));
+          typeProgress.appendChild(typeItem);
+        });
         var rowBar = document.createElement("div");
         rowBar.className = "renovel-sync-project-progress-track";
         var rowFill = document.createElement("span");
@@ -357,6 +389,7 @@
         rowBar.appendChild(rowFill);
         item.appendChild(title);
         item.appendChild(detail);
+        if (typeProgress.children.length) item.appendChild(typeProgress);
         item.appendChild(rowBar);
         projects.appendChild(item);
       });
@@ -370,6 +403,8 @@
         line.className = "renovel-sync-log-row" + (event.errorCode || event.error ? " is-danger" : "");
         var seq = event.seq !== undefined ? "#" + event.seq + " " : "";
         var type = event.dataType || event.data_type || "";
+        var typeLabels = { original: "原文", summary: "总结", scene: "场景", rewrite: "改写", illustration: "插画" };
+        type = typeLabels[type] || type;
         var title = event.projectName || event.projectId || event.chapterTitle || event.chapterId || "同步";
         var detail = event.message || event.errorMessage || event.error || event.phase || event.stage || "";
         line.textContent = seq + title + (type ? " · " + type : "") + (detail ? " · " + detail : "");

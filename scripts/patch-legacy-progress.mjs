@@ -12,6 +12,12 @@ const source = await readFile(assetPath, "utf8");
 
 const patches = [
   {
+    name: "quality retry uses persisted status without compact text",
+    alreadyPatched: 'function isQualityTooShort(c,r){if(!r)return!1;const h=r.stageStatus?.[4],m=String(h?.qualityStatus||r.qualityStatus||"").toLowerCase();if(m)return m==="too_short";if(!r.rewrittenContent)return!1;',
+    original: 'function isQualityTooShort(c,r){if(!r||!r.rewrittenContent)return!1;const h=r.stageStatus?.[4],m=String(h?.qualityStatus||"").toLowerCase();if(m)return m==="too_short";',
+    replacement: 'function isQualityTooShort(c,r){if(!r)return!1;const h=r.stageStatus?.[4],m=String(h?.qualityStatus||r.qualityStatus||"").toLowerCase();if(m)return m==="too_short";if(!r.rewrittenContent)return!1;',
+  },
+  {
     name: "rewrite statistics use compact publication metadata",
     alreadyPatched: 'status===x.COMPLETED&&(!!g.rewrittenContent||g.rewriteTextAvailable===!0):!1',
     alreadyPatchedAlternatives: ['status===x.COMPLETED&&(!!Be.rewrittenContent||Be.rewriteTextAvailable===!0):!1'],
@@ -611,12 +617,20 @@ if (patched.includes(lateProjectRouteInit)) {
   }
   let navigation = patched.slice(navigationStart, navigationEnd);
   // Summary and identification pages are review surfaces and therefore keep
-  // every chapter in the list. Rewrite stays focused on chapters marked for
-  // rewriting, including terminal rows from older projects.
+  // every chapter in the list. Rewrite rows come from a compact, paged index;
+  // after a restart a row may no longer carry `needsRewrite` while still
+  // having a current result, durable scene activity, or a non-pending stage-4
+  // status. Keep those rows visible so navigation and project counters share
+  // the same chapter universe.
   const chapterFilterStart = navigation.indexOf('d=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=i.value');
   const chapterFilterEnd = chapterFilterStart < 0 ? -1 : navigation.indexOf('}),f=S(()=>', chapterFilterStart);
-  if (chapterFilterStart >= 0 && chapterFilterEnd >= 0 && !navigation.includes('return v===k.REWRITE?C.filter(J=>J.needsRewrite===!0||J.needsRewrite===1):C})')) {
-    const chapterFilterReplacement = 'd=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=i.value;return v===k.REWRITE?C.filter(J=>J.needsRewrite===!0||J.needsRewrite===1):C})';
+  const legacyChapterFilter = 'd=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=i.value;return v===k.REWRITE?C.filter(J=>J.needsRewrite===!0||J.needsRewrite===1):C})';
+  const rewriteChapterFilter = 'd=S(()=>{const v=m.currentStage??k.EXTRACT_BOOK,C=i.value,isRewriteChapter=J=>{const B=J.stageStatus?.[4]??J.stage_status?.[4],W=String(B?.status??"").toLowerCase();return J.needsRewrite===!0||J.needsRewrite===1||J.currentRewrite!=null||J.current_rewrite!=null||J.rewriteTextAvailable===!0||J.rewrite_text_available===!0||J.rewriteScenes!=null||J.rewrite_scenes!=null||J.rewriteFailure!=null||J.rewrite_failure!=null||B!=null&&W!=="pending"};return v===k.REWRITE?C.filter(isRewriteChapter):C})';
+  if (chapterFilterStart >= 0 && chapterFilterEnd >= 0 && !navigation.includes('isRewriteChapter=J=>')) {
+    if (!navigation.includes(legacyChapterFilter)) {
+      throw new Error("legacy Progress asset is not at the expected revision (rewrite chapter visibility)");
+    }
+    const chapterFilterReplacement = rewriteChapterFilter;
     navigation = `${navigation.slice(0, chapterFilterStart)}${chapterFilterReplacement}${navigation.slice(chapterFilterEnd + 2)}`;
     changed = true;
   }
@@ -803,6 +817,14 @@ if (patched.includes(lateProjectRouteInit)) {
   }
   if (rewriteDetail.includes('z.success("重试已提交")')) {
     rewriteDetail = rewriteDetail.replace('z.success("重试已提交")', 'z.success(v.data?.queued?(v.data.alreadyQueued?"该章节已在队列中或处理中":"已加入重试队列"):"重试已完成")');
+    changed = true;
+  }
+  // Explicit chapter regeneration is a FIFO user queue. Keep the action
+  // clickable while the project is running so other chapters can be added;
+  // the bridge owns de-duplication and concurrency admission.
+  const regenerateWhileRunning = 'e("button",{class:"m-btn ghost",disabled:!n.value||a.value,onClick:N}';
+  if (rewriteDetail.includes(regenerateWhileRunning)) {
+    rewriteDetail = rewriteDetail.replace(regenerateWhileRunning, 'e("button",{class:"m-btn ghost",disabled:!n.value,onClick:N}');
     changed = true;
   }
   if (rewriteDetail !== patched.slice(rewriteStart, rewriteEnd)) {
