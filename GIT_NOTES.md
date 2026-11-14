@@ -1,3 +1,13 @@
+# 2026-11-14 — 1.0.12 project-wide quality retry fix and publication
+
+- Fixed the reported cross-page retry defect. The quality retry path now requests the complete project chapter index, so short chapters on any page are found even when the current page has no shortfall. The normal chapter list remains paginated for display.
+- Successful rewrite scenes and allocation checkpoints remain reusable; failed-chapter retry stays limited to failed scenes.
+- Validation: node --test apps/ui/test/workbench.test.mjs 58 passed; patch idempotence passed; npm.cmd run check:ci passed (UI 395 passed / 138 skipped, skin 26, Rust workspace and Web build passed).
+- Windows installer SHA256 2310babf7a2597024dee9b522924e853f69846caade92a04d3582de6e3717362; production Android arm64 lite APK SHA256 7bfff7867b1a92b4f6aa76f8f6b4f08eda6ab1708f2f3789d2a701ba1d63934f. The Android UI-only emulator APK was used only for layout evidence and was not published.
+- Source commit d2b41ce2671e735a02a501146df83c1808dc5ba9 is on origin/main; exact-commit CI passed: https://github.com/while4234/renovel/actions/runs/43584209009.
+- Published stable v1.0.12 to both sources: GitHub https://github.com/while4234/renovel-releases/releases/tag/v1.0.12 and Gitee https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.12. Publication verified the attachments and both latest manifests; manifest requests returned HTTP 200.
+- Acceptance cleanup retained the latest three delivery batches (1.0.12, 1.0.11, 1.0.10) and removed 89,471,355 bytes from the obsolete 1.0.9 batch.
+- Future releases reuse the existing Gitee repository and stored repository credential; no new repository or token was created for this release.
 # 2026-11-14 — Project-wide rewrite statistics and 1.0.11 preparation
 
 - Fixed the multi-page rewrite statistics bug: the server computes `rewriteStatistics` from the complete current split index and returns it both at workspace level and inside `pageInfo`; the legacy bridge and Progress panel consume the aggregate instead of the hydrated page.
