@@ -1356,7 +1356,9 @@ if (!project.includes(projectErrorReplacement)) {
 
 // Page-aware chapter loading is kept as a separate store action so existing
 // callers of getChapters() continue to receive the legacy array response.
-// Progress uses this action to request only the ten rows for the active page.
+// The force flag used by quality retry must switch to get_project, because
+// list_chapters returns only the current page and cannot find short chapters
+// that live on another page.
 const getChaptersMarker = 'async getChapters(r,t=!1){try{const e=await o("list_chapters",{projectId:r,includeIgnored:t});if(e.success&&e.data){const s=e.data.chapters||[];return this.currentProject?.id===r&&(this.currentChapters=s),s}return[]}catch(e){return console.error("获取章节列表失败:",e),[]}}';
 const getChapterPageMethod = 'async getChapterPage(r,t={}){try{const e=await o("list_chapters",{projectId:r,...t});return e}catch(e){return console.error("获取章节分页失败:",e),{success:!1,error:{message:e instanceof Error?e.message:"获取章节分页失败"}}}}';
 const getChaptersWithRewriteStatistics = 'async getChapters(r,t=!1){try{const e=await o("list_chapters",{projectId:r,includeIgnored:t});if(e.success&&e.data){const s=e.data.chapters||[],n=e.data.rewriteStatistics;return this.currentProject?.id===r&&(this.currentChapters=s,n&&typeof n==="object"&&(this.currentProject={...this.currentProject,rewriteStatistics:n})),s}return[]}catch(e){return console.error("获取章节列表失败:",e),[]}}';
@@ -1368,6 +1370,12 @@ if (!project.includes('async getChapterPage(')) {
   const getChaptersAnchor = project.includes(getChaptersMarker) ? getChaptersMarker : getChaptersWithRewriteStatistics;
   if (!project.includes(getChaptersAnchor)) throw new Error("legacy project asset is not at the expected revision (chapter page store)");
   project = project.replace(getChaptersAnchor, `${getChaptersAnchor},${getChapterPageMethod}`);
+}
+const projectWideChaptersMarker = getChaptersWithRewriteStatistics;
+const projectWideChaptersReplacement = 'async getChapters(r,t=!1){try{const e=await o(t?"get_project":"list_chapters",t?{id:r}:{projectId:r,includeIgnored:t});if(e.success&&e.data){const s=e.data.chapters||[],n=t?e.data.project?.rewriteStatistics:e.data.rewriteStatistics;return this.currentProject?.id===r&&(this.currentChapters=s,n&&typeof n==="object"&&(this.currentProject={...this.currentProject,rewriteStatistics:n})),s}return[]}catch(e){return console.error("获取章节列表失败:",e),[]}}';
+if (!project.includes('o(t?"get_project":"list_chapters"')) {
+  if (!project.includes(projectWideChaptersMarker)) throw new Error("legacy project asset is not at the expected revision (project-wide quality retry chapters)");
+  project = project.replace(projectWideChaptersMarker, projectWideChaptersReplacement);
 }
 await writeFile(projectAssetPath, project, "utf8");
 

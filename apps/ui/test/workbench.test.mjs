@@ -737,8 +737,10 @@ test("rewrite statistics stay project-wide across paged chapter navigation", asy
   assert.match(progress, /v\.value\?\.qualityShortfall/);
   assert.match(progress, /v\.value\?\.failed/);
   assert.match(progress, /const chapters=await h\.getChapters\(h\.currentProject\.id,!0\)/);
+  assert.match(project, /o\(t\?"get_project":"list_chapters"/);
   assert.match(patch, /project-level aggregate/);
   assert.match(patch, /all quality retry chapters/);
+  assert.match(patch, /project-wide quality retry chapters/);
 });
 
 test("retaining a chapter error cannot turn a running automatic project into pending", async () => {
