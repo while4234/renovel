@@ -4756,6 +4756,93 @@ fn build_project_workspace(
                     })
                     .collect::<Vec<_>>();
                 let chapter_count = filtered_index.len();
+                // Rewrite statistics are project-wide metadata.  They must
+                // be computed from the complete split index, not from the
+                // ten rows returned for the current page.  Keep the
+                // aggregate compact so native and Web clients can refresh
+                // counters without fetching chapter bodies or scene text.
+                let rewrite_statistics = {
+                    let mut total = 0_u64;
+                    let mut completed = 0_u64;
+                    let mut quality_shortfall = 0_u64;
+                    let mut failed = 0_u64;
+                    let mut running = 0_u64;
+                    let mut pending = 0_u64;
+                    for chapter in index.iter() {
+                        let summary_needs_rewrite = summary_by_chapter
+                            .get(chapter.id.as_str())
+                            .and_then(|task| summary_availability.get(&task.id))
+                            .map(|availability| availability.2)
+                            .unwrap_or(false);
+                        let current = current_rewrites
+                            .get(&chapter.id)
+                            .filter(|revision| revision.split_revision == snapshot.split_revision);
+                        let activity = rewrite_activity_by_chapter.get(chapter.id.as_str());
+                        if !summary_needs_rewrite && current.is_none() && activity.is_none() {
+                            continue;
+                        }
+                        total += 1;
+                        if let Some(revision) = current {
+                            if rewrite_status_is_complete(&revision.status) {
+                                completed += 1;
+                            }
+                            if revision.quality_status.eq_ignore_ascii_case("too_short") {
+                                quality_shortfall += 1;
+                            }
+                            // A retry can fail after a previous rewrite was
+                            // already published. Keep the published result
+                            // for reuse, but still surface the failed retry
+                            // in the project-wide counters.
+                            if let Some(rows) = activity {
+                                let summary = rewrite_activity_summary(rows);
+                                if summary
+                                    .get("failed")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or_default()
+                                    > 0
+                                {
+                                    failed += 1;
+                                } else if summary
+                                    .get("running")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or_default()
+                                    > 0
+                                {
+                                    running += 1;
+                                }
+                            }
+                            continue;
+                        }
+                        if let Some(rows) = activity {
+                            let summary = rewrite_activity_summary(rows);
+                            let failed_scenes = summary
+                                .get("failed")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or_default();
+                            let running_scenes = summary
+                                .get("running")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or_default();
+                            if failed_scenes > 0 {
+                                failed += 1;
+                            } else if running_scenes > 0 {
+                                running += 1;
+                            } else {
+                                pending += 1;
+                            }
+                        } else {
+                            pending += 1;
+                        }
+                    }
+                    json!({
+                        "total": total,
+                        "completed": completed,
+                        "qualityShortfall": quality_shortfall,
+                        "failed": failed,
+                        "running": running,
+                        "pending": pending,
+                    })
+                };
                 // Stage 1 is complete for every chapter present in the
                 // current split.  Stage 5 uses the same chapter-wide
                 // completion surface; stages 2-4 use their durable result
@@ -4817,6 +4904,7 @@ fn build_project_workspace(
                 if let Some(completed) = completed_count {
                     page_info["completed"] = json!(completed);
                 }
+                page_info["rewriteStatistics"] = rewrite_statistics.clone();
                 let chapter_nodes = if page_requested {
                     filtered_index
                         .into_iter()
@@ -5027,6 +5115,7 @@ fn build_project_workspace(
                             "nodeCount": split_revision.node_count,
                             "chapterCount": split_revision.chapter_count,
                         },
+                        "rewriteStatistics": rewrite_statistics,
                         "summaryRun": if query.progress_only || index_view {
                             summary_run.as_ref().map(|run| {
                                 let mut value = serde_json::to_value(run).unwrap_or_else(|_| json!({}));
@@ -9626,7 +9715,7 @@ mod tests {
             source_hash: rewritten_source_hash.clone(),
             original_hash: rewritten_source_hash.clone(),
             result_hash: sha256_hex(rewritten_text.as_bytes()),
-            quality_status: "passed".to_owned(),
+            quality_status: "too_short".to_owned(),
             patches: Vec::new(),
         };
         storage
@@ -9642,7 +9731,7 @@ mod tests {
                 "workspace-rewrite-publication",
                 &rewritten_patch_set,
                 rewritten_text,
-                "passed",
+                "too_short",
             )
             .expect("rewrite revision");
         let response = router_with_storage(RuntimeService::new(HostKind::Web), storage.clone())
@@ -9696,6 +9785,10 @@ mod tests {
             payload["chapters"][0]["rewriteReason"],
             serde_json::json!({"scenes": []})
         );
+        assert_eq!(payload["rewriteStatistics"]["total"], 1);
+        assert_eq!(payload["rewriteStatistics"]["completed"], 1);
+        assert_eq!(payload["rewriteStatistics"]["qualityShortfall"], 1);
+        assert_eq!(payload["rewriteStatistics"]["failed"], 0);
 
         let compact_response =
             router_with_storage(RuntimeService::new(HostKind::Web), storage.clone())
@@ -9969,6 +10062,16 @@ mod tests {
         );
         assert_eq!(rewrite_page["pageInfo"]["total"], 2);
         assert_eq!(rewrite_page["pageInfo"]["completed"], 1);
+        assert_eq!(rewrite_page["pageInfo"]["rewriteStatistics"]["total"], 2);
+        assert_eq!(
+            rewrite_page["pageInfo"]["rewriteStatistics"]["completed"],
+            1
+        );
+        assert_eq!(
+            rewrite_page["pageInfo"]["rewriteStatistics"]["qualityShortfall"],
+            1
+        );
+        assert_eq!(rewrite_page["pageInfo"]["rewriteStatistics"]["failed"], 1);
         assert!(
             storage
                 .reset_failed_rewrite_activity(snapshot.project_id, Some(&["unselected".into()]))

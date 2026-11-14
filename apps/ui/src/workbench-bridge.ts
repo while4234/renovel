@@ -3616,6 +3616,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           currentProjectId = projectId;
           const payload = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
           const skippedChapterIds = summarySkipChapterIdsFromWorkspace(payload);
+          const rewriteStatistics = record(payload.rewriteStatistics ?? payload.rewrite_statistics);
           const chapters = Array.isArray(payload.chapters) ? payload.chapters.map((chapter) => projectChapter(projectId, payload, record(chapter), [], skippedChapterIds)) : [];
           for (const chapter of chapters) {
             const chapterId = stringValue(chapter.id);
@@ -3627,6 +3628,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const projectConfig = parseJson(projectSettings.configJson);
           const project = withProjectOverrides({
             ...legacyProject(record(payload.project), snapshot, { title: stringValue(record(payload.project).name), totalChapters: chapters.length, totalWords: chapters.reduce((sum, chapter) => sum + numberValue(record(chapter).wordCount ?? record(chapter).word_count, countGraphemesNonWhitespace(stringValue(record(chapter).text))), 0) }, projectSettings),
+            ...(Object.keys(rewriteStatistics).length > 0 ? { rewriteStatistics } : {}),
             exportFormat: normalizeExportFormat(projectConfig.exportFormat),
           });
           return result({ project, chapters });
@@ -3677,7 +3679,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             rememberChapterProject(chapterId, projectId);
           }
           const pageInfo = record(payload.pageInfo ?? payload.page_info);
-          return result({ chapters, ...(Object.keys(pageInfo).length > 0 ? { pageInfo } : {}) });
+          const rewriteStatistics = record(payload.rewriteStatistics ?? payload.rewrite_statistics);
+          return result({
+            chapters,
+            ...(Object.keys(pageInfo).length > 0 ? { pageInfo } : {}),
+            ...(Object.keys(rewriteStatistics).length > 0 ? { rewriteStatistics } : {}),
+          });
         }
         case "get_chapter": {
           const chapterId = stringValue(value.id ?? value.chapterId);

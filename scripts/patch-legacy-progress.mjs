@@ -14,6 +14,7 @@ const patches = [
   {
     name: "rewrite statistics use compact publication metadata",
     alreadyPatched: 'status===x.COMPLETED&&(!!g.rewrittenContent||g.rewriteTextAvailable===!0):!1',
+    alreadyPatchedAlternatives: ['status===x.COMPLETED&&(!!Be.rewrittenContent||Be.rewriteTextAvailable===!0):!1'],
     original: 'status===x.COMPLETED&&!!g.rewrittenContent:!1',
     replacement: 'status===x.COMPLETED&&(!!g.rewrittenContent||g.rewriteTextAvailable===!0):!1',
   },
@@ -56,6 +57,7 @@ const patches = [
   {
     name: "separate technical failure count from quality-short count",
     alreadyPatched: "!isQualityTooShort(h.currentProject,g)&&g.stageStatus?.[4]?.status===x.ERROR",
+    alreadyPatchedAlternatives: ["!isQualityTooShort(h.currentProject,Be)&&Be.stageStatus?.[4]?.status===x.ERROR"],
     original: "t=S(()=>h.currentChapters.filter(g=>g.needsRewrite?g.stageStatus?.[4]?.status===x.ERROR:!1).length)",
     replacement: "t=S(()=>h.currentChapters.filter(g=>g.needsRewrite&&!isQualityTooShort(h.currentProject,g)&&g.stageStatus?.[4]?.status===x.ERROR).length)",
   },
@@ -144,7 +146,8 @@ const patches = [
 let patched = source;
 let changed = false;
 for (const patch of patches) {
-  if (patched.includes(patch.replacement) || (patch.alreadyPatched && patched.includes(patch.alreadyPatched))) continue;
+  const alreadyPatchedMarkers = [patch.alreadyPatched, ...(patch.alreadyPatchedAlternatives ?? [])].filter(Boolean);
+  if (patched.includes(patch.replacement) || alreadyPatchedMarkers.some((marker) => patched.includes(marker))) continue;
   if (patch.legacyPatched && patched.includes(patch.legacyPatched)) {
     patched = patched.replace(patch.legacyPatched, patch.legacyReplacement ?? patch.replacement);
     changed = true;
@@ -1356,9 +1359,15 @@ if (!project.includes(projectErrorReplacement)) {
 // Progress uses this action to request only the ten rows for the active page.
 const getChaptersMarker = 'async getChapters(r,t=!1){try{const e=await o("list_chapters",{projectId:r,includeIgnored:t});if(e.success&&e.data){const s=e.data.chapters||[];return this.currentProject?.id===r&&(this.currentChapters=s),s}return[]}catch(e){return console.error("获取章节列表失败:",e),[]}}';
 const getChapterPageMethod = 'async getChapterPage(r,t={}){try{const e=await o("list_chapters",{projectId:r,...t});return e}catch(e){return console.error("获取章节分页失败:",e),{success:!1,error:{message:e instanceof Error?e.message:"获取章节分页失败"}}}}';
+const getChaptersWithRewriteStatistics = 'async getChapters(r,t=!1){try{const e=await o("list_chapters",{projectId:r,includeIgnored:t});if(e.success&&e.data){const s=e.data.chapters||[],n=e.data.rewriteStatistics;return this.currentProject?.id===r&&(this.currentChapters=s,n&&typeof n==="object"&&(this.currentProject={...this.currentProject,rewriteStatistics:n})),s}return[]}catch(e){return console.error("获取章节列表失败:",e),[]}}';
+if (!project.includes('rewriteStatistics:n')) {
+  if (!project.includes(getChaptersMarker)) throw new Error("legacy project asset is not at the expected revision (rewrite statistics refresh)");
+  project = project.replace(getChaptersMarker, getChaptersWithRewriteStatistics);
+}
 if (!project.includes('async getChapterPage(')) {
-  if (!project.includes(getChaptersMarker)) throw new Error("legacy project asset is not at the expected revision (chapter page store)");
-  project = project.replace(getChaptersMarker, `${getChaptersMarker},${getChapterPageMethod}`);
+  const getChaptersAnchor = project.includes(getChaptersMarker) ? getChaptersMarker : getChaptersWithRewriteStatistics;
+  if (!project.includes(getChaptersAnchor)) throw new Error("legacy project asset is not at the expected revision (chapter page store)");
+  project = project.replace(getChaptersAnchor, `${getChaptersAnchor},${getChapterPageMethod}`);
 }
 await writeFile(projectAssetPath, project, "utf8");
 
@@ -1369,6 +1378,27 @@ await import("./patch-legacy-read-model.mjs");
 // compact route watcher compatible with older bundles; replace the remaining
 // single-value watcher after that migration with the per-project aggregate.
 let hydratedProgress = await readFile(assetPath, "utf8");
+// Rewrite statistics are served as a project-level aggregate because the
+// chapter list is paged.  Prefer those counters when available and retain the
+// chapter-array calculation as a compatibility fallback for older servers.
+const rewritePanelMarker = 'm=K(null),E=S(()=>r.selectedStage===k.REWRITE||r.currentStage===k.REWRITE),t=S(()=>h.currentChapters.filter(g=>g.needsRewrite&&!isQualityTooShort(h.currentProject,g)&&g.stageStatus?.[4]?.status===x.ERROR).length),s=S(()=>h.currentChapters.filter(u=>u.needsRewrite&&isQualityTooShort(h.currentProject,u)).length),n=S(()=>h.currentChapters.filter(g=>g.needsRewrite).length),a=S(()=>h.currentChapters.filter(g=>g.needsRewrite?g.stageStatus?.[4]?.status===x.COMPLETED&&(!!g.rewrittenContent||g.rewriteTextAvailable===!0):!1).length)';
+const rewritePanelReplacement = 'm=K(null),E=S(()=>r.selectedStage===k.REWRITE||r.currentStage===k.REWRITE),v=S(()=>{const g=h.currentProject?.rewriteStatistics;return g&&typeof g==="object"?g:null}),t=S(()=>{const g=v.value?.failed;return Number.isFinite(Number(g))?Number(g):h.currentChapters.filter(g=>g.needsRewrite&&!isQualityTooShort(h.currentProject,g)&&g.stageStatus?.[4]?.status===x.ERROR).length}),s=S(()=>{const g=v.value?.qualityShortfall;return Number.isFinite(Number(g))?Number(g):h.currentChapters.filter(u=>u.needsRewrite&&isQualityTooShort(h.currentProject,u)).length}),n=S(()=>{const g=v.value?.total;return Number.isFinite(Number(g))?Number(g):h.currentChapters.filter(g=>g.needsRewrite).length}),a=S(()=>{const g=v.value?.completed;return Number.isFinite(Number(g))?Number(g):h.currentChapters.filter(g=>g.needsRewrite?g.stageStatus?.[4]?.status===x.COMPLETED&&(!!g.rewrittenContent||g.rewriteTextAvailable===!0):!1).length})';
+if (!hydratedProgress.includes('rewriteStatistics')) {
+  if (!hydratedProgress.includes(rewritePanelMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (project rewrite statistics)");
+  }
+  hydratedProgress = hydratedProgress.replace(rewritePanelMarker, rewritePanelReplacement);
+  await writeFile(assetPath, hydratedProgress, "utf8");
+}
+const qualityRetryChapterMarker = 'const u=h.currentChapters.filter(b=>b.needsRewrite&&isQualityTooShort(h.currentProject,b)).map(b=>b.id);';
+const qualityRetryChapterReplacement = 'const chapters=await h.getChapters(h.currentProject.id,!0),u=(Array.isArray(chapters)?chapters:h.currentChapters).filter(b=>b.needsRewrite&&isQualityTooShort(h.currentProject,b)).map(b=>b.id);';
+if (!hydratedProgress.includes('const chapters=await h.getChapters(h.currentProject.id,!0)')) {
+  if (!hydratedProgress.includes(qualityRetryChapterMarker)) {
+    throw new Error("legacy Progress asset is not at the expected revision (all quality retry chapters)");
+  }
+  hydratedProgress = hydratedProgress.replace(qualityRetryChapterMarker, qualityRetryChapterReplacement);
+  await writeFile(assetPath, hydratedProgress, "utf8");
+}
 // Statistics belong to the whole project. Previously the aggregate watcher
 // returned early unless the selected chapter had an event, leaving failures
 // in every other chapter invisible until the user selected one. Throttle

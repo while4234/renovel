@@ -726,6 +726,21 @@ test("project failure statistics refresh without a selected chapter", async () =
   assert.equal(refreshed, 1);
 });
 
+test("rewrite statistics stay project-wide across paged chapter navigation", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const project = await read("apps/ui/public/workbench/assets/project-CxYZdS6r.js");
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const patch = await read("scripts/patch-legacy-progress.mjs");
+  assert.match(bridge, /rewriteStatistics/);
+  assert.match(project, /rewriteStatistics:n/);
+  assert.match(progress, /rewriteStatistics/);
+  assert.match(progress, /v\.value\?\.qualityShortfall/);
+  assert.match(progress, /v\.value\?\.failed/);
+  assert.match(progress, /const chapters=await h\.getChapters\(h\.currentProject\.id,!0\)/);
+  assert.match(patch, /project-level aggregate/);
+  assert.match(patch, /all quality retry chapters/);
+});
+
 test("retaining a chapter error cannot turn a running automatic project into pending", async () => {
   const project = await read("apps/ui/public/workbench/assets/project-CxYZdS6r.js");
   const start = project.indexOf("mergeProjectError=") + "mergeProjectError=".length;
@@ -763,7 +778,7 @@ test("technical retry excludes too-short rewrite results", async () => {
   assert.match(bridge, /if \(isTechnicalRewriteFailure\(rewrite, chapter\)\) requestedIds\.add\(chapterId\)/);
   assert.match(bridge, /isTechnicalRewriteFailure\(record\(chapter\.currentRewrite \?\? chapter\.current_rewrite\), chapter\)/);
   assert.match(bridge, /content_filter/);
-  assert.match(progress, /g\.needsRewrite&&!isQualityTooShort\(h\.currentProject,g\)&&g\.stageStatus\?\.\[4\]\?\.status===x\.ERROR/);
+  assert.match(progress, /h\.currentChapters\.filter\((?:g|Be)=>(?:g|Be)\.needsRewrite&&!isQualityTooShort\(h\.currentProject,(?:g|Be)\)&&(?:g|Be)\.stageStatus\?\.\[4\]\?\.status===x\.ERROR/);
 });
 
 test("legacy update_chapter cannot authorize a chapter without source-bound scenes", async () => {

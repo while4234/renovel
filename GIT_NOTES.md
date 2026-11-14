@@ -1,3 +1,10 @@
+# 2026-11-14 — Project-wide rewrite statistics and 1.0.11 preparation
+
+- Fixed the multi-page rewrite statistics bug: the server computes `rewriteStatistics` from the complete current split index and returns it both at workspace level and inside `pageInfo`; the legacy bridge and Progress panel consume the aggregate instead of the hydrated page.
+- Shortfall retry refreshes the complete chapter index before selecting ids. Failed-chapter retry remains scene-scoped and reuses successful products/checkpoints after model or template changes.
+- Validation before delivery: `npm.cmd run check:ci` passed (UI 395 passed / 138 skipped, skin 26, Rust workspace and Web build passed); Windows 1.0.11 installer/launch passed; Android production arm64 APK passed V2 signing and lite checks; UI-only emulator screenshots cover the required portrait, landscape and 320x280 states. Authenticated Web remains pending at the local management-password form.
+- Accepted artifact hashes: NSIS `047301fd02e9d6a4fe479b454fc3b723a2b548c8c2136e5f72c3fd9ed21610dd`; portable `43209e6e2f99a30e97389601437da36698f67b46e67d6575173da9dfe8bfe3a4`; production APK `c55e049e7e00d76e72901e2abfa5f9f1b94c6e03396f86f2bf6c602545afb1bb`; emulator UI-only APK `3d281b87ae62dbdeef99ac9b72901223504d4cd1cbf82103f75e911afd66d507`.
+- Source commit, release receipt, exact-commit CI, GitHub/Gitee URLs and anonymous update verification will be appended after publication. Never publish the emulator-only APK.
 # 2026-11-14 — Rewrite pagination and failed-scene retry visibility (1.0.10)
 
 - Fixed shared workspace/index projection for rewrite-stage chapters. Too-short published chapters and durable failed-scene batches now stay in the paginated chapter list after completion, cold restart and page changes; completion counts are bound to the current split revision. The index carries compact scene totals and the first safe failure message without exposing rewrite text or provider inputs.
