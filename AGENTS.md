@@ -152,6 +152,25 @@ repository.
   emulation, never as native Android acceptance; do not repeatedly retry the
   known production ONNX crash or block Windows delivery on a phone connection.
 
+### Android emulator storage
+
+- This project's Android emulator and app data must live on D: rather than the
+  system drive. Use `D:\renovel-android\android-user` for
+  `ANDROID_USER_HOME` and `D:\renovel-android\avd` for `ANDROID_AVD_HOME`.
+- Before emulator testing, create those directories if needed and ensure the
+  user environment variables point there:
+
+  ```powershell
+  New-Item -ItemType Directory -Force D:\renovel-android\android-user,D:\renovel-android\avd
+  [Environment]::SetEnvironmentVariable('ANDROID_USER_HOME', 'D:\renovel-android\android-user', 'User')
+  [Environment]::SetEnvironmentVariable('ANDROID_AVD_HOME', 'D:\renovel-android\avd', 'User')
+  ```
+
+- Do not recreate project AVDs under `C:\Users\<user>\.android\avd`; verify
+  `ANDROID_USER_HOME` and `ANDROID_AVD_HOME` before creating or starting an
+  emulator. The Android SDK/toolchain may remain wherever the active toolchain
+  is installed; this rule covers emulator images, snapshots and app data.
+
 ## Validation and delivery
 
 - Run the relevant Rust, UI, contract, build, and release checks after the

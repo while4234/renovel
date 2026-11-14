@@ -2237,3 +2237,19 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Recovery validation: web-host.ps1 -Action Status reports ProxyRunning=true and ApiRunning=true; named-tunnel.ps1 -Action Status reports Running=true and Connected=true; local and public HTML plus /api/auth/status returned HTTP 200. Public auth is initialized and remains unauthenticated because no password was entered.
 - The in-app browser inventory shows the public tab title Renovel at https://renovel.top/. Authenticated visual/business acceptance was not performed; this was a service/tunnel recovery check.
 - The scheduled task remains the durable launcher and will stop when the Windows host is powered off or the user is logged out. Runtime logs are under ignored .codex/web-deployment/logs/; no token, password, cookie or private data was recorded.
+# 2026-11-14 — C-drive cleanup and Android emulator relocation
+
+- User-authorized cleanup removed 245 Codex session files older than one month
+  (0.649 GB) and the unused C-drive Android AVD plus app data (about 7.144 GB).
+  No project source, release packages, signing material or databases were
+  removed.
+- User-level `ANDROID_USER_HOME` and `ANDROID_AVD_HOME` now point to
+  `D:\renovel-android\android-user` and `D:\renovel-android\avd`; the paths are
+  recorded in `AGENTS.md` for future emulator work.
+- The read-only candidate report is
+  `.codex/disk-cleanup-candidates-20261114.csv` (ignored). It includes large
+  old files, cache directories and exact duplicate files in Downloads for user
+  review; no candidate from that report was deleted.
+- C drive verification after cleanup: approximately 12.34 GB free (5.5%).
+- This is a documentation and local-environment rule change; no application
+  rebuild or native acceptance was needed.
