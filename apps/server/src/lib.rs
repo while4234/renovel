@@ -4919,15 +4919,17 @@ fn build_project_workspace(
                         let original = if query.progress_only || index_view { String::new() } else { storage.read_split_chapter_text(node).unwrap_or_default() };
                         let current = current_rewrites.get(&chapter_id)
                             .filter(|revision| revision.split_revision == snapshot.split_revision);
-                        // A failed or partially completed scene batch has no
-                        // published revision yet. Keep its durable summary in
-                        // the index so a restart cannot hide the chapter or
-                        // turn the retry action into a whole-book rerun.
+                        // Keep durable scene activity in the index even after a
+                        // chapter has a published revision. A retry may fail
+                        // after the previous result was published; hiding the
+                        // checkpoint in that state makes the project counter
+                        // report a failure while the retry action cannot find
+                        // the chapter id.
                         let checkpoint_rows = rewrite_activity_by_chapter
                             .get(chapter_id.as_str())
                             .cloned()
                             .unwrap_or_default();
-                        let checkpoint_summary = if current.is_none() && !checkpoint_rows.is_empty() {
+                        let checkpoint_summary = if !checkpoint_rows.is_empty() {
                             Some(rewrite_activity_summary(&checkpoint_rows))
                         } else {
                             None
@@ -10312,6 +10314,167 @@ mod tests {
         );
         assert_eq!(chapter_payload["chapters"][0]["id"], "chapter-1");
         assert_eq!(chapter_payload["chapters"][0]["text"], "Chapter 2\ntext");
+    }
+
+    #[tokio::test]
+    async fn workspace_exposes_failed_retry_activity_after_current_rewrite() {
+        let directory = TempDir::new().expect("directory");
+        let storage = Arc::new(
+            Storage::open(
+                directory.path().join("renovel.db"),
+                directory.path().join("blobs"),
+            )
+            .expect("storage"),
+        );
+        let draft_id = uuid::Uuid::new_v4();
+        let source = storage
+            .ensure_wizard_source(draft_id)
+            .expect("wizard source");
+        let source_text = b"Chapter 1\noriginal";
+        let source_revision = storage
+            .append_source_revision(source.id, 0, source_text, "UTF-8")
+            .expect("source revision");
+        let split = renovel_text::SplitDocument {
+            input_hash: "current-retry-input".to_owned(),
+            input_byte_len: source_text.len(),
+            options: SplitOptions::default(),
+            preset: renovel_text::SplitPreset::English,
+            preset_scores: Vec::new(),
+            nodes: vec![renovel_text::DocumentNode {
+                kind: DocumentNodeKind::Chapter,
+                title: Some("Chapter 1".to_owned()),
+                text: String::from_utf8(source_text.to_vec()).expect("source text"),
+                byte_start: 0,
+                byte_end: source_text.len(),
+                volume_number: None,
+                chapter_number: Some(1),
+                volume_index: None,
+                chapter_index: Some(0),
+                rule: "test".to_owned(),
+                score: 100,
+            }],
+            chapter_count: 1,
+            volume_count: 0,
+            warnings: Vec::new(),
+            requires_confirmation: false,
+        };
+        let split_revision = storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                &split.input_hash,
+                "{}",
+                &serde_json::to_vec(&split).expect("split json"),
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = storage
+            .create_model("mock", "writer", "Writer", "{}")
+            .expect("model");
+        let (template, template_revision) = storage
+            .create_template_with_revision("Writer", None, br#"{"prompt":"neutral"}"#)
+            .expect("template");
+        let snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "current retry repro".to_owned(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split_revision.revision,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: template_revision.revision,
+                mode: "automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 1000,
+                config_json: "{}".to_owned(),
+                idempotency_key: "current-retry-repro".to_owned(),
+            })
+            .expect("snapshot");
+        let original_hash = sha256_hex(source_text);
+        let rewritten_text = "Chapter 1\nrewritten";
+        let patch_set = PatchSet {
+            budget: None,
+            plan_id: "current-retry-plan".to_owned(),
+            chapter_id: "chapter-0".to_owned(),
+            source_hash: source_revision.working_blob_hash.clone(),
+            original_hash,
+            result_hash: sha256_hex(rewritten_text.as_bytes()),
+            quality_status: "unchecked".to_owned(),
+            patches: Vec::new(),
+        };
+        storage
+            .append_rewrite_revision(
+                snapshot.project_id,
+                source.id,
+                source_revision.revision,
+                split_revision.revision,
+                "chapter-0",
+                &source_revision.working_blob_hash,
+                "current-retry-plan",
+                "current-retry-input",
+                "current-retry-publication",
+                &patch_set,
+                rewritten_text,
+                "unchecked",
+            )
+            .expect("current rewrite");
+        storage
+            .upsert_rewrite_checkpoint(&RewriteCheckpointUpsert {
+                project_id: snapshot.project_id,
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split_revision.revision,
+                chapter_id: "chapter-0".to_owned(),
+                window_id: "window-current-failure".to_owned(),
+                kind: "scene".to_owned(),
+                status: "failed".to_owned(),
+                retry_count: 2,
+                structural_fingerprint: "current-retry-fingerprint".to_owned(),
+                allocation: None,
+                replacement: None,
+                expected_original_hash: None,
+                input_hash: None,
+                response_hash: None,
+                model_id: None,
+                model_revision: None,
+                template_id: None,
+                template_revision: None,
+                generation_context: json!({"test": "current rewrite failure"}),
+                error: Some(json!({"message": "provider fixture failure"})),
+            })
+            .expect("failed checkpoint");
+
+        let response = router_with_storage(RuntimeService::new(HostKind::Web), storage)
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/workspace?view=index&stage=4&page=1&pageSize=10",
+                        snapshot.project_id
+                    ))
+                    .body(Body::empty())
+                    .expect("workspace request"),
+            )
+            .await
+            .expect("workspace response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload: serde_json::Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("workspace body"),
+        )
+        .expect("workspace JSON");
+        assert_eq!(payload["pageInfo"]["rewriteStatistics"]["failed"], 1);
+        assert_eq!(
+            payload["chapters"][0]["currentRewrite"]["status"],
+            "current"
+        );
+        assert_eq!(payload["chapters"][0]["rewriteScenes"]["failed"], 1);
+        assert_eq!(
+            payload["chapters"][0]["rewriteFailure"]["message"],
+            "provider fixture failure"
+        );
+        assert_eq!(payload["chapters"][0]["needsRewrite"], true);
     }
 
     #[tokio::test]
