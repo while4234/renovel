@@ -1,3 +1,10 @@
+# 2026-11-15 — queued rewrite promotion and illustration prompt-model selection
+
+- Fixed manual rewrite requests that target an ordinary queued/reserved chapter: the request is promoted into the FIFO manual lane, attached to the active worker, and forced to regenerate instead of being acknowledged as an already-queued duplicate. Added a completion fence so a request arriving during worker shutdown is handed to the next worker.
+- Added a prompt-model selector to the illustration generation panel. Text models are loaded from the model catalog, the model-settings `illustrationPromptModelId` is selected by default, explicit choices persist per project device preference, and the selected ID is sent as `promptModelId` while the image model remains the prompt-input validation model.
+- Validation: `npm.cmd run check:ci` passed (UI 400 passed / 138 skipped, skin 26 passed, full Rust workspace and production UI build passed); targeted automatic FIFO and prompt payload tests passed; `git diff --check` passed.
+- Source commit: `ddd0fb8` (`fix: promote queued rewrites and select prompt model`). Native packages, installed acceptance, and Web deployment were not rebuilt/published for this source-only fix.
+
 # 2026-11-14 — 1.0.13 failed-scene retry visibility fix
 
 - Reproduced the remaining retry failure with a real desktop project created through the project wizard: 12 synthetic chapters, one chapter with a published current rewrite plus a durable simulated failed scene checkpoint. The pre-fix binary reported a project failure but omitted the chapter failure from the index, so retry found no chapter IDs.
