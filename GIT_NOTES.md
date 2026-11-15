@@ -7,6 +7,7 @@
 - APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `2c91c6304ca1c4132d50c0001e239d6fe644eb3c83bda9b85dab4311be0d91ca`; size `28,813,579` bytes. No emulator/ADB is available on this host, so physical Android installation and the documented production ONNX emulator path remain user-owned.
 - The same-version APK is a local rebuild only. Stable 1.0.18 GitHub/Gitee attachments were not overwritten or republished.
 - Source commit: `2314b83` (`fix: fence late Android rewrite queue requests`).
+- Exact-commit GitHub CI rerun passed after the first timing-only unit-test failure: https://github.com/while4234/renovel/actions/runs/43673222035. The validated source head is `8d2b166`.
 
 # 2026-11-15 — 1.0.18 Gitee discovery and Chinese update notes
 
