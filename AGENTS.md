@@ -197,6 +197,12 @@ repository.
   explicitly authorized Web-only change proven not to alter native behavior or
   package contents; record the exception in `.codex/HANDOFF.md` and
   `GIT_NOTES.md` instead of silently skipping the affected package release.
+- **Release-language rule:** User-visible native update notes in
+  `docs/release/*.md`, `RELEASE_NOTES.md`, `latest.json` and
+  `android-latest.json` must be written in Simplified Chinese. Keep only
+  product names, version numbers, file names and unavoidable technical
+  identifiers in their original form; do not ship English Markdown headings or
+  bullet text as the update description.
 - **Publish first, then finish checks (user instruction, 2026-10-30):** once
   production builds, native readiness and package/version/signature/hash checks
   pass, push the source and publish Windows/Android packages to both sources

@@ -94,7 +94,15 @@ impl Source {
         }
         match self {
             Self::Gitee => {
-                format!("https://gitee.com/api/v5/repos/{GITEE_REPOSITORY}/releases?per_page=20")
+                // Gitee can return the newest stable release on a later page
+                // even when it was created most recently.  The old 20-item
+                // window left v1.0.17 on page two, so an installed client
+                // incorrectly reported that v1.0.16 was current.  Read the
+                // first API page with the largest supported window and still
+                // select the numerically highest stable semver below.
+                format!(
+                    "https://gitee.com/api/v5/repos/{GITEE_REPOSITORY}/releases?page=1&per_page=100"
+                )
             }
             Self::Github => format!(
                 "https://github.com/{}/releases/latest/download/{}",
@@ -334,5 +342,12 @@ mod tests {
         invalid["assets"][0]["browser_download_url"] =
             Value::from("https://gitee.com/other/repo/releases/download/v0.2.0/latest.json");
         assert!(gitee_manifest_url(&invalid, "windows-x86_64").is_err());
+    }
+
+    #[test]
+    fn gitee_discovery_requests_a_large_first_page() {
+        let endpoint = Source::Gitee.endpoint("windows-x86_64");
+        assert!(endpoint.contains("page=1"));
+        assert!(endpoint.contains("per_page=100"));
     }
 }
