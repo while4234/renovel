@@ -3,7 +3,7 @@
 - Root cause: the legacy rewrite detail used `selectedChapter.needsRewrite` as the sole visibility condition for the explicit “重新改写” action. Successful chapters clear that automatic-repair flag, so their published rewrite remained visible but the manual action disappeared.
 - Fix: `StageDetailRewrite` now keeps the action visible when the existing published rewrite-content computed value `l.value` is present. The bridge's shared concurrency pool, manual FIFO/user-priority lane, deduplication, automatic execution, quality repair, and failed-scene retry paths were not changed.
 - Regression coverage includes a completed chapter with `needsRewrite: false` and a current published rewrite; the manual request is still asserted to enter the shared pool.
-- Source commit: `63ca962` (`fix: keep manual rewrite action for completed chapters`), pending source push at handoff time.
+- Source commit: `63ca962` (`fix: keep manual rewrite action for completed chapters`) and documentation commit `9b2704e` are pushed to `origin/main` (remote `9b2704ea02879fe8aed6cd806889bd0e4ded4b68`). Exact-commit CI passed: https://github.com/while4234/renovel/actions/runs/43662232588.
 - Validation passed: targeted queue tests, UI unit suite (400 passed / 138 skipped), UI typecheck, production UI build, `npm.cmd run check:ci`, and `git diff --check`.
 - Acceptance limits: fresh Windows installer build passed, but Computer Use launch timed out without a RENovel window; Android UI-only build passed but no AVD is available and the APK is non-distributable; Web UI was deployed and local/public unauthenticated HTTP 200 checks passed, while authenticated checks remain user-owned.
 - Web rollback copy: `.codex/web-deployment/rollback-rewrite-action-20261115-091006/ui`.
