@@ -299,3 +299,12 @@ The desktop portable executable is `target/release/renovel-native.exe`; the
 Android arm64 release APK is
 `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`.
 
+### Existing desktop build acceptance
+
+- When `target/release/renovel-native.exe` has already been built and the user
+  asks to package or publish, do not install the Windows installer into a new
+  location solely for acceptance. Use the existing desktop build for any
+  requested launch check, then package and publish the signed installer and
+  other release artifacts directly. Record that no separate installer install
+  was performed when the user explicitly requests this path.
+
