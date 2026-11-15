@@ -2348,3 +2348,14 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - 版本已准备为 1.0.20。Windows 便携程序已启动并检查默认选择；按用户要求未另行安装 NSIS 包。Android 正式 arm64 LITE APK 已重建，Android UI/模拟器验收按用户明确要求跳过。
 - Windows portable SHA-256：`400f2bcb4ae65dc57a714c8167a21e917437c1f6372088ae0c7eb67478382a40`；Windows NSIS SHA-256：`cfd08fd29bda202b1a87b603ca610222bc25e1e902a0073cf535562d44f8d961`；Android arm64 SHA-256：`4c114b22b46879a0040b40a67b90abf7e46089773f1e4fe98aa560235a820bbb`。
 - `npm.cmd run release:check` 已通过；源代码提交、GitHub/Gitee 发布和 exact-commit CI 检查待本次最终提交后完成。
+
+
+## 2026-11-15 — 1.0.20 发布完成
+
+- 源代码提交 `e78151ed0c933734671c3abca5eadb4de2194927` 已推送到 `origin/main`，远端哈希已核实。
+- GitHub exact-commit CI 通过：`43683436784`，https://github.com/while4234/renovel/actions/runs/43683436784；发布后的本地 `npm.cmd run check:ci` 也通过（UI 400 通过 / 139 跳过，Skin 26 通过，Rust、合约、lint 和生产构建通过）。
+- 已发布稳定 v1.0.20：GitHub https://github.com/while4234/renovel-releases/releases/tag/v1.0.20；Gitee https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.20。两边均为非草稿、非预发布，Gitee 附件 8 个，GitHub 附件 API 哈希与本地收据一致，GitHub/Gitee 更新清单均为 1.0.20。
+- Windows NSIS SHA-256：`cfd08fd29bda202b1a87b603ca610222bc25e1e902a0073cf535562d44f8d961`；Android arm64 LITE SHA-256：`4c114b22b46879a0040b40a67b90abf7e46089773f1e4fe98aa560235a820bbb`；Android v2 signer：`9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`。
+- 用户明确要求本次跳过 Android UI/模拟器验收；正式 APK 已重建并发布，但收据保持 Android 原生验收未通过，不冒充手机功能通过。Windows 便携程序已启动检查并显示“使用默认提示词模型”。
+- 发布脚本在最后一次大附件匿名下载复核时超时；此前已完成 GitHub 上传/API 远端哈希校验、Gitee 8 个附件上传并逐一校验、两边稳定发布和更新清单检查。未发现远端附件不一致。
+- Web 认证后的功能验收未输入管理密码，保留为用户侧验收项；Playwright 场景测试因本机缺少依赖而跳过。
