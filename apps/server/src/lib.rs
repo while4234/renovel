@@ -1336,29 +1336,6 @@ const FLESHOUT_REWRITE_CORE: &str = r#"你是一名专业的小说定点扩写�
 {"replacements":[{"windowId":"窗口 ID","replacement":"完整替换文本"}]}
 每个 windowId 必须来自已批准窗口且只出现一次；replacement 必须是该窗口的完整替换内容，窗口外正文由程序逐字保留。"#;
 
-/// Adapt the former chat/RP preset's thinking control to reNovel's
-/// source-bound rewrite call.  The model may plan privately, but the
-/// application only consumes the final replacement envelope and never asks
-/// for or persists a chain-of-thought transcript.
-const RENOVEL_REWRITE_THINKING_CONTROL: &str = r#"【reNovel·Haruki隐式规划与输出控制】
-角色身份固定为 Haruki；本节只约束 reNovel 的定点改写调用，不改变 Haruki 这一名称。
-
-## 内部规划边界
-1. 在模型内部完成简短的事实核对、窗口边界、时间线、人物关系、叙事视角、写作风格和字数目标检查；不要把规划、草稿、自我对话、评分、规则复述或任何隐藏思考过程写进响应。
-2. 不输出隐藏思考标签、分析段、角色卡格式、聊天占位符、终端命令、工具调用或其他宿主专用协议。思考深度由项目的模型配置决定，模板只规定最终结果。
-3. 只使用本次请求提供的章节摘要、只读上下文、已批准窗口、分类规则、固定事实和目标字数；不要假设未提供的聊天历史、世界书、场景或人物动机。
-
-## 改写前检查
-1. 逐个核对 windowId、原文边界、当前/过去/回忆/事后/未遂等时间状态、人物关系、叙事视角和分类规则。证据不足时保持原文的不确定性，不补造事实。
-2. 窗口外内容是只读上下文。replacement 只能覆盖对应窗口，不重排章节，不改写其他窗口，不改变已确定的事件结果，也不替用户或角色做未授权决定。
-3. 依据通用改写规则、场景规则和原文风格写成连续正文；避免全知视角、解释性复述、重复句式和机械的“思维链”口吻。目标字数是新增预算，不用空话凑数。
-
-## 最终输出边界
-1. 每个已列出的窗口恰好返回一个非空 replacement，windowId 必须原样复制；不得新增未列出的窗口。
-2. 最终响应只能是合法 JSON 对象：{"replacements":[{"windowId":"...","replacement":"..."}]}。
-3. 不输出 Markdown、前言、后记、检查清单、思路、标签、代码围栏或额外字段；JSON 字符串中的换行、引号和反斜杠必须正确转义。
-4. 即使内部完成多轮检查，响应中也只保留最终 replacement 内容；窗口合并、范围校验、哈希校验和发布由 reNovel 负责。"#;
-
 /// Some imported FleshOut templates still contain the old `anchor/expanded`
 /// response contract.  reNovel publishes source-bound `replacements[]`
 /// patches instead, so put a short application-owned override after all
@@ -2435,7 +2412,6 @@ fn rewrite_system_prompt(template: &TemplateDocument, plan: &RewritePlan) -> Str
         ));
     }
     sections.push(format!("## 通用定点扩写执行协议\n{FLESHOUT_REWRITE_CORE}"));
-    sections.push(RENOVEL_REWRITE_THINKING_CONTROL.to_owned());
     let mut category_ids = plan
         .windows
         .iter()
@@ -2466,7 +2442,6 @@ fn rewrite_system_prompt_stable(template: &TemplateDocument, _plan: &RewritePlan
         ));
     }
     sections.push(format!("## 通用定点扩写执行协议\n{FLESHOUT_REWRITE_CORE}"));
-    sections.push(RENOVEL_REWRITE_THINKING_CONTROL.to_owned());
     sections.extend(rewrite_category_prompt_sections(template));
     sections.push(RENOVEL_REWRITE_OUTPUT_OVERRIDE.to_owned());
     sections.join("\n\n")
@@ -8156,19 +8131,6 @@ mod tests {
         }
     }
 
-    fn fixture_system_with_project_thinking_control(system: &str) -> String {
-        let category_position = system.find("CATEGORY ").expect("fixture category");
-        let heading_position = system[..category_position]
-            .rfind("## ")
-            .expect("fixture category heading");
-        format!(
-            "{}{}\n\n{}",
-            &system[..heading_position],
-            RENOVEL_REWRITE_THINKING_CONTROL,
-            &system[heading_position..]
-        )
-    }
-
     #[test]
     fn identification_prompt_keeps_summary_and_previous_candidates_distinct() {
         let template = prompt_test_template();
@@ -8236,7 +8198,7 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_system_prompt_uses_project_thinking_control_and_output_order() {
+    fn rewrite_system_prompt_uses_fleshout_order_and_only_generic_core() {
         let template = prompt_test_template();
         let plan = prompt_test_plan(&["cat_z", "cat_a", "cat_z"]);
         let system = rewrite_system_prompt(&template, &plan);
@@ -8246,16 +8208,11 @@ mod tests {
         let core_position = system
             .find("## 通用定点扩写执行协议")
             .expect("generic execution section");
-        let thinking_position = system
-            .find("【reNovel·Haruki隐式规划与输出控制】")
-            .expect("project thinking control");
         let category_a_position = system.find("CATEGORY A").expect("category A");
         let category_z_position = system.find("CATEGORY Z").expect("category Z");
 
         assert!(system_position < common_position);
         assert!(common_position < core_position);
-        assert!(core_position < thinking_position);
-        assert!(thinking_position < category_a_position);
         assert!(core_position < category_a_position);
         assert!(category_a_position < category_z_position);
         assert!(!system.contains("UNUSED"));
@@ -8268,11 +8225,6 @@ mod tests {
         assert!(category_z_position < override_position);
         assert_eq!(system.matches("【reNovel 输出协议覆盖】").count(), 1);
         assert!(system.contains("不得返回 anchor/expanded"));
-        assert!(system.contains("角色身份固定为 Haruki"));
-        assert!(system.contains("不要把规划、草稿、自我对话"));
-        assert!(system.contains("只能是合法 JSON 对象"));
-        assert!(!system.contains("{{char}}"));
-        assert!(!system.contains("{{user}}"));
         assert!(!RENOVEL_REWRITE_OUTPUT_OVERRIDE.contains("成人"));
         assert!(!RENOVEL_REWRITE_OUTPUT_OVERRIDE.contains("色情"));
         assert!(!RENOVEL_REWRITE_OUTPUT_OVERRIDE.contains("露骨"));
@@ -8295,7 +8247,6 @@ mod tests {
 
         assert!(system.starts_with("## 通用定点扩写执行协议"));
         assert!(system.contains("窗口外正文由程序逐字保留"));
-        assert!(system.contains("【reNovel·Haruki隐式规划与输出控制】"));
         assert!(system.ends_with(RENOVEL_REWRITE_OUTPUT_OVERRIDE));
     }
 
@@ -11932,9 +11883,6 @@ mod tests {
                         &format!("建议净增字符：{old_target}"),
                         &format!("建议净增字符：{target}"),
                     );
-                let expected_system = fixture_system_with_project_thinking_control(
-                    baseline[index]["system"].as_str().unwrap(),
-                );
                 let captured = requests.lock().unwrap();
                 let request = captured.last().unwrap();
                 assert!(!request.to_string().contains("C_IDENTIFICATION_ONLY"));
@@ -11942,7 +11890,7 @@ mod tests {
                 assert_eq!(
                     request["messages"],
                     json!([
-                        {"role":"system","content":expected_system},
+                        {"role":"system","content":baseline[index]["system"]},
                         {"role":"user","content":expected_user}
                     ]),
                     "only numeric budgets may change; all project rules and context must remain identical"
