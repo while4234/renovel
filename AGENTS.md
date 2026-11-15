@@ -185,6 +185,18 @@ repository.
   and Gitee** using `docs/app-updates.md`. Source push alone is not delivery.
   This is standing authorization to complete dual-source publication unless
   the user explicitly requests an unpublished/local-only build.
+- **Desktop/Android application-code release rule:** If an update changes the
+  Windows desktop application or its shared code/assets, use a higher release
+  version, rebuild the signed production Windows installer/package, and publish
+  it to both GitHub and Gitee. If an update changes the Android application or
+  its shared code/assets, use a higher release version, rebuild the signed
+  production Android APK, and publish it to both GitHub and Gitee. When shared
+  code/assets affect both native surfaces, rebuild and publish both packages.
+  A source push or Web deployment alone is not a complete native delivery. The
+  only exceptions are pure documentation/rule/release-tooling changes and an
+  explicitly authorized Web-only change proven not to alter native behavior or
+  package contents; record the exception in `.codex/HANDOFF.md` and
+  `GIT_NOTES.md` instead of silently skipping the affected package release.
 - **Publish first, then finish checks (user instruction, 2026-10-30):** once
   production builds, native readiness and package/version/signature/hash checks
   pass, push the source and publish Windows/Android packages to both sources
