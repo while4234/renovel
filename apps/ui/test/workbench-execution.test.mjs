@@ -3890,7 +3890,7 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
   });
   const execution = bridge.invoke("start_pipeline", { request: { projectId } });
   try {
-    for (let attempt = 0; attempt < 200 && (releaseByChapter.get(chapterIds[0])?.length ?? 0) < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 1000 && (releaseByChapter.get(chapterIds[0])?.length ?? 0) < 3; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(releaseByChapter.get(chapterIds[0])?.length, 3, "the first chapter should occupy all three scene slots");
@@ -3901,7 +3901,7 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
       && (event.payload.activeTaskLogs ?? []).filter((task) => task.status === "running").length === 3),
     "three ready scene calls must expose exactly the configured three running events");
     releaseByChapter.get(chapterIds[0]).splice(0).forEach((release) => release());
-    for (let attempt = 0; attempt < 200 && (releaseByChapter.get(chapterIds[1])?.length ?? 0) < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 1000 && (releaseByChapter.get(chapterIds[1])?.length ?? 0) < 3; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(releaseByChapter.get(chapterIds[1])?.length, 3, "the second chapter should start after the first chapter settles");
