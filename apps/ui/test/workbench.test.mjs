@@ -1023,6 +1023,7 @@ test("manual rewrite requests stay FIFO, deduplicated, and enqueue into an activ
   assert.match(bridge, /automaticExecution\.terminal/);
   assert.match(bridge, /priority: "user", manual: true/);
   assert.match(patch, /Explicit chapter regeneration is a FIFO user queue/);
+  assert.match(patch, /needsRewrite===!0\|\|r\.selectedChapter\?\.needsRewrite===1\|\|l\.value/);
   assert.match(patch, /disabled:!n\.value,onClick:N/);
 });
 

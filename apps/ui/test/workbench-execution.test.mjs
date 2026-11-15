@@ -4362,7 +4362,10 @@ test("automatic single-chapter regeneration keeps its user priority inside the s
       title: "单章重新改写",
       order: 1,
       text: "单章原文",
-      needsRewrite: true,
+      // A successful chapter no longer needs automatic rewrite, but it must
+      // remain eligible for explicit manual regeneration through the same
+      // shared concurrency pool.
+      needsRewrite: false,
       currentRewrite: { status: "current", text: "旧的改写正文", qualityStatus: "passed" },
       summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
       rewriteReason: { scenes: [{ id: "scene-chapter-manual" }] },

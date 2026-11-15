@@ -827,6 +827,17 @@ if (patched.includes(lateProjectRouteInit)) {
     rewriteDetail = rewriteDetail.replace(regenerateWhileRunning, 'e("button",{class:"m-btn ghost",disabled:!n.value,onClick:N}');
     changed = true;
   }
+  // `needsRewrite` describes the pending automatic rewrite decision. A
+  // successfully published chapter clears that flag, but it must still offer
+  // the explicit manual regeneration action. Reuse the detail's existing
+  // `l` computed value (published rewrite content) so technical retry and
+  // quality-repair lanes keep their separate visibility rules.
+  const rewriteActionVisibilityMarker = '$=S(()=>r.selectedChapter?.needsRewrite===!0||r.selectedChapter?.needsRewrite===1)';
+  const rewriteActionVisibilityReplacement = '$=S(()=>r.selectedChapter?.needsRewrite===!0||r.selectedChapter?.needsRewrite===1||l.value)';
+  if (rewriteDetail.includes(rewriteActionVisibilityMarker)) {
+    rewriteDetail = rewriteDetail.replace(rewriteActionVisibilityMarker, rewriteActionVisibilityReplacement);
+    changed = true;
+  }
   if (rewriteDetail !== patched.slice(rewriteStart, rewriteEnd)) {
     patched = `${patched.slice(0, rewriteStart)}${rewriteDetail}${patched.slice(rewriteEnd)}`;
   }
