@@ -1,3 +1,17 @@
+# 2026-11-15 — 1.0.18 Gitee discovery and Chinese update notes
+
+- Cause: the native updater on 1.0.16/1.0.17 requested Gitee `releases?per_page=20`. Gitee returned the newest stable release on a later page, so the Android screen could report 1.0.16 as current while GitHub exposed 1.0.17.
+- Fix: Gitee discovery now requests `page=1&per_page=100` and keeps the existing highest stable SemVer selection and attachment validation. Added a native regression test for the large first-page request.
+- Added an `AGENTS.md` rule requiring affected Windows/Android application changes to produce and publish the affected signed packages, plus a rule requiring Simplified Chinese native update notes.
+- 1.0.18 release notes are fully Chinese. Published stable packages:
+  - GitHub: https://github.com/while4234/renovel-releases/releases/tag/v1.0.18
+  - Gitee: https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.18
+  - Windows SHA-256: `7a9cde56cc640cf6d6bc254e53e49ed4822d05744f3de10369ad222e575c81a0`
+  - Android arm64 SHA-256: `a12678ff541e3f0b1800370500e0b48bd643dedff842c72300a24ea216b492a8`
+- Gitee tag and both update manifests report stable version 1.0.18; Gitee attachments were individually hash-verified. The publish script's final request encountered a transient ECONNRESET after those verifications; GitHub/Gitee stable releases and assets were independently confirmed.
+- Validation: Gitee updater tests 5 passed; local `check:ci` passed (UI 400/138 skipped, Skin 26, Rust and builds); exact-commit CI passed at https://github.com/while4234/renovel/actions/runs/43669038082.
+- Acceptance: Windows launched and passed close/reopen; Android production APK signed but native emulator acceptance is blocked by the documented ONNX/no-AVD limitation and uses the authorized desktop-layout fallback. Web proxy/API/tunnel and local/public HTTP 200 were restored after acceptance.
+
 # 2026-11-15 — manual rewrite action restored for completed chapters
 
 - Root cause: the legacy rewrite detail used `selectedChapter.needsRewrite` as the sole visibility condition for the explicit “重新改写” action. Successful chapters clear that automatic-repair flag, so their published rewrite remained visible but the manual action disappeared.
