@@ -6,6 +6,7 @@
 - Android arm64 production LITE APK was rebuilt with versionName `1.0.18`, versionCode `1000018`, package `com.while4234.renovel`, and V2 certificate SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
 - APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `2c91c6304ca1c4132d50c0001e239d6fe644eb3c83bda9b85dab4311be0d91ca`; size `28,813,579` bytes. No emulator/ADB is available on this host, so physical Android installation and the documented production ONNX emulator path remain user-owned.
 - The same-version APK is a local rebuild only. Stable 1.0.18 GitHub/Gitee attachments were not overwritten or republished.
+- Source commit: `2314b83` (`fix: fence late Android rewrite queue requests`).
 
 # 2026-11-15 — 1.0.18 Gitee discovery and Chinese update notes
 
