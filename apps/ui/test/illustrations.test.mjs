@@ -285,7 +285,7 @@ test("prompt action sends one text-draft request and never submits an image job"
   assert.equal(calls[0].args.body.promptModelId, "selected-prompt-model");
   assert.equal(calls[0].args.body.promptTemplateId, "selected-prompt-template");
 });
-test("single character, scene and cover generation exposes the global prompt template fallback", async () => {
+test("single character, scene and cover generation keeps the prompt model default unselected", async () => {
   const panel = await readFile(new URL("../src/illustrations/generation-panel.tsx", import.meta.url), "utf8");
   const settings = await readFile(new URL("../src/illustrations/generation-settings.tsx", import.meta.url), "utf8");
   assert.match(panel, /<PromptTemplateSelector value=\{draft.promptTemplateId/);
@@ -296,7 +296,7 @@ test("single character, scene and cover generation exposes the global prompt tem
   assert.match(settings, /使用默认提示词模型/);
   assert.match(panel, /list_prompt_templates/);
   assert.match(panel, /list_ai_models/);
-  assert.match(panel, /illustrationPromptModelId/);
+  assert.doesNotMatch(panel, /illustrationPromptModelId/);
   assert.match(panel, /promptTemplateId/);
 });
 test("manual prompt saving uses its own draft endpoint and history deletion announces the tombstone", async () => {

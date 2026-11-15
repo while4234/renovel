@@ -2338,3 +2338,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Published stable v1.0.16 to both sources: GitHub https://github.com/while4234/renovel-releases/releases/tag/v1.0.16 and Gitee https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.16. The publication script uploaded and anonymously verified the package, signature, manifest, notes, notices and checksum attachments on both sources.
 - The direct publication ran with CI pending as authorized by the publish-first rule. Exact-commit CI and the final local `npm.cmd run check:ci` remain to be recorded after the documentation commits. The no-second-install rule is now recorded in `AGENTS.md`.
 - Final local `npm.cmd run check:ci` passed with exit code 0 on documentation commit `953ad1e32747d358ff1ee11b929004d612bd4607`; exact-commit GitHub Actions CI passed in 13m15s: https://github.com/while4234/renovel/actions/runs/43659100569.
+
+
+## 2026-11-15 — 1.0.20 插图提示词模型默认绑定修复
+
+- 修复插图单张、场景批量和角色批量面板在默认状态下自动带入其他提示词模型的问题。默认选择保持为空，请求省略提示词模型覆盖，由服务端使用“模型设置”中的 `illustrationPromptModelId`；手动选择具体模型时仍保留本次覆盖。
+- 清理旧的浏览器本地提示词模型选择读取与写入，补充 UI 单元测试和场景 UI 测试覆盖。
+- 已通过 UI 类型检查、UI 构建、UI 单元测试（400 通过 / 139 跳过）、插图专项测试（53/53）和 `npm.cmd run check:ci`；Playwright 场景测试因本机缺少依赖而跳过。
+- 版本已准备为 1.0.20。Windows 便携程序已启动并检查默认选择；按用户要求未另行安装 NSIS 包。Android 正式 arm64 LITE APK 已重建，Android UI/模拟器验收按用户明确要求跳过。
+- Windows portable SHA-256：`400f2bcb4ae65dc57a714c8167a21e917437c1f6372088ae0c7eb67478382a40`；Windows NSIS SHA-256：`cfd08fd29bda202b1a87b603ca610222bc25e1e902a0073cf535562d44f8d961`；Android arm64 SHA-256：`4c114b22b46879a0040b40a67b90abf7e46089773f1e4fe98aa560235a820bbb`。
+- `npm.cmd run release:check` 已通过；源代码提交、GitHub/Gitee 发布和 exact-commit CI 检查待本次最终提交后完成。

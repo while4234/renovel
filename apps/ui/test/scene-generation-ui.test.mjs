@@ -18,6 +18,7 @@ import {createRoot} from 'react-dom/client';
 import {GenerationPanel} from './apps/ui/src/illustrations/generation-panel';
 import {AssetLibrary} from './apps/ui/src/illustrations/components';
 const settings=window.fixtureSettings;
+if(settings.preferences) localStorage.setItem('renovel.illustrations.preferences.v2.qa',JSON.stringify(settings.preferences));
 const characters=Array.from({length:7},(_,i)=>({id:'actor-'+i,name:'角色'+i,aliases:[],primaryPortraitAssetId:'portrait-'+i}));
 characters.push({id:'outsider',name:'非本场景角色',primaryPortraitAssetId:'portrait-outsider'});
 const asset=(id,targetId)=>({id,targetId,projectId:'qa',purpose:'character',width:1024,height:1536,originStyleGroup:'japanese_anime'});
@@ -25,11 +26,11 @@ const assets=characters.map((item,i)=>asset(item.primaryPortraitAssetId,item.id)
 assets.unshift(asset('alternate-0','actor-0'));
 const calls=[];window.calls=calls;
 const client={
- command:async()=>({defaults:{}}),
+ command:async command=>command==='list_ai_models'?{models:settings.promptModels??[]}:({defaults:settings.defaults??{}}),
  capabilities:async modelId=>({sizes:settings.sizes?.[modelId]??[{size:'1024x1536',ratio:'2:3'},{size:'1536x1024',ratio:'3:2'}],resolution:settings.resolutions?.[modelId],modes:['text_to_image','image_to_image'],maxReferenceImages:modelId==='one'?1:8,referenceLimitSource:settings.conservative&&modelId==='one'?'conservative':'reviewed'}),
  acquirePreview:()=>({url:Promise.resolve('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),release(){}}),
  sceneDraft:async(projectId,scene,description,characterIds,expectedRevision)=>{calls.push({kind:'scene',characterIds,expectedRevision});window.updateScene({participantSelectionRequired:false,draft:{description,characterIds,charactersConfirmed:true,revision:expectedRevision+1}});return expectedRevision+1;},
- prompt:async(input,requestId,imageModelId)=>{calls.push({kind:'prompt',input,imageModelId});return{id:'new-prompt',revision:1,effectivePrompt:'新提示词 '+input.requestedSize,generatedPrompt:'新提示词',context:{templateVersion:'illustration-draft-v5',modelScope:'illustration_prompt_default',includedChapters:1,...settings.promptContext}};},
+ prompt:async(input,requestId,imageModelId,promptTemplateId,promptModelId)=>{calls.push({kind:'prompt',input,imageModelId,promptTemplateId,promptModelId});return{id:'new-prompt',revision:1,effectivePrompt:'新提示词 '+input.requestedSize,generatedPrompt:'新提示词',context:{templateVersion:'illustration-draft-v5',modelScope:'illustration_prompt_default',includedChapters:1,...settings.promptContext}};},
  generate:async input=>{calls.push({kind:'generate',input});return{id:'job',status:'queued',request:input};},
  cancelPrompt:async()=>{},
  request:async()=>({drafts:[]}),
@@ -132,6 +133,32 @@ test("prompt and image actions remain clickable when randomUUID is unavailable o
   await page.getByRole("button", { name: "生成场景插图", exact: true }).click();
   await page.waitForFunction(() => window.calls.some(call => call.kind === "generate"));
   assert.equal(await page.locator(".ri-notice-error").count(), 0);
+});
+
+test("new illustration drafts leave prompt model unselected and let the server use the configured default", { skip: !chromium }, async t => {
+  const page = await render(t, {
+    defaults: { imageModelId: "many", illustrationPromptModelId: "configured-prompt" },
+    promptModels: [
+      { id: "configured-prompt", displayName: "配置的提示词模型" },
+      { id: "other-prompt", displayName: "其他提示词模型" },
+    ],
+    preferences: { modelId: "many", promptModelId: "other-prompt" },
+    savedDraft: { mode: "text_to_image" },
+  });
+  const selector = page.getByLabel("提示词模型", { exact: true });
+  await selector.locator('option[value="configured-prompt"]').waitFor({ state: "attached" });
+  assert.equal(await selector.inputValue(), "", "a fresh panel must keep the default option selected");
+
+  await page.getByRole("button", { name: "一键生成提示词", exact: true }).click();
+  await page.waitForFunction(() => window.calls.some(call => call.kind === "prompt"));
+  let promptCall = await page.evaluate(() => window.calls.find(call => call.kind === "prompt"));
+  assert.equal(promptCall.promptModelId, undefined, "the default path must omit an explicit model override");
+
+  await selector.selectOption("other-prompt");
+  await page.getByRole("button", { name: "一键生成提示词", exact: true }).click();
+  await page.waitForFunction(() => window.calls.filter(call => call.kind === "prompt").length === 2);
+  promptCall = await page.evaluate(() => window.calls.filter(call => call.kind === "prompt").at(-1));
+  assert.equal(promptCall.promptModelId, "other-prompt", "an explicit choice must remain an override");
 });
 
 test("Qwen resolution tiers select native pixels, preserve ratio and exclude unsupported 2K ultrawide", { skip: !chromium }, async t => {

@@ -51,7 +51,7 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
     void Promise.all([client.characterBatchOptions(projectId), client.command<{ models?: unknown[] }>("list_ai_models"), client.command<{ templates?: unknown[] }>("list_prompt_templates")]).then(([fresh, models, catalog]) => {
       if (!active) return;
       setOptions(fresh); setReferences(previous => reconcileCharacterReferences(fresh.characterOptions, previous));
-      setModelId(fresh.defaults.imageModelId ?? ""); setPromptModelId(fresh.defaults.promptModelId ?? ""); setTemplateId(fresh.defaults.promptTemplateId ?? "");
+      setModelId(fresh.defaults.imageModelId ?? ""); setPromptModelId(""); setTemplateId(fresh.defaults.promptTemplateId ?? "");
       setTemplates(namedOptions(catalog.templates));
       setPromptModels(namedOptions((models.models ?? []).filter(raw => { const row = asRecord(raw); return row.modelKind !== "image" && row.model_kind !== "image" && row.protocol !== "openai_images" && row.provider !== "custom_image"; })));
       const running = fresh.batches.find(item => ["queued", "running", "cancelling"].includes(item.status));
@@ -124,7 +124,7 @@ export function CharacterBatchGenerationDialog({ projectId, projectName, client,
           {dimensions.error ? <p className="ri-notice-error" role="alert">{dimensions.error}<button type="button" onClick={dimensions.retry}>重试尺寸读取</button></p> : null}
           {!modeSupported ? <p className="ri-notice-error">当前模型能力不支持此生成方式。</p> : null}
           <PromptTemplateSelector value={templateId} options={templates} onChange={setTemplateId} />
-          <label className="ri-field"><span>提示词模型</span><select value={promptModelId} onChange={event => setPromptModelId(event.target.value)}><option value="">使用默认提示词模型</option>{promptModels.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>
+          <label className="ri-field"><span>提示词模型</span><select value={promptModelId} onChange={event => setPromptModelId(event.target.value)}><option value="">使用默认提示词模型</option>{promptModels.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select><small className="ri-hint">默认保持“不选择”，创建批次时使用模型设置中的提示词默认模型。</small></label>
           <p className="ri-hint">优先选择竖屏 2:3；切换模型时重新选择最低分辨率及可用比例。通用生成要求请配置在生图提示词模板的改写规则中。</p>
           {mode === "text_to_image" ? <><ImageStyleSelector selected={styles} multiple onChange={setStyles} /><label className="ri-check"><input type="checkbox" checked={skipExisting} onChange={event => setSkipExisting(event.target.checked)} />跳过已有角色立绘</label><p className="ri-hint">已有对应风格的角色立绘将跳过，仅生成缺少的风格。上传图片等未标明风格的立绘不计入已有风格。</p>{!styles.length ? <p className="ri-notice-error">请至少选择一种画面风格。</p> : null}</> : <p className="ri-notice">每个角色使用一张参考立绘，沿用该图风格。默认选择主立绘，可分别更换版本。</p>}
           <div className="ri-form-grid">{[{ label: "并发任务数（1–8）", value: concurrency, change: setConcurrency, max: 8 }, { label: "提示词最多尝试（含首次）", value: promptAttempts, change: setPromptAttempts, max: 5 }].map(field => <label className="ri-field" key={field.label}><span>{field.label}</span><input type="number" min={1} max={field.max} step={1} value={field.value} aria-invalid={!validNumber(field.value, field.max)} onChange={event => field.change(event.target.value)} /></label>)}</div>

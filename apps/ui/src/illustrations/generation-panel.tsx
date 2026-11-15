@@ -16,7 +16,6 @@ function loadPreferences(projectId: string): Partial<GeneratorDraft> {
     return {
       ...(typeof value.requestedSize === "string" ? { requestedSize: value.requestedSize } : {}),
       ...(typeof value.modelId === "string" ? { modelId: value.modelId } : {}),
-      ...(typeof value.promptModelId === "string" ? { promptModelId: value.promptModelId } : {}),
     };
   } catch { return {}; }
 }
@@ -24,7 +23,6 @@ function savePreferences(projectId: string, draft: GeneratorDraft, sizeWasSelect
   try { localStorage.setItem(`renovel.illustrations.preferences.v2.${projectId}`, JSON.stringify({
     ...(sizeWasSelected ? { requestedSize: draft.requestedSize } : {}),
     modelId: draft.modelId,
-    ...(draft.promptModelId ? { promptModelId: draft.promptModelId } : {}),
   })); } catch { /* In restricted storage the current session retains the explicit choice. */ }
 }
 export interface DraftHistorySource { sourceJobId?: string; sourcePromptDraftId?: string | null }
@@ -75,7 +73,6 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   const savedSceneKey = useRef(scene?.draft?.charactersConfirmed ? JSON.stringify([savedSceneInstructions(scene), scene.draft.characterIds]) : "");
   const promptRequestId = useRef("");
   const modelEdited = useRef(false);
-  const promptModelEdited = useRef(false);
   const preferPortraitForModel = useRef(false);
   const sizeEdited = useRef(Boolean(loadPreferences(projectId).requestedSize || savedDraft?.requestedSize || initialJob?.request.requestedSize));
   const submitting = useRef(false);
@@ -145,10 +142,7 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
   }, [client, projectId]);
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      client.command<{ models?: unknown[] }>("list_ai_models"),
-      client.command<{ defaults?: { illustrationPromptModelId?: string } }>("get_global_defaults"),
-    ]).then(([catalog, defaults]) => {
+    void client.command<{ models?: unknown[] }>("list_ai_models").then(catalog => {
       if (!active) return;
       const options = (Array.isArray(catalog.models) ? catalog.models : [])
         .filter(item => {
@@ -171,11 +165,6 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
         })
         .filter(item => item.id);
       setPromptModels(options);
-      if (promptModelEdited.current || currentDraft.current.promptModelId) return;
-      const defaultId = defaults.defaults?.illustrationPromptModelId;
-      if (defaultId && options.some(option => option.id === defaultId)) {
-        setDraft(value => ({ ...value, promptModelId: defaultId }));
-      }
     }).catch(() => { if (active) setPromptModels([]); });
     return () => { active = false; };
   }, [client, projectId]);
@@ -219,7 +208,6 @@ export function GenerationPanel({ projectId, purpose, targetId, title, scene: su
       modelEdited.current = true;
       preferPortraitForModel.current = patch.modelId !== draft.modelId;
     }
-    if (patch.promptModelId !== undefined) promptModelEdited.current = true;
     if (patch.requestedSize !== undefined) sizeEdited.current = true;
     guard.current.edit(); setError("");
     setDraft(value => ({ ...value, ...patch, ...(resetPrompt ? { effectivePrompt: "", promptDraft: null } : {}) }));
