@@ -1543,6 +1543,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     onWorkAvailable?: () => void;
     waitForWork?: () => Promise<void>;
     acceptingWork?: boolean;
+    /** Set before the worker closes its queue so late requests cannot append to a dead batch. */
+    closing?: boolean;
     activeChapterIds: Set<string>;
     retryChapterIds: Set<string>;
     publishProgress?: () => void;
@@ -4651,6 +4653,15 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               for (const chapterId of newIds) removeManualRewriteChapter(automaticExecution, chapterId);
               return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
             }
+            const rewriteExecutionAfterPreparation = rewriteExecutions.get(projectId);
+            if (rewriteExecutionAfterPreparation && (
+              rewriteExecutionAfterPreparation.closing
+              || rewriteExecutionAfterPreparation.acceptingWork === false
+              || rewriteExecutionAfterPreparation.cancelRequested
+            )) {
+              for (const chapterId of newIds) removeManualRewriteChapter(automaticExecution, chapterId);
+              return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
+            }
             const attempts = rewriteSceneResults.get(projectId);
             const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
             rewriteChapterOutcomes.set(projectId, outcomes);
@@ -4692,6 +4703,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                   activeTaskLog(4, chapterId, chapterTitle, "queued"),
                 );
               }
+              rewriteExecution.closing = false;
               rewriteExecution.acceptingWork = true;
               rewriteExecution.publishProgress?.();
               rewriteExecution.onWorkAvailable?.();
@@ -4731,16 +4743,28 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             if (!execution || projectCancellationFences.has(projectId) || projectExecutionEpochs.get(projectId) !== epoch || execution.cancelRequested) {
               return failure("任务已暂停，请重新开始后重试", "REWRITE_CANCELLED");
             }
-            if (execution.acceptingWork === false) {
+            const continueOpenRewriteExecution = async (): Promise<boolean> => {
+              if (rewriteExecutions.get(projectId) !== execution || execution.cancelRequested) return false;
+              if (execution.acceptingWork !== false && execution.closing !== true) return true;
               // The worker may have observed an empty queue in the same turn
               // that this command arrived. Wait for its completion fence so a
               // manual request is handed to the next worker instead of being
               // left as a UI-only queued row.
               await execution.completion?.catch(() => undefined);
-              if (rewriteExecutions.get(projectId) !== execution) return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
+              return rewriteExecutions.get(projectId) === execution
+                && !execution.cancelRequested
+                && execution.acceptingWork !== false
+                && execution.closing !== true;
+            };
+            if (!await continueOpenRewriteExecution()) {
               if (execution.cancelRequested) return failure("任务已暂停，请重新开始后重试", "REWRITE_CANCELLED");
+              return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
             }
             const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
+            if (!await continueOpenRewriteExecution()) {
+              if (execution.cancelRequested) return failure("任务已暂停，请重新开始后重试", "REWRITE_CANCELLED");
+              return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
+            }
             const chapters = new Map((Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record).map((chapter) => [stringValue(chapter.id), chapter]));
             if ([...requestedIds].some((chapterId) => !chapters.has(chapterId))) return failure("重试章节不存在，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
             const newIds = new Set([...requestedIds].filter((chapterId) => (
@@ -4755,8 +4779,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             execution.pendingPriorities ??= new Set();
             for (const chapterId of newIds) execution.pendingPriorities.add(chapterId);
             await clearDurableRewriteCheckpoints(projectId, newIds);
-            if (rewriteExecutions.get(projectId) !== execution || execution.cancelRequested) {
+            if (!await continueOpenRewriteExecution()) {
               for (const chapterId of newIds) execution.pendingPriorities.delete(chapterId);
+              if (execution.cancelRequested) return failure("任务已暂停，请重新开始后重试", "REWRITE_CANCELLED");
               return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
             }
             execution.pendingChapters ??= new Map();
@@ -4775,6 +4800,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               execution.taskLogs?.set(activeTaskLogKey(activeTaskLog(4, chapterId, chapterTitle, "queued")), activeTaskLog(4, chapterId, chapterTitle, "queued"));
               emit("pipeline-chapter-status", { projectId, chapterId, chapterTitle, stage: 4, stageName: "AI改写", operation: "rewrite", status: "queued", priority: "user", manual: true }, false, execution.epoch);
             }
+            execution.closing = false;
             execution.acceptingWork = true;
             persistRewriteResumeState(projectId);
             execution.publishProgress?.();
@@ -8714,6 +8740,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // newly identified chapter during that await, after `nextJob` took
           // its queue snapshot. Recheck the live queue before closing it.
           if (pendingChapters.size > 0 || chapterCursor < chapters.length) continue;
+          execution.closing = true;
           execution.acceptingWork = false;
           break;
         }
@@ -8727,6 +8754,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         // admitted scene workers. Drain them before releasing the batch so a
         // new batch cannot run the same chapters alongside those old workers.
         execution.acceptingWork = false;
+        execution.closing = true;
         await Promise.all(inFlight);
       }
       ensureActive();
@@ -8796,6 +8824,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       taskLogs: new Map(),
       ...executionOptions,
     };
+    execution.acceptingWork ??= true;
+    execution.closing = false;
     rewriteExecutions.set(projectId, execution);
     const completion = (async (): Promise<boolean> => {
       try {

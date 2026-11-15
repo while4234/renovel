@@ -1,3 +1,12 @@
+# 2026-11-15 — Android queued rewrite continuation fix (1.0.18 local rebuild)
+
+- Repaired the native rewrite execution close race in `apps/ui/src/workbench-bridge.ts`. A manual chapter request that is waiting for the Android workspace/checkpoint round trip now rechecks the execution's close fence before enqueueing; if the worker has begun closing, the request is handed to a fresh execution instead of being left as a queued UI row. The worker marks its queue as closing before publishing `acceptingWork=false`, and dynamic automatic/manual additions clear that fence only while the execution is still owned.
+- This is the Android delivery requested by the user. Windows and authenticated Web packages were not rebuilt or redeployed; the shared bridge source remains covered by the existing desktop/Web unit contracts.
+- Validation: `npm.cmd run check:ci` passed (UI 400 passed / 138 skipped, Skin 26 passed, Rust workspace and Web build passed); targeted rewrite queue tests passed; `npm.cmd run release:check` passed; `git diff --check` passed.
+- Android arm64 production LITE APK was rebuilt with versionName `1.0.18`, versionCode `1000018`, package `com.while4234.renovel`, and V2 certificate SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
+- APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `2c91c6304ca1c4132d50c0001e239d6fe644eb3c83bda9b85dab4311be0d91ca`; size `28,813,579` bytes. No emulator/ADB is available on this host, so physical Android installation and the documented production ONNX emulator path remain user-owned.
+- The same-version APK is a local rebuild only. Stable 1.0.18 GitHub/Gitee attachments were not overwritten or republished.
+
 # 2026-11-15 — 1.0.18 Gitee discovery and Chinese update notes
 
 - Cause: the native updater on 1.0.16/1.0.17 requested Gitee `releases?per_page=20`. Gitee returned the newest stable release on a later page, so the Android screen could report 1.0.16 as current while GitHub exposed 1.0.17.
