@@ -6,6 +6,7 @@
 - Published stable Android release: GitHub https://github.com/while4234/renovel-releases/releases/tag/v1.0.19 and Gitee https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.19. Anonymous GitHub/Gitee APK downloads matched the local SHA-256; both `android-latest.json` manifests report `1.0.19` / `1000019`.
 - Per the user's request, no local full-suite test or native install acceptance was run for this version bump. The Android APK was rebuilt and its package, signer, version, size and hash were checked.
 - Source commit: `4eb1fab` (`release: prepare Android 1.0.19`).
+- Exact-commit CI for the final source head passed after widening the slow-runner wait in `apps/ui/test/workbench-execution.test.mjs` from 2 seconds to 10 seconds: https://github.com/while4234/renovel/actions/runs/43678252835. The test-only follow-up commit is `1636b6f`.
 
 # 2026-11-15 — Android queued rewrite continuation fix (1.0.18 local rebuild)
 
