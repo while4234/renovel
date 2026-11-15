@@ -1,3 +1,12 @@
+# 2026-11-15 — Android 1.0.19 rewrite queue release
+
+- Version metadata was advanced to `1.0.19` (`versionCode=1000019`) so the Android updater can recognize the fixed package as a new release.
+- Built and published the Android arm64 production LITE APK only, as requested. Windows was not rebuilt and Web was not deployed; `latest.json` in the Android release preserves the existing Windows 1.0.18 manifest.
+- APK: `apps/native/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`; SHA-256 `d12d1cc9b0273531d3adf980d4a2e6ea2dbcd1a450ae7359650ce78e0c4a34a0`; size `28,813,031` bytes; package `com.while4234.renovel`; V2 certificate SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`.
+- Published stable Android release: GitHub https://github.com/while4234/renovel-releases/releases/tag/v1.0.19 and Gitee https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.19. Anonymous GitHub/Gitee APK downloads matched the local SHA-256; both `android-latest.json` manifests report `1.0.19` / `1000019`.
+- Per the user's request, no local full-suite test or native install acceptance was run for this version bump. The Android APK was rebuilt and its package, signer, version, size and hash were checked.
+- Source commit: `4eb1fab` (`release: prepare Android 1.0.19`).
+
 # 2026-11-15 — Android queued rewrite continuation fix (1.0.18 local rebuild)
 
 - Repaired the native rewrite execution close race in `apps/ui/src/workbench-bridge.ts`. A manual chapter request that is waiting for the Android workspace/checkpoint round trip now rechecks the execution's close fence before enqueueing; if the worker has begun closing, the request is handed to a fresh execution instead of being left as a queued UI row. The worker marks its queue as closing before publishing `acceptingWork=false`, and dynamic automatic/manual additions clear that fence only while the execution is still owned.
