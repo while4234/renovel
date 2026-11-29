@@ -5,7 +5,7 @@ import { WebRevisionCache } from "./web-revision-cache";
 import { webFailureGroups, type WebTask } from "./web-task-monitor";
 import { createIllustrationBridge } from "./illustration-bridge";
 import { illustrationReaderHtml } from "./illustration-reader";
-import { DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, resolveDesktopBundleDefaults, type DesktopBundleDefaults, type DesktopBundleModel, type DesktopBundleTemplate, type ImportedBundleModel } from "./desktop-bundle";
+import { DESKTOP_BUNDLE_VERSION, VIDEO_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, resolveDesktopBundleDefaults, type DesktopBundleDefaults, type DesktopBundleModel, type DesktopBundleTemplate, type ImportedBundleModel } from "./desktop-bundle";
 import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 import { sourceUploadHeaders } from "./source-upload";
@@ -38,6 +38,8 @@ type VirtualFile = { name: string; bytes: Uint8Array };
 type StoredSource = { draftId: string; sourceId: string; sourceRevision: number; displayName: string; splitRevision?: number; preview?: Record<string, unknown>; previewOptions?: Record<string, unknown> };
 type GlobalDefaults = {
   imageModelId?: string;
+  videoModelId?: string;
+  videoPromptTemplateId?: string;
   illustrationPromptModelId?: string;
   illustrationPromptTemplateId?: string;
   summaryModelId?: string;
@@ -433,6 +435,8 @@ function globalDefaultsFromConfig(value: unknown): GlobalDefaults {
   const models = record(defaults.models ?? defaults.model);
   const templates = record(defaults.templates ?? defaults.template);
   return {
+    ...(stringValue(defaults.videoModelId).trim() ? { videoModelId: stringValue(defaults.videoModelId).trim() } : {}),
+    ...(stringValue(defaults.videoPromptTemplateId).trim() ? { videoPromptTemplateId: stringValue(defaults.videoPromptTemplateId).trim() } : {}),
     ...(stringValue(defaults.imageModelId).trim() ? { imageModelId: stringValue(defaults.imageModelId).trim() } : {}),
     ...(stringValue(defaults.illustrationPromptModelId).trim() ? { illustrationPromptModelId: stringValue(defaults.illustrationPromptModelId).trim() } : {}),
     ...(stringValue(defaults.illustrationPromptTemplateId).trim() ? { illustrationPromptTemplateId: stringValue(defaults.illustrationPromptTemplateId).trim() } : {}),
@@ -443,10 +447,11 @@ function globalDefaultsFromConfig(value: unknown): GlobalDefaults {
   };
 }
 
-type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages" | "openai_images";
+type ModelProtocol = "openai_chat_completions" | "openai_responses" | "anthropic_messages" | "openai_images" | "linseek_queue";
 
 function normalizeModelProtocol(value: unknown, provider: unknown): ModelProtocol {
   const protocol = stringValue(value).trim().toLowerCase().replace(/-/g, "_");
+  if (protocol === "linseek_queue" || provider === "linseek_video") return "linseek_queue";
   if (protocol === "openai_images" || provider === "custom_image") return "openai_images";
   if (protocol === "anthropic_messages" || protocol === "anthropic") return "anthropic_messages";
   if (protocol === "openai_responses" || protocol === "responses") return "openai_responses";
@@ -2768,7 +2773,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       apiKey: stringValue(raw.apiKeyMasked ?? raw.api_key_masked, raw.credentialRef ? "••••••••" : ""),
       baseUrl: normalizeProviderBaseUrl(stringValue(raw.baseUrl ?? raw.base_url, stringValue(config.baseUrl ?? config.base_url))),
       model: modelId,
-      modelKind: protocol === "openai_images" ? "image" : "text",
+      modelKind: protocol === "linseek_queue" ? "video" : protocol === "openai_images" ? "image" : "text",
       generationModelId: raw.generationModelId ?? config.generationModelId ?? modelId,
       editModelId: raw.editModelId ?? config.editModelId ?? "",
       editModelFollowsGeneration: raw.editModelFollowsGeneration ?? config.editModelFollowsGeneration,
@@ -2851,6 +2856,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const provider = parseJson(current.providerJson ?? current.provider_json);
     const previous = globalDefaultsFromConfig(current);
     const defaults = {
+      ...(Object.hasOwn(patch, "videoModelId") ? { videoModelId: patch.videoModelId?.trim() || null } : previous.videoModelId ? { videoModelId: previous.videoModelId } : {}),
+      ...(Object.hasOwn(patch, "videoPromptTemplateId") ? { videoPromptTemplateId: patch.videoPromptTemplateId?.trim() || null } : previous.videoPromptTemplateId ? { videoPromptTemplateId: previous.videoPromptTemplateId } : {}),
       ...(Object.hasOwn(patch, "imageModelId") ? { imageModelId: patch.imageModelId?.trim() || null } : previous.imageModelId ? { imageModelId: previous.imageModelId } : {}),
       ...(Object.hasOwn(patch, "illustrationPromptModelId") ? { illustrationPromptModelId: patch.illustrationPromptModelId?.trim() || null } : previous.illustrationPromptModelId ? { illustrationPromptModelId: previous.illustrationPromptModelId } : {}),
       ...(Object.hasOwn(patch, "illustrationPromptTemplateId") ? { illustrationPromptTemplateId: patch.illustrationPromptTemplateId?.trim() || null } : previous.illustrationPromptTemplateId ? { illustrationPromptTemplateId: previous.illustrationPromptTemplateId } : {}),
@@ -2991,7 +2998,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         modelId,
         displayName: stringValue(model.displayName ?? model.display_name, modelId),
         protocol,
-        modelKind: protocol === "openai_images" ? "image" : "text",
+        modelKind: protocol === "linseek_queue" ? "video" : protocol === "openai_images" ? "image" : "text",
         generationModelId: stringValue(model.generationModelId ?? config.generationModelId),
         editModelId: stringValue(model.editModelId ?? config.editModelId),
         ...(typeof (model.editModelFollowsGeneration ?? config.editModelFollowsGeneration) === "boolean" ? { editModelFollowsGeneration: (model.editModelFollowsGeneration ?? config.editModelFollowsGeneration) as boolean } : {}),
@@ -3020,7 +3027,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
     const defaults = Object.fromEntries(Object.entries(await loadGlobalDefaults()).filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1].trim()))) as DesktopBundleDefaults;
     const passphrase = transferPassphrase("export");
-    const bytes = await encryptDesktopBundle({ version: DESKTOP_BUNDLE_VERSION, models: bundleModels, templates: bundleTemplates, defaults }, passphrase);
+    const bytes = await encryptDesktopBundle({ version: bundleModels.some(model => model.modelKind === "video") || defaults.videoPromptTemplateId ? VIDEO_BUNDLE_VERSION : DESKTOP_BUNDLE_VERSION, models: bundleModels, templates: bundleTemplates, defaults }, passphrase);
     const selectedPath = await openFile(true, {
       title: "导出配置",
       defaultPath: "renovel-desktop-bundle.json",
@@ -3073,7 +3080,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         reasoning: normalizeReasoningSelection(model.reasoning),
       });
       const importedId = stringValue(imported.id).trim();
-      const modelKind = protocol === "openai_images" ? "image" : "text";
+      const modelKind = protocol === "linseek_queue" ? "video" : protocol === "openai_images" ? "image" : "text";
       if (!importedId || imported.modelKind !== modelKind) throw new Error("模型导入未返回有效 ID 或类型不匹配，原默认选择保持不变");
       importedModels.push(imported);
       const sourceId = stringValue(model.sourceId).trim();
@@ -3264,15 +3271,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         }
         case "illustration_asset_url": return result(await illustrationBridge.assetUrl(value));
         case "illustration_release_asset_url": illustrationBridge.releaseAssetUrl(value); return result(true);
+        case "list_video_prompt_templates": return result(await options.requestJson("/api/templates"));
+        case "upload_video_frame": return result(await illustrationBridge.uploadVideoFrame(value.path));
+        case "video_media_url": return result(await illustrationBridge.videoMediaUrl(value.path));
+        case "save_video_asset": return result(await illustrationBridge.saveVideoAsset(value));
         case "illustration_pick_image": return result(await illustrationBridge.pickImage());
         case "illustration_save_asset": return result(await illustrationBridge.saveAsset(value));
         case "list_ai_models": {
           const models = (await loadModelCatalog()).map((model) => modelData(record(model)));
-          state.defaultModelId = models.find((model) => model.modelKind !== "image" && Boolean(model.isDefault))?.id as string | undefined;
-          const defaults = models.some(model => model.modelKind === "image") ? await loadGlobalDefaults() : null;
+          state.defaultModelId = models.find((model) => model.modelKind === "text" && Boolean(model.isDefault))?.id as string | undefined;
+          const defaults = models.some(model => model.modelKind === "image" || model.modelKind === "video") ? await loadGlobalDefaults() : null;
           return result({ models: models.map(model => model.modelKind === "image"
             ? { ...model, isDefault: false, isDefaultImage: defaults?.imageModelId === model.id }
-            : model) });
+            : model.modelKind === "video" ? { ...model, isDefault: false, isDefaultVideo: defaults?.videoModelId === model.id } : model) });
         }
         case "get_global_defaults": {
           return result({ defaults: await loadGlobalDefaults() });
@@ -3280,6 +3291,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "save_global_defaults": {
           const defaults = record(value.defaults);
           return result({ defaults: await saveGlobalDefaults({
+            ...(Object.hasOwn(defaults, "videoModelId") ? { videoModelId: stringValue(defaults.videoModelId).trim() } : {}),
+            ...(Object.hasOwn(defaults, "videoPromptTemplateId") ? { videoPromptTemplateId: stringValue(defaults.videoPromptTemplateId).trim() } : {}),
             ...(Object.hasOwn(defaults, "imageModelId") ? { imageModelId: stringValue(defaults.imageModelId).trim() } : {}),
             ...(Object.hasOwn(defaults, "illustrationPromptModelId") ? { illustrationPromptModelId: stringValue(defaults.illustrationPromptModelId).trim() } : {}),
             ...(Object.hasOwn(defaults, "illustrationPromptTemplateId") ? { illustrationPromptTemplateId: stringValue(defaults.illustrationPromptTemplateId).trim() } : {}),
@@ -3290,7 +3303,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }) });
         }
         case "get_config": {
-          const models = (await loadModelCatalog()).map((model) => modelData(record(model))).filter(model => model.modelKind !== "image");
+          const models = (await loadModelCatalog()).map((model) => modelData(record(model))).filter(model => model.modelKind === "text");
           const defaults = await loadGlobalDefaults();
           return result({ config: { ai: { defaultModelId: defaults.rewriteModelId ?? state.defaultModelId ?? models.find((model) => Boolean(model.isDefault))?.id ?? models[0]?.id ?? null }, defaults } });
         }
@@ -3391,6 +3404,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         case "set_default_ai_model": {
           const selectedId = stringValue(value.id);
           const current = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(selectedId)}`);
+          if (modelData(record(current.model)).modelKind === "video") {
+            await saveGlobalDefaults({ videoModelId: selectedId });
+            return result(true);
+          }
           if (modelData(record(current.model)).modelKind === "image") {
             await saveGlobalDefaults({ imageModelId: selectedId });
             return result(true);

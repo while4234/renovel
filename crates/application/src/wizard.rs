@@ -223,7 +223,7 @@ impl ProjectWizardService {
             match model_id {
                 Some(model_id) => match self.storage.get_model(model_id) {
                     Ok(model) => {
-                        if crate::illustrations::is_image_model(&model) {
+                        if crate::illustrations::is_media_model(&model) {
                             errors.push(format!("{role} requires a text model; image models cannot summarize or rewrite"));
                         } else {
                             model_names.push(format!("{role}: {}", model.display_name));

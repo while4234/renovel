@@ -136,7 +136,10 @@ fn ten_chapter_fixture_is_lossless_and_fault_matrix_is_durable() {
     restored
         .verify_blob_integrity()
         .expect("restored blob integrity");
-    assert_eq!(restored.schema_version().expect("schema"), 29);
+    assert_eq!(
+        restored.schema_version().expect("schema"),
+        renovel_storage::SCHEMA_VERSION
+    );
     assert_eq!(
         restored
             .list_pipeline_results(run.id)

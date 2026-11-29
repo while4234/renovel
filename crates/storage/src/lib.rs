@@ -35,8 +35,8 @@ use uuid::Uuid;
 
 // Images add durable blob references. Older clients must reject this schema
 // instead of silently discarding assets or garbage-collecting their bytes.
-const SCHEMA_VERSION: i64 = 29;
-const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
+const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 30;
 mod chapter_index;
 mod rewrite_activity;
 pub use rewrite_activity::RewriteActivity;
@@ -47,6 +47,7 @@ use model_image_capabilities::{
 pub mod illustration_prompt_tasks;
 mod illustrations;
 mod sync_package;
+pub mod videos;
 mod workbench;
 pub use chapter_index::SplitChapterIndex;
 pub use illustrations::CharacterObservation;
@@ -6688,6 +6689,10 @@ impl Storage {
                 current: current.0,
             });
         }
+        transaction.execute(
+            "UPDATE global_config SET provider_json=json_remove(provider_json,'$.defaults.videoModelId'),revision=revision+1,updated_at=?2 WHERE id=1 AND json_valid(provider_json) AND json_extract(provider_json,'$.defaults.videoModelId')=?1",
+            params![model_id.to_string(),now()],
+        )?;
         transaction.commit()?;
         drop(connection);
         self.mark_sync_deleted(
@@ -8321,7 +8326,7 @@ impl Storage {
         };
         let references = transaction
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_revisions WHERE result_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_window_cache WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_checkpoints WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_assets WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_job_references WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_asset_references WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM export_snapshot_images WHERE blob_hash = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_revisions WHERE result_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_window_cache WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_checkpoints WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_assets WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_job_references WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_asset_references WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM export_snapshot_images WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM video_frames WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM video_jobs WHERE blob_hash = ?1 OR frame_blob_hash = ?1)",
                 [hash],
                 |row| row.get::<_, i64>(0),
             )
@@ -9137,6 +9142,11 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
             }
             transaction.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(29, ?1)",
+                [now()],
+            )?;
+            transaction.execute_batch(videos::MIGRATION_30)?;
+            transaction.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(30, ?1)",
                 [now()],
             )?;
             // Repair reservations left by earlier versions after history cleanup

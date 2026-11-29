@@ -7,6 +7,7 @@
  */
 const DESKTOP_BUNDLE_KIND = "renovel-desktop-bundle";
 export const DESKTOP_BUNDLE_VERSION = 3;
+export const VIDEO_BUNDLE_VERSION = 4;
 const DESKTOP_BUNDLE_ITERATIONS = 210_000;
 
 export type DesktopBundleModel = {
@@ -15,8 +16,8 @@ export type DesktopBundleModel = {
   provider: string;
   modelId: string;
   displayName: string;
-  protocol: "openai_chat_completions" | "openai_responses" | "anthropic_messages" | "openai_images";
-  modelKind?: "text" | "image";
+  protocol: "openai_chat_completions" | "openai_responses" | "anthropic_messages" | "openai_images" | "linseek_queue";
+  modelKind?: "text" | "image" | "video";
   generationModelId?: string;
   editModelId?: string;
   editModelFollowsGeneration?: boolean;
@@ -37,7 +38,7 @@ export type DesktopBundleTemplate = {
 };
 
 export type DesktopBundlePayload = {
-  version: typeof DESKTOP_BUNDLE_VERSION;
+  version: typeof DESKTOP_BUNDLE_VERSION | typeof VIDEO_BUNDLE_VERSION;
   models: DesktopBundleModel[];
   templates: DesktopBundleTemplate[];
   defaults?: DesktopBundleDefaults;
@@ -45,16 +46,17 @@ export type DesktopBundlePayload = {
 
 const MODEL_DEFAULT_KINDS = {
   imageModelId: "image",
+  videoModelId: "video",
   illustrationPromptModelId: "text",
   summaryModelId: "text",
   rewriteModelId: "text",
 } as const;
-const TEMPLATE_DEFAULT_KEYS = ["illustrationPromptTemplateId", "summaryTemplateId", "rewriteTemplateId"] as const;
+const TEMPLATE_DEFAULT_KEYS = ["illustrationPromptTemplateId", "videoPromptTemplateId", "summaryTemplateId", "rewriteTemplateId"] as const;
 type ModelDefaultKey = keyof typeof MODEL_DEFAULT_KINDS;
 type TemplateDefaultKey = typeof TEMPLATE_DEFAULT_KEYS[number];
 // Only configured IDs are transferred. Omitted choices preserve the destination selection.
 export type DesktopBundleDefaults = Partial<Record<ModelDefaultKey | TemplateDefaultKey, string>>;
-export type ImportedBundleModel = { id: string; modelKind: "text" | "image" };
+export type ImportedBundleModel = { id: string; modelKind: "text" | "image" | "video" };
 
 function bundleRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -73,22 +75,26 @@ function sourceIds(items: unknown[], required: boolean, label: string): Map<stri
   return result;
 }
 
-function bundleModelKind(model: Record<string, unknown>): "text" | "image" {
+function bundleModelKind(model: Record<string, unknown>): "text" | "image" | "video" {
+  if (model.protocol === "linseek_queue" || model.provider === "linseek_video") return "video";
   return model.protocol === "openai_images" || model.provider === "custom_image" ? "image" : "text";
 }
 
 function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundlePayload {
   const payload = bundleRecord(value);
-  if (![1, 2, DESKTOP_BUNDLE_VERSION].includes(Number(payload.version)) || payload.version !== envelopeVersion || !Array.isArray(payload.models) || !Array.isArray(payload.templates)) {
+  if (![1, 2, DESKTOP_BUNDLE_VERSION, VIDEO_BUNDLE_VERSION].includes(Number(payload.version)) || payload.version !== envelopeVersion || !Array.isArray(payload.models) || !Array.isArray(payload.templates)) {
     throw new Error("电脑配置包内容或版本不完整");
   }
-  const current = payload.version === DESKTOP_BUNDLE_VERSION;
+  const current = envelopeVersion >= DESKTOP_BUNDLE_VERSION;
   const models = sourceIds(payload.models, current, "模型");
   const templates = sourceIds(payload.templates, current, "模板");
   for (const item of payload.models) {
     const model = bundleRecord(item);
     if (typeof model.modelId !== "string" || !model.modelId.trim() || typeof model.provider !== "string" || !model.provider.trim()) throw new Error("电脑配置包包含无效模型");
-    if (!["openai_chat_completions", "openai_responses", "anthropic_messages", "openai_images"].includes(String(model.protocol))) throw new Error("电脑配置包包含不支持的模型协议");
+    if (!["openai_chat_completions", "openai_responses", "anthropic_messages", "openai_images", "linseek_queue"].includes(String(model.protocol))) throw new Error("电脑配置包包含不支持的模型协议");
+    if (bundleModelKind(model) === "video" && (envelopeVersion !== VIDEO_BUNDLE_VERSION || model.provider !== "linseek_video" || model.protocol !== "linseek_queue")) {
+      throw new Error("配置包的视频模型协议或版本不匹配");
+    }
     if (current && model.modelKind !== undefined && model.modelKind !== bundleModelKind(model)) throw new Error("电脑配置包中的模型类型与协议不一致");
   }
   let defaults: DesktopBundleDefaults | undefined;
@@ -98,6 +104,9 @@ function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundl
     for (const [key, value] of Object.entries(payload.defaults)) {
       if (typeof value !== "string" || !value.trim()) throw new Error("配置包包含无效的默认选择 ID");
       const sourceId = value.trim();
+      if ((key === "videoModelId" || key === "videoPromptTemplateId") && envelopeVersion !== VIDEO_BUNDLE_VERSION) {
+        throw new Error("配置包的视频默认设置版本不匹配");
+      }
       if (Object.hasOwn(MODEL_DEFAULT_KINDS, key)) {
         const model = models.get(sourceId);
         if (!model) throw new Error("配置包的默认模型未包含在导出模型中，无法迁移");
@@ -108,7 +117,7 @@ function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundl
       defaults[key as keyof DesktopBundleDefaults] = sourceId;
     }
   }
-  return { version: DESKTOP_BUNDLE_VERSION, models: payload.models as DesktopBundleModel[], templates: payload.templates as DesktopBundleTemplate[], ...(defaults === undefined ? {} : { defaults }) };
+  return { version: envelopeVersion === VIDEO_BUNDLE_VERSION ? VIDEO_BUNDLE_VERSION : DESKTOP_BUNDLE_VERSION, models: payload.models as DesktopBundleModel[], templates: payload.templates as DesktopBundleTemplate[], ...(defaults === undefined ? {} : { defaults }) };
 }
 
 /** Resolve only resources imported by this operation; never guess from a display name or target UUID. */
@@ -183,7 +192,7 @@ async function transferKey(passphrase: string, salt: Uint8Array): Promise<Crypto
 }
 
 export async function encryptDesktopBundle(payload: DesktopBundlePayload, passphrase: string): Promise<Uint8Array> {
-  const validated = validatedPayload(payload, DESKTOP_BUNDLE_VERSION);
+  const validated = validatedPayload(payload, payload.version);
   const { subtle, random } = transferCrypto();
   const salt = random(new Uint8Array(16));
   const iv = random(new Uint8Array(12));
@@ -197,7 +206,7 @@ export async function encryptDesktopBundle(payload: DesktopBundlePayload, passph
   }
   const envelope: EncryptedDesktopBundle = {
     kind: DESKTOP_BUNDLE_KIND,
-    version: DESKTOP_BUNDLE_VERSION,
+    version: validated.version,
     kdf: "PBKDF2-SHA-256",
     iterations: DESKTOP_BUNDLE_ITERATIONS,
     salt: transferBase64(salt),
@@ -209,7 +218,7 @@ export async function encryptDesktopBundle(payload: DesktopBundlePayload, passph
 
 export async function decryptDesktopBundle(bytes: Uint8Array, passphrase: string): Promise<DesktopBundlePayload> {
   const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Partial<EncryptedDesktopBundle>;
-  if (parsed.kind !== DESKTOP_BUNDLE_KIND || ![1, 2, DESKTOP_BUNDLE_VERSION].includes(parsed.version ?? 0) || parsed.kdf !== "PBKDF2-SHA-256") {
+  if (parsed.kind !== DESKTOP_BUNDLE_KIND || ![1, 2, DESKTOP_BUNDLE_VERSION, VIDEO_BUNDLE_VERSION].includes(parsed.version ?? 0) || parsed.kdf !== "PBKDF2-SHA-256") {
     throw new Error("不是有效的 RENovel 电脑配置包");
   }
   if (parsed.iterations !== DESKTOP_BUNDLE_ITERATIONS || !parsed.salt || !parsed.iv || !parsed.ciphertext) {

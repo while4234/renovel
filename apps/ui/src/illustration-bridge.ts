@@ -1,4 +1,4 @@
-import { isAndroidRuntime, isNativeRuntime, mobileCreateDocument, mobileWriteDocument, nativeInvoke } from "./native";
+import { isAndroidRuntime, isNativeRuntime, mobileCreateDocument, mobileWriteDocument, nativeApiBase, nativeInvoke } from "./native";
 import { WebImageCache } from "./web-image-cache";
 
 type RequestJson = <T>(url: string, init?: RequestInit) => Promise<T>;
@@ -8,7 +8,7 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 /** Restrict the iframe's generic illustration adapter to this feature's routes. */
 export function illustrationApiPath(value: unknown): string {
   const path = String(value ?? "");
-  if (!/^\/api\/(illustration-(?:capabilities|jobs(?:\/delete)?)(?:\?|$)|projects\/[a-f0-9-]+\/(illustrations(?:\/|\?|$)|illustration-prompt-drafts(?:\/|\?|$)|illustration-batches(?:\/|\?|$)))/i.test(path)
+  if (!/^\/api\/(illustration-(?:capabilities|jobs(?:\/delete)?)(?:\?|$)|projects\/[a-f0-9-]+\/(illustrations(?:\/|\?|$)|illustration-prompt-drafts(?:\/|\?|$)|illustration-batches(?:\/|\?|$)|videos(?:\/|\?|$)))/i.test(path)
     || /[\\#]/.test(path) || /%2f|%5c|%2e|\.\./i.test(path)) throw new Error("无效的插图接口路径");
   return path;
 }
@@ -21,7 +21,7 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function pickImage(): Promise<unknown> {
+async function pickImageFile(): Promise<File | null> {
   // WebView's native file chooser also uses Android SAF, with a reliable FileList callback.
   const file = await new Promise<File | null>((resolve) => {
     const input = document.createElement("input");
@@ -36,6 +36,12 @@ async function pickImage(): Promise<unknown> {
   if (!file) return null;
   if (file.size > MAX_IMAGE_BYTES) throw new Error("图片不能超过 20 MiB");
   if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error("仅支持 PNG、JPEG 和 WebP 图片");
+  return file;
+}
+
+async function pickImage(): Promise<unknown> {
+  const file = await pickImageFile();
+  if (!file) return null;
   return { name: file.name, mimeType: file.type, contentBase64: toBase64(new Uint8Array(await file.arrayBuffer())) };
 }
 
@@ -63,6 +69,52 @@ export function createIllustrationBridge(requestJson: RequestJson, authFetch: Au
     },
     invalidateProject(projectId: string): void { webCache?.invalidate(projectId); },
     pickImage,
+    async uploadVideoFrame(pathValue: unknown): Promise<unknown> {
+      const path = illustrationApiPath(pathValue);
+      if (!/^\/api\/projects\/[a-f0-9-]+\/videos\/frames\/[^/?]+$/i.test(path)) throw new Error("无效的首帧上传地址");
+      const file = await pickImageFile();
+      if (!file) return null;
+      const response = await authFetch(path, { method: "POST", headers: { "Content-Type": file.type }, body: file });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new Error(result?.error || "无法保存首帧图片（" + response.status + "）");
+      }
+      return response.json();
+    },
+    async videoMediaUrl(pathValue: unknown): Promise<string> {
+      const path = illustrationApiPath(pathValue);
+      if (!/^\/api\/projects\/[a-f0-9-]+\/videos\/(jobs|frames)\/[a-f0-9-]+\/content$/i.test(path)) throw new Error("无效的视频媒体地址");
+      return new URL(path, await nativeApiBase() || location.origin).href;
+    },
+    async saveVideoAsset(args: Record<string, unknown>): Promise<{ saved: boolean }> {
+      const id = encodeURIComponent(String(args.jobId ?? ""));
+      const project = encodeURIComponent(String(args.projectId ?? ""));
+      const path = illustrationApiPath("/api/projects/" + project + "/videos/jobs/" + id + "/content?download=true");
+      const name = "renovel-video-" + id + ".mp4";
+      if (!isNativeRuntime()) {
+        const anchor = document.createElement("a");
+        anchor.href = path;
+        anchor.download = name;
+        anchor.click();
+        return { saved: true };
+      }
+      const response = await authFetch(path);
+      if (!response.ok) throw new Error("下载视频失败（" + response.status + "）");
+      if (isAndroidRuntime()) {
+        try {
+          const document = await mobileCreateDocument(name, "video/mp4");
+          await mobileWriteDocument(document.uri, new Uint8Array(await response.arrayBuffer()));
+        } catch (error) {
+          if (/cancelled|canceled|取消/i.test(String(error))) return { saved: false };
+          throw error;
+        }
+      } else {
+        const selected = await nativeInvoke<{ path?: string } | null>("native_choose_save_file", { title: "保存视频", defaultPath: name, fileName: name });
+        if (!selected?.path) return { saved: false };
+        await nativeInvoke("native_write_file", { path: selected.path, bytes: Array.from(new Uint8Array(await response.arrayBuffer())) });
+      }
+      return { saved: true };
+    },
     async assetUrl(args: Record<string, unknown>): Promise<{ url: string }> {
       if (webCache) return webCache.assetUrl(imageKey(args));
       const key = `${args.projectId}/${args.assetId}/${Boolean(args.thumbnail)}`;

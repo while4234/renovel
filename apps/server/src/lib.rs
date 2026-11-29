@@ -59,6 +59,7 @@ mod illustration_prompts;
 mod illustration_tests;
 mod illustrations;
 mod split_transfer;
+mod videos;
 mod web_activity;
 use auth::AuthError;
 pub use auth::WebAuth;
@@ -78,6 +79,7 @@ pub struct AppState {
     secrets: Arc<PlatformSecretStore>,
     rewrite_requests: Arc<RewriteRequests>,
     illustration_requests: Arc<RewriteRequests>,
+    video_requests: Arc<RewriteRequests>,
     sync: Option<Arc<sync::SyncCoordinator>>,
     background_work: Arc<BackgroundWork>,
     web_activity: Option<Arc<web_activity::ActiveRequests>>,
@@ -159,6 +161,7 @@ impl AppState {
             secrets: Arc::new(PlatformSecretStore::default()),
             rewrite_requests: Arc::new(RewriteRequests::default()),
             illustration_requests: Arc::new(RewriteRequests::default()),
+            video_requests: Arc::new(RewriteRequests::default()),
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
             web_activity: None,
@@ -174,6 +177,7 @@ impl AppState {
             secrets: Arc::new(PlatformSecretStore::default()),
             rewrite_requests: Arc::new(RewriteRequests::default()),
             illustration_requests: Arc::new(RewriteRequests::default()),
+            video_requests: Arc::new(RewriteRequests::default()),
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
             web_activity: Some(Arc::new(web_activity::ActiveRequests::default())),
@@ -215,6 +219,7 @@ pub fn secure_router_with_secrets(
 ) -> Router {
     let mut state = AppState::with_auth(service, auth);
     state.secrets = secrets;
+    videos::resume_after_startup(&state);
     let middleware_state = state.clone();
     base_router()
         .route(
@@ -240,6 +245,7 @@ fn base_router() -> Router<AppState> {
     Router::new()
         .route("/api/config-bundle/export", post(config_bundle::export))
         .merge(illustrations::routes())
+        .merge(videos::routes())
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/initialize", post(auth_initialize))
         .route(
@@ -517,6 +523,10 @@ pub fn router_with_background_work(
         ..Default::default()
     });
     state.illustration_requests = Arc::new(RewriteRequests {
+        background_work: Arc::clone(&background_work),
+        ..Default::default()
+    });
+    state.video_requests = Arc::new(RewriteRequests {
         background_work,
         ..Default::default()
     });
@@ -541,12 +551,11 @@ pub fn router_with_background_work(
             }
         });
     }
+    state.secrets = secrets;
+    state.sync = sync;
+    videos::resume_after_startup(&state);
     base_router()
-        .with_state(AppState {
-            secrets,
-            sync,
-            ..state
-        })
+        .with_state(state)
         .layer(middleware::from_fn(native_cors_middleware))
 }
 
@@ -598,7 +607,7 @@ fn add_native_cors_headers(response: &mut Response, origin: &str) {
     headers.insert(
         "access-control-allow-headers",
         HeaderValue::from_static(
-            "content-type,authorization,x-csrf-token,x-file-name,x-file-name-encoding",
+            "content-type,authorization,x-csrf-token,x-file-name,x-file-name-encoding,range,if-range",
         ),
     );
     headers.insert("vary", HeaderValue::from_static("Origin"));
@@ -2031,7 +2040,7 @@ fn prompt_cache_request(
         PromptCacheCapability::Disabled
     ) || matches!(
         config.protocol,
-        Protocol::AnthropicMessages | Protocol::OpenAiImages
+        Protocol::AnthropicMessages | Protocol::OpenAiImages | Protocol::LinSeekQueue
     ) || matches!(
         config.prompt_cache_capability,
         PromptCacheCapability::OpenAiNative
@@ -2991,6 +3000,7 @@ async fn save_global_config(
     if let Some(wizard) = state.service.wizard() {
         if let Err(message) =
             illustrations::validate_text_defaults(wizard.storage(), &payload.provider_json)
+                .and_then(|()| videos::validate_defaults(wizard.storage(), &payload.provider_json))
         {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -5511,10 +5521,10 @@ async fn set_default_model(
         );
     };
     match wizard.storage().get_model_record(model_id) {
-        Ok(record) if illustrations::is_image_model(&record) => {
+        Ok(record) if illustrations::is_image_model(&record) || videos::is_video_model(&record) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"error":"图片模型不能设为总结或改写默认模型；请在生图配置中设置"})),
+                Json(json!({"error":"图片或视频模型不能设为总结或改写默认模型"})),
             );
         }
         Err(error) => return storage_error_response(error),
@@ -5555,6 +5565,12 @@ async fn model_info(
         Ok(record) => record,
         Err(error) => return storage_error_response(error),
     };
+    if videos::is_video_model(&record) {
+        return (
+            StatusCode::OK,
+            Json(json!({"models":[{"id":"minimax-h3"}],"model":model_dto(&record)})),
+        );
+    }
     let client = match provider_client_for_record(&record, &state.secrets) {
         Ok(client) => client,
         Err(error) => return provider_error_response(error),
@@ -5608,6 +5624,22 @@ async fn test_model_connection(
                 Json(json!({"error": safe_secret_store_error(error)})),
             );
         }
+    }
+    if videos::is_video_model(&record) {
+        if request
+            .mode
+            .as_deref()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("hydrate"))
+        {
+            return (
+                StatusCode::OK,
+                Json(
+                    json!({"ok":true,"kind":"ok","message":"credential loaded","model":model_dto(&record)}),
+                ),
+            );
+        }
+        return videos::probe_model(&state, record.credential_ref.as_deref(), request.api_key)
+            .await;
     }
     let client = match provider_client_for_record(&record, &state.secrets) {
         Ok(client) => client,
@@ -5698,6 +5730,9 @@ async fn preview_model_info(
     State(state): State<AppState>,
     Json(input): Json<ModelCreation>,
 ) -> Response {
+    if input.provider == renovel_providers::linseek_video::PROVIDER {
+        return Json(json!({"models":[{"id":"minimax-h3"}]})).into_response();
+    }
     let preview = match preview_model_connection(&state, input).await {
         Ok(preview) => preview,
         Err(response) => return response,
@@ -5721,6 +5756,15 @@ async fn preview_model_test(
     State(state): State<AppState>,
     Json(input): Json<ModelCreation>,
 ) -> Response {
+    if input.provider == renovel_providers::linseek_video::PROVIDER {
+        let prepared = match prepare_model_config(&input, None) {
+            Ok(prepared) => prepared,
+            Err(message) => return model_input_error(message),
+        };
+        return videos::probe_model(&state, prepared.credential_ref.as_deref(), prepared.api_key)
+            .await
+            .into_response();
+    }
     let preview = match preview_model_connection(&state, input).await {
         Ok(preview) => preview,
         Err(response) => return response,
@@ -5881,8 +5925,15 @@ async fn create_or_update_model(
         let next_is_image = input.provider == "custom_image"
             || next["protocol"] == "openai_images"
             || next["modelKind"] == "image";
-        if illustrations::is_image_model(record) != next_is_image {
-            return (StatusCode::CONFLICT, Json(json!({"error":"文本模型与图片模型不能相互转换，请接入一个独立模型以保留已有项目绑定"}))).into_response();
+        if illustrations::is_image_model(record) != next_is_image
+            || videos::is_video_model(record)
+                != (input.provider == renovel_providers::linseek_video::PROVIDER)
+        {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({"error":"模型类别无法转换，请接入独立模型以保留现有绑定"})),
+            )
+                .into_response();
         }
     }
     let credential_ref = prepared
@@ -5982,7 +6033,7 @@ struct PreparedModelConfig {
 
 fn capability_dialect(protocol: Protocol) -> Dialect {
     match protocol {
-        Protocol::OpenAiImages => Dialect::OpenAiChatCompletions,
+        Protocol::OpenAiImages | Protocol::LinSeekQueue => Dialect::OpenAiChatCompletions,
         Protocol::OpenAiChatCompletions => Dialect::OpenAiChatCompletions,
         Protocol::OpenAiResponses => Dialect::OpenAiResponses,
         Protocol::AnthropicMessages => Dialect::AnthropicMessages,
@@ -6159,6 +6210,33 @@ fn prepare_model_config(
     let mut extracted_key = None;
     remove_secret_fields(&mut value, &mut extracted_key);
     let api_key = input.api_key.clone().or(extracted_key);
+    if input.provider == renovel_providers::linseek_video::PROVIDER {
+        let base = input
+            .base_url
+            .as_deref()
+            .or_else(|| value["baseUrl"].as_str())
+            .unwrap_or(renovel_providers::linseek_video::BASE_URL)
+            .trim()
+            .trim_end_matches('/');
+        if input.model_id != renovel_providers::linseek_video::MODEL
+            || !matches!(
+                base,
+                "https://www.linseekai.com/v1" | "https://linseekai.com/v1"
+            )
+            || input
+                .protocol
+                .is_some_and(|protocol| protocol != Protocol::LinSeekQueue)
+        {
+            return Err("LinSeek 视频需要官方 HTTPS API 和 minimax-h3 模型".into());
+        }
+        return Ok(PreparedModelConfig {
+            config_json: json!({"modelKind":"video","protocol":Protocol::LinSeekQueue,
+                "baseUrl":renovel_providers::linseek_video::BASE_URL})
+            .to_string(),
+            api_key,
+            credential_ref: input.credential_ref.clone(),
+        });
+    }
     let object = value
         .as_object_mut()
         .expect("model config object checked above");
@@ -6174,6 +6252,9 @@ fn prepare_model_config(
         .protocol
         .or_else(|| json_protocol(object, "protocol"))
         .unwrap_or_else(|| protocol_for_model(&input.provider, &input.model_id));
+    if protocol == Protocol::LinSeekQueue {
+        return Err("请选择 LinSeek 视频供应商".into());
+    }
     object.insert(
         "protocol".to_owned(),
         serde_json::to_value(protocol).map_err(|error| error.to_string())?,
@@ -6378,6 +6459,7 @@ fn is_loopback_http_url(value: &str) -> bool {
 fn protocol_for_provider(provider: &str) -> Protocol {
     match provider.trim().to_ascii_lowercase().as_str() {
         "custom_image" | "openai_images" | "openai-images" => Protocol::OpenAiImages,
+        renovel_providers::linseek_video::PROVIDER => Protocol::LinSeekQueue,
         "openai-responses" | "openai_responses" | "responses" => Protocol::OpenAiResponses,
         "anthropic" | "anthropic-messages" | "anthropic_messages" => Protocol::AnthropicMessages,
         _ => Protocol::OpenAiChatCompletions,
@@ -6468,7 +6550,7 @@ fn model_dto(record: &renovel_storage::ModelRecord) -> serde_json::Value {
         "displayName": record.model.display_name,
         "baseUrl": base_url,
         "protocol": protocol,
-        "modelKind": if protocol_value == Protocol::OpenAiImages { "image" } else { "text" },
+        "modelKind": match protocol_value { Protocol::OpenAiImages => "image", Protocol::LinSeekQueue => "video", _ => "text" },
         "generationModelId": image_capability.as_ref().and_then(|capability|capability.generation_model_id.clone()),
         "editModelId": image_capability.as_ref().and_then(|capability|capability.edit_model_id.clone()),
         "editModelFollowsGeneration": config.get("editModelFollowsGeneration").and_then(serde_json::Value::as_bool),
@@ -6660,6 +6742,11 @@ fn provider_client_for_record_with_config(
     secrets: &Arc<PlatformSecretStore>,
     config_json_override: Option<&str>,
 ) -> Result<ProviderClient<PlatformSecretStore>, ProviderError> {
+    if videos::is_video_model(record) {
+        return Err(ProviderError::InvalidRequest(
+            "视频模型只能用于场景视频".into(),
+        ));
+    }
     let config_json = config_json_override.unwrap_or(record.model.config_json.as_str());
     let config = serde_json::from_str::<serde_json::Value>(config_json)
         .map_err(|_| ProviderError::Decode)?;

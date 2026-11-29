@@ -8,6 +8,7 @@
 mod image_capabilities;
 mod image_errors;
 mod images;
+pub mod linseek_video;
 pub use image_errors::ImageFailure;
 pub mod token_budget;
 
@@ -63,6 +64,8 @@ pub enum Protocol {
     AnthropicMessages,
     #[serde(rename = "openai_images")]
     OpenAiImages,
+    #[serde(rename = "linseek_queue")]
+    LinSeekQueue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -97,6 +100,7 @@ impl Protocol {
             Self::OpenAiResponses => "responses",
             Self::AnthropicMessages => "messages",
             Self::OpenAiImages => "images/generations",
+            Self::LinSeekQueue => "queue/minimax-h3",
         }
     }
 }
@@ -866,7 +870,10 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         request: ProviderRequest,
         cancellation: &CancellationToken,
     ) -> Result<UnifiedResponse, ProviderError> {
-        if self.config.protocol == Protocol::OpenAiImages {
+        if matches!(
+            self.config.protocol,
+            Protocol::OpenAiImages | Protocol::LinSeekQueue
+        ) {
             return Err(ProviderError::InvalidRequest(
                 "image models cannot execute text completions".to_owned(),
             ));
@@ -1080,7 +1087,8 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
                 Protocol::AnthropicMessages => "after_id",
                 Protocol::OpenAiChatCompletions
                 | Protocol::OpenAiResponses
-                | Protocol::OpenAiImages => "after",
+                | Protocol::OpenAiImages
+                | Protocol::LinSeekQueue => "after",
             };
             url.query_pairs_mut().append_pair(key, cursor);
         }
@@ -1102,7 +1110,7 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
                 responses_body(request, self.config.prompt_cache_capability)
             }
             Protocol::AnthropicMessages => anthropic_body(request)?,
-            Protocol::OpenAiImages => {
+            Protocol::OpenAiImages | Protocol::LinSeekQueue => {
                 return Err(ProviderError::InvalidRequest(
                     "image models cannot execute text completions".to_owned(),
                 ));
@@ -1131,7 +1139,8 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
             }
             Protocol::OpenAiChatCompletions
             | Protocol::OpenAiResponses
-            | Protocol::OpenAiImages => {
+            | Protocol::OpenAiImages
+            | Protocol::LinSeekQueue => {
                 builder = builder.header(header::AUTHORIZATION, format!("Bearer {secret}"));
             }
         }
@@ -1436,7 +1445,7 @@ fn parse_completion_response(
         Protocol::OpenAiChatCompletions => parse_chat_response(payload),
         Protocol::OpenAiResponses => parse_responses_response(payload),
         Protocol::AnthropicMessages => parse_anthropic_response(payload),
-        Protocol::OpenAiImages => Err(ProviderError::InvalidRequest(
+        Protocol::OpenAiImages | Protocol::LinSeekQueue => Err(ProviderError::InvalidRequest(
             "image responses must be decoded by ImageClient".to_owned(),
         )),
     }

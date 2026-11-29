@@ -713,7 +713,7 @@ impl IllustrationService {
         scenes.sort_by_key(|s| (s.chapter_order, s.source.start_byte, s.id.clone()));
         Ok(scenes)
     }
-    fn scene(
+    pub fn scene(
         &self,
         project_id: EntityId,
         id: &str,
@@ -1832,6 +1832,10 @@ impl IllustrationService {
             unresolved_placement_ids: unresolved,
         })
     }
+}
+
+pub(crate) fn is_media_model(model: &Model) -> bool {
+    is_image_model(model) || model.provider == renovel_providers::linseek_video::PROVIDER
 }
 
 pub(crate) fn is_image_model(model: &Model) -> bool {

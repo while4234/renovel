@@ -35,7 +35,7 @@ export function isAndroidRuntime(): boolean {
 
 let apiBasePromise: Promise<string> | null = null;
 
-async function nativeApiBase(): Promise<string> {
+export async function nativeApiBase(): Promise<string> {
   if (!isNativeRuntime()) return "";
   if (!apiBasePromise) {
     const request = (async () => {

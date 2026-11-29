@@ -1,3 +1,12 @@
+# 2026-11-29 — 1.0.21 场景视频验收
+
+- 场景视频支持 LinSeek MiniMax H3 480p 包月文生视频和首帧图生视频，具备独立的模型、模板、提示词历史和任务记录。数据库迁移至 schema 30。模板前置与后置包围内置系统规则，所选时长、本次要求和模板通用改写进入用户消息。
+- LinSeek 项目密钥连接和包月资格通过。包月报价费用上限为 0。Windows 已升级并打开 1.0.21，86 个原有项目保留。在指定桌面项目中，文生视频、使用已有场景插图的图生视频和手动上传首帧的 12 秒图生视频均自动起草并生成成功，MP4 和 Range 读取经过校验。已观察 1280×800 工作台，其余可用尺寸待桌面任务空闲后补拍。正式版窗口最小宽度为 960 CSS 像素。
+- Android 已安装模拟器 UI 验收包，采集五种尺寸和 320×280 输入状态，恢复至 390×844。系统照片选择器可上传首帧并显示预览。正式 APK 在系统安装器进入更新确认并取消。模拟器 UI 包停用语音，正式 APK 保留语音运行库。应用内更新传输及真机业务功能待验收。
+- 本地 Web 1.0.21 已部署。测试数据通过认证、CSRF、两种草稿、首帧上传、服务重启后重新登录及读取。用户指定 Web 项目待管理口令登录后验证。
+- `check:ci`、`release:check`、制品签名和源码摘要校验通过。Windows 安装包 SHA-256 `038695e9ca35c22acf7dfa324cca00a5c40142359f0304ff28218512e292e9c2`。Android 正式 APK SHA-256 `3f587f3dac380c09758c0605acd0b28dd07044900f4eb59c3452ddcf72800e5c`。Android UI 验收 APK SHA-256 `6e94fdc198a8e6b431890e218a691af2d01d06238a5c19438c9facc354855d12`。验收证据在 `.codex/acceptance-image/20261129-v1.0.21-scene-video/`。
+- 按用户要求清除独立构建。验收清理保留最近三个制品批次，另回收 105,368,636 字节旧制品。源码推送、远端 CI 和 GitHub/Gitee 双源发布随剩余验收完成后进行。
+
 # 2026-11-15 — Android 1.0.19 rewrite queue release
 
 - Version metadata was advanced to `1.0.19` (`versionCode=1000019`) so the Android updater can recognize the fixed package as a new release.

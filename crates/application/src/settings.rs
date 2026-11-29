@@ -607,8 +607,8 @@ fn canonical_ai_json(storage: &Storage, ai: Value) -> Result<String, SettingsErr
         })?;
     let rewrite_record = storage.get_model_record(rewrite_model_id)?;
     let summary_record = storage.get_model_record(summary_model_id)?;
-    if crate::illustrations::is_image_model(&rewrite_record.model)
-        || crate::illustrations::is_image_model(&summary_record.model)
+    if crate::illustrations::is_media_model(&rewrite_record.model)
+        || crate::illustrations::is_media_model(&summary_record.model)
     {
         return Err(SettingsError::InvalidJson {
             group: "ai".to_owned(),
@@ -791,7 +791,7 @@ fn role_model_binding(
             message: format!("{role}ModelId must be a saved model ID"),
         })?;
     let record = storage.get_model_record(model_id)?;
-    if crate::illustrations::is_image_model(&record.model) {
+    if crate::illustrations::is_media_model(&record.model) {
         return Err(SettingsError::InvalidJson {
             group: "ai".to_owned(),
             message: format!("{role} requires a text model"),

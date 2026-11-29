@@ -23,7 +23,10 @@ fn migrate_and_measure_existing_database_copy() {
     let start = Instant::now();
     let storage = Arc::new(Storage::open(root.join("renovel.db"), root.join("blobs")).unwrap());
     let open_ms = start.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(storage.schema_version().unwrap(), 29);
+    assert_eq!(
+        storage.schema_version().unwrap(),
+        renovel_storage::SCHEMA_VERSION
+    );
     let initial_integrity = storage
         .verify_blob_integrity()
         .map_err(|error| error.to_string());
@@ -64,7 +67,10 @@ fn migrate_and_measure_existing_database_copy() {
             .map_err(|error| error.to_string()),
         initial_integrity
     );
-    assert_eq!(restored.schema_version().unwrap(), 29);
+    assert_eq!(
+        restored.schema_version().unwrap(),
+        renovel_storage::SCHEMA_VERSION
+    );
     let restored_service = IllustrationService::new(restored);
     let start = Instant::now();
     let replay = restored_service.refresh_characters(project).unwrap();

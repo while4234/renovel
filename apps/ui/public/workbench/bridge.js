@@ -108,6 +108,8 @@
       var defaults = bridgeData(response).defaults || {};
       return {
         imageModelId: String(defaults.imageModelId || ""),
+        ...(defaults.videoModelId ? { videoModelId: String(defaults.videoModelId) } : {}),
+        ...(defaults.videoPromptTemplateId ? { videoPromptTemplateId: String(defaults.videoPromptTemplateId) } : {}),
         illustrationPromptModelId: String(defaults.illustrationPromptModelId || ""),
         illustrationPromptTemplateId: String(defaults.illustrationPromptTemplateId || ""),
         summaryModelId: String(defaults.summaryModelId || ""),
@@ -136,7 +138,7 @@
     var generation = roleModelGeneration;
     var loading = Promise.resolve(bridge().invoke("list_ai_models", {})).then(function (response) {
       var models = response && response.success && response.data && Array.isArray(response.data.models) ? response.data.models : [];
-      models = models.filter(function (model) { return model.modelKind !== "image" && model.protocol !== "openai_images" && model.provider !== "custom_image"; });
+      models = models.filter(function (model) { return model.modelKind !== "video" && model.modelKind !== "image" && model.protocol !== "openai_images" && model.provider !== "custom_image"; });
       // A model may be saved while this request is in flight. Never let that
       // old response repopulate the catalog after a mutation invalidated it,
       // or leak the old list to a selector that was waiting on this request.
@@ -166,23 +168,24 @@
     Promise.all([roleModelList(), imageModelList()]).then(function (catalogs) {
       var models = catalogs[0] || [];
       var imageModels = catalogs[1] || [];
-      var selects = document.querySelectorAll("select.renovel-summary-model, select.renovel-rewrite-model, select.renovel-illustration-prompt-model, select.renovel-image-model");
+      var selects = document.querySelectorAll("select.renovel-summary-model, select.renovel-rewrite-model, select.renovel-illustration-prompt-model, select.renovel-image-model, select.renovel-video-model");
       Array.prototype.forEach.call(selects, function (select) {
         var selected = String(select.value || "");
         while (select.options && select.options.length) select.remove(0);
         var imageDefault = select.className === "renovel-image-model";
+        var videoDefault = select.className === "renovel-video-model";
         var promptDefault = select.className === "renovel-illustration-prompt-model";
-        if (imageDefault || promptDefault) {
-          var empty = document.createElement("option"); empty.value = ""; empty.textContent = imageDefault ? "请选择生图模型" : "请选择提示词模型"; select.appendChild(empty);
+        if (imageDefault || promptDefault || videoDefault) {
+          var empty = document.createElement("option"); empty.value = ""; empty.textContent = videoDefault ? "请选择视频模型" : imageDefault ? "请选择生图模型" : "请选择提示词模型"; select.appendChild(empty);
         }
-        (imageDefault ? imageModels : models).forEach(function (model) {
+        (videoDefault ? imageModels.filter(function (model) { return model.modelKind === "video"; }) : imageDefault ? imageModels.filter(function (model) { return model.modelKind !== "video"; }) : models).forEach(function (model) {
           var option = document.createElement("option");
           option.value = String(model.id || "");
           option.textContent = String(model.name || model.model || model.id || "");
           select.appendChild(option);
         });
         if (selected) select.value = selected;
-        if (!imageDefault && !promptDefault && !select.value && models[0]) select.value = String(models[0].id || "");
+        if (!imageDefault && !videoDefault && !promptDefault && !select.value && models[0]) select.value = String(models[0].id || "");
       });
     }).catch(function () {});
   }
@@ -193,7 +196,7 @@
     var generation = imageModelGeneration;
     var loading = Promise.resolve(bridge().invoke("list_ai_models", {})).then(function (response) {
       var models = response && response.success && response.data && Array.isArray(response.data.models) ? response.data.models : [];
-      models = models.filter(function (model) { return model.modelKind === "image" || model.protocol === "openai_images" || model.provider === "custom_image"; });
+      models = models.filter(function (model) { return model.modelKind === "video" || model.modelKind === "image" || model.protocol === "openai_images" || model.provider === "custom_image"; });
       if (generation === imageModelGeneration) imageModelCache = models;
       if (generation !== imageModelGeneration) {
         if (imageModelLoad === loading) imageModelLoad = null;
@@ -396,6 +399,11 @@
     panel.appendChild(summary.wrapper);
     panel.appendChild(rewrite.wrapper);
     var illustrationPromptTemplate = management && !dialog ? roleSelect("生图提示词默认模板", "renovel-illustration-prompt-template") : null;
+    var videoPromptTemplate = management && !dialog ? roleSelect("默认视频提示词模板", "renovel-video-prompt-template") : null;
+    if (videoPromptTemplate) {
+      videoPromptTemplate.select.addEventListener("change", function () { videoPromptTemplate.select.setAttribute("data-template-user-selected", "true"); });
+      panel.appendChild(videoPromptTemplate.wrapper);
+    }
     if (illustrationPromptTemplate) {
       illustrationPromptTemplate.select.addEventListener("change", function () { illustrationPromptTemplate.select.setAttribute("data-template-user-selected", "true"); });
       panel.appendChild(illustrationPromptTemplate.wrapper);
@@ -419,6 +427,7 @@
           summaryTemplateId: String(summary.select.value || ""),
           rewriteTemplateId: String(rewrite.select.value || ""),
           illustrationPromptTemplateId: String(illustrationPromptTemplate.select.value || ""),
+          videoPromptTemplateId: String(videoPromptTemplate.select.value || ""),
         }).then(function (defaults) {
           status.textContent = "默认模板已保存";
         }).catch(function (error) {
@@ -451,6 +460,12 @@
           if (generation !== roleTemplateGeneration) return populateLatestTemplates();
           var summaryId = dialog && settings && settings.success && settings.data ? settings.data.summaryTemplateId : defaults && defaults.summaryTemplateId;
           var rewriteId = dialog && settings && settings.success && settings.data ? settings.data.rewriteTemplateId : defaults && defaults.rewriteTemplateId;
+          if (videoPromptTemplate) {
+            var videoTemplateId = videoPromptTemplate.select.getAttribute("data-template-user-selected") === "true"
+              ? videoPromptTemplate.select.value : defaults && defaults.videoPromptTemplateId || "";
+            fillTemplateSelect(videoPromptTemplate.select, templates, videoTemplateId, false);
+            if (videoPromptTemplate.select.options.length) videoPromptTemplate.select.options[0].textContent = "通用场景视频";
+          }
           if (illustrationPromptTemplate) {
             var promptTemplateId = illustrationPromptTemplate.select.getAttribute("data-template-user-selected") === "true"
               ? illustrationPromptTemplate.select.value : defaults && defaults.illustrationPromptTemplateId || "";
@@ -506,10 +521,12 @@
     var rewrite = roleSelect("改写默认模型 / 供应商", "renovel-rewrite-model");
     var illustrationPrompt = roleSelect("提示词默认模型 / 供应商", "renovel-illustration-prompt-model");
     var image = roleSelect("默认生图模型 / 供应商", "renovel-image-model");
+    var video = roleSelect("默认视频模型 / 供应商", "renovel-video-model");
     panel.appendChild(summary.wrapper);
     panel.appendChild(rewrite.wrapper);
     panel.appendChild(illustrationPrompt.wrapper);
     panel.appendChild(image.wrapper);
+    panel.appendChild(video.wrapper);
     var actions = document.createElement("div");
     actions.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;";
     var saveButton = document.createElement("button");
@@ -526,6 +543,7 @@
         rewriteModelId: String(rewrite.select.value || ""),
         illustrationPromptModelId: String(illustrationPrompt.select.value || ""),
         imageModelId: String(image.select.value || ""),
+        videoModelId: String(video.select.value || ""),
       }).then(function (defaults) {
         status.textContent = "默认模型已保存";
       }).catch(function (error) {
@@ -544,18 +562,19 @@
       var rewriteId = defaults.rewriteModelId || "";
       var illustrationPromptId = defaults.illustrationPromptModelId || "";
       var imageId = defaults.imageModelId || "";
-      [summary.select, rewrite.select, illustrationPrompt.select, image.select].forEach(function (select, index) {
+      [summary.select, rewrite.select, illustrationPrompt.select, image.select, video.select].forEach(function (select, index) {
         var imageDefault = index === 3;
-        if (index === 2 || imageDefault) {
-          var empty = document.createElement("option"); empty.value = ""; empty.textContent = imageDefault ? "请选择生图模型" : "请选择提示词模型"; select.appendChild(empty);
+        var videoDefault = index === 4;
+        if (index === 2 || imageDefault || videoDefault) {
+          var empty = document.createElement("option"); empty.value = ""; empty.textContent = videoDefault ? "请选择视频模型" : imageDefault ? "请选择生图模型" : "请选择提示词模型"; select.appendChild(empty);
         }
-        (imageDefault ? imageModels : models).forEach(function (model) {
+        (videoDefault ? imageModels.filter(function (model) { return model.modelKind === "video"; }) : imageDefault ? imageModels.filter(function (model) { return model.modelKind !== "video"; }) : models).forEach(function (model) {
           var option = document.createElement("option");
           option.value = String(model.id || "");
           option.textContent = String(model.name || model.model || model.id || "");
           select.appendChild(option);
         });
-        select.value = [summaryId, rewriteId, illustrationPromptId, imageId][index];
+        select.value = [summaryId, rewriteId, illustrationPromptId, imageId, defaults.videoModelId || ""][index];
       });
       if (!summary.select.value && models[0]) summary.select.value = String(models[0].id || "");
       if (!rewrite.select.value && models[0]) rewrite.select.value = String(models[0].id || "");

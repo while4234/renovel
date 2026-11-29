@@ -1,0 +1,369 @@
+//! Durable scene-video drafts, inputs and results owned by the project.
+use super::*;
+use serde::{Deserialize, Serialize};
+
+pub(super) const MIGRATION_30: &str = "
+CREATE TABLE IF NOT EXISTS video_frames (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    scene_id TEXT NOT NULL,
+    blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    mime_type TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS video_prompt_drafts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    scene_id TEXT NOT NULL,
+    input_json TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    effective_prompt TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS video_prompt_scene ON video_prompt_drafts(project_id, scene_id, created_at);
+CREATE TABLE IF NOT EXISTS video_jobs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    scene_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    input_json TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    model_revision INTEGER NOT NULL,
+    frame_blob_hash TEXT REFERENCES blobs(hash),
+    frame_mime_type TEXT,
+    status TEXT NOT NULL,
+    provider_project_id TEXT,
+    provider_frame_id TEXT,
+    provider_request_id TEXT,
+    blob_hash TEXT REFERENCES blobs(hash),
+    error TEXT,
+    revision INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(project_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS video_jobs_project ON video_jobs(project_id, created_at);
+";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFrame {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub scene_id: String,
+    pub blob_hash: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPromptDraft {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub scene_id: String,
+    pub input: serde_json::Value,
+    pub snapshot: serde_json::Value,
+    pub effective_prompt: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoJob {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub scene_id: String,
+    pub request_id: EntityId,
+    pub input: serde_json::Value,
+    pub model_id: EntityId,
+    pub model_revision: i64,
+    #[serde(skip)]
+    pub frame_blob_hash: Option<String>,
+    #[serde(skip)]
+    pub frame_mime_type: Option<String>,
+    pub status: String,
+    #[serde(skip)]
+    pub provider_project_id: Option<String>,
+    #[serde(skip)]
+    pub provider_frame_id: Option<String>,
+    pub provider_request_id: Option<String>,
+    pub blob_hash: Option<String>,
+    pub error: Option<String>,
+    pub revision: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+const JOB_COLUMNS: &str = "id,project_id,scene_id,request_id,input_json,model_id,model_revision,frame_blob_hash,frame_mime_type,status,provider_project_id,provider_frame_id,provider_request_id,blob_hash,error,revision,created_at,updated_at";
+
+impl Storage {
+    pub fn save_video_frame(
+        &self,
+        frame: &VideoFrame,
+        bytes: &[u8],
+    ) -> Result<VideoFrame, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let blob = self.blobs.publish(bytes)?;
+        register_blob(&transaction, &blob)?;
+        transaction.execute(
+            "INSERT INTO video_frames(id,project_id,scene_id,blob_hash,mime_type,width,height,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![frame.id.to_string(),frame.project_id.to_string(),frame.scene_id,blob.hash,frame.mime_type,frame.width,frame.height,now()],
+        )?;
+        transaction.commit()?;
+        Ok(VideoFrame {
+            blob_hash: blob.hash,
+            ..frame.clone()
+        })
+    }
+
+    pub fn video_frame(&self, project: EntityId, id: EntityId) -> Result<VideoFrame, StorageError> {
+        self.lock()?.query_row(
+            "SELECT scene_id,blob_hash,mime_type,width,height FROM video_frames WHERE id=?1 AND project_id=?2",
+            params![id.to_string(),project.to_string()],
+            |row| Ok(VideoFrame {
+                id,project_id:project,scene_id:row.get(0)?,blob_hash:row.get(1)?,
+                mime_type:row.get(2)?,width:row.get(3)?,height:row.get(4)?,
+            }),
+        ).optional()?.ok_or(StorageError::NotFound { entity: "video frame", id: id.to_string() })
+    }
+
+    pub fn save_video_prompt(&self, draft: &VideoPromptDraft) -> Result<(), StorageError> {
+        self.lock()?.execute(
+            "INSERT INTO video_prompt_drafts(id,project_id,scene_id,input_json,snapshot_json,effective_prompt,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![draft.id.to_string(),draft.project_id.to_string(),draft.scene_id,draft.input.to_string(),draft.snapshot.to_string(),draft.effective_prompt,draft.created_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn video_prompt(
+        &self,
+        project: EntityId,
+        id: EntityId,
+    ) -> Result<VideoPromptDraft, StorageError> {
+        self.lock()?.query_row(
+            "SELECT scene_id,input_json,snapshot_json,effective_prompt,created_at FROM video_prompt_drafts WHERE id=?1 AND project_id=?2",
+            params![id.to_string(),project.to_string()], |row| Ok(VideoPromptDraft {
+                id,project_id:project,scene_id:row.get(0)?,input:read_json(row,1)?,
+                snapshot:read_json(row,2)?,effective_prompt:row.get(3)?,created_at:row.get(4)?,
+            }),
+        ).optional()?.ok_or_else(|| StorageError::NotFound {entity:"video prompt",id:id.to_string()})
+    }
+
+    pub fn list_video_prompts(
+        &self,
+        project: EntityId,
+        scene: &str,
+    ) -> Result<Vec<VideoPromptDraft>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id,input_json,snapshot_json,effective_prompt,created_at FROM video_prompt_drafts WHERE project_id=?1 AND scene_id=?2 ORDER BY created_at DESC,rowid DESC LIMIT 100",
+        )?;
+        let drafts = statement
+            .query_map(params![project.to_string(), scene], |row| {
+                Ok(VideoPromptDraft {
+                    id: parse_id_value(row.get::<_, String>(0)?)?,
+                    project_id: project,
+                    scene_id: scene.to_owned(),
+                    input: read_json(row, 1)?,
+                    snapshot: read_json(row, 2)?,
+                    effective_prompt: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(drafts)
+    }
+
+    pub fn video_job_for_request(
+        &self,
+        project: EntityId,
+        request: EntityId,
+    ) -> Result<Option<VideoJob>, StorageError> {
+        Ok(self
+            .lock()?
+            .query_row(
+                &format!(
+                    "SELECT {JOB_COLUMNS} FROM video_jobs WHERE project_id=?1 AND request_id=?2"
+                ),
+                params![project.to_string(), request.to_string()],
+                video_job_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn create_video_job(&self, job: &VideoJob) -> Result<VideoJob, StorageError> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "INSERT INTO video_jobs(id,project_id,scene_id,request_id,input_json,model_id,model_revision,frame_blob_hash,frame_mime_type,status,revision,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'queued',1,?10,?10) ON CONFLICT(project_id,request_id) DO NOTHING",
+            params![job.id.to_string(),job.project_id.to_string(),job.scene_id,job.request_id.to_string(),job.input.to_string(),job.model_id.to_string(),job.model_revision,job.frame_blob_hash,job.frame_mime_type,now()],
+        )?;
+        let saved = transaction.query_row(
+            &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE project_id=?1 AND request_id=?2"),
+            params![job.project_id.to_string(), job.request_id.to_string()],
+            video_job_from_row,
+        )?;
+        transaction.commit()?;
+        Ok(saved)
+    }
+
+    pub fn video_job(&self, id: EntityId) -> Result<VideoJob, StorageError> {
+        self.lock()?
+            .query_row(
+                &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE id=?1"),
+                [id.to_string()],
+                video_job_from_row,
+            )
+            .optional()?
+            .ok_or(StorageError::NotFound {
+                entity: "video task",
+                id: id.to_string(),
+            })
+    }
+
+    pub fn list_video_jobs(&self, project: EntityId) -> Result<Vec<VideoJob>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE project_id=?1 ORDER BY created_at DESC,rowid DESC"),
+        )?;
+        Ok(statement
+            .query_map([project.to_string()], video_job_from_row)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn resumable_video_jobs(&self) -> Result<Vec<VideoJob>, StorageError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE status IN ('queued','uploading','waiting_slot','submitting','polling','downloading') ORDER BY created_at"),
+        )?;
+        Ok(statement
+            .query_map([], video_job_from_row)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn checkpoint_video_job(&self, job: &mut VideoJob) -> Result<(), StorageError> {
+        let updated = now();
+        let changed = self.lock()?.execute(
+            "UPDATE video_jobs SET status=?1,provider_project_id=?2,provider_frame_id=?3,provider_request_id=?4,error=?5,revision=revision+1,updated_at=?6 WHERE id=?7 AND revision=?8",
+            params![job.status,job.provider_project_id,job.provider_frame_id,job.provider_request_id,job.error,updated,job.id.to_string(),job.revision],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::InvalidPipelineConfig(
+                "视频任务状态已更新，请刷新".into(),
+            ));
+        }
+        job.revision += 1;
+        job.updated_at = updated;
+        Ok(())
+    }
+
+    pub fn video_staging_path(&self, id: EntityId) -> PathBuf {
+        self.blobs
+            .root
+            .join(".staging")
+            .join(format!("video-{id}.part"))
+    }
+
+    pub fn publish_video_job(&self, job: &mut VideoJob, staged: &Path) -> Result<(), StorageError> {
+        let blob = BlobRef {
+            hash: digest_file(staged)?,
+            byte_len: fs::metadata(staged)?.len() as i64,
+        };
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status: Option<String> = transaction
+            .query_row(
+                "SELECT status FROM video_jobs WHERE id=?1 AND revision=?2",
+                params![job.id.to_string(), job.revision],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if status.as_deref() != Some("downloading") {
+            return Err(StorageError::InvalidPipelineConfig(
+                "视频任务已变更，成片尚未发布".into(),
+            ));
+        }
+        let destination = self.blobs.path_for(&blob.hash);
+        if destination.exists() {
+            if digest_file(&destination)? != blob.hash {
+                return Err(StorageError::InvalidPipelineConfig(
+                    "视频文件摘要冲突".into(),
+                ));
+            }
+        } else {
+            fs::rename(staged, &destination)?;
+        }
+        register_blob(&transaction, &blob)?;
+        let updated = now();
+        transaction.execute(
+            "UPDATE video_jobs SET status='succeeded',blob_hash=?1,error=NULL,revision=revision+1,updated_at=?2 WHERE id=?3",
+            params![blob.hash,updated,job.id.to_string()],
+        )?;
+        transaction.commit()?;
+        job.status = "succeeded".into();
+        job.blob_hash = Some(blob.hash);
+        job.error = None;
+        job.revision += 1;
+        job.updated_at = updated;
+        Ok(())
+    }
+
+    pub fn video_media_path(&self, hash: &str) -> Result<PathBuf, StorageError> {
+        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(StorageError::InvalidPipelineConfig(
+                "视频素材摘要无效".into(),
+            ));
+        }
+        Ok(self.blobs.path_for(hash))
+    }
+}
+
+fn register_blob(
+    transaction: &rusqlite::Transaction<'_>,
+    blob: &BlobRef,
+) -> Result<(), StorageError> {
+    transaction.execute(
+        "INSERT OR IGNORE INTO blobs(hash,byte_len,created_at) VALUES (?1,?2,?3)",
+        params![blob.hash, blob.byte_len, now()],
+    )?;
+    Ok(())
+}
+
+fn read_json(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<serde_json::Value> {
+    let source: String = row.get(column)?;
+    serde_json::from_str(&source).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+fn video_job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VideoJob> {
+    Ok(VideoJob {
+        id: parse_id_value(row.get::<_, String>(0)?)?,
+        project_id: parse_id_value(row.get::<_, String>(1)?)?,
+        scene_id: row.get(2)?,
+        request_id: parse_id_value(row.get::<_, String>(3)?)?,
+        input: read_json(row, 4)?,
+        model_id: parse_id_value(row.get::<_, String>(5)?)?,
+        model_revision: row.get(6)?,
+        frame_blob_hash: row.get(7)?,
+        frame_mime_type: row.get(8)?,
+        status: row.get(9)?,
+        provider_project_id: row.get(10)?,
+        provider_frame_id: row.get(11)?,
+        provider_request_id: row.get(12)?,
+        blob_hash: row.get(13)?,
+        error: row.get(14)?,
+        revision: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
+    })
+}

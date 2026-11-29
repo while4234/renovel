@@ -130,6 +130,8 @@ async fn collect(state: &AppState) -> Result<Value, String> {
     let mut defaults = json!({});
     for key in [
         "imageModelId",
+        "videoModelId",
+        "videoPromptTemplateId",
         "illustrationPromptModelId",
         "summaryModelId",
         "rewriteModelId",
@@ -144,10 +146,18 @@ async fn collect(state: &AppState) -> Result<Value, String> {
             defaults[key] = json!(value);
         }
     }
-    Ok(json!({"version":3,"models":models,"templates":templates,"defaults":defaults}))
+    let version = if models.iter().any(|model| model["modelKind"] == "video")
+        || defaults.get("videoPromptTemplateId").is_some()
+    {
+        4
+    } else {
+        3
+    };
+    Ok(json!({"version":version,"models":models,"templates":templates,"defaults":defaults}))
 }
 
 fn encrypt(mut payload: Value, passphrase: &str) -> Result<Value, ()> {
+    let version = payload["version"].as_u64().ok_or(())?;
     let plaintext = serde_json::to_vec(&payload)
         .map(Zeroizing::new)
         .map_err(|_| ())?;
@@ -169,7 +179,7 @@ fn encrypt(mut payload: Value, passphrase: &str) -> Result<Value, ()> {
         .encrypt(Nonce::from_slice(&iv), plaintext.as_slice())
         .map_err(|_| ())?;
     Ok(
-        json!({"kind":"renovel-desktop-bundle","version":3,"kdf":"PBKDF2-SHA-256","iterations":210_000,
+        json!({"kind":"renovel-desktop-bundle","version":version,"kdf":"PBKDF2-SHA-256","iterations":210_000,
         "salt":STANDARD.encode(salt),"iv":STANDARD.encode(iv),"ciphertext":STANDARD.encode(ciphertext)}),
     )
 }

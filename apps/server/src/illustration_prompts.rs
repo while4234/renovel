@@ -107,7 +107,10 @@ fn resolve_prompt_model_inner(
         .find(|record| record.model.id == model_id)
         .ok_or_else(|| configuration("全局生图提示词模型已删除或不存在，请重新配置"))?;
     let mut config = parse_object(&record.model.config_json)?;
-    if is_image_model(&config) || record.model.provider == "custom_image" {
+    if is_image_model(&config)
+        || record.model.provider == "custom_image"
+        || record.model.provider == renovel_providers::linseek_video::PROVIDER
+    {
         return Err(configuration(
             "生图提示词模型必须是文本模型，不能使用图片模型",
         ));

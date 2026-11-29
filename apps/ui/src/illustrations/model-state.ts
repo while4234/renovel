@@ -23,11 +23,15 @@ export const MODEL_PROVIDERS = [
   { id: "anthropic", label: "Custom (Anthropic Compatible)" },
   { id: "ollama", label: "Ollama (Local)" },
   { id: "custom_image", label: "Custom (OpenAI Image Compatible)" },
+  { id: "linseek_video", label: "LinSeek 视频" },
 ];
 export function isImageModel(value: Record<string, unknown>): boolean {
   return value.provider === "custom_image" || value.protocol === "openai_images" || value.modelKind === "image";
 }
 export function newModelForm(provider = "custom_image"): ModelForm {
+  if (provider === "linseek_video") {
+    return { ...newModelForm("custom"), provider, protocol: "linseek_queue", model: "minimax-h3", baseUrl: "https://www.linseekai.com/v1" };
+  }
   return { name: "", provider, protocol: provider === "custom_image" ? "openai_images" : provider === "anthropic" ? "anthropic_messages" : "openai_chat_completions",
     baseUrl: provider === "ollama" ? "http://localhost:11434" : "", apiKey: "", model: "", generationModelId: "", editModelId: "",
     editModelFollowsGeneration: true, timeout: 300, temperature: 0.7, maxTokens: 128000, retryDelaySeconds: 5, reasoning: "default",
@@ -106,6 +110,10 @@ export function remoteGenerationChoice(id: string, models: RemoteImageModel[]): 
   return { imageCapability: capabilityMatchesModel(capability, id) ? capability : null, editModelId: followingEditId(id, capability) };
 }
 export function modelConfig(form: ModelForm, savedId: string, imageCapability: ImageCapabilityMetadata | null): Record<string, unknown> {
+  if (form.provider === "linseek_video") return {
+    name: form.name, provider: form.provider, protocol: form.protocol, modelKind: "video", model: "minimax-h3",
+    baseUrl: form.baseUrl, apiKey: form.apiKey, ...(savedId ? { id: savedId, credentialRef: form.credentialRef } : {}),
+  };
   if (form.provider === "custom_image") return imageModelConfig(form, savedId, imageCapability);
   return { name: form.name, provider: form.provider, protocol: form.protocol, modelKind: "text", model: form.model,
     baseUrl: form.baseUrl, apiKey: form.apiKey, temperature: form.temperature, maxTokens: form.maxTokens,

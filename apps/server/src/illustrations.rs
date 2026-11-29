@@ -262,10 +262,8 @@ pub(super) fn validate_text_defaults(storage: &Storage, provider_json: &str) -> 
                 let record = storage
                     .get_model_record(id)
                     .map_err(|_| "默认模型不存在".to_owned())?;
-                if is_image_model(&record) {
-                    return Err(
-                        "图片模型不能用于提示词、总结或改写；请设置独立的生图默认模型".to_owned(),
-                    );
+                if is_image_model(&record) || super::videos::is_video_model(&record) {
+                    return Err("图片或视频模型不能用于提示词、总结或改写".to_owned());
                 }
             }
         }

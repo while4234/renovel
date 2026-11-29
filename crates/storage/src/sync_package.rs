@@ -108,6 +108,9 @@ fn project_tables() -> Vec<(&'static str, String)> {
         ),
         ("project_cover_images", "project_id = ?1".into()),
         ("illustration_placements", "project_id = ?1".into()),
+        ("video_frames", "project_id = ?1".into()),
+        ("video_prompt_drafts", "project_id = ?1".into()),
+        ("video_jobs", "project_id = ?1".into()),
         (
             "export_snapshot_images",
             "snapshot_id IN (SELECT id FROM export_snapshots WHERE project_id = ?1)".into(),
@@ -420,6 +423,7 @@ fn validate_package_integrity(
                 if matches!(
                     column.as_str(),
                     "blob_hash"
+                        | "frame_blob_hash"
                         | "working_blob_hash"
                         | "node_blob_hash"
                         | "result_blob_hash"
@@ -433,6 +437,31 @@ fn validate_package_integrity(
         }
     }
     validate_illustration_package(package)?;
+    for table in ["video_frames", "video_prompt_drafts", "video_jobs"] {
+        let rows = package.tables.get(table);
+        if (package.schema_version >= 30 && rows.is_none())
+            || (package.schema_version < 30 && rows.is_some_and(|rows| !rows.is_empty()))
+        {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VIDEO_SCHEMA",
+                "video tables do not match the package schema",
+            ));
+        }
+        for row in rows.into_iter().flatten() {
+            if row.get("project_id").and_then(Value::as_str) != Some(package.project_id.as_str())
+                || (table == "video_jobs"
+                    && !matches!(
+                        row.get("status").and_then(Value::as_str),
+                        Some("succeeded" | "failed" | "cancelled")
+                    ))
+            {
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_VIDEO_SCOPE",
+                    "invalid project or active task in video history",
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -913,7 +942,10 @@ impl Storage {
             ));
         }
         let mut tables = BTreeMap::new();
-        for (table, condition) in project_tables() {
+        for (table, mut condition) in project_tables() {
+            if table == "video_jobs" {
+                condition.push_str(" AND status IN ('succeeded','failed','cancelled')");
+            }
             tables.insert(
                 table.to_owned(),
                 dump_rows(&transaction, table, &condition, &project_id.to_string())?,
@@ -1030,7 +1062,10 @@ impl Storage {
         let mut package: ProjectPackage = serde_json::from_str(payload)
             .map_err(|error| invalid_package_code("SYNC_PACKAGE_JSON", error))?;
         let compatible = (package.package_version == 3
-            && matches!(package.schema_version, 24 | 25 | 26 | 27 | SCHEMA_VERSION))
+            && matches!(
+                package.schema_version,
+                24 | 25 | 26 | 27 | 29 | SCHEMA_VERSION
+            ))
             || (matches!(package.package_version, 1 | 2) && package.schema_version == 22);
         if !compatible {
             return Err(invalid_package_code(
@@ -1214,6 +1249,16 @@ impl Storage {
             return Err(invalid_package_code(
                 "SYNC_PACKAGE_VERSION",
                 "legacy package cannot replace a project containing illustration data",
+            ));
+        }
+        let (has_video, active_video): (bool, bool) = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM video_jobs WHERE project_id=?1) OR EXISTS(SELECT 1 FROM video_frames WHERE project_id=?1) OR EXISTS(SELECT 1 FROM video_prompt_drafts WHERE project_id=?1), EXISTS(SELECT 1 FROM video_jobs WHERE project_id=?1 AND status NOT IN ('succeeded','failed','cancelled'))",
+            [project_id.to_string()], |row| Ok((row.get(0)?,row.get(1)?)),
+        )?;
+        if active_video || (has_video && package.schema_version < 30) {
+            return Err(invalid_package_code(
+                "SYNC_PACKAGE_VIDEO_ACTIVE",
+                "resolve current video tasks and use a video-capable sender before replacing the project",
             ));
         }
         let active_images = history::has_blocking_tasks(&transaction, &package, project_id)?;
@@ -1517,6 +1562,7 @@ fn is_blob_reference_column(column: &str) -> bool {
     matches!(
         column,
         "blob_hash"
+            | "frame_blob_hash"
             | "working_blob_hash"
             | "node_blob_hash"
             | "result_blob_hash"
