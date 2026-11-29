@@ -5,7 +5,9 @@
 - Windows 已安装 2.2.0，原有 90 个项目保留。已验证 ZIP 导入、重开后保留、读取原文和系统对话框保存。安装包 SHA-256 `5bcd45b23c1306a3bc56a7e293709aeae94698ab4d63822caff3bb5c88b10020`。五个布局尺寸在弹框居中调整前采集。最终包已打开，系统防火墙提示遮挡了新一轮尺寸检查。
 - Android 通过系统文件选择器导入 Windows 项目包，接读原章节并另存 ZIP。已安装的最终模拟器界面包完成五个尺寸和 320×280，恢复到 390×844。正式包进入系统更新确认并取消。正式 APK SHA-256 `9af75861648b29d5bba43a0d98393125a2543b07135bfc52af758d9561a9ea8c`。真机业务由用户验收。
 - Web 2.2.0 服务和界面已部署到认证网关。隔离认证测试覆盖桌面导出、移动导入、安卓 ZIP 回导、正文和图片校验、视频通知清理以及服务重启后重新登录。部署网关校验了制品哈希和匿名拒绝。实际账号打开到本地管理口令登录页。
-- 完整本机 `check:ci`、制品检查及 38 项相关 Edge 回归通过。证据位于 `.codex/acceptance-image/20261129-v2.2.0-project-archives/`。
+- 完整本机 `check:ci`、制品检查及 38 项相关 Edge 回归通过。Web 视频通知切换日间、夜间、系统浅深色和自定义浅深色时，文字对比度均高于 4.5。Windows 最终安装包重开后读取恢复章节，验收用的两个项目已清理，其余项目目录 ID 一致。证据位于 `.codex/acceptance-image/20261129-v2.2.0-project-archives/`。
+- 应用提交 `b3df0aa2c60b58d67eaeb7e9ac51292d9ecb131b` 已推送。两站的 Windows 与 Android 稳定更新清单通过匿名读取，安装包哈希与本机制品一致，Android 版本代码为 `2002000`。[GitHub 发行版](https://github.com/while4234/renovel-releases/releases/tag/v2.2.0) · [Gitee 发行版](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.2.0) · [应用提交 CI](https://github.com/while4234/renovel/actions/runs/46275706510)
+- 验收保留 2.2.0、2.1.1、2.1.0 批次并清理三个旧生成制品，文件合计 90,562,339 字节，D 盘清理后可用 122,432,155,648 字节。
 
 # 2026-11-29 — 2.1.1 视频资产和生成回执
 
