@@ -134,7 +134,7 @@ export function BackgroundVideoJobs({ client, onOpenProject }: {
       {!result && !error ? <p className="ri-background-empty" role="status">正在读取视频任务…</p> : null}
       {result && !result.jobs.length ? <p className="ri-background-empty">当前没有视频任务记录。</p> : null}
       {result?.jobs.map(job => {
-        const mode = job.operation === "frame_only" ? "首帧图片" : job.origin === "custom" ? "视频定制" :
+        const mode = job.operation === "frame_only" ? "首帧图片" : job.origin === "custom" ? "定制视频" :
           job.mode === "t2v" ? "文生视频" : job.mode === "i2v" ? "图生视频" : "场景视频";
         const duration = job.durationSeconds ? `${job.durationSeconds} 秒` : null;
         const updated = new Date(job.updatedAt * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });

@@ -46,7 +46,7 @@
 .ri-project-library-status-filter{grid-column:1/-1;align-items:center;margin:0;cursor:pointer}
 .ri-project-library-status-filter input{align-self:center;margin:0}
 .ri-project-library-tabs{display:flex;gap:8px;flex-wrap:wrap;padding:12px 18px;border-bottom:1px solid var(--border-default);flex:0 0 auto}
-.ri-project-library-tabs button{flex:1 1 150px;min-width:0}
+.ri-project-library-tabs button{flex:1 1 130px;min-width:0}
 .ri-project-library-tabs button span{color:var(--text-secondary);font-size:12px;white-space:nowrap}
 [data-renovel-theme-mode="custom"] .ri-project-library-mask{background:color-mix(in srgb,var(--bg-app,var(--surface-0)) 78%,transparent);backdrop-filter:blur(14px) saturate(1.2)}
 [data-renovel-theme-mode="custom"] .ri-project-library-modal{background:color-mix(in srgb,var(--surface-0) 66%,transparent);box-shadow:0 20px 60px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.18)}
@@ -181,6 +181,8 @@
 .ri-video-composer fieldset .ri-actions {
   flex-wrap: wrap;
 }
+.ri-video-submit { display: grid; gap: .625rem; }
+.ri-video-submit > .ri-notice, .ri-video-frame > .ri-notice { margin: 0; }
 @media (max-width: 480px) {
   .ri-video-portrait {
     grid-template-columns: minmax(0, 1fr) 64px;

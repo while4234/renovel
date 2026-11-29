@@ -9,7 +9,7 @@ import { VideoPlayer } from "./video-player";
 type VideoJob = {
   id: string; sceneId: string | null; status: string; revision: number; blobHash?: string; frameBlobHash?: string;
   error?: string; input: {
-    origin?: "scene" | "custom"; operation?: "frame_only" | "video_only" | "chain";
+    operation?: "frame_only" | "video_only" | "chain";
     request: { input: NonNullable<ComposerReuse["input"]>; prompt?: string; firstFramePrompt?: string; videoPrompt?: string };
     chapterTitle?: string; categoryName?: string;
   };
@@ -24,9 +24,10 @@ export const VIDEO_JOB_LABELS: Record<string, string> = {
 const recoverable = new Set(["unknown", "frame_unknown", "paused", "download_failed"]);
 const cancellable = new Set(["queued", "uploading", "waiting_slot"]);
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+const assetOriginOf = (job: VideoJob) => job.sceneId === null ? "custom" : "scene";
 
-export function VideoRecords({ client, project, sceneId, refresh = 0, assetsOnly, onOpenComposer }: {
-  client: IllustrationClient; project: string; sceneId?: string; refresh?: number; assetsOnly?: boolean;
+export function VideoRecords({ client, project, sceneId, refresh = 0, assetOrigin, onOpenComposer }: {
+  client: IllustrationClient; project: string; sceneId?: string; refresh?: number; assetOrigin?: "scene" | "custom";
   onOpenComposer?: (sceneId: string | null, reused: ComposerReuse) => void;
 }) {
   const [jobs, setJobs] = useState<VideoJob[]>([]);
@@ -88,15 +89,16 @@ export function VideoRecords({ client, project, sceneId, refresh = 0, assetsOnly
     }
     onOpenComposer?.(job.sceneId, reused);
   });
-  const visible = assetsOnly ? jobs.filter(job => job.blobHash) : jobs;
+  const visible = assetOrigin ? jobs.filter(job => job.blobHash && assetOriginOf(job) === assetOrigin) : jobs;
+  const assetLabel = assetOrigin === "custom" ? "定制视频" : "场景视频";
   const pages = Math.max(1, Math.ceil(visible.length/5));
   const currentPage = Math.min(page,pages);
   return <section className="ri-video-records">
-    {sceneId && <h3>场景视频记录</h3>}
+    {assetOrigin ? <h3>{assetLabel}资产库</h3> : sceneId && <h3>场景视频记录</h3>}
     <Notice error>{error || readError}</Notice>
-    {!visible.length && <Empty title={assetsOnly ? "暂无已保存视频" : "暂无视频任务"}>场景视频和视频定制的生成结果在此查看。</Empty>}
+    {!visible.length && <Empty title={assetOrigin ? `暂无已保存的${assetLabel}` : "暂无视频任务"} />}
     {visible.slice((currentPage-1)*5,currentPage*5).map(job => <article className="ri-video-job" key={job.id}>
-      <strong>{job.input.chapterTitle ?? (job.input.origin === "custom" ? "视频定制" : "场景视频")}{job.input.categoryName ? " · " + job.input.categoryName : ""}</strong>
+      <strong>{job.input.chapterTitle ?? (assetOriginOf(job) === "custom" ? "定制视频" : "场景视频")}{job.input.categoryName ? " · " + job.input.categoryName : ""}</strong>
       <p className="ri-hint">{job.status === "succeeded" && job.input.operation === "frame_only" ? "首帧已保存" : VIDEO_JOB_LABELS[job.status] ?? job.status} · {job.input.request.input.durationSeconds} 秒 · {job.input.request.input.aspectRatio} · 480p</p>
       {job.error && <Notice error>{job.error}</Notice>}
       {frames[job.id] && <img className="ri-video-frame-preview" src={frames[job.id]} alt="任务首帧" />}

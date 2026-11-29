@@ -20,6 +20,8 @@ type Input = {
 type Draft = { id: string; input: Input; firstFramePrompt: string; videoPrompt: string };
 type Form = { input: Input; firstFramePrompt: string; videoPrompt: string; draftId: string | null; draftedFor: string };
 type Operation = "frame_only" | "video_only" | "chain";
+type FeedbackLocation = "form" | "frame" | "submit";
+type Feedback = { location: FeedbackLocation; message: string; error?: boolean };
 type Choice = { id: string; name: string; modelKind?: string; provider?: string };
 type Defaults = { imageModelId?: string; videoModelId?: string; illustrationPromptTemplateId?: string; videoPromptTemplateId?: string };
 type Catalog = { models: Choice[]; templates: Choice[]; defaults: Defaults };
@@ -73,13 +75,13 @@ export function FirstFrameLibrary({ project, client, selectedId, onSelect, onDel
     finally { setBusy(false); }
   };
   const count = frames?.length ?? 0, pages = Math.max(1, Math.ceil(count / 6)), current = Math.min(page, pages);
-  return <section className="ri-video-frames" aria-label="场景首帧资产库">
-    <div className="ri-section-heading"><h3>场景首帧资产库</h3><button type="button" onClick={() => setReload(value => value + 1)}>刷新首帧</button></div>
+  return <section className="ri-video-frames" aria-label="首帧资产库">
+    <div className="ri-section-heading"><h3>首帧资产库</h3><button type="button" onClick={() => setReload(value => value + 1)}>刷新首帧</button></div>
     <Notice error>{error}</Notice>
     {!frames && !error && <p role="status">正在读取首帧…</p>}
     {frames?.length === 0 && <Empty title="暂无首帧">可上传图片，或生成一张首帧后在此复用。</Empty>}
     <div className="ri-video-frame-grid">{frames?.slice((current - 1) * 6, current * 6).map(frame => <article key={frame.id} className="ri-video-job">
-      <AssetImage asset={frame} client={client} thumbnail label="场景首帧" />
+      <AssetImage asset={frame} client={client} thumbnail label="视频首帧" />
       <p className="ri-hint">{frame.width} × {frame.height}</p>
       <div className="ri-actions">
         {onSelect && <button type="button" aria-pressed={selectedId === frame.id} disabled={selectedId === frame.id || busy || frame.byteLen > 20 * 1024 * 1024} onClick={() => onSelect(frame)}>
@@ -117,7 +119,7 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [characterId, setCharacterId] = useState("");
   const inFlight = useRef(false);
   const input = form.input;
@@ -178,19 +180,24 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
     : scene && capability.modes.includes("text_to_image")));
   const hasPlot = Boolean(scene || input.plot.trim());
   const videoModel = input.videoModelId ?? catalog.defaults.videoModelId;
-  const run = async (name: string, use: () => Promise<void>) => {
+  const run = async (name: string, use: () => Promise<string | void>, location: FeedbackLocation = "form") => {
     if (inFlight.current) return;
     inFlight.current = true;
-    setBusy(name); setError(""); setNotice("");
-    try { await use(); } catch (reason) { setError(errorText(reason)); }
+    setBusy(name); setError(""); setFeedback(null);
+    try {
+      const message = await use();
+      if (message) setFeedback({ location, message });
+    } catch (reason) { setFeedback({ location, message: errorText(reason), error: true }); }
     finally { inFlight.current = false; setBusy(""); }
   };
+  const feedbackAt = (location: FeedbackLocation) => feedback?.location === location
+    ? <Notice error={feedback.error}>{feedback.message}</Notice> : null;
   const draftPair = async () => {
     const draft = await client.request<Draft>("POST", videoApi(project, "/composer/drafts"), input);
     if (latestKey.current !== key) return;
     setForm(current => ({ ...current, firstFramePrompt: draft.firstFramePrompt, videoPrompt: draft.videoPrompt, draftId: draft.id, draftedFor: key }));
     setDrafts(null);
-    setNotice("已生成首帧和视频提示词。");
+    return "已生成首帧和视频提示词。";
   };
   const saveDraft = async () => {
     const saved = await client.request<Draft>("PATCH", videoApi(project, "/composer/drafts/" + form.draftId), {
@@ -201,9 +208,9 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
     setForm(current => current.firstFramePrompt === form.firstFramePrompt && current.videoPrompt === form.videoPrompt
       ? { ...current, draftId: saved.id, firstFramePrompt: saved.firstFramePrompt, videoPrompt: saved.videoPrompt }
       : current);
-    setNotice("提示词草稿已保存到项目。");
+    return "提示词草稿已保存到项目。";
   };
-  const start = async (operation: Operation) => {
+  const start = (operation: Operation) => run(operation, async () => {
     const body = { input, operation, draftId: form.draftId, firstFramePrompt: form.firstFramePrompt, videoPrompt: form.videoPrompt };
     const pendingKey = sourceKey + ".pending";
     const intent = JSON.stringify(body);
@@ -213,15 +220,15 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
     await client.request("POST", videoApi(project, "/jobs"), { ...body, requestId });
     writeLocal(pendingKey, null);
     window.dispatchEvent(new Event(VIDEO_JOBS_CHANGED));
-    setNotice(operation === "frame_only" ? "首帧任务已加入后台，完成后可从场景首帧资产库选用。" : "视频任务已加入后台，可在视频记录查看进度。");
-  };
+    return `${operation === "frame_only" ? "首帧" : "视频"}任务已进入后台队列，可继续提交其他任务。`;
+  }, "submit");
   const editPrompt = (field: "firstFramePrompt" | "videoPrompt", value: string) =>
     setForm(current => ({ ...current, [field]: value, ...(stale ? { draftId: null, draftedFor: "" } : {}) }));
 
-  return <section className="ri-video-panel ri-video-composer" aria-label={scene ? "场景视频" : "视频定制"}>
+  return <section className="ri-video-panel ri-video-composer" aria-label={scene ? "场景视频" : "定制视频"}>
     <header><h2>{title}</h2></header>
     {scene && <p className="ri-hint">{scene.evidence}</p>}
-    <Notice error>{error || capabilityError}</Notice><Notice>{notice}</Notice>
+    <Notice error>{error || capabilityError}</Notice>{feedbackAt("form")}
     <div className="ri-video-specs">
       <SelectChoice label="视频模型" value={input.videoModelId} defaultId={catalog.defaults.videoModelId} choices={videoChoices} onChange={id => patch({ videoModelId: id })} />
       <label className="ri-field"><span>画面比例</span><select value={input.aspectRatio} onChange={event => patch({ aspectRatio: event.target.value })}>
@@ -240,9 +247,12 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
         <button type="button" aria-expanded={library} onClick={() => setLibrary(value => !value)}>首帧资产库</button>
         <button type="button" disabled={Boolean(busy)} onClick={() => void run("upload", async () => {
           const frame = await client.command<ImageAsset | null>("upload_video_frame", { path: videoApi(project, "/first-frames") });
-          if (frame) chooseFrame(frame);
-        })}>{busy === "upload" ? "正在上传…" : "上传首帧"}</button>
+          if (!frame) return;
+          chooseFrame(frame);
+          return "首帧已上传，可用于生成视频。";
+        }, "frame")}>{busy === "upload" ? "正在上传…" : "上传首帧"}</button>
       </div>
+      {feedbackAt("frame")}
       {selectedFrame && <AssetImage asset={selectedFrame} client={client} thumbnail label="已选首帧" />}
       {usingFrame && !selectedFrame && <p className="ri-hint">正在确认首帧。可重新选择或上传。</p>}
       {library && <FirstFrameLibrary project={project} client={client} selectedId={input.firstFrameAssetId} onSelect={chooseFrame}
@@ -317,14 +327,17 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
     <label className="ri-field"><span>视频提示词</span><textarea rows={5} maxLength={8000} value={form.videoPrompt}
       onChange={event => editPrompt("videoPrompt", event.target.value)} /></label>
     {stale && <Notice>生成条件已变化，请重新起草，或核对并编辑提示词。</Notice>}
-    <div className="ri-actions">
-      {usingFrame ? <button type="button" className="ri-primary" disabled={Boolean(busy) || stale || !selectedFrame || !videoModel || !form.videoPrompt.trim()}
-        onClick={() => void run("video", () => start("video_only"))}>单独生成视频</button> : <>
-        <button type="button" disabled={Boolean(busy) || stale || !frameReady || !hasPlot || !form.firstFramePrompt.trim()}
-          onClick={() => void run("frame", () => start("frame_only"))}>单独生成首帧</button>
-        <button type="button" className="ri-primary" disabled={Boolean(busy) || stale || !frameReady || !hasPlot || !videoModel || !form.firstFramePrompt.trim() || !form.videoPrompt.trim()}
-          onClick={() => void run("chain", () => start("chain"))}>一键生成</button>
-      </>}
+    <div className="ri-video-submit">
+      {feedbackAt("submit")}
+      <div className="ri-actions">
+        {usingFrame ? <button type="button" className="ri-primary" disabled={Boolean(busy) || stale || !selectedFrame || !videoModel || !form.videoPrompt.trim()}
+          onClick={() => void start("video_only")}>{busy === "video_only" ? "正在提交…" : "单独生成视频"}</button> : <>
+          <button type="button" disabled={Boolean(busy) || stale || !frameReady || !hasPlot || !form.firstFramePrompt.trim()}
+            onClick={() => void start("frame_only")}>{busy === "frame_only" ? "正在提交…" : "单独生成首帧"}</button>
+          <button type="button" className="ri-primary" disabled={Boolean(busy) || stale || !frameReady || !hasPlot || !videoModel || !form.firstFramePrompt.trim() || !form.videoPrompt.trim()}
+            onClick={() => void start("chain")}>{busy === "chain" ? "正在提交…" : "一键生成"}</button>
+        </>}
+      </div>
     </div>
   </section>;
 }

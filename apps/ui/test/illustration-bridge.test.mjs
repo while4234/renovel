@@ -19,6 +19,46 @@ test("illustration bridge accepts only feature routes and rejects path escapes",
   assert.throws(() => bridge.illustrationApiPath("/api/illustration-jobs/delete-extra"));
   for (const path of ["https://example.org/", "//example.org/", "/api/models", "/api/projects/aaa/illustrations/../../models", "/api/projects/aaa/illustrations/%2f..", "/api/projects/aaa/illustrations#models"]) assert.throws(() => bridge.illustrationApiPath(path));
 });
+
+test("video frame upload uses the shared project route and keeps the legacy scene route", async t => {
+  const file = new File([new Uint8Array([1, 2, 3])], "frame.png", { type: "image/png" });
+  let pickFile = true;
+  let pickerCount = 0;
+  let removedCount = 0;
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    body: { append() {} },
+    createElement(tag) {
+      assert.equal(tag, "input");
+      return {
+        style: {},
+        files: pickFile ? [file] : [],
+        click() { pickerCount += 1; (pickFile ? this.onchange : this.oncancel)(); },
+        remove() { removedCount += 1; },
+      };
+    },
+  };
+  t.after(() => { if (originalDocument === undefined) delete globalThis.document; else globalThis.document = originalDocument; });
+  const uploads = [];
+  const adapter = bridge.createIllustrationBridge(() => assert.fail("expected binary upload"), async (path, init) => {
+    uploads.push({ path, method: init.method, mime: init.headers["Content-Type"], body: init.body });
+    return Response.json({ id: "saved-frame" });
+  });
+  const root = "/api/projects/aaa-bbb/videos";
+  for (const path of [`${root}/jobs`, `${root}/first-frames/aaa`, `${root}/first-frames?other=true`, `${root}/frames/scene-a/content`]) {
+    await assert.rejects(adapter.uploadVideoFrame(path), /无效的首帧上传地址/);
+  }
+  assert.equal(pickerCount, 0);
+  for (const path of [`${root}/first-frames`, `${root}/frames/scene-a`]) {
+    assert.deepEqual(await adapter.uploadVideoFrame(path), { id: "saved-frame" });
+    assert.deepEqual(uploads.at(-1), { path, method: "POST", mime: "image/png", body: file });
+  }
+  pickFile = false;
+  assert.equal(await adapter.uploadVideoFrame(`${root}/first-frames`), null);
+  assert.equal(uploads.length, 2);
+  assert.equal(removedCount, pickerCount);
+});
+
 test("reader preserves text-image-text order and escapes manuscript and captions", async () => {
   const html = await reader.illustrationReaderHtml([
     {type:"text",text:"A<script>alert(1)</script>\r\n第二行"},

@@ -13,24 +13,53 @@ const root = fileURLToPath(new URL('../../..', import.meta.url));
 const fixture = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
+import {createIllustrationBridge} from './apps/ui/src/illustration-bridge';
 import {IllustrationClient} from './apps/ui/src/illustrations/client';
 import {IllustrationWorkspace} from './apps/ui/src/illustrations/workspace';
+const project='44444444-4444-4444-8444-444444444444';
+const videoPath='/api/projects/'+project+'/videos';
 const styles=['photorealistic','japanese_game_cg','japanese_anime','korean_manhwa'];
 const characters=['旅行者','向导'].map((name,i)=>({id:'actor-'+i,name,aliases:[],description:'成年旅行者',appearanceProbability:1-i/2,firstChapterOrder:i,revision:1}));
-const asset=(id,purpose,targetId,style)=>({id,projectId:'qa',purpose,targetId,width:64,height:96,originStyleGroup:style,createdAt:1});
+const asset=(id,purpose,targetId,style)=>({id,projectId:project,purpose,targetId,width:64,height:96,originStyleGroup:style,createdAt:1});
 const assets=styles.flatMap(style=>Array.from({length:8},(_,i)=>asset(style+i,'character',i===0?'old-actor':'actor-0',style)));
 assets.push(asset('guide','character','actor-1','photorealistic'),asset('unknown','character','actor-0',null));
 assets.push(...Array.from({length:13},(_,i)=>asset('scene-'+i,'scene','scene-'+i,styles[i%4])));
 assets.push(...Array.from({length:13},(_,i)=>asset('cover-'+i,'cover',null,styles[i%4])));
 assets.reverse();
-const scenes=Array.from({length:13},(_,i)=>({id:'scene-'+i,chapterOrder:Math.floor(i/8),source:{chapterId:'chapter-'+Math.floor(i/8)},evidence:'讨论地图',reviewRequired:false}));
+const scenes=Array.from({length:13},(_,i)=>({id:'scene-'+i,chapterOrder:Math.floor(i/8),source:{chapterId:'chapter-'+Math.floor(i/8),summaryRevisionId:'summary-'+i},evidence:'讨论地图',reviewRequired:false}));
 const data={projectName:'资产库验收',characters:{items:characters,page:1,pageSize:5,total:2,totalPages:1},characterIndex:characters,characterRedirects:{'old-actor':'actor-0'},scenes,assets,jobs:[],placements:[],cover:null,models:[]};
 for(const character of characters)character.primaryPortraitAssetId=window.fixtureSettings.primaryPortraits?.[character.id]??null;
 data.placements=(window.fixtureSettings.insertedAssets??[]).map(assetId=>({id:'placed-'+assetId,sceneId:assetId,assetId}));
+const frameList=[];
+const videoTest=window.videoTest={ submissions:[], uploads:[] };
+const videoBridge=createIllustrationBridge(() => { throw Error('Expected a file upload'); },async (path,init)=>{
+ if(path!==videoPath+'/first-frames'||init.method!=='POST')throw Error('Unexpected upload '+path);
+ videoTest.uploads.push({name:init.body.name, mime:init.headers['Content-Type']});
+ const saved={...asset('frame-'+frameList.length,'video_frame',null,null),byteLen:init.body.size};
+ frameList.push(saved);
+ return Response.json(saved);
+});
+const videoJob=(id,sceneId,chapterTitle,blobHash,origin)=>({id,sceneId,blobHash,status:blobHash?'succeeded':'queued',revision:1,
+ input:{origin,chapterTitle,request:{input:{durationSeconds:5,aspectRatio:'16:9'}}}});
+const jobs=[videoJob('custom',null,null,'saved-custom','custom'),videoJob('scene','scene-0','场景成片','saved-scene','scene'),
+ videoJob('legacy','scene-1','旧场景成片','saved-legacy'),videoJob('pending-scene','scene-2','尚未完成的场景',null,'scene'),
+ videoJob('pending-custom',null,'尚未完成的定制视频',null,'custom')];
 const client=new IllustrationClient(async(command,args)=>{
- if(command==='get_global_defaults')return {defaults:{}};
+ if(command==='get_global_defaults')return {defaults:{imageModelId:'image',videoModelId:'video'}};
+ if(command==='list_ai_models')return {models:[{id:'image',name:'生图模型',modelKind:'image'},{id:'video',name:'视频模型',modelKind:'video'}]};
+ if(command==='list_video_prompt_templates')return {templates:[]};
+ if(command==='upload_video_frame')return videoBridge.uploadVideoFrame(args.path);
  if(command==='illustration_asset_url')return {url:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'};
  if(command==='illustration_release_asset_url')return {};
+ if(command==='illustration_request'&&args.path===videoPath+'/jobs') {
+   if(args.method==='GET')return jobs;
+   if(args.method==='POST'){
+     videoTest.submissions.push(args.body);
+     await new Promise((resolve,reject)=>{ videoTest.complete=message=>message?reject(Error(message)):resolve(); });
+     return {status:'queued'};
+   }
+ }
+ if(command==='illustration_request'&&args.method==='GET'&&args.path===videoPath+'/first-frames')return frameList;
  if(command==='illustration_request'&&args.method==='PUT'&&args.path.endsWith('/primary-portrait')) {
    const character=characters.find(character=>args.path.includes('/characters/'+character.id+'/'));
    character.primaryPortraitAssetId=args.body.assetId;return {character};
@@ -41,11 +70,11 @@ const client=new IllustrationClient(async(command,args)=>{
  }
  if(command!=='illustration_request'||args.method!=='GET')throw Error('Unexpected mutation');
  if(args.path.endsWith('/reader'))return {outputHash:'fixture-hash',blocks:[{type:'text',text:'旅行者在庭院讨论地图。'}],unresolvedPlacementIds:[]};
- if(args.path.startsWith('/api/illustration-capabilities'))return {sizes:[],modes:[]};
- if(args.path.startsWith('/api/projects/qa/illustrations?'))return structuredClone(data);
+ if(args.path.startsWith('/api/illustration-capabilities'))return {sizes:[],modes:['text_to_image','image_to_image'],maxReferenceImages:3};
+ if(args.path.startsWith('/api/projects/'+project+'/illustrations?'))return structuredClone(data);
  throw Error('Unexpected read '+args.path);
 },null);
-createRoot(document.getElementById('app')).render(<div className='renovel-illustrations' style={{inset:0}}><div className='ri-overlay-content'><IllustrationWorkspace projectId='qa' coverOnly={false} client={client}/></div></div>);
+createRoot(document.getElementById('app')).render(<div className='renovel-illustrations' style={{inset:0}}><div className='ri-overlay-content'><IllustrationWorkspace projectId={project} coverOnly={false} client={client}/></div></div>);
 `;
 const bundle = await build({ absWorkingDir: root, stdin: { contents: fixture, loader: 'tsx', resolveDir: root }, bundle: true, platform: 'browser', format: 'iife', write: false, define: { 'process.env.NODE_ENV': '"production"' } });
 
@@ -57,7 +86,13 @@ async function render(t, settings = {}) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.setContent('<!doctype html><html><body style="margin:0"><div id="app"></div></body></html>');
+  const address = 'http://127.0.0.1:8123/';
+  await page.route(address, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"><div id="app"></div></body></html>' }));
+  for (const stylesheet of ['smart-character-merge.css', 'character-merge.css']) {
+    const body = await readFile(new URL(`../src/illustrations/${stylesheet}`, import.meta.url), 'utf8');
+    await page.route(address + stylesheet, route => route.fulfill({ contentType: 'text/css', body }));
+  }
+  await page.goto(address);
   await page.addStyleTag({ content: await readFile(new URL('../src/illustrations/styles.css', import.meta.url), 'utf8') });
   await page.evaluate(value => { window.fixtureSettings = value; }, settings);
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
@@ -68,6 +103,98 @@ async function render(t, settings = {}) {
   await modal.getByLabel('立绘风格', { exact: true }).waitFor();
   return { page, modal };
 }
+
+test('the project asset library opens the matching video tab and shows only saved videos of that type', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t);
+  const videos = modal.locator('.ri-video-job > strong');
+  await modal.getByRole('tab', { name: '场景视频', exact: true }).click();
+  await modal.getByText('旧场景成片', { exact: true }).waitFor();
+  assert.deepEqual(await videos.allTextContents(), ['场景成片', '旧场景成片']);
+  await modal.getByRole('tab', { name: '定制视频', exact: true }).click();
+  await videos.filter({ hasText: '定制视频' }).waitFor();
+  assert.deepEqual(await videos.allTextContents(), ['定制视频']);
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  for (const name of ['定制视频', '场景视频']) {
+    await page.getByRole('navigation', { name: '媒体工作台分类' }).getByRole('button', { name, exact: true }).click();
+    await page.getByRole('button', { name: '项目资产库', exact: true }).click();
+    assert.equal(await modal.getByRole('tab', { name, exact: true }).getAttribute('aria-selected'), 'true');
+    await modal.getByRole('heading', { name: `${name}资产库` }).waitFor();
+    await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  }
+});
+
+test('both video composers acknowledge queued submissions beside the visible generation button', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t);
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  const tabs = page.getByRole('navigation', { name: '媒体工作台分类' });
+  await tabs.getByRole('button', { name: '定制视频', exact: true }).click();
+  await page.getByLabel('简短剧情').fill('向导在展厅摊开地图。');
+  await page.getByLabel('选择角色').selectOption('actor-1');
+  await page.getByRole('button', { name: '添加角色', exact: true }).click();
+
+  const composer = page.locator('.ri-video-composer');
+  const fillPrompts = async () => {
+    await composer.getByLabel('首帧图片提示词', { exact: true }).fill('窗边的一张地图。');
+    await composer.getByLabel('视频提示词', { exact: true }).fill('镜头从窗边移向地图。');
+  };
+  const submit = composer.getByRole('button', { name: '一键生成', exact: true });
+  const actions = composer.locator('.ri-video-submit');
+  const status = actions.getByRole('status');
+  const queueText = '视频任务已进入后台队列，可继续提交其他任务。';
+  const complete = message => page.evaluate(message => window.videoTest.complete(message), message);
+  const verifyQueueStatus = async () => {
+    await status.getByText(queueText, { exact: true }).waitFor();
+    assert.ok(await status.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const scrollport = element.closest('.ri-overlay-content').getBoundingClientRect();
+      return bounds.top >= scrollport.top && bounds.bottom <= scrollport.bottom;
+    }), 'queue receipt is visible without another scroll');
+    assert.equal(await submit.isEnabled(), true);
+  };
+  await fillPrompts();
+  await submit.click();
+  assert.equal(await actions.getByRole('button', { name: '正在提交…', exact: true }).isDisabled(), true);
+  assert.equal(await status.count(), 0);
+  await complete();
+  await verifyQueueStatus();
+
+  await tabs.getByRole('button', { name: '场景视频', exact: true }).click();
+  await page.locator('.ri-scene').first().click();
+  await fillPrompts();
+  await submit.click();
+  await complete('测试提交失败');
+  await actions.getByRole('alert').getByText('测试提交失败').waitFor();
+  assert.equal(await status.count(), 0);
+  await submit.click();
+  await complete();
+  await verifyQueueStatus();
+  const requests = await page.evaluate(() => window.videoTest.submissions);
+  assert.deepEqual(requests.map(request => request.input.source.kind), ['custom', 'scene', 'scene']);
+  assert.ok(requests.every(request => request.operation === 'chain'));
+  assert.equal(requests[1].requestId, requests[2].requestId);
+  assert.notEqual(requests[0].requestId, requests[1].requestId);
+});
+
+test('each video composer opens the file picker and selects the uploaded first frame', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t);
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  const tabs = page.getByRole('navigation', { name: '媒体工作台分类' });
+  const composer = page.locator('.ri-video-composer');
+  for (const [name, fileName] of [['定制视频', 'custom.png'], ['场景视频', 'scene.png']]) {
+    await tabs.getByRole('button', { name, exact: true }).click();
+    if (name === '场景视频') await page.locator('.ri-scene').first().click();
+    const picked = page.waitForEvent('filechooser');
+    await composer.getByRole('button', { name: '上传首帧' }).click();
+    await (await picked).setFiles({ name: fileName, mimeType: 'image/png', buffer: Buffer.from('test image') });
+    await composer.getByRole('status').getByText('首帧已上传，可用于生成视频。', { exact: true }).waitFor();
+    await composer.getByRole('img', { name: '已选首帧' }).waitFor();
+    await composer.getByLabel('视频提示词', { exact: true }).fill('镜头扫过大厅。');
+    assert.equal(await composer.getByRole('button', { name: '单独生成视频', exact: true }).isEnabled(), true);
+  }
+  assert.deepEqual(await page.evaluate(() => window.videoTest.uploads), [
+    { name: 'custom.png', mime: 'image/png' }, { name: 'scene.png', mime: 'image/png' },
+  ]);
+});
 
 test('asset pagination returns only the modal scrollport to the top for portraits, scenes and covers', { skip: !chromium }, async t => {
   const { page, modal } = await render(t);

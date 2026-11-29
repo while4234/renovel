@@ -71,7 +71,7 @@ export function createIllustrationBridge(requestJson: RequestJson, authFetch: Au
     pickImage,
     async uploadVideoFrame(pathValue: unknown): Promise<unknown> {
       const path = illustrationApiPath(pathValue);
-      if (!/^\/api\/projects\/[a-f0-9-]+\/videos\/frames\/[^/?]+$/i.test(path)) throw new Error("无效的首帧上传地址");
+      if (!/^\/api\/projects\/[a-f0-9-]+\/videos\/(?:first-frames|frames\/[^/?]+)$/i.test(path)) throw new Error("无效的首帧上传地址");
       const file = await pickImageFile();
       if (!file) return null;
       const response = await authFetch(path, { method: "POST", headers: { "Content-Type": file.type }, body: file });
