@@ -7,6 +7,10 @@
 - Android 模拟器 UI 验收包完成 5 种尺寸和 320×280 键盘高度，共 23 张截图。正式 APK 在系统安装器显示更新确认，已取消并恢复 390×844 的验收包。生产 APK SHA-256 `75e234de52d99e24f8b6b58cd0c0de28991643547d599fc7e9e8a8d03fbc86ae`。模拟器验收不含语音运行，真机业务和语音由用户验收。
 - 本地 Web 已部署同一通过认证隔离测试的服务程序，验证首帧上传、删除、权限、重启重新登录和草稿持久化。部署后核对服务与工作台哈希、匿名访问受限。已配置账号的项目验收需要登录。
 - `check:ci`、`release:check`、`release:package` 及受影响界面的浏览器用例通过。原生截图、哈希和回执位于 `.codex/acceptance-image/20261129-v2.1.0-video-composer/`。
+- 已发布 Windows 和 Android 的 2.1.0 签名正式包。两站均发现 2.1.0 稳定版，Android 版本代码为 `2001000`。逐站匿名下载八个附件，SHA-256 全部与本地制品一致。[GitHub 发行版](https://github.com/while4234/renovel-releases/releases/tag/v2.1.0) · [Gitee 发行版](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.1.0)
+- 应用源码 `3a70a8e7d8761e52dc4f733c648317d31b73cd33` 已推送至主分支。该提交的远程 CI 完整通过。[CI 记录](https://github.com/while4234/renovel/actions/runs/46243182676)
+- 阅读回归记录确认 A 章阅读中收到 B、C 章依次完成事件时，A 章正文节点和滚动位置均保持。A 章自身更新保留段落，主动换章回到章首。
+- 验收目录保留 2.1.0、2.0.0 和 1.0.15 三个批次。清理一份已过期的模拟器验收 APK，回收文件 29,043,039 字节，D 盘清理后可用 149,909,196,800 字节。
 
 # 2026-11-29 — 2.0.0 媒体任务和全屏播放
 
