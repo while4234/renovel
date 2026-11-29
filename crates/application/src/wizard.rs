@@ -62,6 +62,14 @@ pub struct CreatedProject {
     pub workspace_path: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectWizardOptions {
+    pub export_format: Option<String>,
+    pub summary_template_document: Option<serde_json::Map<String, Value>>,
+    pub rewrite_template_document: Option<serde_json::Map<String, Value>>,
+}
+
 #[derive(Clone)]
 pub struct ProjectWizardService {
     storage: Arc<Storage>,
@@ -314,6 +322,26 @@ impl ProjectWizardService {
     }
 
     pub fn create(&self, draft: &ProjectWizardDraft) -> Result<CreatedProject, ProjectWizardError> {
+        self.create_with_options(draft, ProjectWizardOptions::default())
+    }
+
+    pub fn find_created(&self, key: &str) -> Result<Option<CreatedProject>, ProjectWizardError> {
+        self.storage
+            .find_project_snapshot_by_creation_key(key)?
+            .map(|snapshot| self.created_project(snapshot))
+            .transpose()
+    }
+
+    pub fn create_with_options(
+        &self,
+        draft: &ProjectWizardDraft,
+        options: ProjectWizardOptions,
+    ) -> Result<CreatedProject, ProjectWizardError> {
+        if !draft.idempotency_key.is_empty() {
+            if let Some(created) = self.find_created(&draft.idempotency_key)? {
+                return Ok(created);
+            }
+        }
         let mut effective = draft.clone();
         self.apply_global_defaults(&mut effective)?;
         let validation = self.validate_explicit(&effective)?;
@@ -354,7 +382,7 @@ impl ProjectWizardService {
         } else {
             effective.idempotency_key.clone()
         };
-        let config_json = serde_json::to_string(&json!({
+        let mut config = json!({
             "schemaVersion": 1,
             "parsedTitle": effective.parsed_title,
             "parsedAuthor": effective.parsed_author,
@@ -381,8 +409,20 @@ impl ProjectWizardService {
             "rewriteTemplateRevision": rewrite_template_revision,
             "summaryTemplateId": summary_template_id,
             "summaryTemplateRevision": summary_template_revision,
-        }))
-        .map_err(|error| ProjectWizardError::Validation(error.to_string()))?;
+        });
+        if let Some(format) = options.export_format {
+            if !matches!(format.as_str(), "txt" | "epub") {
+                return Err(ProjectWizardError::Validation("导出格式无效".to_owned()));
+            }
+            config["exportFormat"] = Value::String(format);
+        }
+        if let Some(document) = options.summary_template_document {
+            config["summaryTemplateDocument"] = Value::Object(document);
+        }
+        if let Some(document) = options.rewrite_template_document {
+            config["rewriteTemplateDocument"] = Value::Object(document);
+        }
+        let config_json = config.to_string();
         let snapshot = self
             .storage
             .create_project_snapshot(&ProjectCreationRequest {
@@ -401,7 +441,14 @@ impl ProjectWizardService {
                 config_json,
                 idempotency_key,
             })?;
-        let _ = self.storage.delete_wizard_draft(effective.id);
+        // Source promotion already clears the wizard draft in the project transaction.
+        self.created_project(snapshot)
+    }
+
+    fn created_project(
+        &self,
+        snapshot: ProjectSnapshot,
+    ) -> Result<CreatedProject, ProjectWizardError> {
         Ok(CreatedProject {
             project: self.storage.get_project(snapshot.project_id)?,
             workspace_path: format!("/projects/{}/workspace", snapshot.project_id),

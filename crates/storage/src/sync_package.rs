@@ -111,6 +111,7 @@ fn project_tables() -> Vec<(&'static str, String)> {
         ("video_frames", "project_id = ?1".into()),
         ("video_prompt_drafts", "project_id = ?1".into()),
         ("video_jobs", "project_id = ?1".into()),
+        ("video_composer_drafts", "project_id = ?1".into()),
         (
             "export_snapshot_images",
             "snapshot_id IN (SELECT id FROM export_snapshots WHERE project_id = ?1)".into(),
@@ -437,10 +438,16 @@ fn validate_package_integrity(
         }
     }
     validate_illustration_package(package)?;
-    for table in ["video_frames", "video_prompt_drafts", "video_jobs"] {
+    for (table, required_version) in [
+        ("video_frames", 30),
+        ("video_prompt_drafts", 30),
+        ("video_jobs", 30),
+        ("video_composer_drafts", 31),
+    ] {
         let rows = package.tables.get(table);
-        if (package.schema_version >= 30 && rows.is_none())
-            || (package.schema_version < 30 && rows.is_some_and(|rows| !rows.is_empty()))
+        if (package.schema_version >= required_version && rows.is_none())
+            || (package.schema_version < required_version
+                && rows.is_some_and(|rows| !rows.is_empty()))
         {
             return Err(invalid_package_code(
                 "SYNC_PACKAGE_VIDEO_SCHEMA",
@@ -941,6 +948,13 @@ impl Storage {
                 "finish or cancel image generation before synchronizing",
             ));
         }
+        if transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM video_jobs WHERE project_id=?1
+              AND json_extract(input_json,'$.composer') IS NOT NULL AND status NOT IN ('succeeded','failed','cancelled'))",
+            [project_id.to_string()], |row| row.get::<_, bool>(0),
+        )? {
+            return Err(invalid_package_code("SYNC_PACKAGE_VIDEO_ACTIVE", "请先结束项目的在途首帧或视频任务"));
+        }
         let mut tables = BTreeMap::new();
         for (table, mut condition) in project_tables() {
             if table == "video_jobs" {
@@ -951,6 +965,28 @@ impl Storage {
                 dump_rows(&transaction, table, &condition, &project_id.to_string())?,
             );
         }
+        let composer = tables
+            .get("video_composer_drafts")
+            .is_some_and(|rows| !rows.is_empty())
+            || tables.get("image_assets").is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row.get("purpose").and_then(Value::as_str) == Some("video_first_frame")
+                })
+            })
+            || tables.get("video_jobs").is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row.get("input_json")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                        .is_some_and(|input| !input["composer"].is_null())
+                })
+            });
+        let package_schema = if composer {
+            SCHEMA_VERSION
+        } else {
+            tables.remove("video_composer_drafts");
+            30
+        };
         if include_models {
             let mut model_ids = referenced_ids(&tables, &["modelId", "model_id"]);
             model_ids.extend(query_ids(
@@ -1039,7 +1075,7 @@ impl Storage {
         transaction.commit()?;
         serde_json::to_value(ProjectPackage {
             package_version: 3,
-            schema_version: SCHEMA_VERSION,
+            schema_version: package_schema,
             project_id: project_id.to_string(),
             sync_key,
             source_hash,
@@ -1064,7 +1100,7 @@ impl Storage {
         let compatible = (package.package_version == 3
             && matches!(
                 package.schema_version,
-                24 | 25 | 26 | 27 | 29 | SCHEMA_VERSION
+                24 | 25 | 26 | 27 | 29 | 30 | SCHEMA_VERSION
             ))
             || (matches!(package.package_version, 1 | 2) && package.schema_version == 22);
         if !compatible {
@@ -1260,6 +1296,15 @@ impl Storage {
                 "SYNC_PACKAGE_VIDEO_ACTIVE",
                 "resolve current video tasks and use a video-capable sender before replacing the project",
             ));
+        }
+        if package.schema_version < 31 && transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM video_composer_drafts WHERE project_id=?1)
+                OR EXISTS(SELECT 1 FROM video_jobs WHERE project_id=?1 AND json_extract(input_json,'$.composer') IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM image_assets WHERE project_id=?1 AND purpose='video_first_frame')",
+            [project_id.to_string()], |row| row.get::<_, bool>(0),
+        )? {
+            return Err(invalid_package_code("SYNC_PACKAGE_VIDEO_SCHEMA",
+                "请升级发送端应用，保护项目的场景首帧和视频定制记录。"));
         }
         let active_images = history::has_blocking_tasks(&transaction, &package, project_id)?;
         if active_images {

@@ -51,7 +51,7 @@
 [data-renovel-theme-mode="custom"] .ri-project-library-mask{background:color-mix(in srgb,var(--bg-app,var(--surface-0)) 78%,transparent);backdrop-filter:blur(14px) saturate(1.2)}
 [data-renovel-theme-mode="custom"] .ri-project-library-modal{background:color-mix(in srgb,var(--surface-0) 66%,transparent);box-shadow:0 20px 60px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.18)}
 @media(max-width:900px){.ri-project-library-modal{height:100%;width:100%;border-radius:10px}.ri-project-library-modal>.ri-modal-content{padding:12px}.ri-project-library-filter{grid-template-columns:minmax(0,1fr);gap:8px}.ri-project-library-filter .ri-project-library-selector{min-height:44px}.ri-project-library-tabs{padding:8px 12px}.ri-project-library-tabs button{flex:1 1 30%;padding:8px 6px}}
-@media(max-height:400px){.renovel-illustrations:has(.ri-project-library-mask){top:0!important;height:100dvh!important}.ri-project-library-modal>header .ri-hint{display:none}}
+@media(max-height:400px){.renovel-illustrations:has(.ri-project-library-mask){top:0!important;height:100dvh!important}.ri-project-library-modal>header .ri-hint{display:none}.ri-project-library-tabs{flex-wrap:nowrap;overflow-x:auto}.ri-project-library-tabs button{flex:0 0 auto;white-space:nowrap}}
 .ri-replace-confirm{margin:12px 0;padding:12px;border:1px solid var(--color-warning);border-radius:9px;background:var(--surface-1);overflow-wrap:anywhere}
 .ri-replace-confirm strong{display:block;color:var(--color-warning);margin-bottom:5px}
 .ri-replace-confirm .ri-actions{margin-top:10px}
@@ -155,3 +155,38 @@
 .ri-video-player-actions { justify-content: center; }
 @media (max-width: 768px) { .ri-video-specs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 360px) { .ri-video-specs { grid-template-columns: minmax(0, 1fr); } }
+
+.ri-video-composer {
+  min-width: 0;
+}
+.ri-video-composer fieldset {
+  min-width: 0;
+}
+.ri-video-frame-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 12px;
+}
+.ri-video-frame-grid .ri-image,
+.ri-video-portrait .ri-image,
+.ri-video-frame > .ri-image {
+  max-height: 180px;
+}
+.ri-video-portrait {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(56px, 100px) auto;
+  gap: 10px;
+  align-items: center;
+}
+.ri-video-composer fieldset .ri-actions {
+  flex-wrap: wrap;
+}
+@media (max-width: 480px) {
+  .ri-video-portrait {
+    grid-template-columns: minmax(0, 1fr) 64px;
+  }
+  .ri-video-portrait > button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}

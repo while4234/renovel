@@ -10,6 +10,7 @@ impl Storage {
              OR EXISTS(SELECT 1 FROM pipeline_project_locks)
              OR EXISTS(SELECT 1 FROM summary_runs WHERE status IN ('queued','running','stopping'))
              OR EXISTS(SELECT 1 FROM image_generation_jobs WHERE status IN ('queued','sent','running'))
+             OR EXISTS(SELECT 1 FROM video_jobs WHERE status IN ('queued','generating_frame','uploading','waiting_slot','submitting','polling','downloading'))
              OR EXISTS(SELECT 1 FROM illustration_prompt_tasks WHERE status IN ('queued','running'))",
             [], |row| row.get(0),
         )?;

@@ -29,7 +29,7 @@ async function fixture(t, { holdDefaults = false } = {}) {
     const initial = id => ({ id, schemaVersion: 2, revision: 1, name: id === 'one' ? '原模板' : '未保存选择', systemPrompt: '普通办公室场景。', systemPromptAfter: '', summaryPrompt: '总结人物与场景事实。', identification: { categories: [] }, rewriting: { commonPrompt: '', categoryPrompts: {} } });
     const state = window.fixture = {
       docs: new Map(['one', 'two'].map(id => [id, initial(id)])), nextId: 1, requests: [], events: [], failNext: null, holdCatalogs: 0, heldCatalogs: [], heldDefaults: null, skipImport: false,
-      defaults: { summaryTemplateId: 'one', rewriteTemplateId: 'one', illustrationPromptTemplateId: 'one' },
+      defaults: { summaryTemplateId: 'one', rewriteTemplateId: 'one', illustrationPromptTemplateId: 'one', videoPromptTemplateId: 'one' },
     };
     const metadata = doc => ({ id: doc.id, name: doc.name, currentRevision: doc.revision });
     const frame = document.querySelector('iframe');
@@ -82,9 +82,9 @@ async function fixture(t, { holdDefaults = false } = {}) {
   await frame.addScriptTag({ content: directParentInvoke });
   await frame.locator('.renovel-default-settings summary').click();
   await frame.locator('.renovel-template-default-panel').waitFor();
-  if (!holdDefaults) await frame.waitForFunction(() => document.querySelectorAll('[data-template-ready="true"]').length === 3);
+  if (!holdDefaults) await frame.waitForFunction(() => document.querySelectorAll('[data-template-ready="true"]').length === 4);
   const invoke = (command, args) => frame.evaluate(([command, args]) => window.invokeLegacy(command, args), [command, args]);
-  const snapshot = () => frame.evaluate(() => Object.fromEntries(['summary', 'rewrite', 'illustration-prompt'].map(role => {
+  const snapshot = () => frame.evaluate(() => Object.fromEntries(['summary', 'rewrite', 'illustration-prompt', 'video-prompt'].map(role => {
     const select = document.querySelector('.renovel-' + role + '-template');
     return [role, { value: select.value, options: [...select.options].map(option => ({ id: option.value, label: option.textContent, missing: option.dataset.missing === 'true', revision: option.dataset.revision || null })) }];
   })));
@@ -95,7 +95,7 @@ async function fixture(t, { holdDefaults = false } = {}) {
 
 test('direct legacy parent create/update/import refreshes mounted defaults and preserves unsaved selections', { skip: !chromium }, async t => {
   const f = await fixture(t);
-  for (const role of ['summary', 'rewrite', 'illustration-prompt']) await f.frame.locator('.renovel-' + role + '-template').selectOption('two');
+  for (const role of ['summary', 'rewrite', 'illustration-prompt', 'video-prompt']) await f.frame.locator('.renovel-' + role + '-template').selectOption('two');
   const created = await f.invoke('create_prompt_template', { data: { name: '新独立系统模板' } });
   assert.equal(created.success, true);
   await f.waitCount(3);
@@ -120,7 +120,7 @@ test('deleted selected templates remain explicit missing bindings during refresh
     assert.deepEqual(value.options.find(option => option.id === 'one'), { id: 'one', label: '已删除的模板，请重新选择', missing: true, revision: null });
   }
   await f.frame.evaluate(() => { document.querySelector('.prompt-management').innerHTML = '<h1>提示词模板</h1>'; location.hash = '#/prompt-management-remounted'; });
-  await f.frame.waitForFunction(() => document.querySelectorAll('[data-template-ready="true"]').length === 3);
+  await f.frame.waitForFunction(() => document.querySelectorAll('[data-template-ready="true"]').length === 4);
   assert.ok(Object.values(await f.snapshot()).every(value => value.value === 'one' && value.options.some(option => option.id === 'one' && option.missing)));
 });
 
@@ -153,7 +153,7 @@ test('a selection changed during a pending refresh is preserved when an older re
   await f.page.waitForFunction(() => window.fixture.heldCatalogs.length === 1);
   await f.invoke('create_prompt_template', { data: { name: '挂起请求二' } });
   await f.page.waitForFunction(() => window.fixture.heldCatalogs.length === 2);
-  for (const role of ['summary', 'rewrite', 'illustration-prompt']) await f.frame.locator('.renovel-' + role + '-template').selectOption('two');
+  for (const role of ['summary', 'rewrite', 'illustration-prompt', 'video-prompt']) await f.frame.locator('.renovel-' + role + '-template').selectOption('two');
   await f.page.evaluate(() => window.fixture.heldCatalogs.shift()());
   await f.frame.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.ok(Object.values(await f.snapshot()).every(value => value.value === 'two' && value.options.filter(option => option.id).length === 2));

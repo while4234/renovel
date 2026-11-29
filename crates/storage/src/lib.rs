@@ -35,8 +35,9 @@ use uuid::Uuid;
 
 // Images add durable blob references. Older clients must reject this schema
 // instead of silently discarding assets or garbage-collecting their bytes.
-pub const SCHEMA_VERSION: i64 = 30;
-const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
+const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 31;
+mod blob_cleanup;
 mod chapter_index;
 mod rewrite_activity;
 pub use rewrite_activity::RewriteActivity;
@@ -1141,6 +1142,20 @@ struct BlobStore {
     root: PathBuf,
 }
 
+struct StagedBlob<'a> {
+    hash: String,
+    bytes: &'a [u8],
+    temporary: Option<PathBuf>,
+}
+
+impl Drop for StagedBlob<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = &self.temporary {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 impl BlobStore {
     fn new(root: impl Into<PathBuf>) -> Result<Self, StorageError> {
         let root = root.into();
@@ -1152,55 +1167,60 @@ impl BlobStore {
         self.root.join(hash)
     }
 
-    fn publish(&self, bytes: &[u8]) -> Result<BlobRef, StorageError> {
-        let hash = digest(bytes);
-        let target = self.path_for(&hash);
-        if target.exists() {
-            let metadata = fs::metadata(&target)?;
-            if metadata.len() != bytes.len() as u64 || digest_file(&target)? != hash {
+    fn prepare<'a>(&self, bytes: &'a [u8]) -> Result<StagedBlob<'a>, StorageError> {
+        let mut staged = StagedBlob {
+            hash: digest(bytes),
+            bytes,
+            temporary: None,
+        };
+        if !self.path_for(&staged.hash).exists() {
+            self.stage_bytes(&mut staged)?;
+        }
+        Ok(staged)
+    }
+
+    fn stage_bytes(&self, staged: &mut StagedBlob<'_>) -> Result<(), StorageError> {
+        let temporary =
+            self.root
+                .join(".staging")
+                .join(format!("{}.{}.tmp", staged.hash, Uuid::new_v4()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        staged.temporary = Some(temporary);
+        file.write_all(staged.bytes)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    fn publish_prepared(&self, mut staged: StagedBlob<'_>) -> Result<BlobRef, StorageError> {
+        let target = self.path_for(&staged.hash);
+        if !target.exists() {
+            // A shared hash may have been collected before this writer acquired
+            // its reservation. Republish the same bytes before binding the row.
+            if staged.temporary.is_none() {
+                self.stage_bytes(&mut staged)?;
+            }
+            fs::rename(staged.temporary.as_ref().expect("blob staged"), &target)?;
+            staged.temporary = None;
+        } else {
+            let actual = digest_file(&target)?;
+            if actual != staged.hash || fs::metadata(&target)?.len() != staged.bytes.len() as u64 {
                 return Err(StorageError::BlobHashMismatch {
-                    expected: hash,
-                    actual: digest_file(&target)?,
+                    expected: staged.hash.clone(),
+                    actual,
                 });
             }
-            return Ok(BlobRef {
-                hash,
-                byte_len: bytes.len() as i64,
-            });
         }
-
-        let temporary = self
-            .root
-            .join(".staging")
-            .join(format!("{}.{}.tmp", hash, Uuid::new_v4()));
-        let result = (|| -> Result<(), StorageError> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            match fs::rename(&temporary, &target) {
-                Ok(()) => {}
-                Err(error) if target.exists() => {
-                    let _ = fs::remove_file(&temporary);
-                    if fs::metadata(&target)?.len() != bytes.len() as u64 {
-                        return Err(error.into());
-                    }
-                }
-                Err(error) => return Err(error.into()),
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result?;
         Ok(BlobRef {
-            hash,
-            byte_len: bytes.len() as i64,
+            hash: staged.hash.clone(),
+            byte_len: staged.bytes.len() as i64,
         })
+    }
+
+    fn publish(&self, bytes: &[u8]) -> Result<BlobRef, StorageError> {
+        self.publish_prepared(self.prepare(bytes)?)
     }
 
     fn read(&self, hash: &str) -> Result<Vec<u8>, StorageError> {
@@ -2046,12 +2066,16 @@ impl Storage {
                     .transpose()?;
                 let revision_id = Uuid::new_v4();
                 let timestamp = now();
-                let blob = content
+                let staged = content
                     .as_deref()
-                    .map(|bytes| self.publish_and_register_blob(bytes))
+                    .map(|bytes| self.blobs.prepare(bytes))
                     .transpose()?;
-                let connection = self.lock()?;
-                let transaction = connection.unchecked_transaction()?;
+                let mut connection = self.lock()?;
+                let transaction =
+                    connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let blob = staged
+                    .map(|value| self.publish_and_register_blob(&transaction, value))
+                    .transpose()?;
                 transaction.execute(
                     "INSERT INTO templates(id, name, current_revision, current_revision_id, external_id, deleted_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL) ON CONFLICT(id) DO UPDATE SET name = excluded.name, current_revision = excluded.current_revision, current_revision_id = excluded.current_revision_id, deleted_at = NULL",
                     params![template.id.to_string(), template.name, template.current_revision, (template.current_revision > 0).then_some(revision_id.to_string())],
@@ -2280,12 +2304,11 @@ impl Storage {
     }
 
     pub fn put_blob(&self, bytes: &[u8]) -> Result<BlobRef, StorageError> {
-        let blob = self.blobs.publish(bytes)?;
-        let connection = self.lock()?;
-        connection.execute(
-            "INSERT OR IGNORE INTO blobs(hash, byte_len, created_at) VALUES (?1, ?2, ?3)",
-            params![blob.hash, blob.byte_len, now()],
-        )?;
+        let staged = self.blobs.prepare(bytes)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let blob = self.publish_and_register_blob(&transaction, staged)?;
+        transaction.commit()?;
         Ok(blob)
     }
 
@@ -2380,6 +2403,16 @@ impl Storage {
                 "ILLUSTRATION_PROJECT_BUSY: 请先取消角色合并分析再删除项目".into(),
             ));
         }
+        let active_video: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM video_jobs WHERE project_id=?1 AND status NOT IN ('succeeded','failed','cancelled'))",
+            [&project_key], |row| row.get(0),
+        )?;
+        if active_video {
+            return Err(StorageError::InvalidPipelineConfig(
+                "VIDEO_PROJECT_BUSY: 请先结束项目的在途视频任务再删除项目。".into(),
+            ));
+        }
+        blob_cleanup::queue_project_blobs(&transaction, &project_key)?;
         let wizard_draft_id: Option<String> = transaction
             .query_row(
                 "SELECT draft_id FROM wizard_sources WHERE project_id = ?1",
@@ -2490,8 +2523,6 @@ impl Storage {
             [&project_key],
         )?;
         transaction.commit()?;
-        drop(connection);
-        self.collect_unreferenced_blobs()?;
         Ok(())
     }
     pub fn get_or_create_project_settings(
@@ -2548,13 +2579,22 @@ impl Storage {
                         }
                         serde_json::Value::Object(ai).to_string()
                     },
-                    serde_json::json!({
-                        "mode": snapshot.mode,
-                        "concurrency": snapshot.concurrency,
-                        "targetCharacters": snapshot.target_characters,
-                        "autoRetryCount": config_string("autoRetryCount", serde_json::json!(3)),
-                    })
-                    .to_string(),
+                    {
+                        let mut strategy = serde_json::json!({
+                            "mode": snapshot.mode,
+                            "concurrency": snapshot.concurrency,
+                            "targetCharacters": snapshot.target_characters,
+                            "autoRetryCount": config_string("autoRetryCount", serde_json::json!(3)),
+                        });
+                        if let Some(document) = config.get("summaryTemplateDocument") {
+                            strategy["summaryTemplateDocument"] = document.clone();
+                        }
+                        if let Some(document) = config.get("rewriteTemplateDocument") {
+                            strategy["rewriteTemplateDocument"] = document.clone();
+                            strategy["templateDocument"] = document.clone();
+                        }
+                        strategy.to_string()
+                    },
                     snapshot.config_json,
                 )
             })
@@ -3171,14 +3211,9 @@ impl Storage {
         working_text: &str,
         encoding: &str,
     ) -> Result<SourceRevision, StorageError> {
-        let raw_blob = self.publish_and_register_blob(raw_bytes)?;
-        let working_blob = match self.publish_and_register_blob(working_text.as_bytes()) {
-            Ok(blob) => blob,
-            Err(error) => {
-                self.cleanup_unreferenced_blob(&raw_blob.hash);
-                return Err(error);
-            }
-        };
+        let raw = self.blobs.prepare(raw_bytes)?;
+        let working = self.blobs.prepare(working_text.as_bytes())?;
+        let (raw_hash, working_hash) = (raw.hash.clone(), working.hash.clone());
         let result = (|| -> Result<SourceRevision, StorageError> {
             let connection = self.lock()?;
             let transaction =
@@ -3207,6 +3242,8 @@ impl Storage {
             let revision = current_revision + 1;
             let id = Uuid::new_v4();
             let timestamp = now();
+            let raw_blob = self.publish_and_register_blob(&transaction, raw)?;
+            let working_blob = self.publish_and_register_blob(&transaction, working)?;
             transaction.execute(
                 "INSERT INTO source_revisions(id, source_id, project_id, revision, blob_hash, byte_len, working_blob_hash, working_byte_len, encoding, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![id.to_string(), source_id.to_string(), project_id, revision, raw_blob.hash, raw_blob.byte_len, working_blob.hash, working_blob.byte_len, encoding, timestamp],
@@ -3249,8 +3286,8 @@ impl Storage {
             })
         })();
         if result.is_err() {
-            self.cleanup_unreferenced_blob(&raw_blob.hash);
-            self.cleanup_unreferenced_blob(&working_blob.hash);
+            self.cleanup_unreferenced_blob(&raw_hash);
+            self.cleanup_unreferenced_blob(&working_hash);
         }
         result
     }
@@ -3354,14 +3391,13 @@ impl Storage {
         let patch_set_json = serde_json::to_string(patch_set).map_err(|error| {
             StorageError::InvalidPipelineConfig(format!("patch set serialization failed: {error}"))
         })?;
-        let result_blob = self.publish_and_register_blob(result_text.as_bytes())?;
-        let result_hash = digest(result_text.as_bytes());
+        let staged = self.blobs.prepare(result_text.as_bytes())?;
+        let result_hash = staged.hash.clone();
         if patch_set.source_hash != source_hash
             || patch_set.plan_id != plan_id
             || patch_set.result_hash != result_hash
             || patch_set.quality_status != quality_status
         {
-            self.cleanup_unreferenced_blob(&result_blob.hash);
             return Err(StorageError::InvalidPipelineConfig(
                 "rewrite patch set metadata does not match its publication".to_owned(),
             ));
@@ -3445,6 +3481,7 @@ impl Storage {
                     id: format!("{source_id}:{split_revision}"),
                 })?;
 
+            let result_blob = self.publish_and_register_blob(&transaction, staged)?;
             let revision = RewriteRevision {
                 id: Uuid::new_v4(),
                 project_id,
@@ -3487,7 +3524,7 @@ impl Storage {
             Ok(revision)
         })();
         if result.is_err() {
-            self.cleanup_unreferenced_blob(&result_blob.hash);
+            self.cleanup_unreferenced_blob(&result_hash);
         }
         result
     }
@@ -3640,7 +3677,7 @@ impl Storage {
             .replacement
             .as_deref()
             .filter(|replacement| !replacement.is_empty())
-            .map(|replacement| self.publish_and_register_blob(replacement.as_bytes()))
+            .map(|replacement| self.blobs.prepare(replacement.as_bytes()))
             .transpose()?;
         let replacement_hash = replacement_blob.as_ref().map(|blob| blob.hash.clone());
         let result = (|| -> Result<(RewriteCheckpointRow, Option<String>, bool), StorageError> {
@@ -3744,6 +3781,9 @@ impl Storage {
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
             let created_at = existing.as_ref().map(|_| now());
             let updated_at = now();
+            if let Some(staged) = replacement_blob {
+                self.publish_and_register_blob(&transaction, staged)?;
+            }
             transaction.execute(
                 "INSERT INTO rewrite_checkpoints(id, project_id, source_id, source_revision, split_revision, chapter_id, window_id, kind, status, retry_count, structural_fingerprint, allocation_json, replacement_blob_hash, expected_original_hash, input_hash, response_hash, model_id, model_revision, template_id, template_revision, generation_context_json, error_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, COALESCE(?23, ?24), ?24) ON CONFLICT(project_id, source_id, source_revision, split_revision, chapter_id, window_id, kind) DO UPDATE SET status = excluded.status, retry_count = excluded.retry_count, structural_fingerprint = excluded.structural_fingerprint, allocation_json = excluded.allocation_json, replacement_blob_hash = excluded.replacement_blob_hash, expected_original_hash = excluded.expected_original_hash, input_hash = excluded.input_hash, response_hash = excluded.response_hash, model_id = excluded.model_id, model_revision = excluded.model_revision, template_id = excluded.template_id, template_revision = excluded.template_revision, generation_context_json = excluded.generation_context_json, error_json = excluded.error_json, updated_at = excluded.updated_at",
                 params![
@@ -3953,7 +3993,8 @@ impl Storage {
                 "rewrite window cache requires source-bound metadata".to_owned(),
             ));
         }
-        let replacement_blob = self.publish_and_register_blob(replacement.as_bytes())?;
+        let staged = self.blobs.prepare(replacement.as_bytes())?;
+        let replacement_hash = staged.hash.clone();
         let result = (|| -> Result<(RewriteWindowCacheEntry, bool), StorageError> {
             let connection = self.lock()?;
             let transaction =
@@ -4011,6 +4052,7 @@ impl Storage {
                 transaction.commit()?;
                 return Ok((existing, false));
             }
+            let replacement_blob = self.publish_and_register_blob(&transaction, staged)?;
             let entry = RewriteWindowCacheEntry {
                 id: Uuid::new_v4(),
                 project_id,
@@ -4039,7 +4081,7 @@ impl Storage {
             .map(|(_, inserted)| !inserted)
             .unwrap_or(true)
         {
-            self.cleanup_unreferenced_blob(&replacement_blob.hash);
+            self.cleanup_unreferenced_blob(&replacement_hash);
         }
         result.map(|(entry, _)| entry)
     }
@@ -4985,7 +5027,8 @@ impl Storage {
                 "split node and chapter counts are out of range",
             )));
         }
-        let node_blob = self.publish_and_register_blob(nodes_json)?;
+        let staged = self.blobs.prepare(nodes_json)?;
+        let node_hash = staged.hash.clone();
         let result = (|| -> Result<SplitRevision, StorageError> {
             let connection = self.lock()?;
             let transaction =
@@ -5025,6 +5068,7 @@ impl Storage {
                     |row| row.get(0),
                 )?;
                 let id = Uuid::new_v4();
+                let node_blob = self.publish_and_register_blob(&transaction, staged)?;
                 let timestamp = now();
                 transaction.execute(
                     "INSERT INTO split_revisions(id, source_id, source_revision, revision, input_hash, node_blob_hash, node_count, chapter_count, config_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -5055,7 +5099,7 @@ impl Storage {
             Ok(split)
         })();
         if result.is_err() {
-            self.cleanup_unreferenced_blob(&node_blob.hash);
+            self.cleanup_unreferenced_blob(&node_hash);
         }
         result
     }
@@ -5358,12 +5402,13 @@ impl Storage {
         external_id: Option<&str>,
         content: &[u8],
     ) -> Result<(Template, TemplateRevision), StorageError> {
-        let blob = self.publish_and_register_blob(content)?;
+        let staged = self.blobs.prepare(content)?;
         let id = Uuid::new_v4();
         let revision_id = Uuid::new_v4();
         let timestamp = now();
-        let connection = self.lock()?;
-        let transaction = connection.unchecked_transaction()?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let blob = self.publish_and_register_blob(&transaction, staged)?;
         transaction.execute(
             "INSERT INTO templates(id, name, current_revision, current_revision_id, external_id, deleted_at) VALUES (?1, ?2, 1, ?3, ?4, NULL)",
             params![id.to_string(), name, revision_id.to_string(), external_id],
@@ -5614,9 +5659,10 @@ impl Storage {
                 "template name is required",
             )));
         }
-        let blob = self.publish_and_register_blob(content)?;
-        let connection = self.lock()?;
-        let transaction = connection.unchecked_transaction()?;
+        let staged = self.blobs.prepare(content)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let blob = self.publish_and_register_blob(&transaction, staged)?;
         let current = transaction
             .query_row(
                 "SELECT current_revision, deleted_at FROM templates WHERE id = ?1",
@@ -5677,9 +5723,10 @@ impl Storage {
         expected_revision: i64,
         content: &[u8],
     ) -> Result<TemplateRevision, StorageError> {
-        let blob = self.publish_and_register_blob(content)?;
-        let connection = self.lock()?;
-        let transaction = connection.unchecked_transaction()?;
+        let staged = self.blobs.prepare(content)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let blob = self.publish_and_register_blob(&transaction, staged)?;
         let current = transaction
             .query_row(
                 "SELECT current_revision, deleted_at FROM templates WHERE id = ?1",
@@ -5744,9 +5791,10 @@ impl Storage {
         name: &str,
         content: &[u8],
     ) -> Result<TemplateRevision, StorageError> {
-        let blob = self.publish_and_register_blob(content)?;
-        let connection = self.lock()?;
-        let transaction = connection.unchecked_transaction()?;
+        let staged = self.blobs.prepare(content)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let blob = self.publish_and_register_blob(&transaction, staged)?;
         let current = transaction
             .query_row(
                 "SELECT current_revision, deleted_at FROM templates WHERE id = ?1",
@@ -6088,25 +6136,10 @@ impl Storage {
             [draft_id.to_string()],
         )?;
         if let Some(project_id) = project_id {
+            blob_cleanup::queue_project_blobs(&transaction, &project_id)?;
             transaction.execute("DELETE FROM projects WHERE id = ?1", [project_id])?;
         }
         transaction.commit()?;
-        drop(connection);
-        self.collect_unreferenced_blobs()?;
-        Ok(())
-    }
-
-    fn collect_unreferenced_blobs(&self) -> Result<(), StorageError> {
-        let hashes = {
-            let connection = self.lock()?;
-            let mut statement = connection.prepare("SELECT hash FROM blobs")?;
-            statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        for hash in hashes {
-            self.cleanup_unreferenced_blob(&hash);
-        }
         Ok(())
     }
 
@@ -6204,6 +6237,15 @@ impl Storage {
                 "project config snapshot JSON is invalid: {error}"
             ))
         })?;
+        if ["summaryTemplateDocument", "rewriteTemplateDocument"]
+            .iter()
+            .filter_map(|key| snapshot_config.get(key))
+            .any(contains_secret_key_value)
+        {
+            return Err(StorageError::InvalidPipelineConfig(
+                "project prompt documents must not contain raw credentials".to_owned(),
+            ));
+        }
         let Some(snapshot_object) = snapshot_config.as_object_mut() else {
             return Err(StorageError::InvalidPipelineConfig(
                 "project config snapshot must be a JSON object".to_owned(),
@@ -6504,6 +6546,18 @@ impl Storage {
             idempotency_key: request.idempotency_key.clone(),
             created_at: timestamp,
         })
+    }
+
+    pub fn find_project_snapshot_by_creation_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<ProjectSnapshot>, StorageError> {
+        let connection = self.read_lock()?;
+        Ok(connection.query_row(
+            "SELECT id, project_id, source_id, source_revision, split_revision, model_id, model_revision, model_config_json, template_id, template_revision, template_snapshot_id, mode, concurrency, target_characters, config_json, idempotency_key, created_at FROM project_snapshots WHERE idempotency_key = ?1",
+            [key],
+            project_snapshot_from_row,
+        ).optional()?)
     }
 
     pub fn get_project_snapshot(
@@ -6844,14 +6898,17 @@ impl Storage {
         status: &str,
         content: &[u8],
     ) -> Result<ResultRecord, StorageError> {
-        let blob = self.publish_and_register_blob(content)?;
-        let connection = self.lock()?;
-        ensure_exists(&connection, "jobs", job_id)?;
+        let staged = self.blobs.prepare(content)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_exists(&transaction, "jobs", job_id)?;
+        let blob = self.publish_and_register_blob(&transaction, staged)?;
         let id = Uuid::new_v4();
-        connection.execute(
+        transaction.execute(
             "INSERT INTO results(id, job_id, blob_hash, input_hash, status, revision) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
             params![id.to_string(), job_id.to_string(), blob.hash, input_hash, status],
         )?;
+        transaction.commit()?;
         Ok(ResultRecord {
             id,
             job_id,
@@ -7969,7 +8026,8 @@ impl Storage {
                 "publication key is required".to_owned(),
             ));
         }
-        let blob = self.publish_and_register_blob(content)?;
+        let staged = self.blobs.prepare(content)?;
+        let published_hash = staged.hash.clone();
         let result = (|| -> Result<PipelineResult, StorageError> {
             let connection = self.lock()?;
             let transaction =
@@ -8026,6 +8084,7 @@ impl Storage {
             }
             let id = Uuid::new_v4();
             let timestamp = now();
+            let blob = self.publish_and_register_blob(&transaction, staged)?;
             transaction.execute(
                 "INSERT INTO pipeline_results(id, run_id, job_id, attempt_id, publication_key, input_hash, blob_hash, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![id.to_string(), lease.run_id.to_string(), lease.job_id.to_string(), lease.attempt_id.to_string(), publication_key, input_hash, blob.hash, status, timestamp],
@@ -8065,10 +8124,10 @@ impl Storage {
         })();
         if result
             .as_ref()
-            .map(|published| published.blob_hash != blob.hash)
+            .map(|published| published.blob_hash != published_hash)
             .unwrap_or(true)
         {
-            self.cleanup_unreferenced_blob(&blob.hash);
+            self.cleanup_unreferenced_blob(&published_hash);
         }
         let _ = self.reconcile_pipeline_run(lease.run_id);
         result
@@ -8306,53 +8365,17 @@ impl Storage {
         Self::open(db_path, blob_root)
     }
 
-    fn publish_and_register_blob(&self, bytes: &[u8]) -> Result<BlobRef, StorageError> {
-        let blob = self.blobs.publish(bytes)?;
-        let connection = self.lock()?;
-        connection.execute(
+    fn publish_and_register_blob(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        staged: StagedBlob<'_>,
+    ) -> Result<BlobRef, StorageError> {
+        let blob = self.blobs.publish_prepared(staged)?;
+        transaction.execute(
             "INSERT OR IGNORE INTO blobs(hash, byte_len, created_at) VALUES (?1, ?2, ?3)",
             params![blob.hash, blob.byte_len, now()],
         )?;
         Ok(blob)
-    }
-
-    fn cleanup_unreferenced_blob(&self, hash: &str) {
-        let Ok(mut connection) = self.lock() else {
-            return;
-        };
-        let Ok(transaction) = connection.transaction_with_behavior(TransactionBehavior::Immediate)
-        else {
-            return;
-        };
-        let references = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM source_revisions WHERE blob_hash = ?1 OR working_blob_hash = ?1) OR EXISTS(SELECT 1 FROM split_revisions WHERE node_blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_revisions WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM template_snapshots WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM pipeline_results WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_revisions WHERE result_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_window_cache WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM rewrite_checkpoints WHERE replacement_blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_assets WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_job_references WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM image_asset_references WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM export_snapshot_images WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM video_frames WHERE blob_hash = ?1) OR EXISTS(SELECT 1 FROM video_jobs WHERE blob_hash = ?1 OR frame_blob_hash = ?1)",
-                [hash],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or(1);
-        if references == 0 {
-            #[cfg(test)]
-            illustrations::concurrency_tests::notify(
-                hash,
-                illustrations::concurrency_tests::HookPoint::BeforeGcDelete,
-            );
-            // Keep the write transaction through physical removal. Image
-            // publication takes the same database lock before touching bytes.
-            // A failed DELETE (including an unrecognized FK) must preserve them.
-            if transaction
-                .execute("DELETE FROM blobs WHERE hash = ?1", [hash])
-                .is_err()
-            {
-                return;
-            }
-            match fs::remove_file(self.blobs.path_for(hash)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return,
-            }
-            let _ = transaction.commit();
-        }
     }
 
     fn refresh_sync_catalog(
@@ -9145,8 +9168,14 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
                 [now()],
             )?;
             transaction.execute_batch(videos::MIGRATION_30)?;
+            videos::migrate_composer(&transaction)?;
+            blob_cleanup::initialize(&transaction)?;
             transaction.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(30, ?1)",
+                [now()],
+            )?;
+            transaction.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(31, ?1)",
                 [now()],
             )?;
             // Repair reservations left by earlier versions after history cleanup

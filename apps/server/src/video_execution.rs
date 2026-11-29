@@ -19,7 +19,7 @@ pub(in crate::videos) fn start(state: AppState, mut job: VideoJob) {
     tokio::spawn(async move {
         let result = tokio::select! {
             _ = guard.token.cancelled() => return,
-            result = execute(&state,&storage,&mut job) => result,
+            result = execute(&state,&storage,&mut job,&guard.token) => result,
         };
         if let Err((status, error)) = result {
             job.status = status.into();
@@ -52,10 +52,48 @@ pub(crate) fn resume_after_startup(state: &AppState) {
     }
 }
 
-async fn execute(state: &AppState, storage: &Arc<Storage>, job: &mut VideoJob) -> JobResult<()> {
-    let model = storage
-        .get_model_record(job.model_id)
-        .ok()
+async fn execute(
+    state: &AppState,
+    storage: &Arc<Storage>,
+    job: &mut VideoJob,
+    token: &CancellationToken,
+) -> JobResult<()> {
+    if !job.input["composer"].is_null() {
+        if job.frame_blob_hash.is_none() {
+            let image = &job.input["composer"]["image"];
+            let request = serde_json::from_value(image["request"].clone())
+                .map_err(|_| ("failed", "首帧任务参数无法恢复".into()))?;
+            let model: composer::ModelBinding = serde_json::from_value(image["model"].clone())
+                .map_err(|_| ("failed", "首帧模型快照无法恢复".into()))?;
+            checkpoint(storage, job, "generating_frame", None)?;
+            let asset =
+                illustrations::video_first_frame(state, request, &model.into_record(), token)
+                    .await?;
+            if asset.byte_len > linseek_video::MAX_FRAME_BYTES {
+                return Err((
+                    "failed",
+                    "生成的首帧超过 20 MiB，请调低图片尺寸后重试".into(),
+                ));
+            }
+            job.frame_blob_hash = Some(asset.blob_hash);
+            job.frame_mime_type = Some(asset.mime_type);
+            checkpoint(storage, job, "queued", None)?;
+        }
+        if job.input["operation"] == "frame_only" {
+            checkpoint(storage, job, "succeeded", None)?;
+            return Ok(());
+        }
+    }
+    let frozen = &job.input["composer"]["videoModel"];
+    let model = if frozen.is_null() {
+        job.model_id
+            .and_then(|id| storage.get_model_record(id).ok())
+    } else {
+        serde_json::from_value::<composer::ModelBinding>(frozen.clone())
+            .ok()
+            .map(composer::ModelBinding::into_record)
+    };
+    let model = model
         .filter(is_video_model)
         .ok_or_else(|| ("paused", "原 LinSeek 视频模型不可用，请恢复连接配置".into()))?;
     let reference = model
@@ -129,15 +167,30 @@ async fn upload_required_frame(
     Ok(())
 }
 
-async fn submit(client: &LinSeekVideo, storage: &Storage, job: &mut VideoJob) -> JobResult<()> {
-    let request: StartRequest = serde_json::from_value(job.input["request"].clone())
-        .map_err(|_| ("failed", "视频任务参数无法恢复".into()))?;
-    let input = VideoInput {
+fn render_spec(job: &VideoJob) -> JobResult<composer::Render> {
+    let invalid_input = |_| ("failed", "视频任务参数无法恢复".into());
+    if !job.input["composer"].is_null() {
+        return serde_json::from_value(job.input["composer"]["render"].clone())
+            .map_err(invalid_input);
+    }
+    let request: StartRequest =
+        serde_json::from_value(job.input["request"].clone()).map_err(invalid_input)?;
+    Ok(composer::Render {
         mode: request.input.mode,
         prompt: request.prompt,
-        resolution: "480p",
-        duration: request.input.duration_seconds,
+        duration_seconds: request.input.duration_seconds,
         aspect_ratio: request.input.aspect_ratio,
+    })
+}
+
+async fn submit(client: &LinSeekVideo, storage: &Storage, job: &mut VideoJob) -> JobResult<()> {
+    let render = render_spec(job)?;
+    let input = VideoInput {
+        mode: render.mode,
+        prompt: render.prompt,
+        resolution: "480p",
+        duration: render.duration_seconds,
+        aspect_ratio: render.aspect_ratio,
         first_frame: job.provider_frame_id.clone(),
     };
     let key = job.id.to_string();

@@ -85,7 +85,7 @@ async function render(t) {
     ${bindings(projectList, ['ut'])}
     const Vue=window.ProjectCoverVue,ut=()=>({push(){}}),icon={render:()=>s('span',{'aria-hidden':'true'})};
     const n={PENDING:'pending',RUNNING:'running',COMPLETED:'completed',ERROR:'error'},L={COMPLETED:0,MERGE_BOOK:5},pt=icon,kt=icon,W=icon,bt=icon,Nt=icon,K=icon;
-    const store=Vue.q({projects:${JSON.stringify(projects)},loading:false,error:null,fetchProjects:async()=>{},projectById:id=>store.projects.find(p=>p.id===id)});
+    const store=Vue.q({projects:${JSON.stringify(projects)},loading:false,error:null,deletingProjects:{},fetchProjects:async()=>{},projectById:id=>store.projects.find(p=>p.id===id)});
     window.projectCoverStore=store;
     const ft=()=>store,gt=()=>({initEventListeners(){},fetchStatus(){}}),_t={render:()=>null},Pt=window.ProjectCoverShell;
     ${projectList.slice(projectList.indexOf('const yt=')).replace(/export\{Pe as default\};?\s*$/, '')}

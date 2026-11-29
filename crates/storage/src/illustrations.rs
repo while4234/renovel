@@ -900,7 +900,7 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(entity.payload_json.as_ref().unwrap()).unwrap();
         assert_eq!(value["packageVersion"], 3);
-        assert_eq!(value["schemaVersion"], crate::SCHEMA_VERSION);
+        assert_eq!(value["schemaVersion"], 30);
         assert!(value["blobs"].get(&image.blob_hash).is_some());
         let targetdir = TempDir::new().unwrap();
         let target = Storage::open(
@@ -1021,6 +1021,7 @@ mod tests {
             b"immutable image bytes"
         );
         restored.delete_project(project).unwrap();
+        assert!(restored.collect_pending_project_blobs(32).unwrap() > 0);
         assert!(restored.read_blob(&image.blob_hash).is_err());
         assert!(storage.read_blob(&image.blob_hash).is_ok());
     }
@@ -1691,14 +1692,14 @@ impl Storage {
         let mut connection = self.lock()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let asset: Option<(String, String)> = transaction
+        let asset: Option<(String, String, String, Option<String>)> = transaction
             .query_row(
-                "SELECT project_id,blob_hash FROM image_assets WHERE id=?1",
+                "SELECT project_id,blob_hash,purpose,target_id FROM image_assets WHERE id=?1",
                 [id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let Some((owner, blob_hash)) = asset else {
+        let Some((owner, blob_hash, purpose, target_id)) = asset else {
             let project_exists: bool = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
                 [project_id.to_string()],
@@ -1712,6 +1713,12 @@ impl Storage {
         };
         if owner != project_id.to_string() {
             return Err(missing("image asset", id));
+        }
+        if purpose == "video_first_frame" && transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM video_jobs WHERE id=?1 AND frame_blob_hash IS NULL AND status IN ('queued','generating_frame','frame_unknown'))",
+            [target_id], |row| row.get::<_, bool>(0),
+        )? {
+            return Err(invalid("ILLUSTRATION_ASSET_IN_USE: 首帧正在保存到视频任务，请稍后删除。"));
         }
         // Validate every blocker before changing current uses. Unknown image
         // outcomes keep their references until explicitly abandoned.

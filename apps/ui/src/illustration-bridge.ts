@@ -8,7 +8,7 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 /** Restrict the iframe's generic illustration adapter to this feature's routes. */
 export function illustrationApiPath(value: unknown): string {
   const path = String(value ?? "");
-  if (!/^\/api\/(illustration-(?:capabilities|jobs(?:\/delete)?)(?:\?|$)|video-jobs(?:\?|$)|projects\/[a-f0-9-]+\/(illustrations(?:\/|\?|$)|illustration-prompt-drafts(?:\/|\?|$)|illustration-batches(?:\/|\?|$)|videos(?:\/|\?|$)))/i.test(path)
+  if (!/^\/api\/(illustration-(?:capabilities|jobs(?:\/delete)?)(?:\?|$)|video-jobs(?:\/notifications)?(?:\?|$)|projects\/[a-f0-9-]+\/(illustrations(?:\/|\?|$)|illustration-prompt-drafts(?:\/|\?|$)|illustration-batches(?:\/|\?|$)|videos(?:\/|\?|$)))/i.test(path)
     || /[\\#]/.test(path) || /%2f|%5c|%2e|\.\./i.test(path)) throw new Error("无效的插图接口路径");
   return path;
 }
@@ -63,7 +63,7 @@ export function createIllustrationBridge(requestJson: RequestJson, authFetch: Au
       const method = String(args.method ?? "GET").toUpperCase();
       if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new Error("无效的插图请求方法");
       const response = await requestJson(path, { method, ...(args.body === undefined ? {} : { body: JSON.stringify(args.body) }) });
-      const deletedAsset = method === "DELETE" && path.match(/^\/api\/projects\/([^/]+)\/illustrations\/assets\/([^/?]+)$/);
+      const deletedAsset = method === "DELETE" && path.match(/^\/api\/projects\/([^/]+)\/(?:illustrations\/assets|videos\/first-frames)\/([^/?]+)$/);
       if (deletedAsset) webCache?.invalidate(deletedAsset[1], deletedAsset[2]);
       return response;
     },
@@ -83,7 +83,7 @@ export function createIllustrationBridge(requestJson: RequestJson, authFetch: Au
     },
     async videoMediaUrl(pathValue: unknown): Promise<string> {
       const path = illustrationApiPath(pathValue);
-      if (!/^\/api\/projects\/[a-f0-9-]+\/videos\/(jobs|frames)\/[a-f0-9-]+\/content$/i.test(path)) throw new Error("无效的视频媒体地址");
+      if (!/^\/api\/projects\/[a-f0-9-]+\/videos\/(?:jobs\/[a-f0-9-]+\/(?:content|first-frame)|frames\/[a-f0-9-]+\/content)$/i.test(path)) throw new Error("无效的视频媒体地址");
       return new URL(path, await nativeApiBase() || location.origin).href;
     },
     async saveVideoAsset(args: Record<string, unknown>): Promise<{ saved: boolean }> {

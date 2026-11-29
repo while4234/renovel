@@ -153,3 +153,11 @@ Actual HTTPS timings, repeated-navigation request counts, mobile screenshots,
 installed native acceptance and release verification belong in the current
 ignored acceptance batch and release handoff. Unit tests alone are not evidence
 of public network latency or physical-phone performance.
+
+## 视频定制、首帧资产与角标
+
+首帧选择和视频记录仅保留当前挂载视图的数据。关闭后重新进入读取服务端；草稿可从项目历史恢复。缩略图与其他图片共享原有 Web 缓存和请求合并，删除首帧会按项目与资产 ID 使图片预览缓存及其待完成请求失效。媒体文件通过认证下载，播放沿用 ETag 和 Range。
+
+媒体任务角标每五秒合并读取活动数量和最多 200 条终态修订，页面隐藏时暂停，聚焦或本地提交时刷新。最近 400 条已读任务修订保留在当前浏览器。详情仅在对应记录页挂载时观察，离开后停止。删除项目提交后使项目目录失效，旧目录请求不能覆盖当前列表。网络超时后仅查询项目当前状态。
+
+新建项目将初始模板、导出格式和工作区绑定作为同一次提交。工作区从项目入口单独读取。创建响应中断时只按草稿编号查询提交结果，显式重试沿用原草稿的幂等键。确认创建和删除后立即清除待完成的项目目录读取并更新卡片。

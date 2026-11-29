@@ -176,6 +176,70 @@ P=async()=>{
   source = source.replaceAll(`${illustrationListener},${illustrationListener}`, illustrationListener);
   source = source.replaceAll(`${illustrationCleanup},${illustrationCleanup}`, illustrationCleanup);
   replace('D(T,{description:"无法加载章节内容"})', 'e("p",{role:"status"},readerWarning.value||"章节内容为空",1),e("button",{type:"button",class:"action-btn",onClick:P},"重新加载正文")');
+  const mergeStart = source.indexOf('__name:"StageDetailMerge"');
+  const mergeEnd = source.indexOf('Mn=le(Rn', mergeStart);
+  if (mergeStart < 0 || mergeEnd < 0) throw new Error("Merge reader component anchors missing");
+  let merge = source.slice(mergeStart, mergeEnd);
+  if (!merge.includes('const mergeSelection=()=>')) {
+    const start = merge.indexOf('const loadMergeIllustrationsForChapter=async');
+    const end = merge.indexOf(',L=async', start);
+    if (start < 0 || end < 0) throw new Error("Merge reader refresh anchors missing");
+    merge = merge.slice(0, start) + `const mergeSelection=()=>[r.projectId,r.selectedChapter?.id,r.selectedChapter?.sourceHash,r.selectedChapter?.currentRewrite?.resultHash??r.selectedChapter?.currentRewrite?.result_hash];
+const captureMergePosition=(projectId,chapterId)=>window.__RENOVEL_MERGE_SCROLL__?.capture(projectId,chapterId);
+const restoreMergePosition=(projectId,chapterId,position)=>window.__RENOVEL_MERGE_SCROLL__?.restore(projectId,chapterId,position);
+let illustrationSequence=0;
+const loadMergeIllustrationsForChapter=async(chapterId,projectId,sequence)=>{
+  const illustrationRequest=++illustrationSequence;
+  const current=()=>illustrationRequest===illustrationSequence&&sequence===readerSequence.value&&r.projectId===projectId&&r.selectedChapter?.id===chapterId;
+  try{
+    const images=await Z("get_chapter_reader_illustrations",{id:chapterId,projectId});
+    if(!current())return;
+    if(!images.success)throw new Error("插图加载失败，已保留正文；请重新选择章节重试。");
+    const html=images.data.illustratedHtml||"";
+    const warning=images.data.illustrationWarning||(images.data.unresolvedPlacementIds?.length?"部分插图位置已失效，请在媒体工作台重新定位。":"");
+    if(html===readerHtml.value&&warning===readerWarning.value)return;
+    const position=captureMergePosition(projectId,chapterId);
+    readerHtml.value=html;
+    readerWarning.value=warning;
+    if(position)restoreMergePosition(projectId,chapterId,position);
+  }catch(error){if(current())readerWarning.value=error.message||"插图加载失败，已保留正文。";}
+};
+const onMergeIllustrationsChanged=event=>{
+  const detail=event?.detail,chapterId=r.selectedChapter?.id,projectId=r.projectId;
+  if(chapterId&&(!detail?.projectId||detail.projectId===projectId)&&(!detail?.chapterId||detail.chapterId===chapterId)&&(!detail?.kind||detail.kind==="placement"))
+    void loadMergeIllustrationsForChapter(chapterId,projectId,readerSequence.value);
+};
+const P=async(preserve)=>{
+  const [projectId,chapterId]=mergeSelection(),sequence=++readerSequence.value;
+  const current=()=>sequence===readerSequence.value&&r.projectId===projectId&&r.selectedChapter?.id===chapterId;
+  const sameChapter=preserve===true;
+  if(!sameChapter){n.value="";readerHtml.value="";readerWarning.value="";readerWords.value=0;}
+  if(!chapterId){a.value=!1;return;}a.value=!0;
+  try{
+    const response=await Z("get_chapter_reader_content",{id:chapterId,projectId,textOnly:!0,force:sameChapter});
+    if(!current())return;
+    if(!response.success)throw new Error(response.error?.message||"读取正文失败");
+    const content=response.data.content||"",position=sameChapter?captureMergePosition(projectId,chapterId):null;
+    if(n.value!==content)readerHtml.value="";
+    n.value=content;readerSource.value=response.data.source||"original";readerWords.value=response.data.wordCount||0;readerWarning.value="";
+    a.value=!1;
+    if(sameChapter?position:true)restoreMergePosition(projectId,chapterId,position);
+    void loadMergeIllustrationsForChapter(chapterId,projectId,sequence);
+  }catch(error){if(current())readerWarning.value=error.message||"读取正文失败";}
+  finally{if(current())a.value=!1;}
+}` + merge.slice(end);
+    const oldWatch = 'q(()=>[r.projectId,r.selectedChapter?.id],()=>{P()},{immediate:!0})';
+    const stableWatch = 'q([()=>mergeSelection()[0],()=>mergeSelection()[1],()=>mergeSelection()[2],()=>mergeSelection()[3]],(current,previous)=>void P(Boolean(previous?.length)&&current[0]===previous[0]&&current[1]===previous[1]),{immediate:!0})';
+    if (!merge.includes(oldWatch)) throw new Error("Merge reader selection watcher missing");
+    merge = merge.replace(oldWatch, stableWatch);
+    const view = 'w("div",fn,[e("div",pn';
+    if (!merge.includes(view)) throw new Error("Merge reader stage marker missing");
+    merge = merge.replace(view, 'w("div",{...fn,"data-renovel-reader-vue":r.projectId,"data-renovel-reader-chapter-id":c.selectedChapter.id,"data-renovel-reader-loading":a.value?"true":null},[e("div",pn');
+    merge = merge.replace('Nt(()=>{window.removeEventListener("pipeline-stage-complete",F)', 'Nt(()=>{readerSequence.value++;window.removeEventListener("pipeline-stage-complete",F)');
+  }
+  source = source.slice(0, mergeStart) + merge + source.slice(mergeEnd);
+  replace('rewriteBudget:M.rewriteBudget,rewrittenContent:M.rewrittenContent,stageStatus:M.stageStatus',
+    'rewriteBudget:M.rewriteBudget,sourceHash:M.sourceHash,currentRewrite:M.currentRewrite,rewrittenContent:M.rewrittenContent,stageStatus:M.stageStatus');
   return source;
 }
 

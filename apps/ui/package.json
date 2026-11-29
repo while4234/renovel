@@ -1,6 +1,6 @@
 {
   "name": "@renovel/ui",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -12,8 +12,8 @@
     "test:unit": "node --test test/contracts.test.mjs test/ui-baseline.test.mjs test/workbench.test.mjs test/workbench-execution.test.mjs test/web-txt-import.test.mjs test/web-parity-ui.test.mjs test/quality.test.mjs test/rewrite-budget.test.mjs test/android-release-config.test.mjs test/merge-reader.test.mjs test/merge-output.test.mjs test/web-loading.test.mjs test/rewrite-events.test.mjs test/provider-url.test.mjs test/skin.test.mjs test/illustrations.test.mjs test/illustration-bridge.test.mjs test/illustration-batch.test.mjs test/batch-selection.test.mjs test/character-batch-selection.test.mjs test/character-batch-ui.test.mjs test/illustration-batch-ui.test.mjs test/image-submission.test.mjs test/image-recovery.test.mjs test/background-job-layout.test.mjs test/model-editor.test.mjs test/model-catalog-refresh.test.mjs test/merge-reader-ui.test.mjs test/illustration-navigation-ui.test.mjs test/illustration-responsive-ui.test.mjs test/image-submission-ui.test.mjs test/scene-generation-ui.test.mjs test/character-redirects-ui.test.mjs test/shared-reading-ui.test.mjs test/project-loading-ui.test.mjs test/asset-deletion-ui.test.mjs test/project-asset-library-ui.test.mjs test/desktop-bundle.test.mjs test/template-catalog-refresh.test.mjs test/background-job-dismissals.test.mjs test/background-job-notifications-ui.test.mjs test/video-fullscreen-ui.test.mjs test/image-history-deletion-ui.test.mjs test/project-cover-ui.test.mjs test/character-merge-ui.test.mjs test/management-scroll-ui.test.mjs test/smart-character-merge.test.mjs test/listening.test.mjs test/app-update.test.mjs test/background-creation.test.mjs test/identification-statistics.test.mjs test/scene-asset-navigation-ui.test.mjs test/release-promo.test.mjs"
   },
   "dependencies": {
-    "@renovel/contracts": "2.0.0",
-    "@renovel/skin": "2.0.0",
+    "@renovel/contracts": "2.1.0",
+    "@renovel/skin": "2.1.0",
     "@tauri-apps/api": "2.12.1",
     "@vitejs/plugin-react": "4.3.4",
     "react": "19.1.0",

@@ -47,6 +47,58 @@ CREATE TABLE IF NOT EXISTS video_jobs (
 CREATE INDEX IF NOT EXISTS video_jobs_project ON video_jobs(project_id, created_at);
 ";
 
+pub(super) fn migrate_composer(connection: &Connection) -> Result<(), StorageError> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS video_composer_drafts (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            input_json TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            first_frame_prompt TEXT NOT NULL,
+            video_prompt TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS video_composer_project ON video_composer_drafts(project_id, created_at);",
+    )?;
+    let old_schema: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('video_jobs') WHERE name='scene_id' AND [notnull]=1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if old_schema {
+        connection.execute_batch(
+            "CREATE TABLE video_jobs_composer (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                scene_id TEXT, request_id TEXT NOT NULL, input_json TEXT NOT NULL,
+                model_id TEXT, model_revision INTEGER NOT NULL,
+                frame_blob_hash TEXT REFERENCES blobs(hash), frame_mime_type TEXT,
+                status TEXT NOT NULL, provider_project_id TEXT, provider_frame_id TEXT,
+                provider_request_id TEXT, blob_hash TEXT REFERENCES blobs(hash), error TEXT,
+                revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                UNIQUE(project_id, request_id)
+             );
+             INSERT INTO video_jobs_composer SELECT * FROM video_jobs;
+             DROP TABLE video_jobs;
+             ALTER TABLE video_jobs_composer RENAME TO video_jobs;
+             CREATE INDEX video_jobs_project ON video_jobs(project_id, created_at);",
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoComposerDraft {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub input: serde_json::Value,
+    pub snapshot: serde_json::Value,
+    pub first_frame_prompt: String,
+    pub video_prompt: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoFrame {
@@ -76,12 +128,11 @@ pub struct VideoPromptDraft {
 pub struct VideoJob {
     pub id: EntityId,
     pub project_id: EntityId,
-    pub scene_id: String,
+    pub scene_id: Option<String>,
     pub request_id: EntityId,
     pub input: serde_json::Value,
-    pub model_id: EntityId,
+    pub model_id: Option<EntityId>,
     pub model_revision: i64,
-    #[serde(skip)]
     pub frame_blob_hash: Option<String>,
     #[serde(skip)]
     pub frame_mime_type: Option<String>,
@@ -100,7 +151,7 @@ pub struct VideoJob {
 
 const JOB_COLUMNS: &str = "id,project_id,scene_id,request_id,input_json,model_id,model_revision,frame_blob_hash,frame_mime_type,status,provider_project_id,provider_frame_id,provider_request_id,blob_hash,error,revision,created_at,updated_at";
 const ACTIVE_STATUSES: &str =
-    "('queued','uploading','waiting_slot','submitting','polling','downloading')";
+    "('queued','generating_frame','uploading','waiting_slot','submitting','polling','downloading')";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +164,8 @@ pub struct VideoJobOverview {
     pub updated_at: i64,
     pub chapter_title: Option<String>,
     pub category_name: Option<String>,
+    pub origin: Option<String>,
+    pub operation: Option<String>,
     pub mode: Option<String>,
     pub duration_seconds: Option<u64>,
 }
@@ -123,6 +176,20 @@ pub struct VideoJobOverviewPage {
     pub jobs: Vec<VideoJobOverview>,
     pub page: i64,
     pub total_pages: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoJobNotifications {
+    pub active_count: i64,
+    pub results: Vec<VideoJobNotice>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoJobNotice {
+    pub id: EntityId,
+    pub revision: i64,
 }
 
 impl Storage {
@@ -204,6 +271,56 @@ impl Storage {
         Ok(drafts)
     }
 
+    pub fn save_video_composer_draft(
+        &self,
+        draft: &VideoComposerDraft,
+    ) -> Result<(), StorageError> {
+        self.lock()?.execute(
+            "INSERT INTO video_composer_drafts VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                draft.id.to_string(),
+                draft.project_id.to_string(),
+                draft.input.to_string(),
+                draft.snapshot.to_string(),
+                draft.first_frame_prompt,
+                draft.video_prompt,
+                draft.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn video_composer_draft(
+        &self,
+        project: EntityId,
+        id: EntityId,
+    ) -> Result<VideoComposerDraft, StorageError> {
+        self.read_lock()?.query_row(
+            "SELECT id,project_id,input_json,snapshot_json,first_frame_prompt,video_prompt,created_at FROM video_composer_drafts WHERE project_id=?1 AND id=?2",
+            params![project.to_string(),id.to_string()],
+            video_composer_draft_from_row,
+        ).optional()?.ok_or_else(|| StorageError::NotFound { entity: "video composer draft", id: id.to_string() })
+    }
+
+    pub fn list_video_composer_drafts(
+        &self,
+        project: EntityId,
+        scene: Option<&str>,
+    ) -> Result<Vec<VideoComposerDraft>, StorageError> {
+        let connection = self.read_lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id,project_id,input_json,snapshot_json,first_frame_prompt,video_prompt,created_at
+             FROM video_composer_drafts WHERE project_id=?1 AND json_extract(input_json,'$.source.sceneId') IS ?2
+             ORDER BY created_at DESC,rowid DESC LIMIT 20",
+        )?;
+        Ok(statement
+            .query_map(
+                params![project.to_string(), scene],
+                video_composer_draft_from_row,
+            )?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn video_job_for_request(
         &self,
         project: EntityId,
@@ -224,9 +341,22 @@ impl Storage {
     pub fn create_video_job(&self, job: &VideoJob) -> Result<VideoJob, StorageError> {
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !job.input["composer"].is_null()
+            && let Some(existing) = transaction.query_row(
+                &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE project_id=?1
+                   AND status IN {ACTIVE_STATUSES}
+                   AND json_remove(json_extract(input_json,'$.request'),'$.requestId')=json_remove(json_extract(?2,'$.request'),'$.requestId')
+                   ORDER BY created_at DESC LIMIT 1"),
+                params![job.project_id.to_string(), job.input.to_string()],
+                video_job_from_row,
+            ).optional()?
+        {
+            transaction.commit()?;
+            return Ok(existing);
+        }
         transaction.execute(
-            "INSERT INTO video_jobs(id,project_id,scene_id,request_id,input_json,model_id,model_revision,frame_blob_hash,frame_mime_type,status,revision,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'queued',1,?10,?10) ON CONFLICT(project_id,request_id) DO NOTHING",
-            params![job.id.to_string(),job.project_id.to_string(),job.scene_id,job.request_id.to_string(),job.input.to_string(),job.model_id.to_string(),job.model_revision,job.frame_blob_hash,job.frame_mime_type,now()],
+            "INSERT INTO video_jobs(id,project_id,scene_id,request_id,input_json,model_id,model_revision,frame_blob_hash,frame_mime_type,status,revision,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1,?11,?11) ON CONFLICT(project_id,request_id) DO NOTHING",
+            params![job.id.to_string(),job.project_id.to_string(),job.scene_id,job.request_id.to_string(),job.input.to_string(),job.model_id.map(|id| id.to_string()),job.model_revision,job.frame_blob_hash,job.frame_mime_type,job.status,now()],
         )?;
         let saved = transaction.query_row(
             &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE project_id=?1 AND request_id=?2"),
@@ -290,6 +420,8 @@ impl Storage {
                     updated_at: row.get(5)?,
                     chapter_title: input["chapterTitle"].as_str().map(str::to_owned),
                     category_name: input["categoryName"].as_str().map(str::to_owned),
+                    origin: input["origin"].as_str().map(str::to_owned),
+                    operation: input["operation"].as_str().map(str::to_owned),
                     mode: spec["mode"].as_str().map(str::to_owned),
                     duration_seconds: spec["durationSeconds"].as_u64(),
                 })
@@ -299,6 +431,32 @@ impl Storage {
             jobs,
             page,
             total_pages,
+        })
+    }
+
+    pub fn video_job_notifications(&self) -> Result<VideoJobNotifications, StorageError> {
+        let connection = self.read_lock()?;
+        let active_count: i64 = connection.query_row(
+            &format!("SELECT COUNT(*) FROM video_jobs WHERE status IN {ACTIVE_STATUSES}"),
+            [],
+            |row| row.get(0),
+        )?;
+        let mut statement = connection.prepare(
+            "SELECT id,revision FROM video_jobs WHERE status IN
+             ('succeeded','failed','cancelled','unknown','frame_unknown','paused','download_failed')
+             ORDER BY updated_at DESC,rowid DESC LIMIT 200",
+        )?;
+        let results = statement
+            .query_map([], |row| {
+                Ok(VideoJobNotice {
+                    id: parse_id_value(row.get::<_, String>(0)?)?,
+                    revision: row.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(VideoJobNotifications {
+            active_count,
+            results,
         })
     }
 
@@ -315,8 +473,8 @@ impl Storage {
     pub fn checkpoint_video_job(&self, job: &mut VideoJob) -> Result<(), StorageError> {
         let updated = now();
         let changed = self.lock()?.execute(
-            "UPDATE video_jobs SET status=?1,provider_project_id=?2,provider_frame_id=?3,provider_request_id=?4,error=?5,revision=revision+1,updated_at=?6 WHERE id=?7 AND revision=?8",
-            params![job.status,job.provider_project_id,job.provider_frame_id,job.provider_request_id,job.error,updated,job.id.to_string(),job.revision],
+            "UPDATE video_jobs SET status=?1,provider_project_id=?2,provider_frame_id=?3,provider_request_id=?4,error=?5,revision=revision+1,updated_at=?6,frame_blob_hash=?7,frame_mime_type=?8 WHERE id=?9 AND revision=?10",
+            params![job.status,job.provider_project_id,job.provider_frame_id,job.provider_request_id,job.error,updated,job.frame_blob_hash,job.frame_mime_type,job.id.to_string(),job.revision],
         )?;
         if changed != 1 {
             return Err(StorageError::InvalidPipelineConfig(
@@ -411,6 +569,18 @@ fn read_json(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<serde_j
     })
 }
 
+fn video_composer_draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VideoComposerDraft> {
+    Ok(VideoComposerDraft {
+        id: parse_id_value(row.get(0)?)?,
+        project_id: parse_id_value(row.get(1)?)?,
+        input: read_json(row, 2)?,
+        snapshot: read_json(row, 3)?,
+        first_frame_prompt: row.get(4)?,
+        video_prompt: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
 fn video_job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VideoJob> {
     Ok(VideoJob {
         id: parse_id_value(row.get::<_, String>(0)?)?,
@@ -418,7 +588,10 @@ fn video_job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VideoJob> {
         scene_id: row.get(2)?,
         request_id: parse_id_value(row.get::<_, String>(3)?)?,
         input: read_json(row, 4)?,
-        model_id: parse_id_value(row.get::<_, String>(5)?)?,
+        model_id: row
+            .get::<_, Option<String>>(5)?
+            .map(parse_id_value)
+            .transpose()?,
         model_revision: row.get(6)?,
         frame_blob_hash: row.get(7)?,
         frame_mime_type: row.get(8)?,

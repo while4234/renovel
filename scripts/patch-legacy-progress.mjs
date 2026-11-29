@@ -1526,3 +1526,14 @@ if (!hydratedProgress.includes(navigationWatcherReplacement)) {
     await writeFile(assetPath, source, "utf8");
   }
 }
+
+
+// Preserve the source-bound scene decision and only announce a successful
+// change after the shared bridge has committed it.
+{
+  const source = await readFile(assetPath, "utf8");
+  const previous = 'T=r.selectedChapter.needsRewrite,R=!T,v=R?1:0,C=T?1:0;m.updateChapterNeedsRewrite(I,v),n.value=!0;try{await t("update_chapter",{id:I,data:{needsRewrite:v}})!==null?(d.value?z.success(R?"已标记为需要改写":"已取消改写标记"):z.success(R?"已恢复为需要改写":"已设置为保留原文"),R&&t("update_chapter_stage_status",{id:I,stage:k.IDENTIFY,ignored:!1}),h.updateChapterStageStatus({projectId:r.projectId,chapterId:I,status:x.COMPLETED,stage:k.IDENTIFY,timestamp:new Date().toISOString()})):m.updateChapterNeedsRewrite(I,C)}catch(B){m.updateChapterNeedsRewrite(I,C),z.error("操作失败: "+(B instanceof Error?B.message:"未知错误"))}';
+  const next = 'R=!r.selectedChapter.needsRewrite,v=R?1:0;n.value=!0;try{const saved=await t("update_chapter",{id:I,projectId:r.projectId,data:{needsRewrite:v}});if(typeof saved?.needsRewrite!=="boolean")return;m.updateChapterNeedsRewrite(I,saved.needsRewrite?1:0);await m.getChapters(r.projectId,!0);z.success(saved.needsRewrite?"已恢复为需要改写":"已设置为保留原文")}catch(B){z.error(B instanceof Error?B.message:"操作失败")}';
+  if (source.includes(previous)) await writeFile(assetPath, source.replace(previous, next), "utf8");
+  else if (!source.includes(next)) throw new Error("chapter rewrite decision anchor missing");
+}

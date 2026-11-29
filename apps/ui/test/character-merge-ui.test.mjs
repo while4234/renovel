@@ -61,7 +61,7 @@ const button=(page,name)=>page.getByRole('button',{name,exact:true});
 const mergeRequests=page=>page.evaluate(()=>window.fixture.calls.filter(call=>call.path.endsWith('/merge')));
 const openSource=page=>button(page,'合并角色：于警官').click();
 const chooseTarget=async page=>{await page.getByRole('radio',{name:/^于大章/}).check();await button(page,'继续').click();};
-const openScene=async page=>{await button(page,'场景插图').click();await page.locator('.ri-scene').click();await page.getByRole('heading',{name:'第 1 章场景',exact:true}).waitFor();};
+const openScene=async page=>{await button(page,'场景插图').click();await page.locator('.ri-scene').click();await page.getByRole('heading',{name:'第1章 场景1',exact:true}).waitFor();};
 
 async function render(t,viewport={width:960,height:640}){
  const browser=await chromium.launch({headless:true,...(process.env.RENOVEL_PLAYWRIGHT_CHANNEL?{channel:process.env.RENOVEL_PLAYWRIGHT_CHANNEL}:{})});

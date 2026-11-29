@@ -342,6 +342,7 @@ fn build_workspace(state: AppState, project_id: EntityId, query: WorkspaceQuery)
     let mut assets = service
         .list_assets(project_id, ImageAssetFilter::default())
         .map_err(error)?;
+    assets.retain(|asset| asset.purpose != "video_first_frame");
     enrich_asset_model_provenance(&store, &mut assets);
     Ok(Json(json!({
         "projectName": storage(&state)?.get_project(project_id).map_err(|err| storage_error_response(err).into_response())?.name,
@@ -2342,6 +2343,9 @@ async fn create_job(
     let mut request: ImageJobRequest =
         serde_json::from_value(payload).map_err(|err| invalid(err.to_string()))?;
     let service = service(&state)?;
+    if request.input.purpose == "video_first_frame" {
+        return Err(invalid("视频首帧请从视频任务提交"));
+    }
     if let Some(job) = service.existing_job_for_request(&request).map_err(error)? {
         return Ok(Json(json!({"job":job})));
     }
@@ -2390,6 +2394,72 @@ async fn run_image_job(
     token: &CancellationToken,
 ) -> Result<(), ImageError> {
     image_recovery::execute(service, client, job, remote_id, token).await
+}
+
+/// Reuse the image job ledger and provider recovery for the first stage of a video.
+pub(super) async fn video_first_frame(
+    state: &AppState,
+    mut request: ImageJobRequest,
+    record: &renovel_storage::ModelRecord,
+    token: &CancellationToken,
+) -> Result<renovel_domain::ImageAsset, (&'static str, String)> {
+    let failed = |reason: String| ("failed", reason);
+    let store = storage(state).map_err(|_| failed("无法打开首帧存储".into()))?;
+    let service = IllustrationService::new(Arc::clone(&store));
+    let existing = service
+        .existing_job_for_request(&request)
+        .map_err(|e| failed(e.to_string()))?;
+    if let Some(id) = existing.as_ref().and_then(|job| job.asset_id) {
+        return store
+            .get_image_asset(request.input.project_id, id)
+            .map_err(|e| failed(e.to_string()));
+    }
+    if let Some(job) = &existing {
+        if matches!(job.status.as_str(), "failed" | "cancelled" | "abandoned") {
+            return Err(failed(
+                job.error.clone().unwrap_or_else(|| "首帧生成失败".into()),
+            ));
+        }
+    }
+    let (job, client, remote) = if let Some(job) =
+        existing.filter(|job| !job.request.parameters["providerSnapshot"].is_null())
+    {
+        let (client, remote) = image_recovery::client_for_recovery(state, &job)
+            .map_err(|reason| ("frame_unknown", reason))?;
+        (job, client, remote)
+    } else {
+        let (client, remote) = image_connection(state, record, &mut request)
+            .map_err(|_| failed("首帧图像模型或尺寸配置不可用".into()))?;
+        let job = service
+            .create_video_first_frame_job(request, &remote, record)
+            .map_err(|e| failed(e.to_string()))?;
+        (job, client, remote)
+    };
+    let guard = state
+        .illustration_requests
+        .begin(&format!("image/{}", job.id))
+        .map_err(|reason| ("frame_unknown", reason.to_owned()))?;
+    let generated = tokio::select! {
+        _ = token.cancelled() => return Err(("frame_unknown", "首帧任务已中断，请核对原任务".into())),
+        value = run_image_job(&service, &client, &job, &remote, &guard.token) => value,
+    };
+    if let Err(error) = generated {
+        image_recovery::record_failure(&service, &job, &error);
+        let status = if is_unknown_image_error(&error) {
+            "frame_unknown"
+        } else {
+            "failed"
+        };
+        return Err((status, error.safe_summary()));
+    }
+    let asset = service
+        .get_job(job.id)
+        .map_err(|e| failed(e.to_string()))?
+        .asset_id
+        .ok_or_else(|| failed("首帧未保存".into()))?;
+    store
+        .get_image_asset(job.project_id, asset)
+        .map_err(|e| failed(e.to_string()))
 }
 
 async fn get_job(

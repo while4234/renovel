@@ -498,7 +498,7 @@ test("project prompt edits stay in the project settings copy", async () => {
   const createEnd = bridge.indexOf('case "update_project"', createStart);
   assert.ok(createStart >= 0 && createEnd > createStart);
   const createBlock = bridge.slice(createStart, createEnd);
-  assert.match(bridge, /writeProjectTemplateDocument/);
+  assert.match(createBlock, /options: \{ exportFormat, summaryTemplateDocument, rewriteTemplateDocument \}/);
   assert.match(createBlock, /rewriteTemplateDocument/);
   assert.match(createBlock, /summaryTemplateDocument/);
   assert.doesNotMatch(createBlock, /createTemplateFromData/);

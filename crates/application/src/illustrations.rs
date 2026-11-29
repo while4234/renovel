@@ -39,6 +39,7 @@ struct TrustedImageModel<'a> {
     remote_model_id: &'a str,
     config_hash: &'a str,
     revision: i64,
+    frozen_record: Option<&'a renovel_storage::ModelRecord>,
 }
 
 #[derive(Debug, Error)]
@@ -812,7 +813,10 @@ impl IllustrationService {
         allow_unconfirmed_scene: bool,
     ) -> Result<Vec<ImageReferenceBinding>, IllustrationError> {
         self.storage.get_project(input.project_id)?;
-        if !matches!(input.purpose.as_str(), "cover" | "character" | "scene") {
+        if !matches!(
+            input.purpose.as_str(),
+            "cover" | "character" | "scene" | "video_first_frame"
+        ) {
             return Err(invalid("Unknown illustration purpose"));
         }
         if !matches!(input.mode.as_str(), "text_to_image" | "image_to_image") {
@@ -861,6 +865,18 @@ impl IllustrationService {
                     .map_err(|_| invalid("Invalid character ID"))?;
                 self.validate_character_ids(input.project_id, &[id])?;
             }
+            "video_first_frame" => {
+                let video_id = input
+                    .target_id
+                    .as_deref()
+                    .and_then(|value| value.parse().ok())
+                    .ok_or_else(|| invalid("视频首帧缺少任务 ID"))?;
+                let video = self.storage.video_job(video_id)?;
+                if video.project_id != input.project_id || video.input["composer"].is_null() {
+                    return Err(conflict("视频首帧任务不属于当前项目"));
+                }
+                participant_ids = input.participant_character_ids.clone();
+            }
             "scene" => {
                 let scene = self.scene(
                     input.project_id,
@@ -898,7 +914,7 @@ impl IllustrationService {
             _ => unreachable!(),
         }
         if input.mode == "image_to_image"
-            && input.purpose == "scene"
+            && matches!(input.purpose.as_str(), "scene" | "video_first_frame")
             && !participant_ids.is_empty()
             && participant_ids.len() != input.reference_asset_ids.len()
         {
@@ -915,7 +931,9 @@ impl IllustrationService {
                 return Err(invalid("Reference images must not repeat"));
             }
             let asset = self.storage.get_image_asset(input.project_id, *id)?;
-            let character_id = if input.purpose == "scene" && !participant_ids.is_empty() {
+            let character_id = if matches!(input.purpose.as_str(), "scene" | "video_first_frame")
+                && !participant_ids.is_empty()
+            {
                 let character_id = participant_ids[ordinal];
                 if asset.purpose != "character"
                     || asset.target_id.as_deref() != Some(character_id.to_string().as_str())
@@ -1363,6 +1381,28 @@ impl IllustrationService {
             remote_model_id,
             config_hash: expected_config_hash,
             revision: request.model_revision,
+            frozen_record: None,
+        };
+        self.create_job_with_binding_policy(request, Some(binding), false)
+    }
+
+    /// Create the image stage from a durable video task that already bound its model.
+    pub fn create_video_first_frame_job(
+        &self,
+        request: ImageJobRequest,
+        remote_model_id: &str,
+        record: &renovel_storage::ModelRecord,
+    ) -> Result<ImageGenerationJob, IllustrationError> {
+        if request.input.purpose != "video_first_frame" || request.model_id != record.model.id {
+            return Err(invalid(
+                "The frozen image model does not match this first-frame task",
+            ));
+        }
+        let binding = TrustedImageModel {
+            remote_model_id,
+            config_hash: &record.config_hash,
+            revision: request.model_revision,
+            frozen_record: Some(record),
         };
         self.create_job_with_binding_policy(request, Some(binding), false)
     }
@@ -1381,6 +1421,7 @@ impl IllustrationService {
             remote_model_id,
             config_hash: expected_config_hash,
             revision: request.model_revision,
+            frozen_record: None,
         };
         self.create_job_with_binding_policy(request, Some(binding), true)
     }
@@ -1430,7 +1471,14 @@ impl IllustrationService {
         let request_hash = image_job_request_hash(&request)?;
         request.reference_bindings =
             self.validate_input_with_scene_policy(&request.input, allow_unconfirmed_scene)?;
-        let record = self.storage.get_model_record(request.model_id)?;
+        let current_record;
+        let record =
+            if let Some(record) = binding.as_ref().and_then(|binding| binding.frozen_record) {
+                record
+            } else {
+                current_record = self.storage.get_model_record(request.model_id)?;
+                &current_record
+            };
         let model = &record.model;
         if !is_image_model(model) {
             return Err(invalid("Select an OpenAI image model"));
@@ -3947,6 +3995,7 @@ mod tests {
             .finish_illustration_prompt_task(prompt.id, "cancelled", None, None, None)
             .unwrap();
         storage.delete_project(project).unwrap();
+        storage.collect_pending_project_blobs(32).unwrap();
         assert!(storage.get_project(project).is_err());
         assert!(storage.read_blob(&image.blob_hash).is_err());
     }

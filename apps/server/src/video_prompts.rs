@@ -18,9 +18,9 @@ pub(super) struct VideoTemplate {
     id: Option<EntityId>,
     revision: Option<i64>,
     name: String,
-    system_prompt: String,
-    system_prompt_after: String,
-    common_prompt: String,
+    pub(super) system_prompt: String,
+    pub(super) system_prompt_after: String,
+    pub(super) common_prompt: String,
 }
 
 pub(super) fn resolve_template(
@@ -120,14 +120,28 @@ pub(super) async fn generate(
         None,
     )
     .map_err(invalid)?;
+    let text = generate_text(
+        state,
+        &resolved,
+        system_message(template),
+        drafting_inputs(input, context, template).to_string(),
+    )
+    .await?;
+    Ok((text, snapshot(template, context, Some(&resolved.record))))
+}
+
+pub(super) async fn generate_text(
+    state: &AppState,
+    resolved: &illustration_prompts::ResolvedPromptModel,
+    system: String,
+    user: String,
+) -> Result<String, Response> {
     let client = provider_client_for_record_with_config(
         &resolved.record,
         &state.secrets,
         Some(&resolved.config_json),
     )
     .map_err(|error| provider_error_response(error).into_response())?;
-    let system = system_message(template);
-    let user = drafting_inputs(input, context, template).to_string();
     if system.chars().count() + user.chars().count() > 32_000 {
         return Err(invalid("视频提示词输入过长，请精简模板或本次生成要求"));
     }
@@ -136,7 +150,7 @@ pub(super) async fn generate(
     let result = client
         .complete(
             ProviderRequest {
-                model: resolved.model_name,
+                model: resolved.model_name.clone(),
                 system: Some(system),
                 messages: vec![Message {
                     role: MessageRole::User,
@@ -157,10 +171,7 @@ pub(super) async fn generate(
         )
         .await
         .map_err(|error| provider_error_response(error).into_response())?;
-    Ok((
-        result.text,
-        snapshot(template, context, Some(&resolved.record)),
-    ))
+    Ok(result.text)
 }
 
 #[cfg(test)]

@@ -192,7 +192,7 @@ impl Storage {
         &self,
         project: EntityId,
     ) -> Result<Vec<ImageGenerationJob>, StorageError> {
-        self.illustration_payloads("SELECT j.payload_json FROM image_generation_jobs j WHERE j.project_id=?1 AND NOT EXISTS(SELECT 1 FROM illustration_deleted_image_jobs d WHERE d.job_id=j.id) ORDER BY j.updated_at DESC,j.id",project)
+        self.illustration_payloads("SELECT j.payload_json FROM image_generation_jobs j WHERE j.project_id=?1 AND json_extract(j.payload_json,'$.request.purpose') IS NOT 'video_first_frame' AND NOT EXISTS(SELECT 1 FROM illustration_deleted_image_jobs d WHERE d.job_id=j.id) ORDER BY j.updated_at DESC,j.id",project)
     }
 
     pub fn get_visible_image_job(

@@ -246,12 +246,14 @@ impl NativeAppState {
         let background_work = Arc::new(renovel_server::background_work::BackgroundWork::new(
             move |count| renovel_mobile_bridge::host_creation_work(&app_handle, count),
         ));
-        let api_router = renovel_server::router_with_background_work(
-            service.clone(),
-            storage,
-            Arc::clone(&secrets),
-            Arc::clone(&background_work),
-        );
+        let api_router = tauri::async_runtime::block_on(async {
+            renovel_server::router_with_background_work(
+                service.clone(),
+                storage,
+                Arc::clone(&secrets),
+                Arc::clone(&background_work),
+            )
+        });
         if let Ok(Some(identity)) = secrets.get_sync_secret(&sync_identity_ref) {
             let _ = renovel_mobile_bridge::host_set_credential(
                 &app.handle(),

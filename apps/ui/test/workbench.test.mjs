@@ -345,8 +345,8 @@ test("project creation and settings expose independent summary and rewrite model
   assert.match(app, /改写模型/);
   assert.match(app, /summaryModelId/);
   assert.match(app, /rewriteModelId/);
-  assert.match(bridge, /summaryModelId: draft\.summaryModelId/);
-  assert.match(bridge, /rewriteModelId: draft\.rewriteModelId/);
+  assert.match(bridge, /modelId, summaryModelId, rewriteModelId,/);
+  assert.match(bridge, /const rewriteModelId = stringValue\(data\.rewriteModelId\)/);
   assert.match(bridge, /imageModelId/);
   assert.match(bridge, /\/api\/rewrite\/allocate/);
   assert.match(bridge, /case "get_project_settings"/);
@@ -404,7 +404,7 @@ test("legacy wizard keeps role selections after the model step is unmounted", as
 test("quality-short published bodies stay completed and remain repairable", async () => {
   const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(bridge, /const qualityShortfall = qualityStatus === "too_short"/);
-  assert.match(bridge, /const needsRewrite = !summarySkipped && \(hasSummary/);
+  assert.match(bridge, /const needsRewrite = !summarySkipped && chapter\.rewriteKeptOriginal !== true && \(hasSummary/);
   assert.match(bridge, /\["passed", "too_short", "too_long", "no_scene_skipped"\]\.includes\(qualityStatus\)/);
   assert.match(bridge, /USABLE_REWRITE_QUALITY = new Set\(\["passed", "too_short"/);
   assert.match(bridge, /qualityStatus: qualityStatus \|\| null/);

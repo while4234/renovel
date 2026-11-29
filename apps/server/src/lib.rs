@@ -45,7 +45,7 @@ use runtime_core::{
     evaluate_quality, parse_model_response,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
@@ -53,6 +53,7 @@ use tokio_util::sync::CancellationToken;
 mod auth;
 pub mod background_work;
 mod config_bundle;
+mod project_cleanup;
 use background_work::{BackgroundWork, BackgroundWorkLease};
 mod illustration_prompts;
 #[cfg(test)]
@@ -80,6 +81,7 @@ pub struct AppState {
     rewrite_requests: Arc<RewriteRequests>,
     illustration_requests: Arc<RewriteRequests>,
     video_requests: Arc<RewriteRequests>,
+    project_cleanup_wake: Arc<tokio::sync::Notify>,
     sync: Option<Arc<sync::SyncCoordinator>>,
     background_work: Arc<BackgroundWork>,
     web_activity: Option<Arc<web_activity::ActiveRequests>>,
@@ -162,6 +164,7 @@ impl AppState {
             rewrite_requests: Arc::new(RewriteRequests::default()),
             illustration_requests: Arc::new(RewriteRequests::default()),
             video_requests: Arc::new(RewriteRequests::default()),
+            project_cleanup_wake: Arc::new(tokio::sync::Notify::new()),
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
             web_activity: None,
@@ -178,6 +181,7 @@ impl AppState {
             rewrite_requests: Arc::new(RewriteRequests::default()),
             illustration_requests: Arc::new(RewriteRequests::default()),
             video_requests: Arc::new(RewriteRequests::default()),
+            project_cleanup_wake: Arc::new(tokio::sync::Notify::new()),
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
             web_activity: Some(Arc::new(web_activity::ActiveRequests::default())),
@@ -220,6 +224,7 @@ pub fn secure_router_with_secrets(
     let mut state = AppState::with_auth(service, auth);
     state.secrets = secrets;
     videos::resume_after_startup(&state);
+    project_cleanup::start(&state);
     let middleware_state = state.clone();
     base_router()
         .route(
@@ -466,6 +471,10 @@ fn base_router() -> Router<AppState> {
         )
         .route("/api/project-wizard/validate", post(validate_wizard))
         .route("/api/project-wizard/create", post(create_wizard))
+        .route(
+            "/api/project-wizard/created/{draft_id}",
+            get(get_wizard_created),
+        )
         .route("/api/wizard/validate", post(validate_wizard))
         .route("/api/wizard/create", post(create_wizard))
         .route("/api/sources/{source_id}/revisions", post(ingest_source))
@@ -554,6 +563,7 @@ pub fn router_with_background_work(
     state.secrets = secrets;
     state.sync = sync;
     videos::resume_after_startup(&state);
+    project_cleanup::start(&state);
     base_router()
         .with_state(state)
         .layer(middleware::from_fn(native_cors_middleware))
@@ -2766,9 +2776,18 @@ async fn delete_project(
         )
             .into_response();
     };
-    match wizard.storage().delete_project(project_id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => storage_error_response(error).into_response(),
+    let storage = Arc::clone(wizard.storage());
+    match tokio::task::spawn_blocking(move || storage.delete_project(project_id)).await {
+        Ok(Ok(())) => {
+            state.project_cleanup_wake.notify_one();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(error)) => storage_error_response(error).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("项目删除任务中断：{error}")})),
+        )
+            .into_response(),
     }
 }
 async fn get_project_settings(
@@ -4661,14 +4680,29 @@ fn build_project_workspace(
                     .as_ref()
                     .and_then(|run| storage.summary_payload_availability(run.id).ok())
                     .unwrap_or_default();
-                let skipped_chapters = storage
+                let strategy = storage
                     .get_project_settings(project_id)
                     .ok()
                     .and_then(|settings| {
-                        serde_json::from_str::<serde_json::Value>(&settings.strategy_json).ok()
+                        serde_json::from_str::<Value>(&settings.strategy_json).ok()
                     })
-                    .and_then(|strategy| strategy.get("summarySkipChapterIds").cloned())
+                    .unwrap_or_default();
+                let skipped_chapters = strategy
+                    .get("summarySkipChapterIds")
+                    .cloned()
                     .unwrap_or_else(|| json!([]));
+                let intentionally_kept: HashSet<&str> = strategy["rewriteKeepOriginalChapterIds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let skipped_ids: HashSet<&str> = skipped_chapters
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
                 let scene_category_counts = match summary_run.as_ref() {
                     Some(run) => match storage.summary_scene_category_counts(run.id) {
                         Ok(counts) => counts,
@@ -4679,6 +4713,24 @@ fn build_project_workspace(
                 let approved_scene_set = summary_run
                     .as_ref()
                     .and_then(|run| storage.current_approved_scene_set(run.id).ok().flatten());
+                let approved_chapters: HashSet<&str> = approved_scene_set
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|set| &set.scenes)
+                    .map(|scene| scene.chapter_id.as_str())
+                    .collect();
+                let identified_for_rewrite =
+                    |id: &str, task: Option<&renovel_domain::SummaryChapterTask>| {
+                        approved_chapters.contains(id)
+                            || task.is_some_and(|task| {
+                                summary_availability
+                                    .get(&task.id)
+                                    .is_some_and(|available| available.2)
+                                    || scene_category_counts
+                                        .get(&task.id)
+                                        .is_some_and(|counts| !counts.is_empty())
+                            })
+                    };
                 let durable_summary_stage = summary_run
                     .as_ref()
                     .map(|run| run.process_stage.as_str())
@@ -4737,11 +4789,13 @@ fn build_project_workspace(
                         if matches!(stage, 1 | 2 | 3 | 5) {
                             return true;
                         }
+                        if skipped_ids.contains(chapter.id.as_str())
+                            || intentionally_kept.contains(chapter.id.as_str())
+                        {
+                            return false;
+                        }
                         let task = summary_by_chapter.get(chapter.id.as_str()).copied();
-                        let summary_needs_rewrite = task
-                            .and_then(|task| summary_availability.get(&task.id))
-                            .map(|availability| availability.2)
-                            .unwrap_or(false);
+                        let summary_needs_rewrite = identified_for_rewrite(&chapter.id, task);
                         let has_current_rewrite =
                             current_rewrites.get(&chapter.id).is_some_and(|revision| {
                                 revision.split_revision == snapshot.split_revision
@@ -4779,11 +4833,15 @@ fn build_project_workspace(
                     let mut running = 0_u64;
                     let mut pending = 0_u64;
                     for chapter in index.iter() {
-                        let summary_needs_rewrite = summary_by_chapter
-                            .get(chapter.id.as_str())
-                            .and_then(|task| summary_availability.get(&task.id))
-                            .map(|availability| availability.2)
-                            .unwrap_or(false);
+                        if skipped_ids.contains(chapter.id.as_str())
+                            || intentionally_kept.contains(chapter.id.as_str())
+                        {
+                            continue;
+                        }
+                        let summary_needs_rewrite = identified_for_rewrite(
+                            &chapter.id,
+                            summary_by_chapter.get(chapter.id.as_str()).copied(),
+                        );
                         let current = current_rewrites
                             .get(&chapter.id)
                             .filter(|revision| revision.split_revision == snapshot.split_revision);
@@ -5032,11 +5090,10 @@ fn build_project_workspace(
                                     summary_chapter_payload(storage, chapter, query.progress_only)
                                 }
                             });
-                        let summary_needs_rewrite = summary
-                            .as_ref()
-                            .and_then(|value| value.get("needsRewrite"))
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false);
+                        let summary_needs_rewrite = identified_for_rewrite(
+                            &chapter_id, summary_by_chapter.get(chapter_id.as_str()).copied())
+                            || summary.as_ref().and_then(|value| value.get("needsRewrite"))
+                                .and_then(Value::as_bool).unwrap_or(false);
                         let quality_shortfall = current
                             .is_some_and(|revision| revision.quality_status.eq_ignore_ascii_case("too_short"));
                         let checkpoint_needs_rewrite = checkpoint_summary
@@ -5044,7 +5101,10 @@ fn build_project_workspace(
                             .and_then(|value| value.get("failed"))
                             .and_then(serde_json::Value::as_u64)
                             .is_some_and(|failed| failed > 0);
-                        let needs_rewrite = if summary.is_some()
+                        let kept_original = intentionally_kept.contains(chapter_id.as_str());
+                        let needs_rewrite = if kept_original || skipped_ids.contains(chapter_id.as_str()) {
+                            json!(false)
+                        } else if summary.is_some() || summary_needs_rewrite
                             || quality_shortfall
                             || checkpoint_summary.is_some()
                         {
@@ -5083,6 +5143,7 @@ fn build_project_workspace(
                             "sourceHash": node.source_hash,
                             "rewriteTextAvailable": current.is_some(),
                             "needsRewrite": needs_rewrite,
+                            "rewriteKeptOriginal": kept_original,
                             "currentRewrite": current_json,
                             "rewriteScenes": checkpoint_summary,
                             "rewriteFailure": checkpoint_failure,
@@ -7464,7 +7525,9 @@ fn template_error_response(error: TemplateError) -> (StatusCode, Json<serde_json
 fn storage_error_status(error: &renovel_storage::StorageError) -> StatusCode {
     match error {
         renovel_storage::StorageError::InvalidPipelineConfig(message)
-            if message.starts_with("ILLUSTRATION_PROJECT_BUSY:") =>
+            if message.starts_with("ILLUSTRATION_PROJECT_BUSY:")
+                || message.starts_with("VIDEO_PROJECT_BUSY:")
+                || message.starts_with("ILLUSTRATION_ASSET_IN_USE:") =>
         {
             StatusCode::CONFLICT
         }
@@ -7637,9 +7700,42 @@ async fn validate_wizard(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WizardCreatePayload {
+    #[serde(flatten)]
+    draft: ProjectWizardDraft,
+    #[serde(default)]
+    options: runtime_core::ProjectWizardOptions,
+}
+
 async fn create_wizard(
     State(state): State<AppState>,
-    Json(draft): Json<ProjectWizardDraft>,
+    Json(payload): Json<WizardCreatePayload>,
+) -> impl IntoResponse {
+    let Some(wizard) = state.service.wizard().cloned() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"error": "wizard storage is not configured"})),
+        );
+    };
+    match tokio::task::spawn_blocking(move || {
+        wizard.create_with_options(&payload.draft, payload.options)
+    })
+    .await
+    {
+        Ok(Ok(created)) => (StatusCode::CREATED, Json(json!(created))),
+        Ok(Err(error)) => wizard_error_response(error),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("项目创建任务中断：{error}")})),
+        ),
+    }
+}
+
+async fn get_wizard_created(
+    State(state): State<AppState>,
+    Path(draft_id): Path<EntityId>,
 ) -> impl IntoResponse {
     let Some(wizard) = state.service.wizard() else {
         return (
@@ -7647,8 +7743,12 @@ async fn create_wizard(
             Json(json!({"error": "wizard storage is not configured"})),
         );
     };
-    match wizard.create(&draft) {
-        Ok(created) => (StatusCode::CREATED, Json(json!(created))),
+    match wizard.find_created(&format!("renovel-{draft_id}")) {
+        Ok(Some(created)) => (StatusCode::OK, Json(json!(created))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "尚未查到已创建的项目"})),
+        ),
         Err(error) => wizard_error_response(error),
     }
 }
@@ -10600,6 +10700,7 @@ mod tests {
         let mut draft = runtime_core::ProjectWizardService::default_draft(draft_id);
         draft.project_name = "Wizard book".to_owned();
         draft.step = 6;
+        draft.idempotency_key = format!("renovel-{draft_id}");
         draft.source_id = Some(source.id);
         draft.source_revision = Some(1);
         draft.split_revision = Some(1);
@@ -10622,6 +10723,12 @@ mod tests {
             .expect("save response");
         assert_eq!(saved.status(), StatusCode::OK);
 
+        let mut payload = json!(draft);
+        payload["options"] = json!({
+            "exportFormat": "epub",
+            "summaryTemplateDocument": {"summaryPrompt": "created summary prompt"},
+            "rewriteTemplateDocument": {"systemPrompt": "created rewrite prompt"}
+        });
         let created = app
             .clone()
             .oneshot(
@@ -10629,7 +10736,7 @@ mod tests {
                     .method("POST")
                     .uri("/api/project-wizard/create")
                     .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&draft).expect("draft JSON")))
+                    .body(Body::from(payload.to_string()))
                     .expect("create request"),
             )
             .await
@@ -10640,13 +10747,45 @@ mod tests {
             .expect("created body");
         let first: serde_json::Value = serde_json::from_slice(&created_body).expect("created JSON");
 
+        let recovered = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/project-wizard/created/{draft_id}"))
+                    .body(Body::empty())
+                    .expect("recovery request"),
+            )
+            .await
+            .expect("recovery response");
+        assert_eq!(recovered.status(), StatusCode::OK);
+        let recovered_body = to_bytes(recovered.into_body(), usize::MAX)
+            .await
+            .expect("recovery body");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&recovered_body).unwrap(),
+            first
+        );
+        let project_id = first["project"]["id"].as_str().unwrap().parse().unwrap();
+        let settings = storage.get_or_create_project_settings(project_id).unwrap();
+        let strategy: Value = serde_json::from_str(&settings.strategy_json).unwrap();
+        let config: Value = serde_json::from_str(&settings.config_json).unwrap();
+        assert_eq!(config["exportFormat"], "epub");
+        assert_eq!(
+            strategy["summaryTemplateDocument"]["summaryPrompt"],
+            "created summary prompt"
+        );
+        assert_eq!(
+            strategy["templateDocument"]["systemPrompt"],
+            "created rewrite prompt"
+        );
+
         let repeated = app
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/api/project-wizard/create")
                     .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&draft).expect("draft JSON")))
+                    .body(Body::from(payload.to_string()))
                     .expect("repeat request"),
             )
             .await

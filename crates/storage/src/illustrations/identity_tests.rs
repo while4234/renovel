@@ -367,6 +367,7 @@ fn schema_26_merges_legacy_libraries_without_rewriting_frozen_history_and_comple
         b"late-real-output"
     );
     peer.delete_project(project).unwrap();
+    while peer.collect_pending_project_blobs(32).unwrap() == 32 {}
     assert!(
         peer.illustration_character_redirects(project)
             .unwrap()

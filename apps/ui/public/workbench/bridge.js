@@ -234,11 +234,12 @@
 
   function fillTemplateSelect(select, templates, selected, chooseFirst) {
     var promptDefault = select.classList.contains("renovel-illustration-prompt-template");
+    var videoDefault = select.classList.contains("renovel-video-prompt-template");
     selected = String(selected || "");
     while (select.options.length) select.remove(0);
-    if (promptDefault || (!selected && !chooseFirst)) {
+    if (promptDefault || videoDefault || (!selected && !chooseFirst)) {
       var empty = document.createElement("option");
-      empty.value = ""; empty.textContent = promptDefault ? "使用内置生图提示词规则" : "请选择模板";
+      empty.value = ""; empty.textContent = promptDefault ? "使用内置生图提示词规则" : videoDefault ? "通用场景视频" : "请选择模板";
       select.appendChild(empty);
     }
     templates.forEach(function (template) {
@@ -266,7 +267,7 @@
     var generation = roleTemplateGeneration;
     return roleTemplateList().then(function (templates) {
       if (generation !== roleTemplateGeneration) return;
-      var selects = document.querySelectorAll("select.renovel-summary-template, select.renovel-rewrite-template, select.renovel-illustration-prompt-template");
+      var selects = document.querySelectorAll("select.renovel-summary-template, select.renovel-rewrite-template, select.renovel-illustration-prompt-template, select.renovel-video-prompt-template");
       Array.prototype.forEach.call(selects, function (select) {
         // Initial mounting waits for both defaults and the latest catalog. Do
         // not replace that pending binding with the browser's first option.
@@ -464,7 +465,6 @@
             var videoTemplateId = videoPromptTemplate.select.getAttribute("data-template-user-selected") === "true"
               ? videoPromptTemplate.select.value : defaults && defaults.videoPromptTemplateId || "";
             fillTemplateSelect(videoPromptTemplate.select, templates, videoTemplateId, false);
-            if (videoPromptTemplate.select.options.length) videoPromptTemplate.select.options[0].textContent = "通用场景视频";
           }
           if (illustrationPromptTemplate) {
             var promptTemplateId = illustrationPromptTemplate.select.getAttribute("data-template-user-selected") === "true"
@@ -1601,7 +1601,9 @@
     if (typeof item.focus === "function") {
       try { item.focus({ preventScroll: true }); } catch (_) { item.focus(); }
     }
-    mergeReaderAfterChapterChange(currentId && chapterId && currentId === chapterId ? mergeReaderCaptureContentScroll() : null);
+    if (!current?.hasAttribute("data-renovel-reader-vue")) {
+      mergeReaderAfterChapterChange(currentId && chapterId && currentId === chapterId ? mergeReaderCaptureContentScroll() : null);
+    }
     return true;
   }
 
@@ -1730,6 +1732,15 @@
     }
     if (!stageMain || !stageMain.querySelector(".prose-content")) {
       if ((attempt || 0) < 20) {
+        return new Promise(function (resolve) {
+          window.setTimeout(function () { resolve(mergeReaderLoadChapter(index, title, (attempt || 0) + 1)); }, 35);
+        });
+      }
+      return Promise.resolve(false);
+    }
+    if (stageMain.hasAttribute("data-renovel-reader-vue")) {
+      if (stageMain.getAttribute("data-renovel-reader-chapter-id") === chapterId) return Promise.resolve(true);
+      if ((attempt || 0) < 3) {
         return new Promise(function (resolve) {
           window.setTimeout(function () { resolve(mergeReaderLoadChapter(index, title, (attempt || 0) + 1)); }, 35);
         });
@@ -1896,6 +1907,72 @@
     var title = roleText(stageMain.querySelector(".chapter-title"));
     mergeReaderNavigation(contentRoot, title);
     mergeReaderRestoreLastChapter();
+  }
+
+  function liveMergeReader(projectId, chapterId) {
+    var stage = document.querySelector(".stage-main-view[data-renovel-reader-vue]");
+    return stage && stage.getAttribute("data-renovel-reader-vue") === projectId
+      && stage.getAttribute("data-renovel-reader-chapter-id") === chapterId ? stage : null;
+  }
+
+  function readingScroller(prose) {
+    for (var node = prose.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (node.scrollHeight > node.clientHeight && /auto|scroll/.test(window.getComputedStyle(node).overflowY)) return node;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function readingViewportTop(scroller) {
+    var documentScroller = document.scrollingElement || document.documentElement;
+    return scroller === documentScroller ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop;
+  }
+
+  function installVueMergeScroll() {
+    window.__RENOVEL_MERGE_SCROLL__ = {
+      capture: function (projectId, chapterId) {
+        var prose = liveMergeReader(projectId, chapterId)?.querySelector(".prose-content");
+        if (!prose) return null;
+        var scroller = readingScroller(prose);
+        var top = readingViewportTop(scroller);
+        var paragraphs = Array.from(prose.querySelectorAll("p.paragraph"));
+        var ordinal = paragraphs.findIndex(function (paragraph) { return paragraph.getBoundingClientRect().bottom > top; });
+        var paragraph = paragraphs[ordinal];
+        return {
+          text: paragraph?.textContent?.trim().slice(0, 96) || "",
+          ordinal: ordinal,
+          offset: paragraph ? paragraph.getBoundingClientRect().top - top : 0,
+          fraction: scroller.scrollTop / Math.max(1, scroller.scrollHeight - scroller.clientHeight),
+        };
+      },
+      restore: function (projectId, chapterId, position) {
+        var stage = liveMergeReader(projectId, chapterId);
+        window.requestAnimationFrame(function () {
+          var next = liveMergeReader(projectId, chapterId);
+          if (!next || next !== stage && stage?.isConnected) return;
+          if (!position) {
+            mergeReaderResetContentScroll();
+            return;
+          }
+          var prose = next.querySelector(".prose-content");
+          if (!prose) return;
+          var scroller = readingScroller(prose);
+          var paragraphs = Array.from(prose.querySelectorAll("p.paragraph"));
+          var closest = null;
+          var distance = Infinity;
+          if (position.text) paragraphs.forEach(function (paragraph, index) {
+            if (paragraph.textContent.trim().slice(0, 96) === position.text && Math.abs(index - position.ordinal) < distance) {
+              closest = paragraph;
+              distance = Math.abs(index - position.ordinal);
+            }
+          });
+          if (closest) {
+            scroller.scrollTop += closest.getBoundingClientRect().top - readingViewportTop(scroller) - position.offset;
+          } else {
+            scroller.scrollTop = position.fraction * Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          }
+        });
+      },
+    };
   }
 
   // A small explicit navigation adapter for the independent native audio session.
@@ -2249,6 +2326,7 @@
       installSceneAnnotationChapterClicks();
       installMergeReaderChapterClicks();
       installMergeReaderScrollMemory();
+      installVueMergeScroll();
       installListeningReaderAdapter();
       window.addEventListener("hashchange", scheduleSceneAnnotations);
       scheduleSceneAnnotations();

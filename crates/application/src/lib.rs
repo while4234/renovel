@@ -80,7 +80,8 @@ pub use summary::{
 };
 pub use wizard::{
     CreatedProject, FIRST_STEP, LAST_STEP, MAX_CONCURRENCY, MAX_TARGET_CHARACTERS, MIN_CONCURRENCY,
-    MIN_TARGET_CHARACTERS, ProjectWizardError, ProjectWizardService, WizardValidation,
+    MIN_TARGET_CHARACTERS, ProjectWizardError, ProjectWizardOptions, ProjectWizardService,
+    WizardValidation,
 };
 
 use renovel_storage::Storage;

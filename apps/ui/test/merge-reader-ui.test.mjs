@@ -197,7 +197,7 @@ test("legacy chapter navigation fallback keeps illustration order and replaces p
     window.savedReaderScroll = scroll.scrollTop;
   });
   await page.evaluate(() => window.renderFallback({ content: '同章刷新后的正文', source: 'rewrite' }, { id: 'chapter-3', title: '第四章' }));
-  await page.waitForTimeout(220);
+  await page.waitForFunction(() => document.querySelector('.stage-content-scroll')?.scrollTop === window.savedReaderScroll);
   assert.equal(await page.locator('.stage-content-scroll').evaluate(element => element.scrollTop), await page.evaluate(() => window.savedReaderScroll));
 });
 

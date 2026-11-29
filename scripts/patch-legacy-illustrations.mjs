@@ -10,9 +10,12 @@ async function patch(name, changes) {
   for (const [before, after, previous] of changes) {
     const priorMergeShape = source
       .replace('mergeStats=K(null),statsLoading=K(!0),statsError=K(""),a=S', 'mergeStats=K(null),a=S')
-      .replaceAll('disabled:mergeBusy.value||!r.currentProject?.id', 'disabled:mergeBusy.value||!o.value');
+      .replaceAll('disabled:mergeBusy.value||!r.currentProject?.id', 'disabled:mergeBusy.value||!o.value')
+      .replaceAll('disabled:g.deletingProjects[o.value.id],', '')
+      .replaceAll('window.addEventListener("renovel:illustrations:changed",onMergeIllustrationsChanged)', 'window.addEventListener("renovel:illustrations:changed",P)')
+      .replaceAll('window.removeEventListener("renovel:illustrations:changed",onMergeIllustrationsChanged)', 'window.removeEventListener("renovel:illustrations:changed",P)');
     if (source.includes(after) || priorMergeShape.includes(after)) continue;
-    if (before === 'n.value=response.data.content||"";readerSource.value=' && source.includes('const loadMergeIllustrations=async')) continue;
+    if (before === 'n.value=response.data.content||"";readerSource.value=' && (source.includes('const loadMergeIllustrations=async') || source.includes('const loadMergeIllustrationsForChapter=async'))) continue;
     if (previous && source.includes(previous)) { source = source.replace(previous, after); continue; }
     const anchor = (Array.isArray(before) ? before : [before]).find(value => source.includes(value));
     if (!anchor) throw new Error(`Illustration hook anchor missing: ${name}: ${String(before).slice(0,80)}`);

@@ -830,7 +830,7 @@ fn deleted_history_survives_backup_and_offline_sync_and_stale_packages_cannot_re
     storage.delete_image_history(&[selection(&failed)]).unwrap();
     let package = entity(&storage, project);
     let value: Value = serde_json::from_str(package.payload_json.as_deref().unwrap()).unwrap();
-    assert_eq!(value["schemaVersion"], crate::SCHEMA_VERSION);
+    assert_eq!(value["schemaVersion"], 30);
     assert_eq!(
         value["tables"]["illustration_deleted_image_jobs"]
             .as_array()

@@ -1,5 +1,5 @@
 import { generationProgress } from "./batch-progress";
-import { BackgroundVideoJobs } from "./background-video-jobs";
+import { BackgroundVideoJobs, useVideoTaskCounts } from "./background-video-jobs";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { IllustrationBatchOverviewEntry, ImageJobOverviewEntry, ImageJobOverviewResponse } from "@renovel/contracts/illustration";
@@ -43,6 +43,8 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
   const [batchRows, setBatchRows] = useState<IllustrationBatchOverviewEntry[]>([]);
   const [opened, setOpened] = useState(false);
   const [media, setMedia] = useState<MediaTab>("image");
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
   const [error, setError] = useState("");
   const [clearError, setClearError] = useState("");
   const [page, setPage] = useState(1);
@@ -111,7 +113,7 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
       jobs => {
         const visible = jobs.filter(job => !deletedIds.current.has(job.id));
         setError("");
-        setSnapshot(previous => { const next = updateBackgroundJobs(previous, visible, legacyRef.current); return openRef.current && !confirmationRef.current ? { ...next, unreadIds: [] } : next; });
+        setSnapshot(previous => { const next = updateBackgroundJobs(previous, visible, legacyRef.current); return openRef.current && mediaRef.current === "image" && !confirmationRef.current ? { ...next, unreadIds: [] } : next; });
         void migrateLegacy(visible);
       },
       reason => setError(reason instanceof Error ? reason.message : String(reason)),
@@ -157,6 +159,7 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
     else if (confirmation) panel.current?.querySelector<HTMLButtonElement>("[data-notice-cancel]")?.focus();
     else if (opened && media === "image") setSnapshot(previous => ({ ...previous, unreadIds: [] }));
   }, [confirmation, opened, clearing, media]);
+  const videoCounts = useVideoTaskCounts(client, opened && media === "video");
   const activeCount = snapshot.jobs.filter(job => RUNNING_STATUSES.has(job.status)).length;
   const activeBatchCount = batchRows.filter(batch => ["queued", "running", "cancelling"].includes(batch.status)).length;
   const visibleJobs = snapshot.jobs;
@@ -238,7 +241,12 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
   };
   const confirmationCount = confirmation ? confirmation.jobs.length + confirmation.batches.length : 0;
   const confirmationTitle = confirmation ? confirmation.kind === "single" ? "删除这条图片任务通知？" : confirmation.kind === "unsuccessful" ? `清空 ${confirmationCount} 条失败事件通知？` : `${confirmation.kind === "all" ? "清空" : "删除所选"} ${confirmationCount} 条图片任务通知？` : "媒体任务";
-  const triggerLabel = `媒体任务${activeCount + activeBatchCount ? `，${activeCount + activeBatchCount} 项图片任务进行中` : ""}${snapshot.unreadIds.length ? `，${snapshot.unreadIds.length} 项新结果` : ""}`;
+  const imageActive = activeCount + activeBatchCount;
+  const unreadCount = snapshot.unreadIds.length + videoCounts.unread;
+  const badgeCount = unreadCount || imageActive + videoCounts.active;
+  const triggerLabel = "媒体任务" + (imageActive ? "，" + imageActive + " 项图片任务进行中" : "")
+    + (videoCounts.active ? "，" + videoCounts.active + " 项视频任务进行中" : "")
+    + (unreadCount ? "，" + unreadCount + " 项新结果" : "");
   return <div className="renovel-image-tasks">
     {opened ? <div className="ri-background-mask" style={viewport ? { left: viewport.left, top: viewport.top, width: viewport.width, height: viewport.height } : undefined} onMouseDown={event => { if (event.target === event.currentTarget) { if (confirmation) cancelClear(); else closePanel(); } }}><section ref={panel} tabIndex={-1} id="renovel-media-task-panel" className="ri-background-panel" role={confirmation ? "alertdialog" : "dialog"} aria-modal="true" aria-label={confirmation ? "清理图片任务通知确认" : "媒体任务"} onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (confirmation) cancelClear(); else closePanel(); }
@@ -257,7 +265,10 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
         <footer className="ri-background-confirm-actions"><button type="button" data-notice-cancel disabled={clearing} onClick={cancelClear}>取消</button><button type="button" className="ri-background-delete" disabled={clearing} onClick={() => void confirmClear()}>{clearing ? "正在清理…" : "确认清理通知"}</button></footer>
       </> : <>
       <div className="ri-background-tabs" role="tablist" aria-label="媒体任务类型" onKeyDown={handleTabKey}>
-        {(["image", "video"] as const).map(tab => <button key={tab} id={`renovel-media-tab-${tab}`} type="button" role="tab" tabIndex={media === tab ? 0 : -1} aria-selected={media === tab} aria-controls="renovel-media-task-tabpanel" onClick={() => selectMedia(tab)}>{tab === "image" ? "图片任务" : "视频任务"}</button>)}
+        {(["image", "video"] as const).map(tab => <button key={tab} id={`renovel-media-tab-${tab}`} type="button" role="tab" tabIndex={media === tab ? 0 : -1} aria-selected={media === tab} aria-controls="renovel-media-task-tabpanel"
+          aria-description={tab === "video" && (videoCounts.unread || videoCounts.active) ? (videoCounts.unread || videoCounts.active) + (videoCounts.unread ? " 项新结果" : " 项任务进行中") : undefined}
+          onClick={() => selectMedia(tab)}>{tab === "image" ? "图片任务" : "视频任务"}{tab === "video" && (videoCounts.unread || videoCounts.active) > 0
+          ? <span aria-hidden="true" className={videoCounts.unread ? "ri-background-new" : "ri-background-count"}>{Math.min(99, videoCounts.unread || videoCounts.active)}</span> : null}</button>)}
       </div>
       <div className="ri-background-tab-panel" id="renovel-media-task-tabpanel" role="tabpanel" aria-labelledby={`renovel-media-tab-${media}`}>
       {media === "video" ? <BackgroundVideoJobs client={client} onOpenProject={projectId => openWorkspace({ projectId, view: "workspace", initialRecordKind: "video" })} /> : <>
@@ -305,9 +316,9 @@ export function BackgroundJobs({ client, onOpen }: { client: IllustrationClient;
       </>}
     </section></div> : null}
     {navigation ? createPortal(<button ref={trigger} type="button" className="ri-background-trigger" aria-label={triggerLabel} title={triggerLabel} aria-expanded={opened} aria-controls="renovel-media-task-panel" onClick={togglePanel}>
-      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m3 17 5-5 4 4 3-3 6 6" /></svg><span className="ri-background-trigger-label">媒体任务</span>{activeCount + activeBatchCount || snapshot.unreadIds.length ? <span aria-hidden="true" className={snapshot.unreadIds.length ? "ri-background-new" : "ri-background-count"}>{Math.min(99, snapshot.unreadIds.length || activeCount + activeBatchCount)}{(snapshot.unreadIds.length || activeCount + activeBatchCount) > 99 ? "+" : ""}</span> : null}
-     </button>, navigation) : null}
-    <span className="ri-background-sr" role="status" aria-live="polite">{snapshot.unreadIds.length ? `图片任务有 ${snapshot.unreadIds.length} 项新结果` : ""}</span>
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m3 17 5-5 4 4 3-3 6 6" /></svg><span className="ri-background-trigger-label">媒体任务</span>{badgeCount ? <span aria-hidden="true" className={unreadCount ? "ri-background-new" : "ri-background-count"}>{Math.min(99, badgeCount)}{badgeCount > 99 ? "+" : ""}</span> : null}
+    </button>, navigation) : null}
+    <span className="ri-background-sr" role="status" aria-live="polite">{unreadCount ? (snapshot.unreadIds.length ? "图片任务有 " + snapshot.unreadIds.length + " 项新结果" : "") + (videoCounts.unread ? " 视频任务有 " + videoCounts.unread + " 项新结果" : "") : ""}</span>
   </div>;
 }
 import { ImageErrorDetails } from "./image-recovery";

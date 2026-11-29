@@ -8,13 +8,15 @@ use renovel_providers::{
 };
 use renovel_storage::{
     ModelRecord, StorageError,
-    videos::{VideoFrame, VideoJob, VideoJobOverviewPage, VideoPromptDraft},
+    videos::{VideoFrame, VideoJob, VideoJobNotifications, VideoJobOverviewPage, VideoPromptDraft},
 };
 use runtime_core::IllustrationService;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
+#[path = "video_composer.rs"]
+mod composer;
 #[path = "video_execution.rs"]
 mod execution;
 #[path = "video_prompts.rs"]
@@ -26,11 +28,38 @@ type ApiResult<T = Value> = Result<Json<T>, Response>;
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/video-jobs", get(global_jobs))
+        .route("/api/video-jobs/notifications", get(notifications))
         .route(
             "/api/projects/{project_id}/videos/jobs",
             get(list_jobs).post(create_job),
         )
         .route("/api/projects/{project_id}/videos/jobs/{id}", get(get_job))
+        .route(
+            "/api/projects/{project_id}/videos/jobs/{id}/retry",
+            post(composer::retry),
+        )
+        .route(
+            "/api/projects/{project_id}/videos/jobs/{id}/first-frame",
+            get(composer::job_frame),
+        )
+        .route(
+            "/api/projects/{project_id}/videos/composer/drafts",
+            get(composer::list_draft_pairs).post(composer::draft_pair),
+        )
+        .route(
+            "/api/projects/{project_id}/videos/composer/drafts/{id}",
+            axum::routing::patch(composer::save_edited_draft),
+        )
+        .route(
+            "/api/projects/{project_id}/videos/first-frames",
+            get(composer::list_frames)
+                .post(composer::upload)
+                .layer(DefaultBodyLimit::max(linseek_video::MAX_FRAME_BYTES)),
+        )
+        .route(
+            "/api/projects/{project_id}/videos/first-frames/{id}",
+            axum::routing::delete(composer::delete_frame),
+        )
         .route(
             "/api/projects/{project_id}/videos/jobs/{id}/recover",
             post(recover_job),
@@ -64,6 +93,15 @@ pub(super) fn routes() -> Router<AppState> {
 #[derive(Deserialize)]
 struct OverviewQuery {
     page: Option<i64>,
+}
+
+async fn notifications(State(state): State<AppState>) -> ApiResult<VideoJobNotifications> {
+    let storage = storage(&state)?;
+    let result = tokio::task::spawn_blocking(move || storage.video_job_notifications())
+        .await
+        .map_err(|_| invalid("视频任务角标读取失败"))?
+        .map_err(storage_failure)?;
+    Ok(Json(result))
 }
 
 async fn global_jobs(
@@ -114,6 +152,13 @@ struct StartRequest {
     input: SceneInput,
     prompt: String,
     draft_id: Option<EntityId>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum VideoStart {
+    Composer(composer::Start),
+    Legacy(StartRequest),
 }
 
 #[derive(Deserialize)]
@@ -274,18 +319,35 @@ fn current_scene(
         .map_err(|error| problem(StatusCode::NOT_FOUND, error.to_string()))
 }
 
+fn validate_video_specs(duration: u8, ratio: &str) -> Result<(), Response> {
+    if !(5..=15).contains(&duration) || !matches!(ratio, "16:9" | "9:16" | "1:1") {
+        return Err(invalid(
+            "MiniMax H3 包月的视频规格为 480p、5–15 秒和支持的画幅",
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_video_model(
+    storage: &Storage,
+    selected: Option<EntityId>,
+) -> Result<ModelRecord, Response> {
+    let id = selected
+        .or(default_id(&defaults(storage)?, "videoModelId")?)
+        .ok_or_else(|| invalid("请在模型配置中设置默认视频模型"))?;
+    let model = storage.get_model_record(id).map_err(storage_failure)?;
+    if !is_video_model(&model) || model.credential_ref.is_none() {
+        return Err(invalid("请选择已配置项目密钥的 LinSeek 视频模型"));
+    }
+    Ok(model)
+}
+
 fn validate_scene(
     storage: &Arc<Storage>,
     project: EntityId,
     input: &SceneInput,
 ) -> Result<SceneContext, Response> {
-    if !(5..=15).contains(&input.duration_seconds)
-        || !matches!(input.aspect_ratio.as_str(), "16:9" | "9:16" | "1:1")
-    {
-        return Err(invalid(
-            "MiniMax H3 包月的视频规格为 480p、5–15 秒和支持的画幅",
-        ));
-    }
+    validate_video_specs(input.duration_seconds, &input.aspect_ratio)?;
     if input.user_instructions.chars().count() > 8_000 {
         return Err(invalid("生成要求过长，请精简到 8000 字符以内"));
     }
@@ -486,7 +548,7 @@ async fn list_jobs(
     storage.get_project(project).map_err(storage_failure)?;
     let mut jobs = storage.list_video_jobs(project).map_err(storage_failure)?;
     if let Some(scene) = query.scene_id {
-        jobs.retain(|job| job.scene_id == scene);
+        jobs.retain(|job| job.scene_id.as_deref() == Some(scene.as_str()));
     }
     Ok(Json(jobs))
 }
@@ -509,8 +571,12 @@ async fn get_job(
 async fn create_job(
     State(state): State<AppState>,
     Path(project): Path<EntityId>,
-    Json(mut request): Json<StartRequest>,
+    Json(request): Json<VideoStart>,
 ) -> Result<(StatusCode, Json<VideoJob>), Response> {
+    let mut request = match request {
+        VideoStart::Composer(request) => return composer::submit(state, project, request).await,
+        VideoStart::Legacy(request) => request,
+    };
     let storage = storage(&state)?;
     request.prompt = valid_prompt(&request.prompt)?.to_owned();
     let request_json = json!(request);
@@ -521,17 +587,7 @@ async fn create_job(
         return acknowledge_job(state, &request_json, job);
     }
     let context = validate_scene(&storage, project, &request.input)?;
-    let model_id = request
-        .input
-        .video_model_id
-        .or(default_id(&defaults(&storage)?, "videoModelId")?)
-        .ok_or_else(|| invalid("请在模型配置中设置默认视频模型"))?;
-    let model = storage
-        .get_model_record(model_id)
-        .map_err(storage_failure)?;
-    if !is_video_model(&model) || model.credential_ref.is_none() {
-        return Err(invalid("请选择已配置项目密钥的 LinSeek 视频模型"));
-    }
+    let model = resolve_video_model(&storage, request.input.video_model_id)?;
     let draft_snapshot = if let Some(id) = request.draft_id {
         let draft = storage.video_prompt(project, id).map_err(storage_failure)?;
         if draft.input != json!(request.input)
@@ -547,7 +603,7 @@ async fn create_job(
     };
     let job = storage.create_video_job(&VideoJob {
         id: EntityId::new_v4(), project_id: project, request_id: request.request_id,
-        scene_id: request.input.scene_id.clone(), model_id, model_revision: model.model.revision,
+        scene_id: Some(request.input.scene_id.clone()), model_id: Some(model.model.id), model_revision: model.model.revision,
         input: json!({"request":request_json,"snapshot":draft_snapshot,"modelName":model.model.display_name,
             "chapterTitle":context.scene.chapter_title,"categoryName":context.scene.category_name}),
         frame_blob_hash: context.frame.as_ref().map(|frame|frame.hash.clone()),
@@ -563,7 +619,12 @@ fn acknowledge_job(
     request: &Value,
     job: VideoJob,
 ) -> Result<(StatusCode, Json<VideoJob>), Response> {
-    if &job.input["request"] != request {
+    let mut expected = request.clone();
+    if !job.input["composer"].is_null() {
+        // Two windows may submit the same active immutable job concurrently.
+        expected["requestId"] = json!(job.request_id);
+    }
+    if job.input["request"] != expected {
         return Err(conflict("该请求 ID 已绑定不同的视频参数"));
     }
     if job.status == "queued" {
@@ -579,7 +640,7 @@ async fn recover_job(
     let storage = storage(&state)?;
     let mut job = project_job(&storage, project, id)?;
     job.status = match job.status.as_str() {
-        "unknown" => "queued",
+        "unknown" | "frame_unknown" => "queued",
         "paused" if job.provider_request_id.is_some() => "polling",
         "paused" => "queued",
         "download_failed" => "downloading",

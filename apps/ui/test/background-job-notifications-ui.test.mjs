@@ -20,12 +20,13 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BackgroundJobs} from './apps/ui/src/illustrations/background-jobs';
 import {IllustrationClient} from './apps/ui/src/illustrations/client';
+import {VIDEO_JOBS_CHANGED} from './apps/ui/src/illustrations/video-composer';
 import {IMAGE_JOBS_CHANGED_EVENT} from './apps/ui/src/illustrations/background-job-state';
 import {JOB_DISMISSALS_STORAGE_KEY} from './apps/ui/src/illustrations/background-job-dismissals';
 import {jobEventSignature} from './apps/ui/src/illustrations/background-job-dismissals';
 import {applySelection} from './packages/skin/src/apply';
 import {NIGHT_TOKENS} from './packages/skin/src/model';
-const state={calls:[],opened:[],lastRevision:-1,lastJobs:[],videoJobs:[],failStorage:false,writes:0,jobEventSignature};
+const state={calls:[],opened:[],lastRevision:-1,lastJobs:[],videoJobs:[],videoCounts:{activeCount:0,results:[]},failStorage:false,writes:0,jobEventSignature};
 const nativeSetItem=Storage.prototype.setItem;
 Storage.prototype.setItem=function(key,value){
  if(key===JOB_DISMISSALS_STORAGE_KEY){state.writes++;if(state.failStorage)throw new DOMException('Fixture quota failure','QuotaExceededError');}
@@ -35,6 +36,7 @@ const client=new IllustrationClient(async(command,args)=>{
  const {method,path,body}=args;
  state.calls.push({method,path,body});
  if(command!=='illustration_request')throw Error('Unexpected fixture command');
+ if(method==='GET'&&path==='/api/video-jobs/notifications')return state.videoCounts;
  if(method==='GET'&&path.startsWith('/api/video-jobs?page='))return {jobs:state.videoJobs,page:1,totalPages:1};
  if(method==='POST'&&path==='/api/illustration-jobs/delete'){
   const response=await fetch('/fixture-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -47,6 +49,7 @@ const client=new IllustrationClient(async(command,args)=>{
  state.lastJobs=data.jobs;state.lastRevision=data.revision;
  return {jobs:data.jobs};
 },null);
+state.refreshVideo=()=>window.dispatchEvent(new CustomEvent(VIDEO_JOBS_CHANGED));
 state.refresh=()=>window.dispatchEvent(new CustomEvent(IMAGE_JOBS_CHANGED_EVENT));
 state.setTheme=mode=>applySelection(document,{schemaVersion:1,mode,customSkinId:mode==='custom'?'glass':null,updatedAt:1},mode==='custom'?{id:'glass',tone:'dark',tokens:NIGHT_TOKENS}:null);
 window.fixture=state;
@@ -75,7 +78,7 @@ async function render(t, jobs, viewport = { width: 320, height: 740 }) {
       assert.deepEqual(errors, [], 'no React/browser errors');
       const calls = await page.evaluate(() => window.fixture.calls);
       assert.ok(calls.length);
-      assert.ok(calls.every(call => call.method === 'GET' && (call.path === '/api/illustration-jobs' || /^\/api\/video-jobs\?page=\d+$/.test(call.path)) || call.method === 'POST' && call.path === '/api/illustration-jobs/delete'), 'media task center only reads or tombstones image history');
+      assert.ok(calls.every(call => call.method === 'GET' && (call.path === '/api/illustration-jobs' || call.path === '/api/video-jobs/notifications' || /^\/api\/video-jobs\?page=\d+$/.test(call.path)) || call.method === 'POST' && call.path === '/api/illustration-jobs/delete'), 'media task center only reads or tombstones image history');
     } finally { await browser.close(); }
   });
   await page.route(origin + '/**', async route => {
@@ -314,6 +317,31 @@ test('checkboxes participate in the focus trap, Escape cancels confirmation and 
   assert.equal(await page.locator('.ri-background-trigger').evaluate(item => item === document.activeElement), true);
 });
 
+test('video tasks update the closed media badge and keep completion unread until the video tab is opened', { skip: !chromium }, async t => {
+  const { page } = await render(t, []);
+  const background = page.locator('.ri-background-trigger');
+  await page.waitForFunction(() => localStorage.getItem('renovel.video-notifications.v1') !== null);
+  await page.evaluate(() => {
+    window.fixture.videoCounts = { activeCount: 2, results: [] };
+    window.fixture.refreshVideo();
+  });
+  await background.locator('.ri-background-count').waitFor();
+  assert.equal(await background.locator('.ri-background-count').innerText(), '2');
+  await page.evaluate(() => {
+    window.fixture.videoCounts = { activeCount: 1, results: [{ id: 'finished-video', revision: 200 }] };
+    window.fixture.refreshVideo();
+  });
+  await background.locator('.ri-background-new').waitFor();
+  assert.equal(await background.locator('.ri-background-new').innerText(), '1');
+  await openPanel(page);
+  assert.equal(await background.locator('.ri-background-new').count(), 1);
+  const videoTab = page.getByRole('tab', { name: '视频任务', exact: true });
+  assert.equal(await videoTab.locator('.ri-background-new').evaluate(badge => badge.offsetParent === badge.parentElement), true);
+  await videoTab.click();
+  await background.locator('.ri-background-new').waitFor({ state: 'detached' });
+  assert.equal(await background.locator('.ri-background-count').innerText(), '1');
+});
+
 test('media tabs preserve image selection and refresh video progress with a link to project records', { skip: !chromium }, async t => {
   const { page } = await render(t, [job('image-one')]);
   await page.evaluate(() => window.fixture.videoJobs = [{
@@ -325,7 +353,7 @@ test('media tabs preserve image selection and refresh video progress with a link
   const image = panel.getByRole('tab', { name: '图片任务', exact: true });
   const video = panel.getByRole('tab', { name: '视频任务', exact: true });
   assert.equal(await image.getAttribute('aria-selected'), 'true');
-  assert.equal(await page.evaluate(() => window.fixture.calls.some(call => call.path.startsWith('/api/video-jobs'))), false);
+  assert.equal(await page.evaluate(() => window.fixture.calls.some(call => call.path.startsWith('/api/video-jobs?page='))), false);
   await row(page, 'image-one').getByRole('checkbox').check();
   await image.focus();
   await page.keyboard.press('ArrowRight');

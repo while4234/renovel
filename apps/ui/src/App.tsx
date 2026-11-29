@@ -101,6 +101,7 @@ function defaultDraft(id = newId()): WizardDraft {
 }
 async function readJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(url, init);
+  if (response.status === 204) return {} as T;
   const payload = await response.json().catch(() => {
     if (!isNativeRuntime() && response.ok) throw Object.assign(new Error("服务器响应传输不完整，请重试。"), { code: "INCOMPLETE_RESPONSE" });
     return {};

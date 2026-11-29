@@ -26,6 +26,28 @@ test('project loading patches are idempotent and reject changed bundle anchors',
   }
 });
 
+test('the wizard store acknowledges the committed project without parsing or reloading the workspace', async () => {
+  const from = storeSource.indexOf('async createProject(r){');
+  const actionSource = storeSource.slice(from, storeSource.indexOf(',async parseProjectBook(r){', from));
+  const calls = [];
+  const action = new Function('o', 'a', 'return ({' + actionSource + '}).createProject;')(async (command, args) => {
+    calls.push(command);
+    assert.equal(args.data.exportFormat, 'epub');
+    return { success: true, data: { id: 'new-project' } };
+  }, value => value);
+  const store = {
+    loading: false,
+    catalogueRevision: 0,
+    projects: [{ id: 'running-project', status: 'running' }, { id: 'new-project' }],
+    parseProjectBook() { assert.fail('a committed source and split must not be parsed again'); },
+  };
+  assert.equal((await action.call(store, { exportFormat: 'epub' })).id, 'new-project');
+  assert.deepEqual(calls, ['create_project']);
+  assert.deepEqual(store.projects.map(project => project.id), ['running-project', 'new-project']);
+  assert.equal(store.catalogueRevision, 1);
+  assert.equal(store.loading, false);
+});
+
 function deletionMethod(source) {
   const start = source.indexOf('async deleteProject(r){');
   const end = source.indexOf(',clearError()', start);
@@ -33,7 +55,7 @@ function deletionMethod(source) {
   return source.slice(start, end);
 }
 
-test('the retained delete action clears loading and preserves projects on rejected or failed requests', async () => {
+test('the retained delete action isolates the pending project and preserves projects on rejected or failed requests', async () => {
   for (const outcome of ['success', 'denied', 'transport-error']) {
     let settle;
     const pending = new Promise((resolve, reject) => { settle = outcome === 'transport-error' ? reject : resolve; });
@@ -42,12 +64,15 @@ test('the retained delete action clears loading and preserves projects on reject
       async () => ({ usePipelineStore: () => ({ clearProjectState() {} }) }),
       value => value,
     );
-    const store = { loading: false, error: null, projects: [{ id: 'qa' }], currentProject: { id: 'qa' }, currentChapters: [{ id: 'one' }] };
+    const store = { loading: false, deletingProjects: {}, catalogueRevision: 0, error: null, projects: [{ id: 'qa' }], currentProject: { id: 'qa' }, currentChapters: [{ id: 'one' }] };
     const result = action.call(store, 'qa');
-    assert.equal(store.loading, true);
+    assert.equal(store.loading, false);
+    assert.equal(store.deletingProjects.qa, true);
+    assert.equal(await action.call(store, 'qa'), false);
     settle(outcome === 'success' ? { success: true } : outcome === 'denied' ? { success: false, error: { message: '仍有进行中的图片任务' } } : new Error('连接中断'));
     assert.equal(await result, outcome === 'success');
     assert.equal(store.loading, false);
+    assert.equal(store.deletingProjects.qa, undefined);
     assert.equal(store.projects.length, outcome === 'success' ? 0 : 1);
     assert.equal(store.currentChapters.length, outcome === 'success' ? 0 : 1);
     if (outcome !== 'success') assert.match(store.error, /图片任务|连接中断/);
@@ -135,10 +160,10 @@ async function mountProjectList(page) {
     const importPipeline=async()=>({usePipelineStore:()=>({clearProjectState(){}})});
     const action=new Function('o','l','__vite__mapDeps',${JSON.stringify(`return ({${deletionMethod(storeSource)}}).deleteProject;`)})(o,importPipeline,value=>value);
     const project={id:'delete-qa',name:'待删除的验收项目',status:'pending',currentStage:1,updatedAt:'2026-10-24T00:00:00Z',defaultMode:'semi-auto'};
-    const store=Vue.q({projects:[project],loading:false,error:null,currentProject:project,currentChapters:[],fetchProjects:async()=>{},projectById:id=>store.projects.find(p=>p.id===id),deleteProject:action});
+    const store=Vue.q({projects:[project],loading:false,deletingProjects:{},catalogueRevision:0,error:null,currentProject:project,currentChapters:[],fetchProjects:async()=>{},projectById:id=>store.projects.find(p=>p.id===id),deleteProject:action});
     window.projectFixtureStore=store;
     const ft=()=>store,gt=()=>({initEventListeners(){},fetchStatus(){}}),_t={render:()=>null};
-    const Pt={setup:(_,{slots})=>()=>s('div',{class:'test-project-shell'},[s('aside',{},slots.sidebar?.()),...slots.default?.()??[]])};
+    const Pt={setup:(_,{slots})=>()=>s('div',{class:'test-project-shell'},[s('aside',{},[slots.actions?.(),slots.sidebar?.()]),...slots.default?.()??[]])};
     ${body}
     const app=Vue.createApp(Pe);
     app.component('a-spin',Vue.Spin);
@@ -166,21 +191,22 @@ test('actual wizard clears its creation overlay after success or failure and ign
   }
 });
 
-test('actual project delete UI removes masks on all outcomes and never reports rejected deletion as successful', { skip: !chromium }, async t => {
+test('actual project delete UI only marks the selected project as pending and never reports rejected deletion as successful', { skip: !chromium }, async t => {
   for (const outcome of ['denied', 'transport-error', 'success']) {
     const page = await pageFor(t); await mountProjectList(page);
     await page.evaluate(theme => window.setProjectTheme(theme), outcome === 'denied' ? 'light' : outcome === 'transport-error' ? 'dark' : 'custom');
     assert.match(await page.locator('body').innerText(), /待删除的验收项目/, await page.locator('#project-app').innerHTML());
     await page.getByRole('button', { name: '删除', exact: true }).click();
     await page.locator('.arco-modal').getByRole('button', { name: '删除', exact: true }).click();
-    await page.locator('.test-project-shell .arco-spin-mask').first().waitFor();
-    const mask = await page.locator('.test-project-shell .arco-spin-mask').first().evaluate(element => getComputedStyle(element).backgroundColor);
-    const maskAlpha = Number(mask.match(/\/\s*([\d.]+)\)/)?.[1] ?? 1);
-    assert.ok(maskAlpha > 0 && maskAlpha <= 0.33, `the actual Arco mask uses the active translucent skin surface: ${mask}`);
+    const deleting = page.getByRole('button', { name: '删除中…', exact: true });
+    await deleting.waitFor();
+    assert.equal(await deleting.isDisabled(), true);
+    assert.equal(await deleting.getAttribute('aria-busy'), 'true');
+    assert.equal(await page.getByRole('button', { name: '新建工程' }).isEnabled(), true);
+    assert.equal(await page.locator('.test-project-shell .arco-spin-mask').count(), 0);
     assert.equal(await page.evaluate(() => window.projectDeleteCalls), 1);
     await page.evaluate(outcome => window.settleDeletion(outcome), outcome);
-    await page.locator('.test-project-shell .arco-spin-mask').first().waitFor({ state: 'detached' });
-    assert.equal(await page.locator('.test-project-shell .arco-spin-mask').count(), 0);
+    await deleting.waitFor({ state: 'detached' });
     await page.locator('.arco-modal').waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => window.projectFixtureStore.loading), false);
     assert.equal(await page.evaluate(() => window.projectFixtureStore.projects.length), outcome === 'success' ? 0 : 1);

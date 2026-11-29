@@ -161,7 +161,7 @@ pub(super) async fn execute(
     Ok(())
 }
 
-fn client_for_recovery(
+pub(super) fn client_for_recovery(
     state: &AppState,
     job: &ImageGenerationJob,
 ) -> Result<(ImageClient<PlatformSecretStore>, String), String> {
