@@ -2425,3 +2425,7 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows 原安装升级和重开测试通过，原项目 ID 集合一致。Windows 五种尺寸、Android 模拟器五种尺寸和 320×280 矮屏截图见忽略目录 `.codex/acceptance-image/20261130-v2.3.0-video-vision`。Android 签名正式包出现系统更新确认。真机、语音和用户业务验收待测。
 - Windows 安装包 SHA-256 `d3b58549bdf57b4f443c2793dc4a986878017cbb31688e79660f7bba4c133f67`。Android 正式 LITE APK SHA-256 `678b1cd0af0da96956fa684d9bd3a8858bc0b734ba51aac2ee43b6bb53b74b1c`。`release:check` 和 `release:package` 通过。
 - Web 已部署到本机、固定局域网和公网入口。Web 服务 SHA-256 `68fe09e73d7e78138cab02a3868a85c16b441f0a31c3034bf8e40dc53e7d2695`。隔离认证使用同一二进制验证两步请求、重启后登录和配置包。内置浏览器看到实际两处管理口令页，公网首次 502 对应 Cloudflare 边缘连接重建，重连后以 390×844 打开登录页。
+- 应用提交 `20defced185a0381b821432d3ef05c88e8be3229` 已推送并用于双源稳定发布。每站八件附件的匿名下载 SHA-256 及更新发现已通过。[GitHub 发行版](https://github.com/while4234/renovel-releases/releases/tag/v2.3.0) · [Gitee 发行版](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.0) · [应用提交 CI](https://github.com/while4234/renovel/actions/runs/46325163559)
+- 本机 `check:ci` 通过，UI 403 项通过、150 项默认跳过，皮肤 26 项通过，Rust 工作区及构建通过。另执行 47 项浏览器回归，全部通过。
+- Web 部署脚本按内容更新工作台两个脚本的版本链接，并在三个入口核对实际 HTML 链接及两份脚本哈希。再次重启后 Android 模拟器通过固定局域网读取 HTML 和认证状态。此项为 Web 部署工具调整，用已验收的 Windows 和 Android 哈希重新打包校验。
+- 清理 2.1.0 批次的 6 个旧制品，保留 2.3.0、2.2.0、2.1.1。清理候选 183,292,414 字节，D 盘清理后可用 108,785,143,808 字节。

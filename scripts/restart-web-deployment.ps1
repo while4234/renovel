@@ -12,6 +12,28 @@ $lanScript = Join-Path $deployment 'lan-gateway.ps1'
 $lanDirectory = Join-Path $deployment 'lan-gateway'
 $lan = 'http://192.168.1.8:8791'
 $origins = @('http://127.0.0.1:8790', $lan, 'https://renovel.top')
+$workbenchIndex = Join-Path $deployment 'app/ui/workbench/index.html'
+
+function Get-WorkbenchScriptVersions {
+    foreach ($name in 'bridge.js', 'illustrations.js') {
+        $resource = "/workbench/$name"
+        $sha = (Get-FileHash -LiteralPath (Join-Path $deployment "app/ui$resource")).Hash
+        [pscustomobject]@{
+            Resource = $resource
+            Url = $resource + '?v=' + $sha.Substring(0, 16).ToLowerInvariant()
+            Sha256 = $sha
+        }
+    }
+}
+
+function Update-WorkbenchScriptLinks {
+    $index = [IO.File]::ReadAllText($workbenchIndex)
+    foreach ($asset in Get-WorkbenchScriptVersions) {
+        $pattern = '(?<=src=")' + [regex]::Escape($asset.Resource) + '(?:\?[^"]*)?(?=")'
+        $index = [regex]::Replace($index, $pattern, $asset.Url)
+    }
+    [IO.File]::WriteAllText($workbenchIndex, $index, [Text.UTF8Encoding]::new($false))
+}
 
 function Stop-Deployment {
     if ((Get-ScheduledTask -TaskName $task).State -eq 'Running') { Stop-ScheduledTask -TaskName $task }
@@ -28,6 +50,7 @@ function Start-Deployment {
     Copy-Item -LiteralPath (Join-Path $templates 'Caddyfile') -Destination $deployment -Force
     Copy-Item -LiteralPath (Join-Path $templates 'Lan.Caddyfile') -Destination (Join-Path $lanDirectory 'Caddyfile') -Force
     Copy-Item -LiteralPath (Join-Path $templates 'standalone-host.ps1'),(Join-Path $templates 'lan-gateway.ps1') -Destination $deployment -Force
+    Update-WorkbenchScriptLinks
     Start-ScheduledTask -TaskName $task
 }
 
@@ -39,10 +62,9 @@ function Confirm-Deployment {
     $http = [Net.Http.HttpClient]::new($handler)
     $http.Timeout = [TimeSpan]::FromSeconds(5)
     $results = [ordered]@{}
+    $hash = [Security.Cryptography.SHA256]::Create()
     try {
-        $resource = '/workbench/illustrations.js'
-        $expected = (Get-FileHash -LiteralPath (Join-Path $deployment "app/ui$resource")).Hash
-        $hash = [Security.Cryptography.SHA256]::Create()
+        $scripts = @(Get-WorkbenchScriptVersions)
         $deadline = (Get-Date).AddSeconds(120)
         do {
             foreach ($origin in $origins) {
@@ -64,9 +86,15 @@ function Confirm-Deployment {
                     try {
                         if ([int]$models.StatusCode -ne 401) { throw "Expected protected models API, got HTTP $([int]$models.StatusCode)" }
                     } finally { $models.Dispose() }
-                    $bytes = $http.GetByteArrayAsync("$origin${resource}?build=$expected").GetAwaiter().GetResult()
-                    $actual = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '')
-                    if ($actual -ne $expected) { throw 'Served workbench bundle differs from the deployment.' }
+                    $workbench = $http.GetStringAsync("$origin/workbench/index.html").GetAwaiter().GetResult()
+                    foreach ($asset in $scripts) {
+                        if (!$workbench.Contains(('src="' + $asset.Url + '"'))) {
+                            throw "The workbench links to an old version of $($asset.Resource)."
+                        }
+                        $bytes = $http.GetByteArrayAsync($origin + $asset.Url).GetAwaiter().GetResult()
+                        $actual = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '')
+                        if ($actual -ne $asset.Sha256) { throw "Served $($asset.Resource) differs from the deployment." }
+                    }
                     $results[$origin] = 'ready'
                 } catch { $results[$origin] = $_.Exception.GetBaseException().Message }
             }
@@ -75,7 +103,7 @@ function Confirm-Deployment {
         } while ($pending.Count -and (Get-Date) -lt $deadline)
         foreach ($origin in $origins) { Write-Output "$origin $($results[$origin])" }
         if ($pending.Count) { throw "Unverified Web endpoints: $($pending -join ', ')" }
-    } finally { $http.Dispose() }
+    } finally { $hash.Dispose(); $http.Dispose() }
 }
 
 if (!(Test-Path -LiteralPath $hostScript) -or !(Test-Path -LiteralPath $tunnelScript)) {

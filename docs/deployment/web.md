@@ -54,8 +54,11 @@ To update the installed Web artifacts, stop the task and its owned processes
 with `scripts/restart-web-deployment.ps1 -Action Stop`, copy the tested Web
 server and UI into the provisioned deployment, and run the script with
 `-Action Start`. Use `-Action Restart` when only restarting the deployment.
-The verification checks all three deployed URLs, authentication and the
-served workbench bundle checksum. The checkout-only profile below serves
+The launch script updates the deployed workbench HTML to link to the content
+hashes of its bridge and illustration scripts. Returning browsers fetch
+changes using those URLs and retain unchanged scripts in their private cache.
+Verification checks the live HTML, both script checksums and authentication
+on all three deployed origins. The checkout-only profile below serves
 on a separate port and uses separate data.
 
 For a source checkout, the supported LAN profile keeps the authenticated API
