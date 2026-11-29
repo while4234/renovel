@@ -117,7 +117,7 @@ Nt(()=>{statsSequence++;statsInFlight=null;stopStats();window.removeEventListene
         if(!current())return;
         if(!images.success)throw new Error("插图加载失败，已保留正文；请重新选择章节重试。");
         readerHtml.value=images.data.illustratedHtml||"";
-        readerWarning.value=images.data.illustrationWarning||(images.data.unresolvedPlacementIds?.length?"部分插图位置已失效，请在插图工作台重新定位。":"");
+        readerWarning.value=images.data.illustrationWarning||(images.data.unresolvedPlacementIds?.length?"部分插图位置已失效，请在媒体工作台重新定位。":"");
       }catch(error){if(current())readerWarning.value=error.message||"插图加载失败，已保留正文。";}
     };
     void loadMergeIllustrations();
@@ -141,7 +141,7 @@ Nt(()=>{statsSequence++;statsInFlight=null;stopStats();window.removeEventListene
     if(!current())return;
     if(!images.success)throw new Error("插图加载失败，已保留正文；请重新选择章节重试。");
     readerHtml.value=images.data.illustratedHtml||"";
-    readerWarning.value=images.data.illustrationWarning||(images.data.unresolvedPlacementIds?.length?"部分插图位置已失效，请在插图工作台重新定位。":"");
+    readerWarning.value=images.data.illustrationWarning||(images.data.unresolvedPlacementIds?.length?"部分插图位置已失效，请在媒体工作台重新定位。":"");
   }catch(error){if(current())readerWarning.value=error.message||"插图加载失败，已保留正文。";}
 };
 const onMergeIllustrationsChanged=()=>{const chapterId=r.selectedChapter?.id,projectId=r.projectId,sequence=readerSequence.value;if(chapterId)void loadMergeIllustrationsForChapter(chapterId,projectId,sequence);};

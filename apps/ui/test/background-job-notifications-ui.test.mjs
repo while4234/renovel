@@ -25,7 +25,7 @@ import {JOB_DISMISSALS_STORAGE_KEY} from './apps/ui/src/illustrations/background
 import {jobEventSignature} from './apps/ui/src/illustrations/background-job-dismissals';
 import {applySelection} from './packages/skin/src/apply';
 import {NIGHT_TOKENS} from './packages/skin/src/model';
-const state={calls:[],opened:[],lastRevision:-1,lastJobs:[],failStorage:false,writes:0,jobEventSignature};
+const state={calls:[],opened:[],lastRevision:-1,lastJobs:[],videoJobs:[],failStorage:false,writes:0,jobEventSignature};
 const nativeSetItem=Storage.prototype.setItem;
 Storage.prototype.setItem=function(key,value){
  if(key===JOB_DISMISSALS_STORAGE_KEY){state.writes++;if(state.failStorage)throw new DOMException('Fixture quota failure','QuotaExceededError');}
@@ -35,6 +35,7 @@ const client=new IllustrationClient(async(command,args)=>{
  const {method,path,body}=args;
  state.calls.push({method,path,body});
  if(command!=='illustration_request')throw Error('Unexpected fixture command');
+ if(method==='GET'&&path.startsWith('/api/video-jobs?page='))return {jobs:state.videoJobs,page:1,totalPages:1};
  if(method==='POST'&&path==='/api/illustration-jobs/delete'){
   const response=await fetch('/fixture-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!response.ok)throw Error('Fixture persistence failure');
@@ -74,7 +75,7 @@ async function render(t, jobs, viewport = { width: 320, height: 740 }) {
       assert.deepEqual(errors, [], 'no React/browser errors');
       const calls = await page.evaluate(() => window.fixture.calls);
       assert.ok(calls.length);
-      assert.ok(calls.every(call => call.method === 'GET' && call.path === '/api/illustration-jobs' || call.method === 'POST' && call.path === '/api/illustration-jobs/delete'), 'cleanup only reads or tombstones history; no generation or asset mutation');
+      assert.ok(calls.every(call => call.method === 'GET' && (call.path === '/api/illustration-jobs' || /^\/api\/video-jobs\?page=\d+$/.test(call.path)) || call.method === 'POST' && call.path === '/api/illustration-jobs/delete'), 'media task center only reads or tombstones image history');
     } finally { await browser.close(); }
   });
   await page.route(origin + '/**', async route => {
@@ -184,7 +185,7 @@ test('clear all retains queued/sent/running and atomically removes unknown track
   assert.equal(await button(page, '清空全部通知').isDisabled(), true);
   assert.equal(await button(page, '清空失败事件').isDisabled(), true);
   assert.equal(await button(page, '选择当前页').isDisabled(), true);
-  await button(page, '关闭图片任务面板').click();
+  await button(page, '关闭媒体任务面板').click();
   await page.reload();
   await page.waitForFunction(() => window.fixture?.lastRevision === 0);
   assert.equal(await page.locator('.ri-background-new').count(), 0, 'cleared unknown is quiet after reload');
@@ -295,7 +296,7 @@ test('checkboxes participate in the focus trap, Escape cancels confirmation and 
   assert.equal(await checkbox.isChecked(), true);
   await page.keyboard.press('Tab');
   assert.equal(await row(page, 'one').getByRole('button', { name: '查看所属项目图片', exact: true }).evaluate(item => item === document.activeElement), true);
-  const close = button(page, '关闭图片任务面板');
+  const close = button(page, '关闭媒体任务面板');
   await close.focus();
   await page.keyboard.press('Shift+Tab');
   assert.equal(await row(page, 'one').getByRole('button', { name: '删除通知', exact: true }).evaluate(item => item === document.activeElement), true);
@@ -306,11 +307,41 @@ test('checkboxes participate in the focus trap, Escape cancels confirmation and 
   await page.keyboard.press('Escape');
   await page.getByRole('alertdialog').waitFor({ state: 'detached' });
   assert.equal(await noticeStorage(page), null);
-  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '关闭图片任务面板');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '关闭媒体任务面板');
   await page.keyboard.press('Escape');
   await page.getByRole('dialog').waitFor({ state: 'detached' });
   await page.waitForFunction(() => document.activeElement?.classList.contains('ri-background-trigger'));
   assert.equal(await page.locator('.ri-background-trigger').evaluate(item => item === document.activeElement), true);
+});
+
+test('media tabs preserve image selection and refresh video progress with a link to project records', { skip: !chromium }, async t => {
+  const { page } = await render(t, [job('image-one')]);
+  await page.evaluate(() => window.fixture.videoJobs = [{
+    id: 'video-one', projectId: 'project-video', projectName: '视频项目', status: 'waiting_slot',
+    chapterTitle: '第一章', categoryName: '开场', mode: 'i2v', durationSeconds: 12, updatedAt: 100, error: null,
+  }]);
+  await openPanel(page);
+  const panel = page.getByRole('dialog', { name: '媒体任务', exact: true });
+  const image = panel.getByRole('tab', { name: '图片任务', exact: true });
+  const video = panel.getByRole('tab', { name: '视频任务', exact: true });
+  assert.equal(await image.getAttribute('aria-selected'), 'true');
+  assert.equal(await page.evaluate(() => window.fixture.calls.some(call => call.path.startsWith('/api/video-jobs'))), false);
+  await row(page, 'image-one').getByRole('checkbox').check();
+  await image.focus();
+  await page.keyboard.press('ArrowRight');
+  const jobRow = panel.locator('[data-video-job-id="video-one"]');
+  await jobRow.getByText('等待包月名额').waitFor();
+  assert.equal(await video.getAttribute('aria-selected'), 'true');
+  assert.match(await jobRow.innerText(), /第一章.*图生视频.*12 秒/);
+  assert.equal(await panel.getByRole('button', { name: '清空全部通知' }).count(), 0);
+  await page.evaluate(() => window.fixture.videoJobs[0].status = 'downloading');
+  await jobRow.getByText('保存成片').waitFor({ timeout: 8000 });
+  await image.click();
+  assert.equal(await row(page, 'image-one').getByRole('checkbox').isChecked(), true);
+  await video.click();
+  await panel.getByRole('button', { name: '查看所属项目视频' }).click();
+  assert.deepEqual(await page.evaluate(() => window.fixture.opened), [{ projectId: 'project-video', view: 'workspace', initialRecordKind: 'video' }]);
+  await panel.waitFor({ state: 'detached' });
 });
 
 test('320px, landscape and reduced keyboard viewport retain scrollable cleanup and confirmation in all three themes', { skip: !chromium }, async t => {

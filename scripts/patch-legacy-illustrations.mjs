@@ -6,6 +6,7 @@ async function patch(name, changes) {
   const file = path.join(root, "apps/ui/public/workbench/assets", name);
   let source = await readFile(file, "utf8");
   const original = source;
+  source = source.replaceAll("插图工作台", "媒体工作台");
   for (const [before, after, previous] of changes) {
     const priorMergeShape = source
       .replace('mergeStats=K(null),statsLoading=K(!0),statsError=K(""),a=S', 'mergeStats=K(null),a=S')
@@ -28,9 +29,9 @@ await patch("ProjectList-R3GfWTol.js", [
   ['s("div",oe,[s("button",{class:"m-btn primary"', 's("div",oe,[s("button",{class:"m-btn ghost",onClick:()=>window.__RENOVEL_ILLUSTRATIONS__?.open({projectId:o.value.id,view:"cover"})},"编辑封面"),s("button",{class:"m-btn primary"'],
 ]);
 await patch("Progress-DLX7DR-T.js", [
-  ['e("div",Nc,[h.value?', 'e("div",Nc,[!h.value?e("button",{type:"button",class:"header-action-btn renovel-illustration-entry",onClick:()=>window.__RENOVEL_ILLUSTRATIONS__?.open({projectId:l.value,view:"workspace"})},"插图工作台"):null,h.value?'],
+  ['e("div",Nc,[h.value?', 'e("div",Nc,[!h.value?e("button",{type:"button",class:"header-action-btn renovel-illustration-entry",onClick:()=>window.__RENOVEL_ILLUSTRATIONS__?.open({projectId:l.value,view:"workspace"})},"媒体工作台"):null,h.value?'],
   ['readerSequence=K(0),readerSource=K("original")', 'readerHtml=K(""),readerWarning=K(""),readerSequence=K(0),readerSource=K("original")'],
-  ['n.value=response.data.content||"";readerSource.value=', 'n.value=response.data.content||"";readerHtml.value=response.data.illustratedHtml||"";readerWarning.value=response.data.unresolvedPlacementIds?.length?"部分插图位置已失效，请在插图工作台重新定位。":"";readerSource.value='],
+  ['n.value=response.data.content||"";readerSource.value=', 'n.value=response.data.content||"";readerHtml.value=response.data.illustratedHtml||"";readerWarning.value=response.data.unresolvedPlacementIds?.length?"部分插图位置已失效，请在媒体工作台重新定位。":"";readerSource.value='],
   ['b()?(p(),w("div",bn,[(p(!0),w(ne,null,de(y.value,(R,v)=>(p(),w("p",{key:v,class:"paragraph"},O(R),1))),128))]))', 'b()?(p(),w("div",bn,[readerWarning.value?(p(),w("p",{key:0,class:"renovel-illustration-warning",role:"status"},O(readerWarning.value),1)):U("",!0),readerHtml.value?(p(),w("div",{key:1,class:"renovel-illustrated-reader",innerHTML:readerHtml.value},null,8,["innerHTML"])):(p(!0),w(ne,{key:2},de(y.value,(R,v)=>(p(),w("p",{key:v,class:"paragraph"},O(R),1))),128))]))', 'b()?(p(),w("div",bn,[readerWarning.value?e("p",{class:"renovel-illustration-warning",role:"status"},readerWarning.value):null,readerHtml.value?e("div",{class:"renovel-illustrated-reader",innerHTML:readerHtml.value}):(p(!0),w(ne,null,de(y.value,(R,v)=>(p(),w("p",{key:v,class:"paragraph"},O(R),1))),128))]))'],
   ['window.addEventListener("pipeline-stage-complete",F)', 'window.addEventListener("pipeline-stage-complete",F),window.addEventListener("renovel:illustrations:changed",P)'],
   ['window.removeEventListener("pipeline-stage-complete",F)', 'window.removeEventListener("pipeline-stage-complete",F),window.removeEventListener("renovel:illustrations:changed",P)'],

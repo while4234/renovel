@@ -101,7 +101,7 @@ async function deleteGlobal(page,id){
  await globalRow(page,id).getByRole('button',{name:'删除通知',exact:true}).click();
  await button(page,'确认清理通知').click();
  await page.getByRole('alertdialog').waitFor({state:'detached'});
- await button(page,'关闭图片任务面板').click();
+ await button(page,'关闭媒体任务面板').click();
 }
 async function openHistory(page){await button(page,'历史提示词').click();await page.locator('.ri-prompt-history').waitFor()}
 async function loadDraft(page,id){await openHistory(page);await page.locator('.ri-prompt-history article').filter({has:page.locator('p.ri-hint',{hasText:'提示词-'+id+'…'})}).getByRole('button',{name:'载入此版',exact:true}).click()}
@@ -169,7 +169,7 @@ test('abandon removes unknown from both views immediately and preserves the shar
  assert.match(await dialog.innerText(),/项目生成记录.*不代表上游停止/);
  await dialog.getByRole('checkbox').check();await button(page,'确认放弃追踪').click();await dialog.waitFor({state:'detached'});
  assert.equal(await projectRow(page,'job-unknown').count(),0);
- await page.locator('.ri-background-trigger').click();assert.equal(await globalRow(page,'job-unknown').count(),0);await button(page,'关闭图片任务面板').click();
+ await page.locator('.ri-background-trigger').click();assert.equal(await globalRow(page,'job-unknown').count(),0);await button(page,'关闭媒体任务面板').click();
  await button(page,'角色立绘').click();await openHistory(page);assert.equal(await page.locator('.ri-prompt-history p.ri-hint').filter({hasText:'提示词-shared…'}).count(),1);
 });
 
@@ -187,7 +187,7 @@ test('pending persistent deletion keeps focus in confirmation and ignores repeat
  await page.locator('.ri-background-trigger').click();await globalRow(page,'job-a').getByRole('button',{name:'删除通知',exact:true}).click();
  await button(page,'确认清理通知').evaluate(button=>{button.click();button.click()});
  await page.waitForFunction(()=>window.fixture.heldDelete.length===1);
- await page.waitForFunction(()=>document.activeElement?.id==='renovel-image-task-panel');
+ await page.waitForFunction(()=>document.activeElement?.id==='renovel-media-task-panel');
  await page.keyboard.press('Tab');assert.equal(await page.getByRole('alertdialog').evaluate(el=>el===document.activeElement),true);
  await page.keyboard.press('Escape');assert.equal(await page.getByRole('alertdialog').count(),1);
  assert.equal(await page.evaluate(()=>window.fixture.deletedJobs.has('job-a')),false);
@@ -200,7 +200,7 @@ test('a server commit failure changes neither project history nor a loaded promp
  const page=await render(t);await loadDraft(page,'draft-a');
  await page.evaluate(()=>{window.fixture.failDelete=true});
  await page.locator('.ri-background-trigger').click();await globalRow(page,'job-a').getByRole('button',{name:'删除通知',exact:true}).click();await button(page,'确认清理通知').click();
- await page.getByRole('alert').filter({hasText:'清理未完成'}).waitFor();await button(page,'取消').click();await button(page,'关闭图片任务面板').click();
+ await page.getByRole('alert').filter({hasText:'清理未完成'}).waitFor();await button(page,'取消').click();await button(page,'关闭媒体任务面板').click();
  assert.equal(await promptField(page).inputValue(),'提示词-draft-a');
  await page.evaluate(()=>{window.fixture.failDelete=false});
  await page.locator('.ri-background-trigger').click();await globalRow(page,'job-a').getByRole('button',{name:'删除通知',exact:true}).click();
@@ -208,5 +208,5 @@ test('a server commit failure changes neither project history nor a loaded promp
  await button(page,'确认清理通知').click();await page.getByRole('alertdialog').waitFor({state:'detached'});
  await page.waitForFunction(()=>document.querySelector('.ri-background-list [data-job-id="job-a"] [data-status="running"]'));
  assert.equal(await globalRow(page,'job-a').getByRole('checkbox').isDisabled(),true);
- await button(page,'关闭图片任务面板').click();assert.equal(await promptField(page).inputValue(),'提示词-draft-a');
+ await button(page,'关闭媒体任务面板').click();assert.equal(await promptField(page).inputValue(),'提示词-draft-a');
 });

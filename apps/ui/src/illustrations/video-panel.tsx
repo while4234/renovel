@@ -4,6 +4,7 @@ import { AssetImage, Empty, Notice, Pager } from "./components";
 import { ImageStyleSelector, PromptModelSelector } from "./generation-settings";
 import type { IllustrationClient } from "./client";
 import type { Scene, StyleId, Workspace } from "./types";
+import { VideoPlayer } from "./video-player";
 
 type Mode = "t2v" | "i2v";
 type Frame = { kind: "scene_asset" | "upload"; id: string };
@@ -21,7 +22,7 @@ type VideoJob = {
 type Choice = { id: string; name: string; modelKind?: string; provider?: string };
 type Defaults = { videoModelId?: string; videoPromptTemplateId?: string };
 
-const labels: Record<string, string> = {
+export const VIDEO_JOB_LABELS: Record<string, string> = {
   queued: "等待提交", uploading: "上传首帧", waiting_slot: "等待包月名额", submitting: "提交中",
   polling: "LinSeek 排队或生成中", downloading: "保存成片", succeeded: "已完成",
   failed: "生成失败", cancelled: "已取消", unknown: "提交结果待核对", paused: "待恢复",
@@ -288,7 +289,7 @@ export function VideoRecords({ client, project, sceneId, refresh = 0, assetsOnly
     {!visible.length && <Empty title={assetsOnly ? "暂无已保存视频" : "暂无视频任务"}>场景视频生成后会显示在这里。</Empty>}
     {visible.slice((currentPage-1)*5,currentPage*5).map(job => <article className="ri-video-job" key={job.id}>
       <strong>{job.input.chapterTitle ?? "场景视频"}{job.input.categoryName ? " · " + job.input.categoryName : ""}</strong>
-      <p className="ri-hint">{labels[job.status] ?? job.status} · {job.input.request.input.durationSeconds} 秒 · {job.input.request.input.aspectRatio} · 480p</p>
+      <p className="ri-hint">{VIDEO_JOB_LABELS[job.status] ?? job.status} · {job.input.request.input.durationSeconds} 秒 · {job.input.request.input.aspectRatio} · 480p</p>
       {job.error && <Notice error>{job.error}{job.providerRequestId ? " · " + job.providerRequestId : ""}</Notice>}
       <div className="ri-actions">
         {job.blobHash && <><button type="button" disabled={Boolean(pending)} onClick={() => void action(job, async () => {
@@ -303,9 +304,7 @@ export function VideoRecords({ client, project, sceneId, refresh = 0, assetsOnly
         {onReuse && <button type="button" onClick={() => onReuse(job)}>复用提示词</button>}
         {onOpenScene && <button type="button" onClick={() => onOpenScene(job.sceneId, { input:job.input.request.input,prompt:job.input.request.prompt })}>打开场景</button>}
       </div>
-      {selected?.id === job.id && <div className="ri-video-player"><video src={selected.url} controls playsInline preload="metadata" onError={() => setError("无法播放视频，可以尝试下载成片。")} />
-        <button type="button" onClick={() => setSelected(null)}>关闭播放</button>
-      </div>}
+      {selected?.id === job.id && <VideoPlayer src={selected.url} onClose={() => setSelected(null)} onError={() => setError("无法播放视频，可以尝试下载成片。")} />}
     </article>)}
     {pages > 1 && <Pager page={currentPage} totalPages={pages} total={visible.length} onChange={setPage} />}
   </section>;

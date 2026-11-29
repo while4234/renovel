@@ -133,5 +133,25 @@
 .ri-video-job { border: 1px solid var(--border-color); border-radius: .5rem; padding: .75rem; overflow-wrap: anywhere; }
 .ri-video-player { display: grid; gap: .5rem; margin-top: .75rem; justify-items: start; }
 .ri-video-player video { width: min(100%, 50rem); max-height: min(55vh, 30rem); }
+.ri-video-player video::-webkit-media-controls-fullscreen-button { display: none; }
+.ri-video-player-dialog[open] { position: static; width: 100%; max-width: none; margin: 0; border: 0; padding: 0; background: transparent; color: inherit; }
+:root:has(.ri-video-player:fullscreen, .ri-video-player-dialog[data-expanded="true"]) {
+  overflow: hidden !important; scrollbar-gutter: auto;
+}
+.ri-video-player-dialog[data-expanded="true"] {
+  position: fixed; inset: 0; z-index: 1500; width: 100%; height: 100%; max-width: none; max-height: none;
+  box-sizing: border-box; overflow: hidden; background: var(--bg-base);
+}
+.ri-video-player-dialog::backdrop { background: var(--overlay-backdrop); }
+.ri-video-player:fullscreen, .ri-video-player-dialog[data-expanded="true"] .ri-video-player {
+  display: grid; grid-template-rows: auto minmax(0, 1fr); justify-items: center;
+  width: 100%; height: 100%; margin: 0; box-sizing: border-box;
+  padding: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+  background: var(--bg-base); color: var(--text-primary);
+}
+.ri-video-player:fullscreen video, .ri-video-player-dialog[data-expanded="true"] video {
+  display: block; width: 100%; height: 100%; max-height: none; min-height: 0; object-fit: contain;
+}
+.ri-video-player-actions { justify-content: center; }
 @media (max-width: 768px) { .ri-video-specs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 360px) { .ri-video-specs { grid-template-columns: minmax(0, 1fr); } }

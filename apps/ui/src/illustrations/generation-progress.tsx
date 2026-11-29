@@ -22,6 +22,6 @@ export function GenerationProgress({ jobs, submitting, title }: { jobs: ImageJob
       {job.error ? <p className="ri-progress-error">{job.error}</p> : null}
       <ImageErrorDetails value={imageJobDiagnostic(job)} />
     </div>)}
-    {active.length ? <p>关闭面板、阅读正文或切换项目不会中断生成。可在导航中的“图片任务”查看各项目进度。</p> : null}
+    {active.length ? <p>关闭面板、阅读正文或切换项目后，生成会继续。可在“媒体任务”的“图片任务”页查看各项目进度。</p> : null}
   </section>;
 }

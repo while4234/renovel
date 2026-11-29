@@ -10,13 +10,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 async function load(file) {
   const result = await build({ absWorkingDir: root, entryPoints: [file], bundle: true, format: "esm", platform: "node", packages: "external", write: false });
-  // File-backed module resolution is needed by React, but pure modules can use data URLs.
-  let source = result.outputFiles[0].text;
-  source = source.replace(/from "react"/g, `from ${JSON.stringify(new URL("../node_modules/react/index.js", import.meta.url).href)}`);
-  source = source.replace(/from "react\/jsx-runtime"/g, `from ${JSON.stringify(new URL("../node_modules/react/jsx-runtime.js", import.meta.url).href)}`);
-  source = source.replace(/from "react-dom"/g, `from ${JSON.stringify(new URL("../../../node_modules/react-dom/index.js", import.meta.url).href)}`);
-  // npm workspaces normally hoist React to the repository node_modules directory.
-  source = source.replaceAll(new URL("../node_modules/react/", import.meta.url).href, new URL("../../../node_modules/react/", import.meta.url).href);
+  // Data URLs have no package resolution base for external imports.
+  const source = result.outputFiles[0].text.replace(
+    /from "(react(?:\/jsx-runtime)?|react-dom|@tauri-apps\/api\/(?:core|event))"/g,
+    (_, specifier) => `from ${JSON.stringify(import.meta.resolve(specifier))}`,
+  );
   return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 }
 const state = await load("apps/ui/src/illustrations/state.ts");

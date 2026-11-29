@@ -1685,7 +1685,7 @@
       var warning = document.createElement("p");
       warning.className = "renovel-illustration-warning";
       warning.setAttribute("role", "status");
-      warning.textContent = "部分插图位置已失效，请在插图工作台重新定位。";
+      warning.textContent = "部分插图位置已失效，请在媒体工作台重新定位。";
       prose.insertBefore(warning, prose.firstChild);
     }
     var title = String(data.title || mergeReaderChapterTitle(chapter) || "").trim();

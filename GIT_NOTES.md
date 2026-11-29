@@ -1,3 +1,11 @@
+# 2026-11-29 — 2.0.0 媒体任务和全屏播放
+
+- 「媒体任务」提供跨项目的图片和视频任务页签。项目入口和界面标题统一使用「媒体工作台」。全屏按钮位于视频上方，三端切换时保留播放进度。
+- Windows 轻量签名安装包已升级原安装，87 个项目保留。已观察 1280×800 的媒体任务及项目观看和 2560×1440 全屏。用户确认最终版手动验收通过，其他窗口尺寸未逐项采集。安装包 SHA-256 `f60f96a493ac7bd57201c4d2556206a16148636867b635ea50aebe1b962f3d4b`。
+- Android 已安装模拟器 UI 验收包，五种尺寸已采集。横屏和竖屏实际触控进入并退出全屏，保留原视频和播放进度。正式包的系统升级确认通过并取消。正式包 SHA-256 `805dbdc3881e6e730d7f3459502cf73d401c3a11cdab8534a1bfdea57bfa5b27`，模拟器验收包 SHA-256 `a8e262e95fcaea6a0da911377284b60af9343e146146ec9528f316bf3efe0a91`。手机安装和业务验收由用户验证。
+- 本地 Web 已部署最终静态文件。认证测试数据验证任务状态、两种浏览器视口的全屏和退出及 Range 读取。指定 Web 项目等待管理口令登录。
+- `release:check` 与 51 项插图单测、4 项实际浏览器全屏回归通过。完整 `check:ci` 与精确提交 CI 待完成。截图和回执在 `.codex/acceptance-image/20261129-v2.0.0-media-tasks/`。
+
 # 2026-11-29 — 1.0.21 场景视频验收
 
 - 场景视频支持 LinSeek MiniMax H3 480p 包月文生视频和首帧图生视频，具备独立的模型、模板、提示词历史和任务记录。数据库迁移至 schema 30。模板前置与后置包围内置系统规则，所选时长、本次要求和模板通用改写进入用户消息。
@@ -8,7 +16,7 @@
 - 按用户要求清除独立构建。验收清理保留最近三个制品批次，另回收 105,368,636 字节旧制品。
 - 源码提交 `500b4fef944ada7468c8357e227f523bea04b4e8` 已推送 GitHub `main`，精确提交 CI 全部通过。[CI 记录](https://github.com/while4234/renovel/actions/runs/46222635967)
 - GitHub 已发布 1.0.21 稳定版。八个匿名下载附件的 SHA-256 均一致，Windows 和 Android 更新清单都指向 1.0.21，Android versionCode 为 `1000021`。[GitHub 发行版](https://github.com/while4234/renovel-releases/releases/tag/v1.0.21)
-- Gitee 返回 HTTP 400，仓库附件已触发 1 GB 配额。1.0.21 保持零附件预发布，Gitee 稳定更新仍为 1.0.20。待有 45,573,616 字节可用空间后重试同一套已校验制品。[Gitee 附件配额说明](https://help.gitee.com/repository/release/create)
+- 按用户要求删除 Gitee 早于 1.0.20 的 23 个发行版。183 个历史附件均在 GitHub 有对应归档。清理后 1.0.21 已发布到 Gitee，匿名下载哈希与 GitHub 一致。该次清理后保留 1.0.20 和 1.0.21 两个稳定版。[Gitee 发行版](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v1.0.21)
 
 # 2026-11-15 — Android 1.0.19 rewrite queue release
 

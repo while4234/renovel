@@ -25,7 +25,7 @@ export function normalizeWorkspace(raw: unknown): Workspace {
   const value = asRecord(payload.workspace ?? payload);
   const page = asRecord(value.characters);
   const recovery = asRecord(value.identityRecovery);
-  return { projectName: String(value.projectName ?? asRecord(value.project).name ?? "插图工作台"),
+  return { projectName: String(value.projectName ?? asRecord(value.project).name ?? "媒体工作台"),
     characters: { items: array(page.items) as CharacterPage["items"], page: Number(page.page ?? 1), pageSize: 5,
       total: Number(page.total ?? 0), totalPages: Math.max(1, Number(page.totalPages ?? 1)), summarizedChapters: Number(page.summarizedChapters ?? 0) },
     characterIndex: array(value.characterIndex) as Workspace["characterIndex"],

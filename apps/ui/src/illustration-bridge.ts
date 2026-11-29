@@ -8,7 +8,7 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 /** Restrict the iframe's generic illustration adapter to this feature's routes. */
 export function illustrationApiPath(value: unknown): string {
   const path = String(value ?? "");
-  if (!/^\/api\/(illustration-(?:capabilities|jobs(?:\/delete)?)(?:\?|$)|projects\/[a-f0-9-]+\/(illustrations(?:\/|\?|$)|illustration-prompt-drafts(?:\/|\?|$)|illustration-batches(?:\/|\?|$)|videos(?:\/|\?|$)))/i.test(path)
+  if (!/^\/api\/(illustration-(?:capabilities|jobs(?:\/delete)?)(?:\?|$)|video-jobs(?:\?|$)|projects\/[a-f0-9-]+\/(illustrations(?:\/|\?|$)|illustration-prompt-drafts(?:\/|\?|$)|illustration-batches(?:\/|\?|$)|videos(?:\/|\?|$)))/i.test(path)
     || /[\\#]/.test(path) || /%2f|%5c|%2e|\.\./i.test(path)) throw new Error("无效的插图接口路径");
   return path;
 }

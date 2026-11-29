@@ -32,11 +32,11 @@ test("shell navigation leaves illustration panels immediately, including the alr
   await page.addScriptTag({content:bundle.outputFiles[0].text});
   for(const label of ['我的项目','模型配置','提示词配置']){
     await page.evaluate(()=>window.__RENOVEL_ILLUSTRATIONS__.open({projectId:'qa',view:'workspace'}));
-    await page.getByRole('dialog',{name:'插图工作台',exact:true}).waitFor();
+    await page.getByRole('dialog',{name:'媒体工作台',exact:true}).waitFor();
     assert.equal(await page.locator('.main-container').evaluate(element=>element.inert),true);
     assert.equal(await page.getByRole('link',{name:label,exact:true}).count(),1,await page.locator('body').evaluate(body=>body.outerHTML));
     await page.getByRole('link',{name:label,exact:true}).click();
-    await page.getByRole('dialog',{name:'插图工作台',exact:true}).waitFor({state:'detached'});
+    await page.getByRole('dialog',{name:'媒体工作台',exact:true}).waitFor({state:'detached'});
     assert.equal(await page.locator('.main-container').evaluate(element=>element.inert),false);
   }
   assert.equal(await page.evaluate(()=>window.requests.some(call=>call.method&&call.method!=='GET')),false);

@@ -99,6 +99,31 @@ pub struct VideoJob {
 }
 
 const JOB_COLUMNS: &str = "id,project_id,scene_id,request_id,input_json,model_id,model_revision,frame_blob_hash,frame_mime_type,status,provider_project_id,provider_frame_id,provider_request_id,blob_hash,error,revision,created_at,updated_at";
+const ACTIVE_STATUSES: &str =
+    "('queued','uploading','waiting_slot','submitting','polling','downloading')";
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoJobOverview {
+    pub id: EntityId,
+    pub project_id: EntityId,
+    pub project_name: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub updated_at: i64,
+    pub chapter_title: Option<String>,
+    pub category_name: Option<String>,
+    pub mode: Option<String>,
+    pub duration_seconds: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoJobOverviewPage {
+    pub jobs: Vec<VideoJobOverview>,
+    pub page: i64,
+    pub total_pages: i64,
+}
 
 impl Storage {
     pub fn save_video_frame(
@@ -236,10 +261,51 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?)
     }
 
+    pub fn video_job_overview(
+        &self,
+        requested_page: i64,
+    ) -> Result<VideoJobOverviewPage, StorageError> {
+        const PAGE_SIZE: i64 = 10;
+        let connection = self.lock()?;
+        let total: i64 =
+            connection.query_row("SELECT COUNT(*) FROM video_jobs", [], |row| row.get(0))?;
+        let total_pages = 1 + (total - 1).max(0) / PAGE_SIZE;
+        let page = requested_page.clamp(1, total_pages);
+        let mut statement = connection.prepare(&format!(
+            "SELECT job.id,job.project_id,projects.name,job.status,job.error,job.updated_at,job.input_json
+             FROM video_jobs job JOIN projects ON projects.id=job.project_id
+             ORDER BY (job.status IN {ACTIVE_STATUSES}) DESC,job.created_at DESC,job.rowid DESC
+             LIMIT ?1 OFFSET ?2"
+        ))?;
+        let jobs = statement
+            .query_map(params![PAGE_SIZE, (page - 1) * PAGE_SIZE], |row| {
+                let input = read_json(row, 6)?;
+                let spec = &input["request"]["input"];
+                Ok(VideoJobOverview {
+                    id: parse_id_value(row.get(0)?)?,
+                    project_id: parse_id_value(row.get(1)?)?,
+                    project_name: row.get(2)?,
+                    status: row.get(3)?,
+                    error: row.get(4)?,
+                    updated_at: row.get(5)?,
+                    chapter_title: input["chapterTitle"].as_str().map(str::to_owned),
+                    category_name: input["categoryName"].as_str().map(str::to_owned),
+                    mode: spec["mode"].as_str().map(str::to_owned),
+                    duration_seconds: spec["durationSeconds"].as_u64(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(VideoJobOverviewPage {
+            jobs,
+            page,
+            total_pages,
+        })
+    }
+
     pub fn resumable_video_jobs(&self) -> Result<Vec<VideoJob>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE status IN ('queued','uploading','waiting_slot','submitting','polling','downloading') ORDER BY created_at"),
+            &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE status IN {ACTIVE_STATUSES} ORDER BY created_at"),
         )?;
         Ok(statement
             .query_map([], video_job_from_row)?
@@ -366,4 +432,60 @@ fn video_job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VideoJob> {
         created_at: row.get(16)?,
         updated_at: row.get(17)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_reads_across_projects_with_active_tasks_first_and_bounded_pages() {
+        let fixture = tempfile::tempdir().unwrap();
+        let storage =
+            Storage::open(fixture.path().join("data.db"), fixture.path().join("blobs")).unwrap();
+        let projects = [
+            storage.create_project("First project").unwrap(),
+            storage.create_project("Second project").unwrap(),
+        ];
+        let model = EntityId::new_v4();
+        let input = serde_json::json!({
+            "chapterTitle": "Chapter one", "categoryName": "Opening",
+            "request": { "prompt": "Unlisted prompt", "input": { "mode": "i2v", "durationSeconds": 12 } }
+        });
+        let ids = (0..11).map(|_| EntityId::new_v4()).collect::<Vec<_>>();
+        {
+            let connection = storage.lock().unwrap();
+            for (index, id) in ids.iter().enumerate() {
+                let status = if index == 0 { "waiting_slot" } else { "failed" };
+                connection.execute(
+                    "INSERT INTO video_jobs(id,project_id,scene_id,request_id,input_json,model_id,model_revision,status,revision,created_at,updated_at)
+                     VALUES (?1,?2,'scene1',?3,?4,?5,1,?6,1,?7,?7)",
+                    params![id.to_string(), projects[index % 2].id.to_string(), EntityId::new_v4().to_string(), input.to_string(), model.to_string(), status, index as i64],
+                ).unwrap();
+            }
+        }
+
+        let first = storage.video_job_overview(0).unwrap();
+        assert_eq!(
+            (first.page, first.total_pages, first.jobs.len()),
+            (1, 2, 10)
+        );
+        assert_eq!(first.jobs[0].id, ids[0]);
+        assert_eq!(first.jobs[0].project_name, "First project");
+        assert_eq!(first.jobs[0].mode.as_deref(), Some("i2v"));
+        assert_eq!(first.jobs[0].duration_seconds, Some(12));
+        assert!(
+            first
+                .jobs
+                .iter()
+                .any(|row| row.project_id == projects[1].id)
+        );
+        let encoded = serde_json::to_value(&first.jobs[0]).unwrap();
+        assert!(encoded.get("input").is_none());
+        assert_eq!(encoded["chapterTitle"], "Chapter one");
+
+        let last = storage.video_job_overview(i64::MAX).unwrap();
+        assert_eq!((last.page, last.total_pages, last.jobs.len()), (2, 2, 1));
+        assert_eq!(last.jobs[0].id, ids[1]);
+    }
 }

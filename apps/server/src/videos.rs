@@ -8,7 +8,7 @@ use renovel_providers::{
 };
 use renovel_storage::{
     ModelRecord, StorageError,
-    videos::{VideoFrame, VideoJob, VideoPromptDraft},
+    videos::{VideoFrame, VideoJob, VideoJobOverviewPage, VideoPromptDraft},
 };
 use runtime_core::IllustrationService;
 use serde_json::Value;
@@ -25,6 +25,7 @@ type ApiResult<T = Value> = Result<Json<T>, Response>;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/video-jobs", get(global_jobs))
         .route(
             "/api/projects/{project_id}/videos/jobs",
             get(list_jobs).post(create_job),
@@ -58,6 +59,26 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/projects/{project_id}/videos/frames/{id}/content",
             get(frame_content),
         )
+}
+
+#[derive(Deserialize)]
+struct OverviewQuery {
+    page: Option<i64>,
+}
+
+async fn global_jobs(
+    State(state): State<AppState>,
+    Query(query): Query<OverviewQuery>,
+) -> ApiResult<VideoJobOverviewPage> {
+    let storage = storage(&state)?;
+    tokio::task::spawn_blocking(move || {
+        storage
+            .video_job_overview(query.page.unwrap_or(1))
+            .map(Json)
+            .map_err(storage_failure)
+    })
+    .await
+    .map_err(|_| invalid("后台视频任务读取失败"))?
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -65,10 +65,10 @@ function open(view: OpenView): void {
   close(); current = view;
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   mount = document.createElement("section"); mount.className = "renovel-illustrations"; mount.dataset.renovelIllustrationView = view.view;
-  mount.setAttribute("role", "dialog"); mount.setAttribute("aria-modal", "false"); mount.setAttribute("aria-label", view.view === "model" ? "模型配置" : view.view === "cover" ? "封面编辑" : "插图工作台");
+  mount.setAttribute("role", "dialog"); mount.setAttribute("aria-modal", "false"); mount.setAttribute("aria-label", view.view === "model" ? "模型配置" : view.view === "cover" ? "封面编辑" : "媒体工作台");
   mount.addEventListener("keydown", trapFocus); document.body.append(mount);
   root = createRoot(mount);
-  root.render(<><header className="ri-overlay-header"><strong>{view.view === "model" ? "模型配置" : view.view === "cover" ? "作品封面" : "插图工作台"}</strong><button type="button" onClick={close} aria-label="关闭并返回工作台">关闭</button></header><div className="ri-overlay-content">{view.view === "model" ? <ModelEditor modelId={view.modelId} provider={view.provider} client={client} onChanged={() => announceIllustrationChange(view.projectId, "model")} /> : <IllustrationWorkspace projectId={view.projectId} coverOnly={view.view === "cover"} client={client} initialTarget={view.purpose && view.targetId ? { purpose: view.purpose, targetId: view.targetId } : undefined} initialBatchId={view.batchId ?? undefined} />}</div></>);
+  root.render(<><header className="ri-overlay-header"><strong>{view.view === "model" ? "模型配置" : view.view === "cover" ? "作品封面" : "媒体工作台"}</strong><button type="button" onClick={close} aria-label="关闭并返回工作台">关闭</button></header><div className="ri-overlay-content">{view.view === "model" ? <ModelEditor modelId={view.modelId} provider={view.provider} client={client} onChanged={() => announceIllustrationChange(view.projectId, "model")} /> : <IllustrationWorkspace projectId={view.projectId} coverOnly={view.view === "cover"} client={client} initialTarget={view.purpose && view.targetId ? { purpose: view.purpose, targetId: view.targetId } : undefined} initialBatchId={view.batchId ?? undefined} initialRecordKind={view.initialRecordKind} />}</div></>);
   position(); window.addEventListener("resize", position); window.visualViewport?.addEventListener("resize", position); window.addEventListener("hashchange", close);
   document.addEventListener("click", leaveForNavigation, true);
   const navigation = document.querySelector(".sidebar-container");
