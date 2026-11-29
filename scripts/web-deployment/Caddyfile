@@ -1,0 +1,43 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+http://127.0.0.1:8790, http://renovel.top:8790 {
+	bind 127.0.0.1
+	@plainHttp header X-Forwarded-Proto http
+	redir @plainHttp https://renovel.top{uri} 308
+	header {
+		?Cache-Control "private, no-store"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		Strict-Transport-Security "max-age=31536000"
+	}
+	handle /api/* {
+		@localOrigin header Origin http://127.0.0.1:8790
+		handle @localOrigin {
+			reverse_proxy 127.0.0.1:4317 {
+				request_buffers 4KiB
+				header_up Origin {$RENOVEL_ALLOWED_ORIGIN}
+				header_up X-Forwarded-Proto http
+				header_down Access-Control-Allow-Origin http://127.0.0.1:8790
+			}
+		}
+		handle {
+			reverse_proxy 127.0.0.1:4317 {
+				request_buffers 4KiB
+				header_up X-Forwarded-Proto {$RENOVEL_PROXY_SCHEME}
+			}
+		}
+	}
+	handle {
+		@staticResources path *.js *.css *.woff *.woff2 *.ttf *.svg
+		header @staticResources Cache-Control "private, max-age=3600"
+		encode zstd gzip
+		root * "{$RENOVEL_WEB_UI_DIR}"
+		try_files {path} /index.html
+		file_server
+	}
+}

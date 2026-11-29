@@ -2,7 +2,7 @@
 use super::*;
 use renovel_domain::{IllustrationInput, ImageAsset, ImageAssetRequest, ImageJobRequest};
 use renovel_providers::image_capability_for_config;
-use renovel_storage::videos::VideoComposerDraft;
+use renovel_storage::videos::{VideoComposerDraft, VideoFrameObservation};
 
 pub(super) const PURPOSE: &str = "video_first_frame";
 pub(super) const FACE_RULE: &str = "清晰展示每个角色的外貌与脸部。每张立绘按编号只对应一个角色，保持各自的身份与五官。安排足够的脸部画面占比和均匀光照，正面或清晰的四分之三侧面，脸部完整、清晰对焦，人物彼此无遮挡，脸部不被道具、阴影或画框裁切。";
@@ -38,6 +38,10 @@ pub(super) struct Input {
     portraits: Vec<Portrait>,
     first_frame_asset_id: Option<EntityId>,
     prompt_model_id: Option<EntityId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vision_model_id: Option<EntityId>,
+    #[serde(skip_serializing)]
+    first_frame_observation_id: Option<EntityId>,
     first_frame_template_id: Option<EntityId>,
     video_template_id: Option<EntityId>,
     image_model_id: Option<EntityId>,
@@ -124,6 +128,36 @@ struct Material {
     scene: Option<IllustrationScene>,
     characters: Value,
     frame: Option<ImageAsset>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ObservationModels {
+    vision_model_id: Option<EntityId>,
+    prompt_model_id: Option<EntityId>,
+}
+
+fn resolve_vision_model(
+    storage: &Storage,
+    ids: ObservationModels,
+) -> Result<ModelRecord, Response> {
+    let defaults = defaults(storage)?;
+    let id = ids
+        .vision_model_id
+        .or(default_id(&defaults, "visionModelId")?)
+        .or(ids.prompt_model_id)
+        .or(default_id(&defaults, "illustrationPromptModelId")?)
+        .ok_or_else(|| invalid("请先在模型配置中设置默认识图模型"))?;
+    let model = storage
+        .get_model_record(id)
+        .map_err(|_| invalid("所选识图模型已删除或不存在，请重新选择"))?;
+    if illustrations::is_image_model(&model) || is_video_model(&model) {
+        return Err(invalid("请选择支持图片输入的文本模型"));
+    }
+    if model.credential_ref.is_none() {
+        return Err(invalid("所选识图模型尚未配置凭据"));
+    }
+    Ok(model)
 }
 
 fn supported_frame(asset: &ImageAsset) -> bool {
@@ -413,6 +447,29 @@ pub(super) async fn list_draft_pairs(
     ))
 }
 
+pub(super) async fn observe_frame(
+    State(state): State<AppState>,
+    Path((project, id)): Path<(EntityId, EntityId)>,
+    Json(ids): Json<ObservationModels>,
+) -> ApiResult<VideoFrameObservation> {
+    let storage = storage(&state)?;
+    let frame = frame_asset(&storage, project, id)?;
+    let model = resolve_vision_model(&storage, ids)?;
+    let description =
+        prompts::describe_first_frame(&state, &storage, &model, frame.blob_hash).await?;
+    let observation = VideoFrameObservation {
+        id: EntityId::new_v4(),
+        asset_id: frame.id,
+        model_id: model.model.id,
+        model_revision: model.model.revision,
+        description,
+    };
+    storage
+        .save_video_frame_observation(&observation)
+        .map_err(storage_failure)?;
+    Ok(Json(observation))
+}
+
 pub(super) async fn draft_pair(
     State(state): State<AppState>,
     Path(project): Path<EntityId>,
@@ -446,14 +503,27 @@ pub(super) async fn draft_pair(
     let frame_template = model.prompt_template.as_ref();
     let video_template = prompts::resolve_template(&storage, input.video_template_id)?;
     let mut facts = composer_facts(&input, &context);
-    let description = if let Some(frame) = context.frame.as_ref() {
-        let description =
-            prompts::describe_first_frame(&state, &storage, &model, frame.blob_hash.clone())
-                .await?;
+    let (description, vision_model) = if let Some(frame) = context.frame.as_ref() {
+        let vision = resolve_vision_model(
+            &storage,
+            ObservationModels {
+                vision_model_id: input.vision_model_id,
+                prompt_model_id: input.prompt_model_id,
+            },
+        )?;
+        let description = if let Some(observation) = input.first_frame_observation_id {
+            storage
+                .video_frame_observation(frame.id, observation, &vision)
+                .map_err(storage_failure)?
+                .ok_or_else(|| conflict("首帧或识图模型已更新，请重新识别首帧"))?
+        } else {
+            prompts::describe_first_frame(&state, &storage, &vision, frame.blob_hash.clone())
+                .await?
+        };
         facts["observedFirstFrame"] = json!(description);
-        Some(description)
+        (Some(description), Some(vision.model))
     } else {
-        None
+        (None, None)
     };
     let first_frame_prompt = if let Some(image) = planned_image {
         let frame_rules = if context.scene.is_some() {
@@ -484,7 +554,9 @@ pub(super) async fn draft_pair(
         String::new()
     };
     facts["templateInstructions"] = json!(video_template.common_prompt);
-    let video_rules = if context.scene.is_some() {
+    let video_rules = if context.frame.is_some() {
+        "你是图生视频的镜头编导。以本次用户剧情为故事来源，未填写时使用当前场景资料。识图结果只用于开场，延续其中的站位、衣着、动作、道具和空间关系。沿用识图中的通用人物称呼，例如一个男生、一个女生；省略姓名、身份、外貌、表情及画风。按实际时长和画幅，组织连贯的动作、镜头运动、环境声和收束，使提示词可直接用于生成。模板只用于表达和结构。只输出视频提示词正文。"
+    } else if context.scene.is_some() {
         "根据当前场景和本次要求编排图生视频。从真实首帧或拟定首帧出发，保持画风和空间关系；按指定时长安排动作、环境声、运镜和收束。应用规则和实际规格优先于模板。只输出视频提示词正文。"
     } else {
         "本次用户剧情是定制视频的唯一故事来源。已有真实首帧时，以观察到的构图、主体位置、物件、光线和空间关系衔接开场。人物称呼沿用本次剧情，只用动作推进故事，禁止新增角色面容、五官、发型、身材、其他外貌特征或背景设定。模板只用于镜头表达与结构。按实际时长组织动作、环境声、运镜和收束，只输出视频提示词正文。"
@@ -500,10 +572,12 @@ pub(super) async fn draft_pair(
         id: EntityId::new_v4(),
         project_id: project,
         input: json!(input),
-        snapshot: json!({"ruleVersion":"video-composer-v2","imageTemplate":frame_template,
+        snapshot: json!({"ruleVersion":"video-composer-v3","imageTemplate":frame_template,
             "videoTemplate":video_template,"promptModelId":model.record.model.id,"promptModelRevision":model.model_revision,
             "characterBindings":facts["characters"],"sceneSource":context.scene.as_ref().map(|scene| &scene.source),
             "firstFrameHash":context.frame.as_ref().map(|frame| &frame.blob_hash),
+            "visionModelId":vision_model.as_ref().map(|model|model.id),
+            "visionModelRevision":vision_model.as_ref().map(|model|model.revision),
             "firstFrameObservation":description}),
         first_frame_prompt,
         video_prompt: valid_prompt(&video_prompt)?.to_owned(),
@@ -519,10 +593,14 @@ fn composer_facts(input: &Input, context: &Material) -> Value {
     let mut facts = json!({
         "userPlotOrInstructions":input.plot.trim(),"aspectRatio":input.aspect_ratio,"durationSeconds":input.duration_seconds,
     });
-    if let Some(scene) = &context.scene {
+    if let Some(scene) = &context.scene
+        && (context.frame.is_none() || input.plot.trim().is_empty())
+    {
         facts["scene"] = json!({"chapter":scene.chapter_title,"category":scene.category_name,
             "evidence":scene.evidence.chars().take(8_000).collect::<String>()});
-        facts["characters"] = context.characters.clone();
+        if context.frame.is_none() {
+            facts["characters"] = context.characters.clone();
+        }
     }
     facts
 }

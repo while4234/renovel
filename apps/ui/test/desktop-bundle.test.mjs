@@ -10,7 +10,7 @@ async function moduleAt(relative) {
   const bundled = await build({ absWorkingDir: root, entryPoints: [path.join(root, relative)], bundle: true, format: 'esm', platform: 'node', target: 'es2022', write: false });
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
-const [{ DESKTOP_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle }, { createWorkbenchBridge }] = await Promise.all([
+const [{ DESKTOP_BUNDLE_VERSION, VISION_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle }, { createWorkbenchBridge }] = await Promise.all([
   moduleAt('apps/ui/src/desktop-bundle.ts'), moduleAt('apps/ui/src/workbench-bridge.ts'),
 ]);
 const passphrase = 'fixture-passphrase';
@@ -166,6 +166,15 @@ test('v3 omitted default fields retain the destination values while configured f
   const result = await destination.importBytes(await encryptDesktopBundle(payload({ imageModelId: 'source-image' }), passphrase));
   assert.equal(result.success, true);
   assert.deepEqual(destination.defaults(), { ...targetDefaults, imageModelId: 'imported-model-2' });
+});
+
+test('v5 imports the default vision model independently of the prompt model', async t => {
+  const bundle = { ...payload({ visionModelId: 'source-text' }), version: VISION_BUNDLE_VERSION };
+  const destination = harness(t);
+  const result = await destination.importBytes(await encryptDesktopBundle(bundle, passphrase));
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.deepEqual(destination.defaults(), { ...targetDefaults, visionModelId: 'imported-model-1' });
+  await assert.rejects(encryptDesktopBundle({ ...bundle, defaults: { visionModelId: 'source-image' } }, passphrase));
 });
 
 test('v3 with no default section or an empty section does not write global defaults', async t => {

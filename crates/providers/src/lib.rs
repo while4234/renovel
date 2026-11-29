@@ -1128,7 +1128,6 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         image: Option<&str>,
         secret: &str,
     ) -> Result<RequestBuilder, ProviderError> {
-        let mut builder = self.build_auth_request(Method::POST, url, secret)?;
         let mut body = match self.config.protocol {
             Protocol::OpenAiChatCompletions => {
                 chat_body(request, self.config.prompt_cache_capability)
@@ -1144,10 +1143,11 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
             }
         };
         if let Some(image) = image {
-            attach_completion_image(&mut body, self.config.protocol, image)?;
+            attach_completion_image(&mut body, self.config.protocol, &url, image)?;
         }
-        builder = builder.json(&body);
-        Ok(builder)
+        Ok(self
+            .build_auth_request(Method::POST, url, secret)?
+            .json(&body))
     }
 
     fn build_auth_request(
@@ -1181,16 +1181,25 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
 fn attach_completion_image(
     body: &mut Value,
     protocol: Protocol,
+    url: &Url,
     encoded: &str,
 ) -> Result<(), ProviderError> {
     let (key, text_type, image) = match protocol {
-        Protocol::OpenAiChatCompletions => (
-            "messages",
-            "text",
-            json!({
-                "type":"image_url", "image_url":{"url":format!("data:image/jpeg;base64,{encoded}")}
-            }),
-        ),
+        Protocol::OpenAiChatCompletions => {
+            let data_url = format!("data:image/jpeg;base64,{encoded}");
+            // AI2API's Grok CLI adapter copies chat image_url verbatim into the
+            // upstream Responses input_image field, which requires a string.
+            let image_url = if ai2api_grok_chat_route(url, body["model"].as_str().unwrap_or("")) {
+                json!(data_url)
+            } else {
+                json!({"url":data_url})
+            };
+            (
+                "messages",
+                "text",
+                json!({"type":"image_url","image_url":image_url}),
+            )
+        }
         Protocol::OpenAiResponses => (
             "input",
             "input_text",
@@ -1225,9 +1234,38 @@ fn attach_completion_image(
     Ok(())
 }
 
+fn ai2api_grok_chat_route(url: &Url, model: &str) -> bool {
+    let model = model.strip_prefix("grok-cli-oauth:").unwrap_or(model);
+    if !model.starts_with("grok-") || model.contains(':') || url.path() != "/v1/chat/completions" {
+        return false;
+    }
+    matches!(
+        (url.scheme(), url.host_str(), url.port_or_known_default()),
+        (
+            "http" | "https",
+            Some(
+                "localhost"
+                    | "127.0.0.1"
+                    | "[::1]"
+                    | "192.168.1.8"
+                    | "192.168.1.6"
+                    | "172.29.112.1"
+            ),
+            Some(8787)
+        ) | (
+            "https",
+            Some(
+                "reprise-gorgeous-undocked.ngrok-free.dev" | "stroller-robust-video.ngrok-free.dev"
+            ),
+            Some(443)
+        )
+    )
+}
+
 #[cfg(test)]
 #[test]
 fn completion_image_uses_each_protocols_image_content_and_keeps_user_text() {
+    let url = Url::parse("https://example.com/v1/chat/completions").unwrap();
     for (protocol, field, image_type, pointer, expected) in [
         (
             Protocol::OpenAiChatCompletions,
@@ -1252,11 +1290,48 @@ fn completion_image_uses_each_protocols_image_content_and_keeps_user_text() {
         ),
     ] {
         let mut body = json!({ (field): [{"role":"user","content":"Observe the first frame."}] });
-        attach_completion_image(&mut body, protocol, "encoded").unwrap();
+        attach_completion_image(&mut body, protocol, &url, "encoded").unwrap();
         let content = &body[field][0]["content"];
         assert_eq!(content[0]["type"], image_type);
         assert_eq!(content[0].pointer(pointer).unwrap(), expected);
         assert_eq!(content[1]["text"], "Observe the first frame.");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ai2api_grok_image_uses_a_string_only_on_the_verified_chat_route() {
+    for (endpoint, model, string_form) in [
+        (
+            "http://192.168.1.8:8787/v1/chat/completions",
+            "grok-4.7",
+            true,
+        ),
+        (
+            "http://192.168.1.8:8787/v1/chat/completions",
+            "grok-cli-oauth:grok-4.7",
+            true,
+        ),
+        (
+            "http://192.168.1.8:8787/v1/chat/completions",
+            "gpt-5.6-sol",
+            false,
+        ),
+        ("https://api.x.ai/v1/chat/completions", "grok-4.7", false),
+        (
+            "http://192.168.1.8:8788/v1/chat/completions",
+            "grok-4.7",
+            false,
+        ),
+    ] {
+        let mut body = json!({"model":model,"messages":[{"role":"user","content":"Inspect."}]});
+        let url = Url::parse(endpoint).unwrap();
+        attach_completion_image(&mut body, Protocol::OpenAiChatCompletions, &url, "encoded")
+            .unwrap();
+        assert_eq!(
+            body["messages"][0]["content"][0]["image_url"].is_string(),
+            string_form
+        );
     }
 }
 

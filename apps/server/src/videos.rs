@@ -25,6 +25,7 @@ mod execution;
 #[path = "video_prompts.rs"]
 mod prompts;
 pub(super) use execution::resume_after_startup;
+pub(super) use prompts::probe_image_input;
 
 type ApiResult<T = Value> = Result<Json<T>, Response>;
 
@@ -63,6 +64,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/api/projects/{project_id}/videos/first-frames/{id}",
             axum::routing::delete(composer::delete_frame),
+        )
+        .route(
+            "/api/projects/{project_id}/videos/first-frames/{id}/observe",
+            post(composer::observe_frame),
         )
         .route(
             "/api/projects/{project_id}/videos/jobs/{id}/recover",

@@ -19,6 +19,7 @@ renovel-sync = { path = "../../crates/sync" }
 snow.workspace = true
 mdns-sd.workspace = true
 base64.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 renovel-templates = { path = "../../crates/templates" }
 renovel-text = { path = "../../crates/text" }
 serde.workspace = true

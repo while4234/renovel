@@ -111,6 +111,7 @@
         ...(defaults.videoModelId ? { videoModelId: String(defaults.videoModelId) } : {}),
         ...(defaults.videoPromptTemplateId ? { videoPromptTemplateId: String(defaults.videoPromptTemplateId) } : {}),
         illustrationPromptModelId: String(defaults.illustrationPromptModelId || ""),
+        ...(defaults.visionModelId ? { visionModelId: String(defaults.visionModelId) } : {}),
         illustrationPromptTemplateId: String(defaults.illustrationPromptTemplateId || ""),
         summaryModelId: String(defaults.summaryModelId || ""),
         rewriteModelId: String(defaults.rewriteModelId || ""),
@@ -155,6 +156,37 @@
     return loading;
   }
 
+  function fillRoleModelSelect(select, selected, models, imageModels) {
+    while (select.options && select.options.length) select.remove(0);
+    var role = select.className;
+    var imageDefault = role === "renovel-image-model";
+    var videoDefault = role === "renovel-video-model";
+    var emptyLabels = {
+      "renovel-image-model": "请选择生图模型",
+      "renovel-video-model": "请选择视频模型",
+      "renovel-illustration-prompt-model": "请选择提示词模型",
+      "renovel-vision-model": "沿用提示词默认模型",
+    };
+    var emptyLabel = emptyLabels[role];
+    if (emptyLabel) {
+      var empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = emptyLabel;
+      select.appendChild(empty);
+    }
+    var choices = imageDefault || videoDefault ? imageModels.filter(function (model) {
+      return (model.modelKind === "video") === videoDefault;
+    }) : models;
+    choices.forEach(function (model) {
+      var option = document.createElement("option");
+      option.value = String(model.id || "");
+      option.textContent = String(model.name || model.model || model.id || "");
+      select.appendChild(option);
+    });
+    select.value = choices.some(function (model) { return String(model.id || "") === selected; })
+      ? selected : !emptyLabel && choices[0] ? String(choices[0].id || "") : "";
+  }
+
   function invalidateRoleModelCatalog() {
     roleModelGeneration += 1;
     roleModelCache = null;
@@ -168,24 +200,9 @@
     Promise.all([roleModelList(), imageModelList()]).then(function (catalogs) {
       var models = catalogs[0] || [];
       var imageModels = catalogs[1] || [];
-      var selects = document.querySelectorAll("select.renovel-summary-model, select.renovel-rewrite-model, select.renovel-illustration-prompt-model, select.renovel-image-model, select.renovel-video-model");
+      var selects = document.querySelectorAll("select.renovel-summary-model, select.renovel-rewrite-model, select.renovel-illustration-prompt-model, select.renovel-vision-model, select.renovel-image-model, select.renovel-video-model");
       Array.prototype.forEach.call(selects, function (select) {
-        var selected = String(select.value || "");
-        while (select.options && select.options.length) select.remove(0);
-        var imageDefault = select.className === "renovel-image-model";
-        var videoDefault = select.className === "renovel-video-model";
-        var promptDefault = select.className === "renovel-illustration-prompt-model";
-        if (imageDefault || promptDefault || videoDefault) {
-          var empty = document.createElement("option"); empty.value = ""; empty.textContent = videoDefault ? "请选择视频模型" : imageDefault ? "请选择生图模型" : "请选择提示词模型"; select.appendChild(empty);
-        }
-        (videoDefault ? imageModels.filter(function (model) { return model.modelKind === "video"; }) : imageDefault ? imageModels.filter(function (model) { return model.modelKind !== "video"; }) : models).forEach(function (model) {
-          var option = document.createElement("option");
-          option.value = String(model.id || "");
-          option.textContent = String(model.name || model.model || model.id || "");
-          select.appendChild(option);
-        });
-        if (selected) select.value = selected;
-        if (!imageDefault && !videoDefault && !promptDefault && !select.value && models[0]) select.value = String(models[0].id || "");
+        fillRoleModelSelect(select, String(select.value || ""), models, imageModels);
       });
     }).catch(function () {});
   }
@@ -513,18 +530,20 @@
     heading.textContent = "默认模型（供应商独立配置）";
     heading.style.cssText = "font-size:14px;font-weight:700;color:var(--text-primary);margin-bottom:4px;";
     var hint = document.createElement("div");
-    hint.textContent = "新工程使用这里的总结和改写默认模型，已有工程保持原绑定。封面、角色和场景的一键提示词统一使用提示词默认模型；一键生图使用默认生图模型。";
+    hint.textContent = "新工程使用这里的总结和改写默认模型。提示词默认模型负责起草文字；识图默认模型读取视频首帧。";
     hint.style.cssText = "font-size:12px;line-height:1.5;color:var(--text-secondary);margin-bottom:8px;";
     panel.appendChild(heading);
     panel.appendChild(hint);
     var summary = roleSelect("总结默认模型 / 供应商", "renovel-summary-model");
     var rewrite = roleSelect("改写默认模型 / 供应商", "renovel-rewrite-model");
     var illustrationPrompt = roleSelect("提示词默认模型 / 供应商", "renovel-illustration-prompt-model");
+    var vision = roleSelect("默认识图模型 / 供应商", "renovel-vision-model");
     var image = roleSelect("默认生图模型 / 供应商", "renovel-image-model");
     var video = roleSelect("默认视频模型 / 供应商", "renovel-video-model");
     panel.appendChild(summary.wrapper);
     panel.appendChild(rewrite.wrapper);
     panel.appendChild(illustrationPrompt.wrapper);
+    panel.appendChild(vision.wrapper);
     panel.appendChild(image.wrapper);
     panel.appendChild(video.wrapper);
     var actions = document.createElement("div");
@@ -542,6 +561,7 @@
         summaryModelId: String(summary.select.value || ""),
         rewriteModelId: String(rewrite.select.value || ""),
         illustrationPromptModelId: String(illustrationPrompt.select.value || ""),
+        visionModelId: String(vision.select.value || ""),
         imageModelId: String(image.select.value || ""),
         videoModelId: String(video.select.value || ""),
       }).then(function (defaults) {
@@ -558,26 +578,13 @@
       var models = values[0] || [];
       var imageModels = values[1] || [];
       var defaults = values[2] || {};
-      var summaryId = defaults.summaryModelId || "";
-      var rewriteId = defaults.rewriteModelId || "";
-      var illustrationPromptId = defaults.illustrationPromptModelId || "";
-      var imageId = defaults.imageModelId || "";
-      [summary.select, rewrite.select, illustrationPrompt.select, image.select, video.select].forEach(function (select, index) {
-        var imageDefault = index === 3;
-        var videoDefault = index === 4;
-        if (index === 2 || imageDefault || videoDefault) {
-          var empty = document.createElement("option"); empty.value = ""; empty.textContent = videoDefault ? "请选择视频模型" : imageDefault ? "请选择生图模型" : "请选择提示词模型"; select.appendChild(empty);
-        }
-        (videoDefault ? imageModels.filter(function (model) { return model.modelKind === "video"; }) : imageDefault ? imageModels.filter(function (model) { return model.modelKind !== "video"; }) : models).forEach(function (model) {
-          var option = document.createElement("option");
-          option.value = String(model.id || "");
-          option.textContent = String(model.name || model.model || model.id || "");
-          select.appendChild(option);
-        });
-        select.value = [summaryId, rewriteId, illustrationPromptId, imageId, defaults.videoModelId || ""][index];
+      [
+        [summary.select, defaults.summaryModelId], [rewrite.select, defaults.rewriteModelId],
+        [illustrationPrompt.select, defaults.illustrationPromptModelId], [vision.select, defaults.visionModelId],
+        [image.select, defaults.imageModelId], [video.select, defaults.videoModelId],
+      ].forEach(function (entry) {
+        fillRoleModelSelect(entry[0], entry[1] || "", models, imageModels);
       });
-      if (!summary.select.value && models[0]) summary.select.value = String(models[0].id || "");
-      if (!rewrite.select.value && models[0]) rewrite.select.value = String(models[0].id || "");
     });
   }
 

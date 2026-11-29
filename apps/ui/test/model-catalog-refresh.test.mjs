@@ -22,6 +22,7 @@ test("saved image default survives a fresh settings session and a second save", 
   const expected = {
     imageModelId: "seedream-image",
     illustrationPromptModelId: "prompt-text",
+    visionModelId: "vision-text",
     illustrationPromptTemplateId: "prompt-template",
     summaryModelId: "summary-text",
     rewriteModelId: "rewrite-text",
@@ -122,7 +123,10 @@ test("catalog invalidation refreshes already mounted role selectors", async () =
   const imageOptions = [];
   const imageSelect = { className: "renovel-image-model", value: "", options: imageOptions,
     remove: index => imageOptions.splice(index, 1), appendChild: option => imageOptions.push(option) };
-  const { context } = roleCatalogContext([oldResponse, newResponse, imageResponse], [select, imageSelect]);
+  const visionOptions = [];
+  const visionSelect = { className: "renovel-vision-model", value: "", options: visionOptions,
+    remove: index => visionOptions.splice(index, 1), appendChild: option => visionOptions.push(option) };
+  const { context } = roleCatalogContext([oldResponse, newResponse, imageResponse], [select, imageSelect, visionSelect]);
 
   vm.runInContext("roleModelList()", context);
   vm.runInContext("invalidateRoleModelCatalog()", context);
@@ -133,6 +137,8 @@ test("catalog invalidation refreshes already mounted role selectors", async () =
 
   assert.deepEqual(options.map((option) => option.value), ["new-model"]);
   assert.deepEqual(imageOptions.map(option => option.value), ["", "image-model"]);
+  assert.deepEqual(visionOptions.map(option => option.value), ["", "new-model"]);
+  assert.equal(visionSelect.value, "");
 });
 
 test("simultaneous stale text and image responses cannot repopulate either cache", async () => {

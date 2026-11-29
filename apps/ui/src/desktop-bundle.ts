@@ -8,6 +8,8 @@
 const DESKTOP_BUNDLE_KIND = "renovel-desktop-bundle";
 export const DESKTOP_BUNDLE_VERSION = 3;
 export const VIDEO_BUNDLE_VERSION = 4;
+export const VISION_BUNDLE_VERSION = 5;
+const supportedVersions = [1, 2, DESKTOP_BUNDLE_VERSION, VIDEO_BUNDLE_VERSION, VISION_BUNDLE_VERSION];
 const DESKTOP_BUNDLE_ITERATIONS = 210_000;
 
 export type DesktopBundleModel = {
@@ -38,7 +40,7 @@ export type DesktopBundleTemplate = {
 };
 
 export type DesktopBundlePayload = {
-  version: typeof DESKTOP_BUNDLE_VERSION | typeof VIDEO_BUNDLE_VERSION;
+  version: typeof DESKTOP_BUNDLE_VERSION | typeof VIDEO_BUNDLE_VERSION | typeof VISION_BUNDLE_VERSION;
   models: DesktopBundleModel[];
   templates: DesktopBundleTemplate[];
   defaults?: DesktopBundleDefaults;
@@ -48,6 +50,7 @@ const MODEL_DEFAULT_KINDS = {
   imageModelId: "image",
   videoModelId: "video",
   illustrationPromptModelId: "text",
+  visionModelId: "text",
   summaryModelId: "text",
   rewriteModelId: "text",
 } as const;
@@ -82,7 +85,7 @@ function bundleModelKind(model: Record<string, unknown>): "text" | "image" | "vi
 
 function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundlePayload {
   const payload = bundleRecord(value);
-  if (![1, 2, DESKTOP_BUNDLE_VERSION, VIDEO_BUNDLE_VERSION].includes(Number(payload.version)) || payload.version !== envelopeVersion || !Array.isArray(payload.models) || !Array.isArray(payload.templates)) {
+  if (!supportedVersions.includes(envelopeVersion) || payload.version !== envelopeVersion || !Array.isArray(payload.models) || !Array.isArray(payload.templates)) {
     throw new Error("电脑配置包内容或版本不完整");
   }
   const current = envelopeVersion >= DESKTOP_BUNDLE_VERSION;
@@ -92,7 +95,7 @@ function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundl
     const model = bundleRecord(item);
     if (typeof model.modelId !== "string" || !model.modelId.trim() || typeof model.provider !== "string" || !model.provider.trim()) throw new Error("电脑配置包包含无效模型");
     if (!["openai_chat_completions", "openai_responses", "anthropic_messages", "openai_images", "linseek_queue"].includes(String(model.protocol))) throw new Error("电脑配置包包含不支持的模型协议");
-    if (bundleModelKind(model) === "video" && (envelopeVersion !== VIDEO_BUNDLE_VERSION || model.provider !== "linseek_video" || model.protocol !== "linseek_queue")) {
+    if (bundleModelKind(model) === "video" && (envelopeVersion < VIDEO_BUNDLE_VERSION || model.provider !== "linseek_video" || model.protocol !== "linseek_queue")) {
       throw new Error("配置包的视频模型协议或版本不匹配");
     }
     if (current && model.modelKind !== undefined && model.modelKind !== bundleModelKind(model)) throw new Error("电脑配置包中的模型类型与协议不一致");
@@ -104,9 +107,10 @@ function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundl
     for (const [key, value] of Object.entries(payload.defaults)) {
       if (typeof value !== "string" || !value.trim()) throw new Error("配置包包含无效的默认选择 ID");
       const sourceId = value.trim();
-      if ((key === "videoModelId" || key === "videoPromptTemplateId") && envelopeVersion !== VIDEO_BUNDLE_VERSION) {
+      if ((key === "videoModelId" || key === "videoPromptTemplateId") && envelopeVersion < VIDEO_BUNDLE_VERSION) {
         throw new Error("配置包的视频默认设置版本不匹配");
       }
+      if (key === "visionModelId" && envelopeVersion < VISION_BUNDLE_VERSION) throw new Error("配置包的识图默认设置版本不匹配");
       if (Object.hasOwn(MODEL_DEFAULT_KINDS, key)) {
         const model = models.get(sourceId);
         if (!model) throw new Error("配置包的默认模型未包含在导出模型中，无法迁移");
@@ -117,7 +121,8 @@ function validatedPayload(value: unknown, envelopeVersion: number): DesktopBundl
       defaults[key as keyof DesktopBundleDefaults] = sourceId;
     }
   }
-  return { version: envelopeVersion === VIDEO_BUNDLE_VERSION ? VIDEO_BUNDLE_VERSION : DESKTOP_BUNDLE_VERSION, models: payload.models as DesktopBundleModel[], templates: payload.templates as DesktopBundleTemplate[], ...(defaults === undefined ? {} : { defaults }) };
+  const version = envelopeVersion < DESKTOP_BUNDLE_VERSION ? DESKTOP_BUNDLE_VERSION : envelopeVersion as DesktopBundlePayload["version"];
+  return { version, models: payload.models as DesktopBundleModel[], templates: payload.templates as DesktopBundleTemplate[], ...(defaults === undefined ? {} : { defaults }) };
 }
 
 /** Resolve only resources imported by this operation; never guess from a display name or target UUID. */
@@ -218,7 +223,7 @@ export async function encryptDesktopBundle(payload: DesktopBundlePayload, passph
 
 export async function decryptDesktopBundle(bytes: Uint8Array, passphrase: string): Promise<DesktopBundlePayload> {
   const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Partial<EncryptedDesktopBundle>;
-  if (parsed.kind !== DESKTOP_BUNDLE_KIND || ![1, 2, DESKTOP_BUNDLE_VERSION, VIDEO_BUNDLE_VERSION].includes(parsed.version ?? 0) || parsed.kdf !== "PBKDF2-SHA-256") {
+  if (parsed.kind !== DESKTOP_BUNDLE_KIND || !supportedVersions.includes(parsed.version ?? 0) || parsed.kdf !== "PBKDF2-SHA-256") {
     throw new Error("不是有效的 RENovel 电脑配置包");
   }
   if (parsed.iterations !== DESKTOP_BUNDLE_ITERATIONS || !parsed.salt || !parsed.iv || !parsed.ciphertext) {

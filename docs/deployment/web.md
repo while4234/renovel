@@ -42,6 +42,22 @@ browser served from another local port must be listed in
 
 ## Same-LAN phone access
 
+On the deployed Windows host, open `http://192.168.1.8:8791/` from the
+same Wi-Fi network. The deployed HTTPS address is `https://renovel.top/`.
+Both addresses use the same application database and management password.
+The router's DHCP reservation must keep the WLAN address at `192.168.1.8`.
+
+The existing `RENovel-Web-Standalone` scheduled task supervises the loopback
+API, the fixed LAN gateway and the named Cloudflare Tunnel. It starts when the
+Windows user signs in and reconnects the tunnel after repeated readiness failures.
+To update the installed Web artifacts, stop the task and its owned processes
+with `scripts/restart-web-deployment.ps1 -Action Stop`, copy the tested Web
+server and UI into the provisioned deployment, and run the script with
+`-Action Start`. Use `-Action Restart` when only restarting the deployment.
+The verification checks all three deployed URLs, authentication and the
+served workbench bundle checksum. The checkout-only profile below serves
+on a separate port and uses separate data.
+
 For a source checkout, the supported LAN profile keeps the authenticated API
 on the computer's loopback interface and exposes only the Vite UI on the local
 network. From the repository root, load the project toolchain, build the Web

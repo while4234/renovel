@@ -1,0 +1,91 @@
+[CmdletBinding()]
+param([ValidateSet('Start', 'Stop', 'Restart', 'Verify')][string]$Action = 'Restart')
+
+$ErrorActionPreference = 'Stop'
+$project = Split-Path $PSScriptRoot -Parent
+$deployment = Join-Path $project '.codex\web-deployment'
+$templates = Join-Path $PSScriptRoot 'web-deployment'
+$task = 'RENovel-Web-Standalone'
+$hostScript = Join-Path $deployment 'web-host.ps1'
+$tunnelScript = Join-Path $deployment 'named-tunnel.ps1'
+$lanScript = Join-Path $deployment 'lan-gateway.ps1'
+$lanDirectory = Join-Path $deployment 'lan-gateway'
+$lan = 'http://192.168.1.8:8791'
+$origins = @('http://127.0.0.1:8790', $lan, 'https://renovel.top')
+
+function Stop-Deployment {
+    if ((Get-ScheduledTask -TaskName $task).State -eq 'Running') { Stop-ScheduledTask -TaskName $task }
+    & $lanScript -Action Stop
+    & $tunnelScript -Action Stop
+    & $hostScript -Action Stop
+}
+
+function Start-Deployment {
+    if ((Get-ScheduledTask -TaskName $task).State -eq 'Running') {
+        throw 'Stop the existing scheduled task before applying its deployment configuration.'
+    }
+    New-Item -ItemType Directory -Force -Path $lanDirectory | Out-Null
+    Copy-Item -LiteralPath (Join-Path $templates 'Caddyfile') -Destination $deployment -Force
+    Copy-Item -LiteralPath (Join-Path $templates 'Lan.Caddyfile') -Destination (Join-Path $lanDirectory 'Caddyfile') -Force
+    Copy-Item -LiteralPath (Join-Path $templates 'standalone-host.ps1'),(Join-Path $templates 'lan-gateway.ps1') -Destination $deployment -Force
+    Start-ScheduledTask -TaskName $task
+}
+
+function Confirm-Deployment {
+    Add-Type -AssemblyName System.Net.Http
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.UseProxy = $false
+    $handler.AllowAutoRedirect = $false
+    $http = [Net.Http.HttpClient]::new($handler)
+    $http.Timeout = [TimeSpan]::FromSeconds(5)
+    $results = [ordered]@{}
+    try {
+        $resource = '/workbench/illustrations.js'
+        $expected = (Get-FileHash -LiteralPath (Join-Path $deployment "app/ui$resource")).Hash
+        $hash = [Security.Cryptography.SHA256]::Create()
+        $deadline = (Get-Date).AddSeconds(120)
+        do {
+            foreach ($origin in $origins) {
+                if ($results[$origin] -eq 'ready') { continue }
+                try {
+                    $status = $http.GetAsync("$origin/api/auth/status").GetAwaiter().GetResult()
+                    try {
+                        if (!$status.IsSuccessStatusCode) { throw "Auth status HTTP $([int]$status.StatusCode)" }
+                        $auth = $status.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+                        if (!$auth.initialized -or $auth.authenticated) { throw 'Expected an initialized login form.' }
+                    } finally { $status.Dispose() }
+                    $index = $http.GetAsync("$origin/").GetAwaiter().GetResult()
+                    try {
+                        if (!$index.IsSuccessStatusCode -or $index.Content.Headers.ContentType.MediaType -ne 'text/html') {
+                            throw "Unexpected Web page response HTTP $([int]$index.StatusCode)"
+                        }
+                    } finally { $index.Dispose() }
+                    $models = $http.GetAsync("$origin/api/models").GetAwaiter().GetResult()
+                    try {
+                        if ([int]$models.StatusCode -ne 401) { throw "Expected protected models API, got HTTP $([int]$models.StatusCode)" }
+                    } finally { $models.Dispose() }
+                    $bytes = $http.GetByteArrayAsync("$origin${resource}?build=$expected").GetAwaiter().GetResult()
+                    $actual = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '')
+                    if ($actual -ne $expected) { throw 'Served workbench bundle differs from the deployment.' }
+                    $results[$origin] = 'ready'
+                } catch { $results[$origin] = $_.Exception.GetBaseException().Message }
+            }
+            $pending = @($origins | Where-Object { $results[$_] -ne 'ready' })
+            if ($pending.Count -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
+        } while ($pending.Count -and (Get-Date) -lt $deadline)
+        foreach ($origin in $origins) { Write-Output "$origin $($results[$origin])" }
+        if ($pending.Count) { throw "Unverified Web endpoints: $($pending -join ', ')" }
+    } finally { $http.Dispose() }
+}
+
+if (!(Test-Path -LiteralPath $hostScript) -or !(Test-Path -LiteralPath $tunnelScript)) {
+    throw 'This command requires the provisioned Windows standalone deployment.'
+}
+if ($Action -in @('Stop', 'Restart')) {
+    if (!(Test-Path -LiteralPath $lanScript)) {
+        Copy-Item -LiteralPath (Join-Path $templates 'lan-gateway.ps1') -Destination $lanScript
+    }
+    Stop-Deployment
+}
+if ($Action -in @('Start', 'Restart')) { Start-Deployment }
+if ($Action -ne 'Stop') { Confirm-Deployment }

@@ -133,6 +133,7 @@ async fn collect(state: &AppState) -> Result<Value, String> {
         "videoModelId",
         "videoPromptTemplateId",
         "illustrationPromptModelId",
+        "visionModelId",
         "summaryModelId",
         "rewriteModelId",
         "illustrationPromptTemplateId",
@@ -146,7 +147,9 @@ async fn collect(state: &AppState) -> Result<Value, String> {
             defaults[key] = json!(value);
         }
     }
-    let version = if models.iter().any(|model| model["modelKind"] == "video")
+    let version = if defaults.get("visionModelId").is_some() {
+        5
+    } else if models.iter().any(|model| model["modelKind"] == "video")
         || defaults.get("videoPromptTemplateId").is_some()
     {
         4

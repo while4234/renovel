@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    EntityId, SCHEMA_VERSION, Storage, StorageError, SyncEntityRecord,
-    ensure_project_settings_unlocked_tx, sync_sha256_hex,
+    EntityId, Storage, StorageError, SyncEntityRecord, ensure_project_settings_unlocked_tx,
+    sync_sha256_hex,
 };
 
 mod history;
@@ -996,7 +996,7 @@ impl Storage {
                 })
             });
         let package_schema = if composer {
-            SCHEMA_VERSION
+            31
         } else {
             tables.remove("video_composer_drafts");
             30
@@ -1112,10 +1112,7 @@ impl Storage {
         let mut package: ProjectPackage = serde_json::from_str(payload)
             .map_err(|error| invalid_package_code("SYNC_PACKAGE_JSON", error))?;
         let compatible = (package.package_version == 3
-            && matches!(
-                package.schema_version,
-                24 | 25 | 26 | 27 | 29 | 30 | SCHEMA_VERSION
-            ))
+            && matches!(package.schema_version, 24 | 25 | 26 | 27 | 29 | 30 | 31))
             || (matches!(package.package_version, 1 | 2) && package.schema_version == 22);
         if !compatible {
             return Err(invalid_package_code(

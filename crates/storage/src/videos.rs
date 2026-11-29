@@ -93,6 +93,16 @@ pub(super) fn migrate_composer(connection: &Connection) -> Result<(), StorageErr
     Ok(())
 }
 
+pub(super) const MIGRATION_32: &str = "
+CREATE TABLE IF NOT EXISTS video_frame_observations (
+    id TEXT NOT NULL UNIQUE,
+    asset_id TEXT NOT NULL REFERENCES image_assets(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL,
+    model_revision INTEGER NOT NULL,
+    description TEXT NOT NULL,
+    PRIMARY KEY(asset_id, model_id)
+);";
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoComposerDraft {
@@ -103,6 +113,16 @@ pub struct VideoComposerDraft {
     pub first_frame_prompt: String,
     pub video_prompt: String,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFrameObservation {
+    pub id: EntityId,
+    pub asset_id: EntityId,
+    pub model_id: EntityId,
+    pub model_revision: i64,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -303,6 +323,48 @@ impl Storage {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(drafts)
+    }
+
+    pub fn save_video_frame_observation(
+        &self,
+        observation: &VideoFrameObservation,
+    ) -> Result<(), StorageError> {
+        self.lock()?.execute(
+            "INSERT INTO video_frame_observations VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(asset_id,model_id) DO UPDATE SET
+               id=excluded.id,model_revision=excluded.model_revision,description=excluded.description
+             WHERE excluded.model_revision >= video_frame_observations.model_revision",
+            params![
+                observation.id.to_string(),
+                observation.asset_id.to_string(),
+                observation.model_id.to_string(),
+                observation.model_revision,
+                observation.description
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn video_frame_observation(
+        &self,
+        asset: EntityId,
+        observation: EntityId,
+        model: &ModelRecord,
+    ) -> Result<Option<String>, StorageError> {
+        self.read_lock()?
+            .query_row(
+                "SELECT description FROM video_frame_observations
+                 WHERE asset_id=?1 AND id=?2 AND model_id=?3 AND model_revision=?4",
+                params![
+                    asset.to_string(),
+                    observation.to_string(),
+                    model.model.id.to_string(),
+                    model.model.revision
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StorageError::from)
     }
 
     pub fn save_video_composer_draft(

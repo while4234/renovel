@@ -35,8 +35,8 @@ use uuid::Uuid;
 
 // Images add durable blob references. Older clients must reject this schema
 // instead of silently discarding assets or garbage-collecting their bytes.
-pub const SCHEMA_VERSION: i64 = 31;
-const MAX_SUPPORTED_SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = 32;
+const MAX_SUPPORTED_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 mod blob_cleanup;
 mod chapter_index;
 mod rewrite_activity;
@@ -6747,8 +6747,13 @@ impl Storage {
             });
         }
         transaction.execute(
-            "UPDATE global_config SET provider_json=json_remove(provider_json,'$.defaults.videoModelId'),revision=revision+1,updated_at=?2 WHERE id=1 AND json_valid(provider_json) AND json_extract(provider_json,'$.defaults.videoModelId')=?1",
-            params![model_id.to_string(),now()],
+            "UPDATE global_config SET provider_json=json_remove(provider_json,
+                CASE WHEN json_extract(provider_json,'$.defaults.videoModelId')=?1
+                    THEN '$.defaults.videoModelId' ELSE '$.defaults.visionModelId' END),
+             revision=revision+1,updated_at=?2 WHERE id=1 AND json_valid(provider_json)
+             AND (json_extract(provider_json,'$.defaults.videoModelId')=?1
+                OR json_extract(provider_json,'$.defaults.visionModelId')=?1)",
+            params![model_id.to_string(), now()],
         )?;
         transaction.commit()?;
         drop(connection);
@@ -9179,6 +9184,11 @@ fn migrate_schema(connection: &Connection) -> Result<(), StorageError> {
             )?;
             transaction.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(31, ?1)",
+                [now()],
+            )?;
+            transaction.execute_batch(videos::MIGRATION_32)?;
+            transaction.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(32, ?1)",
                 [now()],
             )?;
             // Repair reservations left by earlier versions after history cleanup

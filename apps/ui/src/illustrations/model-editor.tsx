@@ -64,6 +64,11 @@ export function ModelEditor({ modelId, provider = "custom_image", client, onChan
     setModels([...new Map(result.filter(item => item.id).map(item => [item.id, item])).values()]);
     setNotice(result.length ? `已刷新 ${result.length} 个${image ? "图像" : "文本"}模型候选；当前模型 ID 保持不变。` : "没有找到可用模型候选。当前 ID 已保留，也可以手动填写服务商支持的模型 ID。");
   });
+  const testVision = () => run("vision", async () => {
+    const result = await client.command<{ ok: boolean; message: string }>("test_ai_image_input", { id: savedId });
+    if (!result.ok) throw new Error(result.message);
+    setNotice(result.message);
+  });
   const save = () => run("save", async () => {
     const result = await client.command<{ model: Record<string, unknown> & { id: string } }>(savedId ? "update_ai_model" : "create_ai_model", { ...(savedId ? { id: savedId } : {}), data: config });
     setSavedId(result.model.id); setSavedRecord({ ...config, ...result.model }); setForm(value => ({ ...value, apiKey: "", credentialRef: String(result.model.credentialRef ?? value.credentialRef ?? "") }));
@@ -106,6 +111,10 @@ export function ModelEditor({ modelId, provider = "custom_image", client, onChan
         </section></>}
       {!video && <div className="ri-form-grid"><label className="ri-field"><span>超时（秒）</span><input type="number" min={1} max={3600} value={form.timeout} onChange={event => update({ timeout: Number(event.target.value) })} /></label>{!image ? <label className="ri-field"><span>重试间隔（秒）</span><input type="number" min={0} max={3600} value={form.retryDelaySeconds} onChange={event => update({ retryDelaySeconds: Number(event.target.value) })} /></label> : null}</div>}
       {image || video ? <label className="ri-check"><input type="checkbox" checked={isDefault} disabled={Boolean(savedId && savedId === defaultModelId)} onChange={event => setIsDefault(event.target.checked)} />{savedId && savedId === defaultModelId ? "当前默认" + modelLabel + "模型" : "设为默认" + modelLabel + "模型"}</label> : null}
+      {!image && !video && savedId && <div className="ri-actions">
+        <button type="button" onClick={() => void testVision()}>{busy === "vision" ? "正在测试识图…" : "测试识图"}</button>
+        <span className="ri-hint">使用已保存的连接和合成测试图</span>
+      </div>}
     </fieldset>
     <Notice error>{error}</Notice><Notice>{notice}</Notice>
     <ImageErrorDetails value={connectionError} /><footer className="ri-actions"><button type="button" disabled={Boolean(busy) || !canConnect} onClick={() => void run("test", async () => { const result = await client.command<{ success: boolean; message: string; latencyMs: number; errorDetail?: unknown }>("test_ai_connection", { config }); setConnectionError(result.errorDetail ?? null); if (!result.success) throw new Error(result.message); setNotice(`${result.message} · ${result.latencyMs}ms`); })}>{busy === "test" ? "正在测试…" : "测试连接"}</button><button type="button" className="ri-primary" disabled={!canSave} onClick={() => void save()}>{busy === "save" ? "正在保存…" : "保存模型"}</button></footer>

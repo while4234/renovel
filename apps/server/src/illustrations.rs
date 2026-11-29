@@ -246,6 +246,7 @@ pub(super) fn validate_text_defaults(storage: &Storage, provider_json: &str) -> 
     ] {
         for key in [
             "illustrationPromptModelId",
+            "visionModelId",
             "summaryModelId",
             "summary_model_id",
             "summaryProviderId",

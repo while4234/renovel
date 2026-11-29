@@ -203,9 +203,17 @@ impl FakeProvider {
                 let delay = Arc::clone(&completion_delay);
                 async move {
                     count.fetch_add(1, Ordering::SeqCst);
+                    let result = if body["messages"][1]["content"].is_array() {
+                        json!({"subjects":[
+                            {"person":"男生","position":"在左侧","clothing":"穿蓝色外套","name":"名叫某人","appearance":"高个子","expression":"微笑"},
+                            {"person":"女生","position":"在右侧","action":"举起雨伞"}
+                        ],"setting":"在河边","style":"真人写实","lighting":"真人摄影风格"}).to_string()
+                    } else {
+                        "一位旅行者站在温暖日光下，构图清晰，保留完整人物。".into()
+                    };
                     log.lock().unwrap().push(body);
                     tokio::time::sleep(std::time::Duration::from_millis(delay.load(Ordering::SeqCst) as u64)).await;
-                    Json(json!({"choices":[{"message":{"content":"一位旅行者站在温暖日光下，构图清晰，保留完整人物。"}}]}))
+                    Json(json!({"choices":[{"message":{"content":result}}]}))
                 }
             }))
             .route("/v1/images/generations", post(move |Json(body):Json<Value>| {
@@ -421,6 +429,20 @@ async fn uploaded_custom_video_inspects_pixels_then_uses_plot_without_cast_metad
     let frame = store_asset("video_first_frame", None);
     let portrait = store_asset("character", Some(outsider.to_string()));
     let model = create_text(&fixture, &provider, "gpt-5").await;
+    let vision_model = create_text(&fixture, &provider, "grok-4.7").await;
+    let global = fixture.storage.get_global_config().unwrap();
+    let (status, saved) = request(
+        &fixture.app,
+        "PUT",
+        "/api/global-config",
+        json!({
+            "expectedRevision":global.revision,
+            "providerJson":json!({"defaults":{"visionModelId":vision_model}}).to_string(),
+            "credentialRefsJson":"[]",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
     let path = format!("/api/projects/{project}/videos/composer/drafts");
     let mut input = json!({
         "source":{"kind":"scene","sceneId":scene.id,"sceneRevision":scene.source.summary_revision_id},
@@ -434,6 +456,28 @@ async fn uploaded_custom_video_inspects_pixels_then_uses_plot_without_cast_metad
     assert!(provider.completions.lock().unwrap().is_empty());
 
     input["source"] = json!({"kind":"custom"});
+    let (status, observation) = request(
+        &fixture.app,
+        "POST",
+        &format!(
+            "/api/projects/{project}/videos/first-frames/{}/observe",
+            frame.id
+        ),
+        json!({"promptModelId":model}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{observation}");
+    assert_eq!(observation["modelId"], json!(vision_model));
+    assert_eq!(
+        observation["description"],
+        "一个男生，在左侧，穿蓝色外套\n一个女生，在右侧，举起雨伞\n在河边"
+    );
+    assert_eq!(provider.completions.lock().unwrap().len(), 1);
+    input["firstFrameObservationId"] = json!(EntityId::new_v4());
+    let (status, _) = request(&fixture.app, "POST", &path, input.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(provider.completions.lock().unwrap().len(), 1);
+    input["firstFrameObservationId"] = observation["id"].clone();
     let (status, draft) = request(&fixture.app, "POST", &path, input).await;
     assert_eq!(status, StatusCode::OK, "{draft}");
     assert_eq!(draft["firstFramePrompt"], "");
@@ -445,6 +489,9 @@ async fn uploaded_custom_video_inspects_pixels_then_uses_plot_without_cast_metad
     assert!(draft["snapshot"]["sceneSource"].is_null());
     let calls = provider.completions.lock().unwrap().clone();
     assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["model"], "grok-4.7");
+    assert_eq!(calls[1]["model"], "gpt-5");
+    assert!(calls[0]["temperature"].is_null() && calls[0]["reasoning_effort"].is_null());
     let first = &calls[0]["messages"][1]["content"];
     let jpeg = STANDARD
         .decode(
@@ -456,7 +503,7 @@ async fn uploaded_custom_video_inspects_pixels_then_uses_plot_without_cast_metad
         )
         .unwrap();
     assert_eq!(renovel_providers::inspect_image(&jpeg).unwrap().width, 1);
-    assert!(!calls[0].to_string().contains("雨伞"));
+    assert!(!calls[0].to_string().contains("在河边收起一把雨伞"));
     let facts: Value =
         serde_json::from_str(calls[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert!(facts.get("characters").is_none());
@@ -468,6 +515,7 @@ async fn uploaded_custom_video_inspects_pixels_then_uses_plot_without_cast_metad
     );
     assert!(!facts["observedFirstFrame"].as_str().unwrap().is_empty());
     assert!(facts.get("scene").is_none() && facts.get("firstFramePrompt").is_none());
+    assert!(draft["input"].get("firstFrameObservationId").is_none());
     assert!(!facts.to_string().contains("OLD_NOVEL_SCENE_SENTINEL"));
     assert!(
         !facts

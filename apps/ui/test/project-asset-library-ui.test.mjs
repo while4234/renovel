@@ -34,7 +34,7 @@ const data={projectName:'资产库验收',characters:{items:characters,page:1,pa
 for(const character of characters)character.primaryPortraitAssetId=window.fixtureSettings.primaryPortraits?.[character.id]??null;
 data.placements=(window.fixtureSettings.insertedAssets??[]).map(assetId=>({id:'placed-'+assetId,sceneId:assetId,assetId}));
 const frameList=[];
-const videoTest=window.videoTest={ submissions:[], uploads:[], promptRequests:[] };
+const videoTest=window.videoTest={ submissions:[], uploads:[], observations:[], promptRequests:[] };
 const videoBridge=createIllustrationBridge(() => { throw Error('Expected a file upload'); },async (path,init)=>{
  if(path!==videoPath+'/first-frames'||init.method!=='POST')throw Error('Unexpected upload '+path);
  videoTest.uploads.push({name:init.body.name, mime:init.headers['Content-Type']});
@@ -48,8 +48,9 @@ const jobs=[videoJob('custom',null,null,'saved-custom','custom'),videoJob('scene
  videoJob('legacy','scene-1','旧场景成片','saved-legacy'),videoJob('pending-scene','scene-2','尚未完成的场景',null,'scene'),
  videoJob('pending-custom',null,'尚未完成的定制视频',null,'custom')];
 const client=new IllustrationClient(async(command,args)=>{
- if(command==='get_global_defaults')return {defaults:{imageModelId:'image',videoModelId:'video'}};
- if(command==='list_ai_models')return {models:[{id:'image',name:'生图模型',modelKind:'image'},{id:'video',name:'视频模型',modelKind:'video'}]};
+ if(command==='get_global_defaults')return {defaults:{imageModelId:'image',videoModelId:'video',visionModelId:'vision',illustrationPromptModelId:'writer'}};
+ if(command==='list_ai_models')return {models:[{id:'image',name:'生图模型',modelKind:'image'},{id:'video',name:'视频模型',modelKind:'video'},
+   {id:'vision',name:'识图连接',modelKind:'text'},{id:'writer',name:'文字连接',modelKind:'text'}]};
  if(command==='list_video_prompt_templates')return {templates:[]};
  if(command==='upload_video_frame')return videoBridge.uploadVideoFrame(args.path);
  if(command==='illustration_asset_url')return {url:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'};
@@ -63,6 +64,11 @@ const client=new IllustrationClient(async(command,args)=>{
    }
  }
  if(command==='illustration_request'&&args.method==='GET'&&args.path===videoPath+'/first-frames')return frameList;
+ if(command==='illustration_request'&&args.method==='POST'&&args.path.endsWith('/observe')) {
+   videoTest.observations.push(args.body);
+   return {id:'obs-'+videoTest.observations.length,assetId:args.path.split('/').at(-2),
+     modelId:args.body.visionModelId??'vision',modelRevision:1,description:'一个女生，穿蓝色外套，站在门旁。'};
+ }
  if(command==='illustration_request'&&args.method==='POST'&&args.path===videoPath+'/composer/drafts') {
    videoTest.promptRequests.push(args.body);
    return {id:'draft-fixture',firstFramePrompt:'',videoPrompt:'镜头扫过大厅。'};
@@ -194,11 +200,16 @@ test('each video composer opens the file picker and selects the uploaded first f
     const picked = page.waitForEvent('filechooser');
     await composer.getByRole('button', { name: '上传首帧' }).click();
     await (await picked).setFiles({ name: fileName, mimeType: 'image/png', buffer: Buffer.from('test image') });
-    await composer.getByRole('status').getByText('首帧已上传，可用于生成视频。', { exact: true }).waitFor();
+    await composer.getByRole('status').getByText('首帧已上传，可以开始识图。', { exact: true }).waitFor();
     await composer.getByRole('img', { name: '已选首帧' }).waitFor();
     assert.equal(await composer.getByLabel('首帧图片提示词', { exact: true }).count(), 0);
     assert.equal(await composer.getByLabel('首帧图片提示词模板', { exact: true }).count(), 0);
-    await composer.getByRole('button', { name: '生成视频提示词', exact: true }).click();
+    const draft = composer.getByRole('button', { name: '生成视频提示词', exact: true });
+    assert.equal(await draft.isDisabled(), true);
+    await composer.getByRole('button', { name: '识别首帧', exact: true }).click();
+    await composer.getByRole('status').getByText('一个女生，穿蓝色外套，站在门旁。').waitFor();
+    if (name === '定制视频') await composer.getByLabel('简短剧情').fill('她走进大厅。');
+    await draft.click();
     await composer.getByRole('status').getByText('已根据首帧和剧情生成视频提示词。', { exact: true }).waitFor();
     assert.equal(await composer.getByLabel('视频提示词', { exact: true }).inputValue(), '镜头扫过大厅。');
     assert.equal(await composer.getByRole('button', { name: '单独生成视频', exact: true }).isEnabled(), true);
@@ -207,6 +218,10 @@ test('each video composer opens the file picker and selects the uploaded first f
     { name: 'custom.png', mime: 'image/png' }, { name: 'scene.png', mime: 'image/png' },
   ]);
   assert.deepEqual(await page.evaluate(() => window.videoTest.promptRequests.map(body => body.source.kind)), ['custom', 'scene']);
+  assert.deepEqual(await page.evaluate(() => window.videoTest.promptRequests.map(body => body.firstFrameObservationId)), ['obs-1', 'obs-2']);
+  assert.deepEqual(await page.evaluate(() => window.videoTest.observations), [
+    { visionModelId: null, promptModelId: null }, { visionModelId: null, promptModelId: null },
+  ]);
 });
 
 test('scene video scopes portraits to the current scene and removes stale saved choices', { skip: !chromium }, async t => {

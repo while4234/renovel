@@ -2417,3 +2417,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - 用户明确要求本次跳过 Android UI/模拟器验收；正式 APK 已重建并发布，但收据保持 Android 原生验收未通过，不冒充手机功能通过。Windows 便携程序已启动检查并显示“使用默认提示词模型”。
 - 发布脚本在最后一次大附件匿名下载复核时超时；此前已完成 GitHub 上传/API 远端哈希校验、Gitee 8 个附件上传并逐一校验、两边稳定发布和更新清单检查。未发现远端附件不一致。
 - Web 认证后的功能验收未输入管理密码，保留为用户侧验收项；Playwright 场景测试因本机缺少依赖而跳过。
+
+## 2026-11-30 — 2.3.0 首帧识图与固定网页入口
+
+- 场景视频、定制视频独立识图和编写提示词。首帧观察按资产和模型保存，起草时核验模型修订。加密配置包 v5 可迁移默认识图模型。
+- 使用合成色卡核实 AI2API GPT 和 GROK 两条桌面连接支持图片。GROK 通过已确认的 AI2API Grok CLI 转发格式适配。AI2API-GEMINI 原公网连接返回 404，本机网关的 `gemini-3.8-flash-high` 通过。
+- Windows 原安装升级和重开测试通过，原项目 ID 集合一致。Windows 五种尺寸、Android 模拟器五种尺寸和 320×280 矮屏截图见忽略目录 `.codex/acceptance-image/20261130-v2.3.0-video-vision`。Android 签名正式包出现系统更新确认。真机、语音和用户业务验收待测。
+- Windows 安装包 SHA-256 `d3b58549bdf57b4f443c2793dc4a986878017cbb31688e79660f7bba4c133f67`。Android 正式 LITE APK SHA-256 `678b1cd0af0da96956fa684d9bd3a8858bc0b734ba51aac2ee43b6bb53b74b1c`。`release:check` 和 `release:package` 通过。
+- Web 已部署到本机、固定局域网和公网入口。Web 服务 SHA-256 `68fe09e73d7e78138cab02a3868a85c16b441f0a31c3034bf8e40dc53e7d2695`。隔离认证使用同一二进制验证两步请求、重启后登录和配置包。内置浏览器看到实际两处管理口令页，公网首次 502 对应 Cloudflare 边缘连接重建，重连后以 390×844 打开登录页。

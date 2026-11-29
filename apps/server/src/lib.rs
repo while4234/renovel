@@ -5667,6 +5667,16 @@ async fn test_model_connection(
         Ok(record) => record,
         Err(error) => return storage_error_response(error),
     };
+    let requested_mode = request.mode.as_deref().unwrap_or("models");
+    let vision = requested_mode.eq_ignore_ascii_case("vision");
+    if vision && (illustrations::is_image_model(&record) || videos::is_video_model(&record)) {
+        return (
+            StatusCode::OK,
+            Json(
+                json!({"ok":false,"kind":"wrong_model_type","message":"识图测试需要能接收图片并返回文本的模型"}),
+            ),
+        );
+    }
     if let Some(api_key) = request.api_key.as_deref() {
         if api_key.trim().is_empty() {
             return (
@@ -5711,8 +5721,32 @@ async fn test_model_connection(
         Ok(client) => client,
         Err(error) => return provider_test_response(error),
     };
-    let requested_mode = request.mode.as_deref().unwrap_or("models");
     let requested_reasoning = request.reasoning.and_then(reasoning_effort_from_selection);
+    if vision {
+        return match videos::probe_image_input(&client, &record.model.model_id).await {
+            Ok(true) => (
+                StatusCode::OK,
+                Json(json!({"ok":true,"kind":"ok","message":"识图通过，模型正确读取了测试图片"})),
+            ),
+            Ok(false) => (
+                StatusCode::OK,
+                Json(
+                    json!({"ok":false,"kind":"image_not_verified","message":"模型未正确读取测试图片。请检查该服务是否转发图片输入。"}),
+                ),
+            ),
+            Err(
+                error @ ProviderError::Server {
+                    status: 400 | 415 | 422,
+                },
+            ) => (
+                StatusCode::OK,
+                Json(
+                    json!({"ok":false,"kind":"image_request_rejected","message":format!("当前接口拒绝了图片请求（{}）",error.safe_summary())}),
+                ),
+            ),
+            Err(error) => provider_test_response(error),
+        };
+    }
     if requested_mode.eq_ignore_ascii_case("hydrate") {
         return (
             StatusCode::OK,

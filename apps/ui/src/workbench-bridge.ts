@@ -5,7 +5,7 @@ import { WebRevisionCache } from "./web-revision-cache";
 import { webFailureGroups, type WebTask } from "./web-task-monitor";
 import { createIllustrationBridge } from "./illustration-bridge";
 import { illustrationReaderHtml } from "./illustration-reader";
-import { DESKTOP_BUNDLE_VERSION, VIDEO_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, resolveDesktopBundleDefaults, type DesktopBundleDefaults, type DesktopBundleModel, type DesktopBundleTemplate, type ImportedBundleModel } from "./desktop-bundle";
+import { DESKTOP_BUNDLE_VERSION, VIDEO_BUNDLE_VERSION, VISION_BUNDLE_VERSION, encryptDesktopBundle, decryptDesktopBundle, resolveDesktopBundleDefaults, type DesktopBundleDefaults, type DesktopBundleModel, type DesktopBundleTemplate, type ImportedBundleModel } from "./desktop-bundle";
 import { loadNativeCredential, persistNativeCredential, removeNativeCredential, mobileCreateDocument, mobileWriteDocument, nativeInvoke, isAndroidRuntime, isNativeRuntime } from "./native";
 import { countGraphemesNonWhitespace, qualityMetricVersion } from "@renovel/contracts/quality";
 import { sourceUploadHeaders } from "./source-upload";
@@ -42,6 +42,7 @@ type GlobalDefaults = {
   videoModelId?: string;
   videoPromptTemplateId?: string;
   illustrationPromptModelId?: string;
+  visionModelId?: string;
   illustrationPromptTemplateId?: string;
   summaryModelId?: string;
   rewriteModelId?: string;
@@ -440,6 +441,7 @@ function globalDefaultsFromConfig(value: unknown): GlobalDefaults {
     ...(stringValue(defaults.videoPromptTemplateId).trim() ? { videoPromptTemplateId: stringValue(defaults.videoPromptTemplateId).trim() } : {}),
     ...(stringValue(defaults.imageModelId).trim() ? { imageModelId: stringValue(defaults.imageModelId).trim() } : {}),
     ...(stringValue(defaults.illustrationPromptModelId).trim() ? { illustrationPromptModelId: stringValue(defaults.illustrationPromptModelId).trim() } : {}),
+    ...(stringValue(defaults.visionModelId).trim() ? { visionModelId: stringValue(defaults.visionModelId).trim() } : {}),
     ...(stringValue(defaults.illustrationPromptTemplateId).trim() ? { illustrationPromptTemplateId: stringValue(defaults.illustrationPromptTemplateId).trim() } : {}),
     summaryModelId: stringValue(defaults.summaryModelId ?? defaults.summary_model_id ?? models.summaryModelId ?? models.summary_model_id).trim() || undefined,
     rewriteModelId: stringValue(defaults.rewriteModelId ?? defaults.rewrite_model_id ?? models.rewriteModelId ?? models.rewrite_model_id).trim() || undefined,
@@ -2821,6 +2823,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       ...(Object.hasOwn(patch, "videoPromptTemplateId") ? { videoPromptTemplateId: patch.videoPromptTemplateId?.trim() || null } : previous.videoPromptTemplateId ? { videoPromptTemplateId: previous.videoPromptTemplateId } : {}),
       ...(Object.hasOwn(patch, "imageModelId") ? { imageModelId: patch.imageModelId?.trim() || null } : previous.imageModelId ? { imageModelId: previous.imageModelId } : {}),
       ...(Object.hasOwn(patch, "illustrationPromptModelId") ? { illustrationPromptModelId: patch.illustrationPromptModelId?.trim() || null } : previous.illustrationPromptModelId ? { illustrationPromptModelId: previous.illustrationPromptModelId } : {}),
+      ...(Object.hasOwn(patch, "visionModelId") ? { visionModelId: patch.visionModelId?.trim() || null } : previous.visionModelId ? { visionModelId: previous.visionModelId } : {}),
       ...(Object.hasOwn(patch, "illustrationPromptTemplateId") ? { illustrationPromptTemplateId: patch.illustrationPromptTemplateId?.trim() || null } : previous.illustrationPromptTemplateId ? { illustrationPromptTemplateId: previous.illustrationPromptTemplateId } : {}),
       summaryModelId: patch.summaryModelId?.trim() || previous.summaryModelId || null,
       rewriteModelId: patch.rewriteModelId?.trim() || previous.rewriteModelId || null,
@@ -2988,7 +2991,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
     const defaults = Object.fromEntries(Object.entries(await loadGlobalDefaults()).filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1].trim()))) as DesktopBundleDefaults;
     const passphrase = transferPassphrase("export");
-    const bytes = await encryptDesktopBundle({ version: bundleModels.some(model => model.modelKind === "video") || defaults.videoPromptTemplateId ? VIDEO_BUNDLE_VERSION : DESKTOP_BUNDLE_VERSION, models: bundleModels, templates: bundleTemplates, defaults }, passphrase);
+    const hasVideoSettings = bundleModels.some(model => model.modelKind === "video") || defaults.videoPromptTemplateId;
+    const version = defaults.visionModelId ? VISION_BUNDLE_VERSION : hasVideoSettings ? VIDEO_BUNDLE_VERSION : DESKTOP_BUNDLE_VERSION;
+    const bytes = await encryptDesktopBundle({ version, models: bundleModels, templates: bundleTemplates, defaults }, passphrase);
     const selectedPath = await openFile(true, {
       title: "导出配置",
       defaultPath: "renovel-desktop-bundle.json",
@@ -3256,6 +3261,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             ...(Object.hasOwn(defaults, "videoPromptTemplateId") ? { videoPromptTemplateId: stringValue(defaults.videoPromptTemplateId).trim() } : {}),
             ...(Object.hasOwn(defaults, "imageModelId") ? { imageModelId: stringValue(defaults.imageModelId).trim() } : {}),
             ...(Object.hasOwn(defaults, "illustrationPromptModelId") ? { illustrationPromptModelId: stringValue(defaults.illustrationPromptModelId).trim() } : {}),
+            ...(Object.hasOwn(defaults, "visionModelId") ? { visionModelId: stringValue(defaults.visionModelId).trim() } : {}),
             ...(Object.hasOwn(defaults, "illustrationPromptTemplateId") ? { illustrationPromptTemplateId: stringValue(defaults.illustrationPromptTemplateId).trim() } : {}),
             summaryModelId: stringValue(defaults.summaryModelId).trim() || undefined,
             rewriteModelId: stringValue(defaults.rewriteModelId).trim() || undefined,
@@ -3376,6 +3382,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const payload = await options.requestJson<{ model?: unknown }>(`/api/models/${encodeURIComponent(selectedId)}/default`, { method: "POST" });
           state.defaultModelId = stringValue(record(payload.model).id, selectedId);
           return result(true);
+        }
+        case "test_ai_image_input": {
+          const modelId = stringValue(value.id).trim();
+          if (!modelId) throw new Error("请先保存模型配置");
+          return result(await options.requestJson(`/api/models/${encodeURIComponent(modelId)}/test`, {
+            method: "POST", body: JSON.stringify({ mode: "vision" }),
+          }));
         }
         case "test_ai_connection": {
           const config = record(value.config);

@@ -69,6 +69,18 @@ repository.
 
 ### Same-LAN Web access
 
+- The Windows standalone deployment keeps the public URL
+  `https://renovel.top/` and the fixed same-LAN URL
+  `http://192.168.1.8:8791/`. Preserve the LAN address and port across updates;
+  the WLAN DHCP reservation must keep `192.168.1.8` available. Do not silently
+  replace the saved URL when the interface address changes.
+- After each deployment update, stop the owned services with
+  `scripts/restart-web-deployment.ps1 -Action Stop`, copy the tested Web server
+  and UI into the provisioned deployment, and run the script with `-Action Start`.
+  The existing scheduled task supervises the API, fixed LAN gateway and public
+  tunnel. Verify both URLs serve the current bundle and initialized login, and
+  report any failing endpoint. For a restart without replacing artifacts use
+  `-Action Restart`. Keep the Rust API loopback-only and both entries authenticated.
 - The default source-checkout LAN profile is `scripts/start-web-lan.ps1`.
   It auto-detects the preferred LAN IPv4 address, serves the UI on
   `0.0.0.0:5173`, keeps the authenticated Rust API on `127.0.0.1:4317`, and

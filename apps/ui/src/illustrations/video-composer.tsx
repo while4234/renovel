@@ -14,16 +14,18 @@ type Portrait = { characterId: string; assetId: string };
 type Input = {
   source: Source; plot: string; portraits: Portrait[]; firstFrameAssetId: string | null;
   promptModelId: string | null; firstFrameTemplateId: string | null; videoTemplateId: string | null;
+  visionModelId?: string | null;
   imageModelId: string | null; imageSize: string | null; imageResolution: string | null; styleId: StyleId;
   unknownStyleConfirmed: boolean; videoModelId: string | null; durationSeconds: number; aspectRatio: string;
 };
 type Draft = { id: string; input: Input; firstFramePrompt: string; videoPrompt: string };
-type Form = { input: Input; firstFramePrompt: string; videoPrompt: string; draftId: string | null; draftedFor: string };
+type Observation = { id: string; assetId: string; modelId: string; modelRevision: number; description: string };
+type Form = { input: Input; firstFramePrompt: string; videoPrompt: string; draftId: string | null; draftedFor: string; observation?: Observation };
 type Operation = "frame_only" | "video_only" | "chain";
-type FeedbackLocation = "form" | "frame" | "submit";
+type FeedbackLocation = "form" | "frame" | "vision" | "submit";
 type Feedback = { location: FeedbackLocation; message: string; error?: boolean };
 type Choice = { id: string; name: string; modelKind?: string; provider?: string };
-type Defaults = { imageModelId?: string; videoModelId?: string; illustrationPromptTemplateId?: string; videoPromptTemplateId?: string };
+type Defaults = { imageModelId?: string; videoModelId?: string; illustrationPromptModelId?: string; visionModelId?: string; illustrationPromptTemplateId?: string; videoPromptTemplateId?: string };
 type Catalog = { models: Choice[]; templates: Choice[]; defaults: Defaults };
 export type ComposerReuse = Partial<Form>;
 
@@ -150,6 +152,13 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
   latestKey.current = key;
   const imageModel = input.imageModelId ?? catalog.defaults.imageModelId ?? "";
   const usingFrame = Boolean(input.firstFrameAssetId);
+  const defaultVisionModel = catalog.defaults.visionModelId ?? input.promptModelId ?? catalog.defaults.illustrationPromptModelId;
+  const visionModel = input.visionModelId ?? defaultVisionModel;
+  const observation = form.observation?.assetId === input.firstFrameAssetId && form.observation?.modelId === visionModel
+    ? form.observation : undefined;
+  const visionKey = JSON.stringify([input.firstFrameAssetId, visionModel]);
+  const latestVisionKey = useRef(visionKey);
+  latestVisionKey.current = visionKey;
   const stale = Boolean(form.draftId && form.draftedFor !== key);
 
   useEffect(() => {
@@ -222,8 +231,18 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
   };
   const feedbackAt = (location: FeedbackLocation) => feedback?.location === location
     ? <Notice error={feedback.error}>{feedback.message}</Notice> : null;
+  const observe = async () => {
+    if (!input.firstFrameAssetId) return;
+    const result = await client.request<Observation>("POST", videoApi(project, "/first-frames/" + input.firstFrameAssetId + "/observe"), {
+      visionModelId: input.visionModelId ?? null,
+      promptModelId: input.promptModelId,
+    });
+    if (latestVisionKey.current !== visionKey) return;
+    setForm(current => ({ ...current, observation: result, draftedFor: "" }));
+  };
   const draftPair = async () => {
-    const draft = await client.request<Draft>("POST", videoApi(project, "/composer/drafts"), input);
+    const draft = await client.request<Draft>("POST", videoApi(project, "/composer/drafts"),
+      observation ? { ...input, firstFrameObservationId: observation.id } : input);
     if (latestKey.current !== key) return;
     setForm(current => ({ ...current, firstFramePrompt: draft.firstFramePrompt, videoPrompt: draft.videoPrompt, draftId: draft.id, draftedFor: key }));
     setDrafts(null);
@@ -279,7 +298,7 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
           const frame = await client.command<ImageAsset | null>("upload_video_frame", { path: videoApi(project, "/first-frames") });
           if (!frame) return;
           chooseFrame(frame);
-          return "首帧已上传，可用于生成视频。";
+          return "首帧已上传，可以开始识图。";
         }, "frame")}>{busy === "upload" ? "正在上传…" : "上传首帧"}</button>
       </div>
       {feedbackAt("frame")}
@@ -327,8 +346,23 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
       </fieldset>
       {scene && !count && <ImageStyleSelector selected={[input.styleId]} onChange={styles => patch({ styleId: styles[0] })} />}
     </>}
-    <PromptModelSelector value={input.promptModelId ?? ""} options={textChoices} onChange={id => patch({ promptModelId: id || null })} />
-    {usingFrame && <p className="ri-hint">提示词模型会读取所选首帧，需要支持图片输入。</p>}
+    {usingFrame ? <>
+      <fieldset className="ri-video-frame">
+        <legend>第一步 · 识别首帧</legend>
+        <SelectChoice label="识图模型" value={input.visionModelId ?? null} defaultId={defaultVisionModel} choices={textChoices}
+          onChange={id => patch({ visionModelId: id })} />
+        <button type="button" disabled={Boolean(busy) || !selectedFrame || !visionModel}
+          onClick={() => void run("vision", observe, "vision")}>
+          {busy === "vision" ? "正在识别首帧…" : observation ? "重新识别首帧" : "识别首帧"}
+        </button>
+        {!visionModel && <p className="ri-hint">请在模型配置中设置默认识图模型，或为本次选择一个模型。</p>}
+        {feedbackAt("vision")}
+        {observation && <p role="status" className="ri-hint" style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{observation.description}</p>}
+      </fieldset>
+      <h3>第二步 · 编写视频提示词</h3>
+      <SelectChoice label="视频提示词模型" value={input.promptModelId} defaultId={catalog.defaults.illustrationPromptModelId} choices={textChoices}
+        onChange={id => patch({ promptModelId: id })} />
+    </> : <PromptModelSelector value={input.promptModelId ?? ""} options={textChoices} onChange={id => patch({ promptModelId: id || null })} />}
     <div className="ri-video-specs">
       {!usingFrame && <SelectChoice label="首帧图片提示词模板" value={input.firstFrameTemplateId} choices={catalog.templates}
         defaultId={catalog.defaults.illustrationPromptTemplateId} onChange={id => patch({ firstFrameTemplateId: id })} />}
@@ -336,9 +370,9 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
         defaultId={catalog.defaults.videoPromptTemplateId} onChange={id => patch({ videoTemplateId: id })} />
     </div>
     <div className="ri-actions">
-      <button type="button" disabled={Boolean(busy) || !hasPlot || !(usingFrame ? selectedFrame : frameReady)}
+      <button type="button" disabled={Boolean(busy) || !hasPlot || !(usingFrame ? selectedFrame && observation : frameReady)}
         onClick={() => void run("draft", draftPair)}>{usingFrame
-          ? busy === "draft" ? "正在识别首帧并生成视频提示词…" : "生成视频提示词"
+          ? busy === "draft" ? "正在生成视频提示词…" : "生成视频提示词"
           : busy === "draft" ? "正在生成两条提示词…" : "生成提示词"}</button>
       <button type="button" disabled={Boolean(busy)} onClick={() => void run("history", async () => {
         setDrafts(await client.request<Draft[]>("GET", videoApi(project, "/composer/drafts" + (scene ? "?sceneId=" + encodeURIComponent(scene.id) : ""))));
