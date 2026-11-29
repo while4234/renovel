@@ -5,7 +5,10 @@
 - Android 已安装模拟器 UI 验收包，采集五种尺寸和 320×280 输入状态，恢复至 390×844。系统照片选择器可上传首帧并显示预览。正式 APK 在系统安装器进入更新确认并取消。模拟器 UI 包停用语音，正式 APK 保留语音运行库。应用内更新传输及真机业务功能待验收。
 - 本地 Web 1.0.21 已部署。测试数据通过认证、CSRF、两种草稿、首帧上传、服务重启后重新登录及读取。用户指定 Web 项目待管理口令登录后验证。
 - `check:ci`、`release:check`、制品签名和源码摘要校验通过。Windows 安装包 SHA-256 `038695e9ca35c22acf7dfa324cca00a5c40142359f0304ff28218512e292e9c2`。Android 正式 APK SHA-256 `3f587f3dac380c09758c0605acd0b28dd07044900f4eb59c3452ddcf72800e5c`。Android UI 验收 APK SHA-256 `6e94fdc198a8e6b431890e218a691af2d01d06238a5c19438c9facc354855d12`。验收证据在 `.codex/acceptance-image/20261129-v1.0.21-scene-video/`。
-- 按用户要求清除独立构建。验收清理保留最近三个制品批次，另回收 105,368,636 字节旧制品。源码推送、远端 CI 和 GitHub/Gitee 双源发布随剩余验收完成后进行。
+- 按用户要求清除独立构建。验收清理保留最近三个制品批次，另回收 105,368,636 字节旧制品。
+- 源码提交 `500b4fef944ada7468c8357e227f523bea04b4e8` 已推送 GitHub `main`，精确提交 CI 全部通过。[CI 记录](https://github.com/while4234/renovel/actions/runs/46222635967)
+- GitHub 已发布 1.0.21 稳定版。八个匿名下载附件的 SHA-256 均一致，Windows 和 Android 更新清单都指向 1.0.21，Android versionCode 为 `1000021`。[GitHub 发行版](https://github.com/while4234/renovel-releases/releases/tag/v1.0.21)
+- Gitee 返回 HTTP 400，仓库附件已触发 1 GB 配额。1.0.21 保持零附件预发布，Gitee 稳定更新仍为 1.0.20。待有 45,573,616 字节可用空间后重试同一套已校验制品。[Gitee 附件配额说明](https://help.gitee.com/repository/release/create)
 
 # 2026-11-15 — Android 1.0.19 rewrite queue release
 
