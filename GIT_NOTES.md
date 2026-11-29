@@ -4,7 +4,9 @@
 - Windows 轻量签名安装包已升级原安装，87 个项目保留。已观察 1280×800 的媒体任务及项目观看和 2560×1440 全屏。用户确认最终版手动验收通过，其他窗口尺寸未逐项采集。安装包 SHA-256 `f60f96a493ac7bd57201c4d2556206a16148636867b635ea50aebe1b962f3d4b`。
 - Android 已安装模拟器 UI 验收包，五种尺寸已采集。横屏和竖屏实际触控进入并退出全屏，保留原视频和播放进度。正式包的系统升级确认通过并取消。正式包 SHA-256 `805dbdc3881e6e730d7f3459502cf73d401c3a11cdab8534a1bfdea57bfa5b27`，模拟器验收包 SHA-256 `a8e262e95fcaea6a0da911377284b60af9343e146146ec9528f316bf3efe0a91`。手机安装和业务验收由用户验证。
 - 本地 Web 已部署最终静态文件。认证测试数据验证任务状态、两种浏览器视口的全屏和退出及 Range 读取。指定 Web 项目等待管理口令登录。
-- `release:check` 与 51 项插图单测、4 项实际浏览器全屏回归通过。完整 `check:ci` 与精确提交 CI 待完成。截图和回执在 `.codex/acceptance-image/20261129-v2.0.0-media-tasks/`。
+- `check:ci`、`release:check` 和 `release:package` 通过。全屏用例使用固定 VP8 测试片段，和媒体任务等浏览器用例并行复测，共 30 项通过。截图和回执在 `.codex/acceptance-image/20261129-v2.0.0-media-tasks/`。[应用提交 CI](https://github.com/while4234/renovel/actions/runs/46232829604)
+- 应用提交 `ffe0d956da576a920e0c8d65414c42d6c9c2a861` 已推送到 `origin/main`。两站稳定版使用上述签名安装包。后续测试片段修复沿用已签名制品和公开附件。[GitHub 发行版](https://github.com/while4234/renovel-releases/releases/tag/v2.0.0) · [Gitee 发行版](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.0.0)
+- 验收目录保留本次交付、1.0.21 批次和当前 Windows 注册安装所在目录，清理了 44,798,056 字节的 1.0.16 验收包。
 
 # 2026-11-29 — 1.0.21 场景视频验收
 

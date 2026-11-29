@@ -13,6 +13,20 @@ catch (error) { if (process.env.RENOVEL_PLAYWRIGHT_MODULE) throw error; }
 const origin = "http://127.0.0.1:32146";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const css = await readFile(new URL("../src/illustrations/styles.css", import.meta.url), "utf8");
+// A two-second VP8 clip keeps playback independent of browser rendering load.
+const sampleVideo = Buffer.from(
+  "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAALDEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZU" +
+  "rmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggKt7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRM" +
+  "YXZmV0GETGF2ZkSJiECfQAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+OD" +
+  "hAnvIargkLCBILqBGJqBAlWwhFW5gQESVMNn0HNzzWPAi2PFiAAAAAAAAAABZ8iYRaOHRU5DT0RFUkSHi0xhdmMgbGlidnB4Z8ih" +
+  "RaOIRFVSQVRJT05Eh5MwMDowMDowMi4wMDAwMDAwMDAAH0O2dUE/54EAo72BAACA0AIAnQEqIAAYAABHCIWFiIWEiAICAnWqA/gC" +
+  "CCEIPQD+/00S//xYV/FhX8WFf/FhX/z8zu3F/OYAo5WBAKcAsQEABRCsABgAGFgv9AAIcACjlYEBTQCxAQAFEKwAGAAYWC/0AAhw" +
+  "AKOVgQH0ALEBAAUQrAAYABhYL/QACHAAo5WBApsAsQEABRCsABgAGFgv9AAIcACjlYEDQQCxAQAFEKwAGAAYWC/0AAhwAKOVgQPo" +
+  "ALEBAAUQrAAYABhYL/QACHAAo5WBBI8AsQEABRAQFGAAYWC/0AAhwACjlYEFNQCxAQAFEKwAGAAYWC/0AAhwAKOVgQXcALEBAAUQ" +
+  "rAAYABhYL/QACHAAo5WBBoMAsQEABRCsABgAGFgv9AAIcACjlYEHKQCxAQAFEKwAGAAYWC/0AAhwABxTu2uRu4+zgQC3iveBAfGC" +
+  "AWjwgQM=", "base64",
+);
 const client = await build({
   stdin: {
     loader: "tsx", resolveDir: root,
@@ -28,25 +42,7 @@ const client = await build({
       } else if (mode === "denied") {
         Element.prototype.requestFullscreen = () => Promise.reject(new DOMException("Denied by host"));
       }
-      const canvas = document.createElement("canvas");
-      canvas.width = 32; canvas.height = 24;
-      const context = canvas.getContext("2d");
-      const stream = canvas.captureStream(20);
-      const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
-      const chunks = [];
-      recorder.ondataavailable = event => chunks.push(event.data);
-      recorder.onstop = () => {
-        stream.getTracks().forEach(track => track.stop());
-        const src = URL.createObjectURL(new Blob(chunks, { type: "video/webm" }));
-        createRoot(document.getElementById("sample")).render(<VideoPlayer src={src} onClose={() => {}} onError={() => {}} />);
-      };
-      recorder.start();
-      let index = 0;
-      const paint = setInterval(() => {
-        context.fillStyle = index++ % 2 ? "#345678" : "#456789";
-        context.fillRect(0, 0, 32, 24);
-      }, 35);
-      setTimeout(() => { clearInterval(paint); recorder.stop(); }, 1600);
+      createRoot(document.getElementById("sample")).render(<VideoPlayer src="/sample.webm" onClose={() => {}} onError={() => {}} />);
     `,
   },
   absWorkingDir: root, bundle: true, platform: "browser", format: "iife", write: false,
@@ -63,6 +59,7 @@ for (const mode of ["browser", "android-web", "android", "denied"]) {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === "/player.js") return route.fulfill({ contentType: "text/javascript", body: client.outputFiles[0].text });
       if (pathname === "/styles.css") return route.fulfill({ contentType: "text/css", body: css });
+      if (pathname === "/sample.webm") return route.fulfill({ contentType: "video/webm", body: sampleVideo });
       if (pathname === "/frame") return route.fulfill({
         contentType: "text/html",
         body: '<!doctype html><style>html { overflow-y: scroll; scrollbar-gutter: stable; }</style><link rel="stylesheet" href="/styles.css"><section class="renovel-illustrations" style="width:340px;height:380px;transform:translateZ(0)"><div id="sample"></div></section><script src="/player.js"></script>',
