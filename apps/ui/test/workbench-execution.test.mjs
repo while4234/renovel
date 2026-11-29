@@ -3795,6 +3795,7 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
   const releaseByChapter = new Map();
   const published = new Set();
   const chapterIds = ["chapter-gate-1", "chapter-gate-2"];
+  const secondAllocationGate = Promise.withResolvers();
   const candidates = chapterIds.flatMap((chapterId) => [0, 1, 2].map((index) => ({
     id: `scene-${chapterId}-${index}`,
     chapterId,
@@ -3862,6 +3863,10 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
     }
     if (url === "/api/rewrite/allocate" && method === "POST") {
       const chapterId = JSON.parse(init.body ?? "{}").chapters?.[0]?.chapterId;
+      // Keep the second allocation in flight while the first chapter takes
+      // the other slots. Releasing it then admits the first chapter's queued
+      // third scene without depending on which allocation timer fires first.
+      if (chapterId === chapterIds[1]) await secondAllocationGate.promise;
       return { groups: [166, 166, 168].map((targetDelta, index) => ({ windowIds: [`window-${chapterId}-${index}`], budgets: [{ windowId: `window-${chapterId}-${index}`, targetDelta }] })) };
     }
     if (url === "/api/rewrite/generate" && method === "POST") {
@@ -3873,6 +3878,7 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
         const pending = releaseByChapter.get(chapterId) ?? [];
         pending.push(() => resolve({ replacements: [{ windowId, replacement: `改写-${windowId}` }] }));
         releaseByChapter.set(chapterId, pending);
+        if (chapterId === chapterIds[0] && pending.length === snapshot.concurrency - 1) secondAllocationGate.resolve();
       });
     }
     if (url === "/api/rewrite/publish" && method === "POST") {
@@ -3910,6 +3916,7 @@ test("automatic rewrite gates the next chapter until the current chapter scenes 
     const result = await execution;
     assert.equal(result.success, true);
   } finally {
+    secondAllocationGate.resolve();
     for (const releases of releaseByChapter.values()) releases.splice(0).forEach((release) => release());
     // A failed timing assertion must not wait forever for a later gated
     // chapter. Cancel admission before awaiting cleanup, preserving the
