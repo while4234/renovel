@@ -19,7 +19,7 @@ pub use image_capabilities::{
 pub use images::{
     GeneratedImage, ImageCheckpoint, ImageClient, ImageEditRequest, ImageError,
     ImageGenerationRequest, ImageJobsCapability, ImageMetadata, ImageReference, ImageResult,
-    MAX_IMAGE_BYTES, MAX_TOTAL_REFERENCE_BYTES, image_thumbnail, inspect_image,
+    MAX_IMAGE_BYTES, MAX_TOTAL_REFERENCE_BYTES, image_thumbnail, inspect_image, video_frame_jpeg,
 };
 
 use std::{
@@ -31,6 +31,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -870,6 +871,31 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         request: ProviderRequest,
         cancellation: &CancellationToken,
     ) -> Result<UnifiedResponse, ProviderError> {
+        self.complete_request(request, None, cancellation).await
+    }
+
+    pub async fn complete_with_image(
+        &self,
+        request: ProviderRequest,
+        jpeg: &[u8],
+        cancellation: &CancellationToken,
+    ) -> Result<UnifiedResponse, ProviderError> {
+        if !jpeg.starts_with(b"\xff\xd8\xff") || jpeg.len() > MAX_IMAGE_BYTES {
+            return Err(ProviderError::InvalidRequest(
+                "首帧必须是有效的 JPEG 图像".into(),
+            ));
+        }
+        let encoded = BASE64.encode(jpeg);
+        self.complete_request(request, Some(&encoded), cancellation)
+            .await
+    }
+
+    async fn complete_request(
+        &self,
+        request: ProviderRequest,
+        image: Option<&str>,
+        cancellation: &CancellationToken,
+    ) -> Result<UnifiedResponse, ProviderError> {
         if matches!(
             self.config.protocol,
             Protocol::OpenAiImages | Protocol::LinSeekQueue
@@ -896,7 +922,7 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         for attempt in 0..=MAX_EMPTY_COMPLETION_RETRIES {
             let body = loop {
                 let request_builder =
-                    self.build_completion_request(url.clone(), &request, secret.expose())?;
+                    self.build_completion_request(url.clone(), &request, image, secret.expose())?;
                 match execute_with_deadline(request_builder, self.config.timeout(), cancellation)
                     .await
                 {
@@ -1099,10 +1125,11 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
         &self,
         url: Url,
         request: &ProviderRequest,
+        image: Option<&str>,
         secret: &str,
     ) -> Result<RequestBuilder, ProviderError> {
         let mut builder = self.build_auth_request(Method::POST, url, secret)?;
-        let body = match self.config.protocol {
+        let mut body = match self.config.protocol {
             Protocol::OpenAiChatCompletions => {
                 chat_body(request, self.config.prompt_cache_capability)
             }
@@ -1116,6 +1143,9 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
                 ));
             }
         };
+        if let Some(image) = image {
+            attach_completion_image(&mut body, self.config.protocol, image)?;
+        }
         builder = builder.json(&body);
         Ok(builder)
     }
@@ -1145,6 +1175,88 @@ impl<S: SecretStore + 'static> ProviderClient<S> {
             }
         }
         Ok(builder)
+    }
+}
+
+fn attach_completion_image(
+    body: &mut Value,
+    protocol: Protocol,
+    encoded: &str,
+) -> Result<(), ProviderError> {
+    let (key, text_type, image) = match protocol {
+        Protocol::OpenAiChatCompletions => (
+            "messages",
+            "text",
+            json!({
+                "type":"image_url", "image_url":{"url":format!("data:image/jpeg;base64,{encoded}")}
+            }),
+        ),
+        Protocol::OpenAiResponses => (
+            "input",
+            "input_text",
+            json!({
+                "type":"input_image", "image_url":format!("data:image/jpeg;base64,{encoded}")
+            }),
+        ),
+        Protocol::AnthropicMessages => (
+            "messages",
+            "text",
+            json!({
+                "type":"image", "source":{"type":"base64","media_type":"image/jpeg","data":encoded}
+            }),
+        ),
+        _ => {
+            return Err(ProviderError::InvalidRequest(
+                "此协议不支持图像提示词".into(),
+            ));
+        }
+    };
+    let message = body[key]
+        .as_array_mut()
+        .and_then(|messages| {
+            messages
+                .iter_mut()
+                .rev()
+                .find(|message| message["role"] == "user")
+        })
+        .ok_or_else(|| ProviderError::InvalidRequest("图像提示词缺少用户消息".into()))?;
+    let text = std::mem::take(&mut message["content"]);
+    message["content"] = json!([image, {"type":text_type,"text":text}]);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn completion_image_uses_each_protocols_image_content_and_keeps_user_text() {
+    for (protocol, field, image_type, pointer, expected) in [
+        (
+            Protocol::OpenAiChatCompletions,
+            "messages",
+            "image_url",
+            "/image_url/url",
+            "data:image/jpeg;base64,encoded",
+        ),
+        (
+            Protocol::OpenAiResponses,
+            "input",
+            "input_image",
+            "/image_url",
+            "data:image/jpeg;base64,encoded",
+        ),
+        (
+            Protocol::AnthropicMessages,
+            "messages",
+            "image",
+            "/source/data",
+            "encoded",
+        ),
+    ] {
+        let mut body = json!({ (field): [{"role":"user","content":"Observe the first frame."}] });
+        attach_completion_image(&mut body, protocol, "encoded").unwrap();
+        let content = &body[field][0]["content"];
+        assert_eq!(content[0]["type"], image_type);
+        assert_eq!(content[0].pointer(pointer).unwrap(), expected);
+        assert_eq!(content[1]["text"], "Observe the first frame.");
     }
 }
 

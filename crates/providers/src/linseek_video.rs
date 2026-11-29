@@ -11,6 +11,7 @@ pub const PROVIDER: &str = "linseek_video";
 pub const MODEL: &str = "minimax-h3";
 pub const BASE_URL: &str = "https://www.linseekai.com/v1";
 pub const MAX_FRAME_BYTES: usize = 20 * 1024 * 1024;
+pub const FRAME_MAX_EDGE: u32 = 2048;
 const MAX_VIDEO_BYTES: u64 = 150 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,16 +138,13 @@ impl LinSeekVideo {
         .await
     }
 
-    pub async fn upload_frame(&self, bytes: Vec<u8>, mime: &str) -> Result<String, Error> {
-        let name = match mime {
-            "image/jpeg" => "first-frame.jpg",
-            "image/png" => "first-frame.png",
-            "image/webp" => "first-frame.webp",
-            _ => return Err(Error::Response("首帧媒体类型")),
-        };
-        let file = multipart::Part::bytes(bytes)
-            .file_name(name)
-            .mime_str(mime)
+    pub async fn upload_frame(&self, jpeg: Vec<u8>) -> Result<String, Error> {
+        if !jpeg.starts_with(b"\xff\xd8\xff") || jpeg.len() > MAX_FRAME_BYTES {
+            return Err(Error::Response("首帧媒体类型"));
+        }
+        let file = multipart::Part::bytes(jpeg)
+            .file_name("first-frame.jpg")
+            .mime_str("image/jpeg")
             .map_err(|_| Error::Response("首帧媒体类型"))?;
         let data = response_json(
             self.request(reqwest::Method::POST, "/assets?kind=image&profile=h3")
@@ -317,7 +315,14 @@ mod tests {
                     let bytes = axum::body::to_bytes(request.into_body(), 10000)
                         .await
                         .unwrap();
-                    assert!(String::from_utf8_lossy(&bytes).contains("name=\"file\""));
+                    let headers = String::from_utf8_lossy(&bytes);
+                    assert!(headers.contains("name=\"file\"; filename=\"first-frame.jpg\""));
+                    assert!(
+                        headers
+                            .to_ascii_lowercase()
+                            .contains("content-type: image/jpeg")
+                    );
+                    assert!(bytes.windows(3).any(|window| window == b"\xff\xd8\xff"));
                     (
                         StatusCode::CREATED,
                         Json(json!({"asset":{"id":"asset_fixture"}})),
@@ -366,10 +371,16 @@ mod tests {
         });
         let client = LinSeekVideo::with_base(SecretValue::new("fixture"), base).unwrap();
         client.check_monthly().await.unwrap();
-        let frame = client
-            .upload_frame(vec![1, 2, 3], "image/png")
-            .await
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(40, 30)
+            .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
+        let jpeg = crate::video_frame_jpeg(png.get_ref(), FRAME_MAX_EDGE).unwrap();
+        assert_eq!(
+            crate::inspect_image(&jpeg).unwrap().media_type,
+            "image/jpeg"
+        );
+        let frame = client.upload_frame(jpeg).await.unwrap();
         let mut input = VideoInput {
             mode: VideoMode::FirstFrame,
             prompt: "animate water".into(),

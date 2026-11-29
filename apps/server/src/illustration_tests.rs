@@ -363,6 +363,130 @@ async fn create_text(fixture: &Fixture, provider: &FakeProvider, name: &str) -> 
     response["model"]["id"].as_str().unwrap().parse().unwrap()
 }
 
+#[tokio::test]
+async fn uploaded_custom_video_inspects_pixels_then_uses_plot_without_cast_metadata() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use renovel_domain::ImageAssetRequest;
+
+    let fixture = Fixture::new();
+    let provider = FakeProvider::start().await;
+    let project = fixture.project();
+    let (scene_character, scene_id) = fixture.prepared_scene(project);
+    let service = runtime_core::IllustrationService::new(Arc::clone(&fixture.storage));
+    let scene = service.scene(project, &scene_id).unwrap();
+    fixture
+        .storage
+        .refresh_illustration_characters(
+            project,
+            &[renovel_storage::CharacterObservation {
+                name: "场外商人".into(),
+                description: "ARCHIVED_STORY_DESCRIPTION_SENTINEL".into(),
+                chapter_id: scene.source.chapter_id.clone(),
+                chapter_order: 0,
+                summary_revision_id: scene.source.summary_revision_id,
+            }],
+            1,
+        )
+        .unwrap();
+    let outsider = fixture
+        .storage
+        .list_illustration_characters(project)
+        .unwrap()
+        .into_iter()
+        .find(|character| character.name == "场外商人")
+        .unwrap()
+        .id;
+    assert_ne!(outsider, scene_character);
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQCGgAAAGEAPEM84MXAAAAAElFTkSuQmCC").unwrap();
+    let store_asset = |purpose: &str, target_id: Option<String>| {
+        fixture
+            .storage
+            .store_image_asset(
+                &ImageAssetRequest {
+                    project_id: project,
+                    purpose: purpose.into(),
+                    target_id,
+                    mime_type: "image/png".into(),
+                    width: 1,
+                    height: 1,
+                    requested_size: None,
+                    origin_style_group: Some("japanese_anime".into()),
+                    prompt_draft_id: None,
+                    provenance: json!({"effectivePrompt":"OLD_NOVEL_SCENE_SENTINEL"}),
+                },
+                &png,
+            )
+            .unwrap()
+    };
+    let frame = store_asset("video_first_frame", None);
+    let portrait = store_asset("character", Some(outsider.to_string()));
+    let model = create_text(&fixture, &provider, "gpt-5").await;
+    let path = format!("/api/projects/{project}/videos/composer/drafts");
+    let mut input = json!({
+        "source":{"kind":"scene","sceneId":scene.id,"sceneRevision":scene.source.summary_revision_id},
+        "plot":"在河边收起一把雨伞。","firstFrameAssetId":frame.id,"durationSeconds":8,"aspectRatio":"16:9",
+        "promptModelId":model,"firstFrameTemplateId":EntityId::new_v4(),
+        "portraits":[{"characterId":outsider,"assetId":portrait.id}],
+    });
+    let (status, rejected) = request(&fixture.app, "POST", &path, input.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{rejected}");
+    assert!(rejected["error"].as_str().unwrap().contains("当前场景"));
+    assert!(provider.completions.lock().unwrap().is_empty());
+
+    input["source"] = json!({"kind":"custom"});
+    let (status, draft) = request(&fixture.app, "POST", &path, input).await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(draft["firstFramePrompt"], "");
+    assert!(
+        draft["videoPrompt"]
+            .as_str()
+            .is_some_and(|prompt| !prompt.is_empty())
+    );
+    assert!(draft["snapshot"]["sceneSource"].is_null());
+    let calls = provider.completions.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    let first = &calls[0]["messages"][1]["content"];
+    let jpeg = STANDARD
+        .decode(
+            first[0]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("data:image/jpeg;base64,")
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(renovel_providers::inspect_image(&jpeg).unwrap().width, 1);
+    assert!(!calls[0].to_string().contains("雨伞"));
+    let facts: Value =
+        serde_json::from_str(calls[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert!(facts.get("characters").is_none());
+    assert!(!facts.to_string().contains("场外商人"));
+    assert_eq!(facts["userPlotOrInstructions"], "在河边收起一把雨伞。");
+    assert_eq!(
+        facts["observedFirstFrame"],
+        draft["snapshot"]["firstFrameObservation"]
+    );
+    assert!(!facts["observedFirstFrame"].as_str().unwrap().is_empty());
+    assert!(facts.get("scene").is_none() && facts.get("firstFramePrompt").is_none());
+    assert!(!facts.to_string().contains("OLD_NOVEL_SCENE_SENTINEL"));
+    assert!(
+        !facts
+            .to_string()
+            .contains("ARCHIVED_STORY_DESCRIPTION_SENTINEL")
+    );
+
+    let (status, edited) = request(
+        &fixture.app,
+        "PATCH",
+        &format!("{path}/{}", draft["id"].as_str().unwrap()),
+        json!({"videoPrompt":"镜头停在雨伞上"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["firstFramePrompt"], "");
+    assert_eq!(edited["videoPrompt"], "镜头停在雨伞上");
+}
+
 fn prompt_input(purpose: &str) -> Value {
     json!({"purpose":purpose,"mode":"text_to_image","styleId":"japanese_anime",
         "requestedSize":"1536x1024","userInstructions":"旅行者在温暖的日光下整理地图",

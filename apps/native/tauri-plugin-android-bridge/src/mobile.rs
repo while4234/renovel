@@ -26,6 +26,19 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct MobileBridge<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> MobileBridge<R> {
+    pub fn save_project_archive(&self, url: &str, filename: &str) -> Result<bool, BridgeError> {
+        let result: serde_json::Value = self
+            .0
+            .run_mobile_plugin(
+                "saveProjectArchive",
+                serde_json::json!({ "url": url, "fileName": filename }),
+            )
+            .map_err(|error| BridgeError::Failed(error.to_string()))?;
+        result["saved"]
+            .as_bool()
+            .ok_or_else(|| BridgeError::Failed("未收到项目包保存结果。".into()))
+    }
+
     pub fn creation_work(&self, count: usize) -> Result<(), BridgeError> {
         self.0
             .run_mobile_plugin::<serde_json::Value>(

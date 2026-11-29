@@ -49,6 +49,7 @@ tempfile = "3.23.0"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 fs2 = "0.4.3"
+tempfile = "3.23.0"
 keyring = { version = "4.2.0", default-features = false, features = ["v1", "apple-native-keyring-store", "windows-native-keyring-store", "zbus-secret-service-keyring-store"] }
 rfd = "0.17.2"
 

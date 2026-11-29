@@ -84,6 +84,12 @@ pub(super) fn migrate_composer(connection: &Connection) -> Result<(), StorageErr
              CREATE INDEX video_jobs_project ON video_jobs(project_id, created_at);",
         )?;
     }
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS video_job_dismissals (
+            job_id TEXT PRIMARY KEY REFERENCES video_jobs(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL CHECK (revision >= 1)
+        );",
+    )?;
     Ok(())
 }
 
@@ -152,6 +158,8 @@ pub struct VideoJob {
 const JOB_COLUMNS: &str = "id,project_id,scene_id,request_id,input_json,model_id,model_revision,frame_blob_hash,frame_mime_type,status,provider_project_id,provider_frame_id,provider_request_id,blob_hash,error,revision,created_at,updated_at";
 const ACTIVE_STATUSES: &str =
     "('queued','generating_frame','uploading','waiting_slot','submitting','polling','downloading')";
+const VISIBLE_JOB: &str = "NOT EXISTS(SELECT 1 FROM video_job_dismissals d WHERE d.job_id=job.id AND d.revision=job.revision)";
+const CLEARABLE_JOB: &str = "(job.status IN ('succeeded','failed','cancelled') OR (job.status='paused' AND job.provider_request_id IS NULL))";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +176,8 @@ pub struct VideoJobOverview {
     pub operation: Option<String>,
     pub mode: Option<String>,
     pub duration_seconds: Option<u64>,
+    pub revision: i64,
+    pub clearable: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -176,6 +186,30 @@ pub struct VideoJobOverviewPage {
     pub jobs: Vec<VideoJobOverview>,
     pub page: i64,
     pub total_pages: i64,
+    pub clearable_count: i64,
+    pub failed_count: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VideoNoticeCleanup {
+    Selected { jobs: Vec<VideoNoticeSelection> },
+    Failed,
+    All,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoNoticeSelection {
+    pub id: EntityId,
+    pub revision: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoNoticeCleanupResult {
+    pub cleared: usize,
+    pub skipped: usize,
 }
 
 #[derive(Serialize)]
@@ -310,7 +344,9 @@ impl Storage {
         let connection = self.read_lock()?;
         let mut statement = connection.prepare(
             "SELECT id,project_id,input_json,snapshot_json,first_frame_prompt,video_prompt,created_at
-             FROM video_composer_drafts WHERE project_id=?1 AND json_extract(input_json,'$.source.sceneId') IS ?2
+             FROM video_composer_drafts WHERE project_id=?1
+               AND json_extract(input_json,'$.source.kind') = CASE WHEN ?2 IS NULL THEN 'custom' ELSE 'scene' END
+               AND json_extract(input_json,'$.source.sceneId') IS ?2
              ORDER BY created_at DESC,rowid DESC LIMIT 20",
         )?;
         Ok(statement
@@ -382,9 +418,24 @@ impl Storage {
     }
 
     pub fn list_video_jobs(&self, project: EntityId) -> Result<Vec<VideoJob>, StorageError> {
+        self.query_video_jobs(project, "1")
+    }
+
+    pub fn list_visible_video_jobs(
+        &self,
+        project: EntityId,
+    ) -> Result<Vec<VideoJob>, StorageError> {
+        self.query_video_jobs(project, VISIBLE_JOB)
+    }
+
+    fn query_video_jobs(
+        &self,
+        project: EntityId,
+        filter: &str,
+    ) -> Result<Vec<VideoJob>, StorageError> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            &format!("SELECT {JOB_COLUMNS} FROM video_jobs WHERE project_id=?1 ORDER BY created_at DESC,rowid DESC"),
+            &format!("SELECT {JOB_COLUMNS} FROM video_jobs job WHERE project_id=?1 AND {filter} ORDER BY created_at DESC,rowid DESC"),
         )?;
         Ok(statement
             .query_map([project.to_string()], video_job_from_row)?
@@ -397,13 +448,20 @@ impl Storage {
     ) -> Result<VideoJobOverviewPage, StorageError> {
         const PAGE_SIZE: i64 = 10;
         let connection = self.lock()?;
-        let total: i64 =
-            connection.query_row("SELECT COUNT(*) FROM video_jobs", [], |row| row.get(0))?;
+        let (total, clearable_count, failed_count): (i64, i64, i64) = connection.query_row(
+            &format!(
+                "SELECT COUNT(*), COUNT(*) FILTER(WHERE {CLEARABLE_JOB}),
+              COUNT(*) FILTER(WHERE {CLEARABLE_JOB} AND job.status<>'succeeded')
+              FROM video_jobs job WHERE {VISIBLE_JOB}"
+            ),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         let total_pages = 1 + (total - 1).max(0) / PAGE_SIZE;
         let page = requested_page.clamp(1, total_pages);
         let mut statement = connection.prepare(&format!(
-            "SELECT job.id,job.project_id,projects.name,job.status,job.error,job.updated_at,job.input_json
-             FROM video_jobs job JOIN projects ON projects.id=job.project_id
+            "SELECT job.id,job.project_id,projects.name,job.status,job.error,job.updated_at,job.input_json,job.revision,{CLEARABLE_JOB}
+             FROM video_jobs job JOIN projects ON projects.id=job.project_id WHERE {VISIBLE_JOB}
              ORDER BY (job.status IN {ACTIVE_STATUSES}) DESC,job.created_at DESC,job.rowid DESC
              LIMIT ?1 OFFSET ?2"
         ))?;
@@ -424,6 +482,8 @@ impl Storage {
                     operation: input["operation"].as_str().map(str::to_owned),
                     mode: spec["mode"].as_str().map(str::to_owned),
                     duration_seconds: spec["durationSeconds"].as_u64(),
+                    revision: row.get(7)?,
+                    clearable: row.get(8)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -431,6 +491,8 @@ impl Storage {
             jobs,
             page,
             total_pages,
+            clearable_count,
+            failed_count,
         })
     }
 
@@ -441,11 +503,11 @@ impl Storage {
             [],
             |row| row.get(0),
         )?;
-        let mut statement = connection.prepare(
-            "SELECT id,revision FROM video_jobs WHERE status IN
+        let mut statement = connection.prepare(&format!(
+            "SELECT id,revision FROM video_jobs job WHERE {VISIBLE_JOB} AND status IN
              ('succeeded','failed','cancelled','unknown','frame_unknown','paused','download_failed')
              ORDER BY updated_at DESC,rowid DESC LIMIT 200",
-        )?;
+        ))?;
         let results = statement
             .query_map([], |row| {
                 Ok(VideoJobNotice {
@@ -458,6 +520,41 @@ impl Storage {
             active_count,
             results,
         })
+    }
+
+    pub fn clear_video_notifications(
+        &self,
+        request: VideoNoticeCleanup,
+    ) -> Result<VideoNoticeCleanupResult, StorageError> {
+        let mut connection = self.lock()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let selection = format!(
+            "INSERT OR REPLACE INTO video_job_dismissals(job_id,revision)
+             SELECT job.id,job.revision FROM video_jobs job WHERE {VISIBLE_JOB} AND {CLEARABLE_JOB}"
+        );
+        let (cleared, skipped) = match request {
+            VideoNoticeCleanup::Selected { jobs } => {
+                if jobs.is_empty() || jobs.len() > 2_000 {
+                    return Err(StorageError::InvalidPipelineConfig(
+                        "请选择 1 至 2000 条视频通知".into(),
+                    ));
+                }
+                let mut statement =
+                    tx.prepare(&format!("{selection} AND job.id=?1 AND job.revision=?2"))?;
+                let mut cleared = 0;
+                for job in &jobs {
+                    cleared += statement.execute(params![job.id.to_string(), job.revision])?;
+                }
+                (cleared, jobs.len() - cleared)
+            }
+            VideoNoticeCleanup::Failed => (
+                tx.execute(&format!("{selection} AND job.status<>'succeeded'"), [])?,
+                0,
+            ),
+            VideoNoticeCleanup::All => (tx.execute(&selection, [])?, 0),
+        };
+        tx.commit()?;
+        Ok(VideoNoticeCleanupResult { cleared, skipped })
     }
 
     pub fn resumable_video_jobs(&self) -> Result<Vec<VideoJob>, StorageError> {
@@ -610,6 +707,98 @@ fn video_job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VideoJob> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_video_notices_preserves_assets_live_jobs_and_newer_revisions() {
+        let fixture = tempfile::tempdir().unwrap();
+        let db = fixture.path().join("video.db");
+        let blobs = fixture.path().join("blobs");
+        let storage = Storage::open(&db, &blobs).unwrap();
+        let project = storage.create_project("Video history").unwrap();
+        let media = storage.put_blob(b"completed movie").unwrap();
+        let mut ids = Vec::new();
+        for (status, provider, content) in [
+            ("succeeded", None, Some(media.hash.as_str())),
+            ("succeeded", None, None),
+            ("failed", None, None),
+            ("paused", None, None),
+            ("paused", Some("req_existing"), None),
+            ("polling", Some("req_active"), None),
+        ] {
+            let id = EntityId::new_v4();
+            storage.lock().unwrap().execute(
+                "INSERT INTO video_jobs(id,project_id,request_id,input_json,model_revision,status,revision,
+                created_at,updated_at,provider_request_id,blob_hash) VALUES(?1,?2,?3,'{}',0,?4,1,1,1,?5,?6)",
+                params![id.to_string(), project.id.to_string(), EntityId::new_v4().to_string(), status, provider, content],
+            ).unwrap();
+            ids.push(id);
+        }
+        let overview = storage.video_job_overview(1).unwrap();
+        assert_eq!((overview.clearable_count, overview.failed_count), (4, 2));
+        let cleared = storage
+            .clear_video_notifications(VideoNoticeCleanup::Failed)
+            .unwrap();
+        assert_eq!((cleared.cleared, cleared.skipped), (2, 0));
+        let selected = storage
+            .clear_video_notifications(VideoNoticeCleanup::Selected {
+                jobs: vec![
+                    VideoNoticeSelection {
+                        id: ids[0],
+                        revision: 1,
+                    },
+                    VideoNoticeSelection {
+                        id: ids[1],
+                        revision: 2,
+                    },
+                    VideoNoticeSelection {
+                        id: ids[5],
+                        revision: 1,
+                    },
+                ],
+            })
+            .unwrap();
+        assert_eq!((selected.cleared, selected.skipped), (1, 2));
+        assert_eq!(
+            storage
+                .clear_video_notifications(VideoNoticeCleanup::All)
+                .unwrap()
+                .cleared,
+            1
+        );
+        drop(storage);
+        let storage = Storage::open(db, blobs).unwrap();
+        let visible = storage.list_visible_video_jobs(project.id).unwrap();
+        assert_eq!(visible.len(), 2);
+        assert!(visible.iter().all(|job| [ids[4], ids[5]].contains(&job.id)));
+        let notices = storage.video_job_notifications().unwrap();
+        assert_eq!(notices.active_count, 1);
+        assert_eq!(notices.results.len(), 1);
+        assert_eq!(notices.results[0].id, ids[4]);
+        assert_eq!(storage.list_video_jobs(project.id).unwrap().len(), 6);
+        assert_eq!(
+            storage
+                .read_blob(
+                    storage
+                        .video_job(ids[0])
+                        .unwrap()
+                        .blob_hash
+                        .as_deref()
+                        .unwrap()
+                )
+                .unwrap(),
+            b"completed movie"
+        );
+        let mut paused = storage.video_job(ids[3]).unwrap();
+        paused.status = "queued".into();
+        storage.checkpoint_video_job(&mut paused).unwrap();
+        assert!(
+            storage
+                .list_visible_video_jobs(project.id)
+                .unwrap()
+                .iter()
+                .any(|job| job.id == paused.id)
+        );
+    }
 
     #[test]
     fn overview_reads_across_projects_with_active_tasks_first_and_bounded_pages() {

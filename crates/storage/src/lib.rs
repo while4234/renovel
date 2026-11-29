@@ -48,6 +48,9 @@ use model_image_capabilities::{
 pub mod illustration_prompt_tasks;
 mod illustrations;
 mod sync_package;
+pub use sync_package::project_archive::{
+    MAX_PROJECT_ARCHIVE_BYTES, ProjectArchiveError, ProjectArchiveImport, ProjectReaderProgress,
+};
 pub mod videos;
 mod workbench;
 pub use chapter_index::SplitChapterIndex;

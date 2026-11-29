@@ -10,7 +10,9 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ImageFormat, ImageReader, Limits};
+use image::{
+    ImageDecoder, ImageFormat, ImageReader, Limits, Rgb, RgbImage, codecs::jpeg::JpegEncoder,
+};
 use reqwest::{Client, Response, Url, header, multipart};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -169,6 +171,40 @@ pub fn image_thumbnail(bytes: &[u8], max_edge: u32) -> Result<Vec<u8>, ImageErro
         .write_to(&mut output, ImageFormat::Png)
         .map_err(|_| ImageError::InvalidImage("thumbnail could not be encoded".to_owned()))?;
     Ok(output.into_inner())
+}
+
+/// Prepare a compatible RGB JPEG for video uploads and vision prompts. The
+/// stored asset keeps its original bytes, dimensions and format.
+pub fn video_frame_jpeg(bytes: &[u8], max_edge: u32) -> Result<Vec<u8>, ImageError> {
+    let (_, mut image) = decode_image(bytes)?;
+    if let Ok(mut decoder) = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(image::ImageError::IoError)
+        .and_then(ImageReader::into_decoder)
+        && let Ok(orientation) = decoder.orientation()
+    {
+        image.apply_orientation(orientation);
+    }
+    if image.width().max(image.height()) > max_edge {
+        image = image.thumbnail(max_edge, max_edge);
+    }
+    let rgb = if image.color().has_alpha() {
+        let rgba = image.to_rgba8();
+        RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            let [red, green, blue, alpha] = rgba.get_pixel(x, y).0;
+            let alpha = u16::from(alpha);
+            Rgb([red, green, blue].map(|channel| {
+                ((u16::from(channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+            }))
+        })
+    } else {
+        image.into_rgb8()
+    };
+    let mut output = Vec::new();
+    JpegEncoder::new_with_quality(&mut output, 88)
+        .encode_image(&rgb)
+        .map_err(|_| ImageError::InvalidImage("首帧无法转换为 JPEG".into()))?;
+    Ok(output)
 }
 
 fn decode_image(bytes: &[u8]) -> Result<(ImageMetadata, image::DynamicImage), ImageError> {

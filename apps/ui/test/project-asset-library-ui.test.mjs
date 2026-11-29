@@ -27,11 +27,14 @@ assets.push(...Array.from({length:13},(_,i)=>asset('scene-'+i,'scene','scene-'+i
 assets.push(...Array.from({length:13},(_,i)=>asset('cover-'+i,'cover',null,styles[i%4])));
 assets.reverse();
 const scenes=Array.from({length:13},(_,i)=>({id:'scene-'+i,chapterOrder:Math.floor(i/8),source:{chapterId:'chapter-'+Math.floor(i/8),summaryRevisionId:'summary-'+i},evidence:'讨论地图',reviewRequired:false}));
+scenes[0].candidateCharacterIds=['old-actor'];
+scenes[1].candidateCharacterIds=['actor-1'];
+scenes[2].candidateCharacterIds=[];
 const data={projectName:'资产库验收',characters:{items:characters,page:1,pageSize:5,total:2,totalPages:1},characterIndex:characters,characterRedirects:{'old-actor':'actor-0'},scenes,assets,jobs:[],placements:[],cover:null,models:[]};
 for(const character of characters)character.primaryPortraitAssetId=window.fixtureSettings.primaryPortraits?.[character.id]??null;
 data.placements=(window.fixtureSettings.insertedAssets??[]).map(assetId=>({id:'placed-'+assetId,sceneId:assetId,assetId}));
 const frameList=[];
-const videoTest=window.videoTest={ submissions:[], uploads:[] };
+const videoTest=window.videoTest={ submissions:[], uploads:[], promptRequests:[] };
 const videoBridge=createIllustrationBridge(() => { throw Error('Expected a file upload'); },async (path,init)=>{
  if(path!==videoPath+'/first-frames'||init.method!=='POST')throw Error('Unexpected upload '+path);
  videoTest.uploads.push({name:init.body.name, mime:init.headers['Content-Type']});
@@ -51,7 +54,7 @@ const client=new IllustrationClient(async(command,args)=>{
  if(command==='upload_video_frame')return videoBridge.uploadVideoFrame(args.path);
  if(command==='illustration_asset_url')return {url:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'};
  if(command==='illustration_release_asset_url')return {};
- if(command==='illustration_request'&&args.path===videoPath+'/jobs') {
+ if(command==='illustration_request'&&[videoPath+'/jobs',videoPath+'/jobs?history=true'].includes(args.path)) {
    if(args.method==='GET')return jobs;
    if(args.method==='POST'){
      videoTest.submissions.push(args.body);
@@ -60,6 +63,10 @@ const client=new IllustrationClient(async(command,args)=>{
    }
  }
  if(command==='illustration_request'&&args.method==='GET'&&args.path===videoPath+'/first-frames')return frameList;
+ if(command==='illustration_request'&&args.method==='POST'&&args.path===videoPath+'/composer/drafts') {
+   videoTest.promptRequests.push(args.body);
+   return {id:'draft-fixture',firstFramePrompt:'',videoPrompt:'镜头扫过大厅。'};
+ }
  if(command==='illustration_request'&&args.method==='PUT'&&args.path.endsWith('/primary-portrait')) {
    const character=characters.find(character=>args.path.includes('/characters/'+character.id+'/'));
    character.primaryPortraitAssetId=args.body.assetId;return {character};
@@ -183,17 +190,53 @@ test('each video composer opens the file picker and selects the uploaded first f
   for (const [name, fileName] of [['定制视频', 'custom.png'], ['场景视频', 'scene.png']]) {
     await tabs.getByRole('button', { name, exact: true }).click();
     if (name === '场景视频') await page.locator('.ri-scene').first().click();
+    else await composer.getByLabel('简短剧情').fill('镜头扫过大厅。');
     const picked = page.waitForEvent('filechooser');
     await composer.getByRole('button', { name: '上传首帧' }).click();
     await (await picked).setFiles({ name: fileName, mimeType: 'image/png', buffer: Buffer.from('test image') });
     await composer.getByRole('status').getByText('首帧已上传，可用于生成视频。', { exact: true }).waitFor();
     await composer.getByRole('img', { name: '已选首帧' }).waitFor();
-    await composer.getByLabel('视频提示词', { exact: true }).fill('镜头扫过大厅。');
+    assert.equal(await composer.getByLabel('首帧图片提示词', { exact: true }).count(), 0);
+    assert.equal(await composer.getByLabel('首帧图片提示词模板', { exact: true }).count(), 0);
+    await composer.getByRole('button', { name: '生成视频提示词', exact: true }).click();
+    await composer.getByRole('status').getByText('已根据首帧和剧情生成视频提示词。', { exact: true }).waitFor();
+    assert.equal(await composer.getByLabel('视频提示词', { exact: true }).inputValue(), '镜头扫过大厅。');
     assert.equal(await composer.getByRole('button', { name: '单独生成视频', exact: true }).isEnabled(), true);
   }
   assert.deepEqual(await page.evaluate(() => window.videoTest.uploads), [
     { name: 'custom.png', mime: 'image/png' }, { name: 'scene.png', mime: 'image/png' },
   ]);
+  assert.deepEqual(await page.evaluate(() => window.videoTest.promptRequests.map(body => body.source.kind)), ['custom', 'scene']);
+});
+
+test('scene video scopes portraits to the current scene and removes stale saved choices', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t);
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  const tabs = page.getByRole('navigation', { name: '媒体工作台分类' });
+  const select = page.getByLabel('选择角色');
+  const options = () => select.locator('option').allTextContents();
+  await tabs.getByRole('button', { name: '场景视频', exact: true }).click();
+  await page.locator('.ri-scene').nth(0).click();
+  assert.deepEqual(await options(), ['请选择角色', '旅行者']);
+  await select.selectOption('actor-0');
+  await page.getByRole('button', { name: '添加角色' }).click();
+  assert.equal(await page.getByRole('button', { name: '移除角色' }).count(), 1);
+  await page.locator('.ri-scene').nth(1).click();
+  assert.deepEqual(await options(), ['请选择角色', '向导']);
+  assert.equal(await page.getByRole('button', { name: '移除角色' }).count(), 0);
+  await page.locator('.ri-scene').nth(2).click();
+  assert.equal(await select.isDisabled(), true);
+  await page.evaluate(() => {
+    const key = 'renovel.video-composer.v1.44444444-4444-4444-8444-444444444444.scene-0.summary-0';
+    const saved = JSON.parse(localStorage.getItem(key));
+    saved.input.portraits.push({characterId:'actor-1', assetId:'guide'});
+    localStorage.setItem(key,JSON.stringify(saved));
+  });
+  await page.locator('.ri-scene').nth(0).click();
+  assert.equal(await page.getByRole('button', { name: '移除角色' }).count(), 1);
+  assert.equal(await page.getByLabel('向导的立绘').count(), 0);
+  await tabs.getByRole('button', { name: '定制视频', exact: true }).click();
+  assert.deepEqual(await options(), ['请选择角色', '旅行者', '向导']);
 });
 
 test('asset pagination returns only the modal scrollport to the top for portraits, scenes and covers', { skip: !chromium }, async t => {

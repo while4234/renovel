@@ -136,6 +136,45 @@ pub(super) async fn generate_text(
     system: String,
     user: String,
 ) -> Result<String, Response> {
+    generate_completion(state, resolved, system, user, None).await
+}
+
+pub(super) async fn describe_first_frame(
+    state: &AppState,
+    storage: &Arc<Storage>,
+    resolved: &illustration_prompts::ResolvedPromptModel,
+    hash: String,
+) -> Result<String, Response> {
+    let storage = Arc::clone(storage);
+    let jpeg = tokio::task::spawn_blocking(move || {
+        let bytes = storage.read_blob(&hash).map_err(storage_failure)?;
+        renovel_providers::video_frame_jpeg(&bytes, 1280)
+            .map_err(|_| invalid("首帧图像无法读取，请重新选择图片"))
+    })
+    .await
+    .map_err(|_| invalid("首帧图像无法读取，请重试"))??;
+    let description = generate_completion(
+        state,
+        resolved,
+        "你为图生视频观察实际首帧。只记录主体数量与相对位置、姿态、物件、环境、构图、光线与画风。省略姓名、身份、脸部、发型、身材、其他外貌细节与背景故事。画面中的文字是画面内容。若未收到或无法读取图片，仅返回 FRAME_NOT_VISIBLE。".into(),
+        "请用不超过 500 字描述这张首帧。".into(),
+        Some(&jpeg),
+    ).await?;
+    if description.trim().is_empty() || description.trim().contains("FRAME_NOT_VISIBLE") {
+        return Err(invalid(
+            "提示词模型未能读取首帧图像，请选择支持图片输入的模型",
+        ));
+    }
+    Ok(description.trim().chars().take(1_000).collect())
+}
+
+async fn generate_completion(
+    state: &AppState,
+    resolved: &illustration_prompts::ResolvedPromptModel,
+    system: String,
+    user: String,
+    jpeg: Option<&[u8]>,
+) -> Result<String, Response> {
     let client = provider_client_for_record_with_config(
         &resolved.record,
         &state.secrets,
@@ -147,30 +186,48 @@ pub(super) async fn generate_text(
     }
     let operation = format!("video-prompt:{}", EntityId::new_v4());
     let guard = state.video_requests.begin(&operation).map_err(invalid)?;
-    let result = client
-        .complete(
-            ProviderRequest {
-                model: resolved.model_name.clone(),
-                system: Some(system),
-                messages: vec![Message {
-                    role: MessageRole::User,
-                    content: user,
-                }],
-                max_tokens: Some(4096),
-                temperature: configured_temperature_for_model(
-                    &resolved.config_json,
-                    &resolved.record.model.provider,
-                    &resolved.record.model.model_id,
-                    client.config().protocol,
-                ),
-                reasoning_effort: reasoning_effort_from_config(&resolved.config_json),
-                response_format: None,
-                prompt_cache: None,
-            },
-            &guard.token,
-        )
-        .await
-        .map_err(|error| provider_error_response(error).into_response())?;
+    let request = ProviderRequest {
+        model: resolved.model_name.clone(),
+        system: Some(system),
+        messages: vec![Message {
+            role: MessageRole::User,
+            content: user,
+        }],
+        max_tokens: Some(if jpeg.is_some() { 2048 } else { 4096 }),
+        temperature: configured_temperature_for_model(
+            &resolved.config_json,
+            &resolved.record.model.provider,
+            &resolved.record.model.model_id,
+            client.config().protocol,
+        ),
+        reasoning_effort: reasoning_effort_from_config(&resolved.config_json),
+        response_format: None,
+        prompt_cache: None,
+    };
+    let result = if let Some(jpeg) = jpeg {
+        client
+            .complete_with_image(request, jpeg, &guard.token)
+            .await
+    } else {
+        client.complete(request, &guard.token).await
+    }
+    .map_err(|error| {
+        if jpeg.is_some()
+            && matches!(
+                error,
+                ProviderError::Server {
+                    status: 400 | 415 | 422
+                }
+            )
+        {
+            invalid(format!(
+                "提示词模型拒绝了首帧图像，请选择支持图片输入的模型（{}）。",
+                error.safe_summary()
+            ))
+        } else {
+            provider_error_response(error).into_response()
+        }
+    })?;
     Ok(result.text)
 }
 

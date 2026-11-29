@@ -37,7 +37,15 @@ const client=new IllustrationClient(async(command,args)=>{
  state.calls.push({method,path,body});
  if(command!=='illustration_request')throw Error('Unexpected fixture command');
  if(method==='GET'&&path==='/api/video-jobs/notifications')return state.videoCounts;
- if(method==='GET'&&path.startsWith('/api/video-jobs?page='))return {jobs:state.videoJobs,page:1,totalPages:1};
+ if(method==='GET'&&path.startsWith('/api/video-jobs?page='))return {jobs:state.videoJobs,page:1,totalPages:1,
+  clearableCount:state.videoJobs.filter(job=>job.clearable).length,failedCount:state.videoJobs.filter(job=>job.clearable&&job.status!=='succeeded').length};
+ if(method==='POST'&&path==='/api/video-jobs/cleanup'){
+  const matched=job=>job.clearable&&(body.scope==='all'||(body.scope==='failed'&&job.status!=='succeeded')||
+      (body.scope==='selected'&&body.jobs.some(item=>item.id===job.id&&item.revision===job.revision)));
+  const cleared=state.videoJobs.filter(matched).length;
+  state.videoJobs=state.videoJobs.filter(job=>!matched(job));
+  return {cleared,skipped:0};
+ }
  if(method==='POST'&&path==='/api/illustration-jobs/delete'){
   const response=await fetch('/fixture-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!response.ok)throw Error('Fixture persistence failure');
@@ -78,7 +86,7 @@ async function render(t, jobs, viewport = { width: 320, height: 740 }) {
       assert.deepEqual(errors, [], 'no React/browser errors');
       const calls = await page.evaluate(() => window.fixture.calls);
       assert.ok(calls.length);
-      assert.ok(calls.every(call => call.method === 'GET' && (call.path === '/api/illustration-jobs' || call.path === '/api/video-jobs/notifications' || /^\/api\/video-jobs\?page=\d+$/.test(call.path)) || call.method === 'POST' && call.path === '/api/illustration-jobs/delete'), 'media task center only reads or tombstones image history');
+      assert.ok(calls.every(call => call.method === 'GET' && (call.path === '/api/illustration-jobs' || call.path === '/api/video-jobs/notifications' || /^\/api\/video-jobs\?page=\d+$/.test(call.path)) || call.method === 'POST' && ['/api/illustration-jobs/delete','/api/video-jobs/cleanup'].includes(call.path)), 'media task center only reads or dismisses notifications');
     } finally { await browser.close(); }
   });
   await page.route(origin + '/**', async route => {
@@ -361,7 +369,7 @@ test('media tabs preserve image selection and refresh video progress with a link
   await jobRow.getByText('等待包月名额').waitFor();
   assert.equal(await video.getAttribute('aria-selected'), 'true');
   assert.match(await jobRow.innerText(), /第一章.*图生视频.*12 秒/);
-  assert.equal(await panel.getByRole('button', { name: '清空全部通知' }).count(), 0);
+  assert.equal(await panel.getByRole('button', { name: '清空全部通知', exact: true }).isDisabled(), true);
   await page.evaluate(() => window.fixture.videoJobs[0].status = 'downloading');
   await jobRow.getByText('保存成片').waitFor({ timeout: 8000 });
   await image.click();
@@ -370,6 +378,39 @@ test('media tabs preserve image selection and refresh video progress with a link
   await panel.getByRole('button', { name: '查看所属项目视频' }).click();
   assert.deepEqual(await page.evaluate(() => window.fixture.opened), [{ projectId: 'project-video', view: 'workspace', initialRecordKind: 'video' }]);
   await panel.waitFor({ state: 'detached' });
+});
+
+test('video notification cleanup supports selected, failed and all while leaving an active row', { skip: !chromium }, async t => {
+  const { page } = await render(t, [job('image-one')]);
+  await page.evaluate(() => window.fixture.videoJobs = [
+    ['working', 'generating_frame', false], ['failed', 'paused', true],
+    ['selected', 'succeeded', true], ['last', 'succeeded', true],
+  ].map(([id, status, clearable]) => ({ id, status, clearable, revision: 3, projectId: 'project-video',
+    projectName: '视频项目 ' + id, updatedAt: 100 })));
+  await openPanel(page);
+  await page.getByRole('tab', { name: '视频任务', exact: true }).click();
+  const video = id => page.locator('[data-video-job-id="' + id + '"]');
+  await video('working').waitFor();
+  assert.equal(await video('working').getByRole('checkbox').isDisabled(), true);
+  await button(page, '选择当前页').click();
+  assert.equal(await button(page, '删除已选（3）').isEnabled(), true);
+  await button(page, '取消选择').click();
+  await video('selected').getByRole('checkbox').check();
+  await button(page, '删除已选（1）').click();
+  await confirmClear(page);
+  await video('selected').waitFor({ state: 'detached' });
+  await video('failed').waitFor();
+  await button(page, '清空失败事件').click();
+  await confirmClear(page);
+  await video('failed').waitFor({ state: 'detached' });
+  await video('last').waitFor();
+  await button(page, '清空全部通知').click();
+  await confirmClear(page);
+  await video('last').waitFor({ state: 'detached' });
+  await video('working').waitFor();
+  assert.equal(await button(page, '清空全部通知').isDisabled(), true);
+  const requests = await page.evaluate(() => window.fixture.calls.filter(call => call.path === '/api/video-jobs/cleanup').map(call => call.body));
+  assert.deepEqual(requests, [{ scope: 'selected', jobs: [{ id: 'selected', revision: 3 }] }, { scope: 'failed' }, { scope: 'all' }]);
 });
 
 test('320px, landscape and reduced keyboard viewport retain scrollable cleanup and confirmation in all three themes', { skip: !chromium }, async t => {

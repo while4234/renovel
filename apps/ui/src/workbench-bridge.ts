@@ -13,6 +13,7 @@ import { inferModelCapability, normalizeReasoningSelection, normalizeServerCapab
 import { isLocalHttpProviderUrl, normalizeProviderBaseUrl } from "./provider-url";
 import { createRequestId } from "./request-id";
 import { downloadWebExport, downloadWebFile } from "./web-download";
+import { createProjectArchives } from "./project-archives";
 
 declare global {
   interface Window {
@@ -1443,6 +1444,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const pendingFiles = new Map<string, Promise<VirtualFile>>();
   let projectCatalogVersion = 0;
   let projectCatalogLoading: Promise<Record<string, unknown>[]> | null = null;
+  const projectArchives = createProjectArchives(networkRequest, () => {
+    projectCatalogVersion += 1;
+    projectCatalogLoading = null;
+    readCache.invalidate();
+    webTemplateDocuments?.clear();
+    emit("template-catalog-changed", { action: "import" });
+  });
   const sources = new Map<string, StoredSource>();
   const sourceUploads = new Map<string, Promise<StoredSource>>();
   const splitPreviews = new Map<string, Promise<{ preview: Record<string, unknown>; options: Record<string, unknown> }>>();
@@ -9076,6 +9084,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     invoke,
     observeWebActivity,
     ensureWebExecution,
+    projectArchives,
     get lastCommand() { return lastCommand; },
     get lastError() { return lastError; },
     get commandHistory() { return [...commandHistory]; },

@@ -151,14 +151,18 @@ async fn upload_required_frame(
     {
         checkpoint(storage, job, "uploading", None)?;
         let source = Arc::clone(storage);
-        let bytes = tokio::task::spawn_blocking(move || source.read_blob(&hash))
-            .await
-            .map_err(|_| ("failed", "读取首帧失败".into()))?
-            .map_err(|error| ("failed", error.to_string()))?;
-        let mime = job.frame_mime_type.as_deref().unwrap_or_default();
+        let jpeg = tokio::task::spawn_blocking(move || {
+            let bytes = source
+                .read_blob(&hash)
+                .map_err(|error| ("failed", error.to_string()))?;
+            renovel_providers::video_frame_jpeg(&bytes, linseek_video::FRAME_MAX_EDGE)
+                .map_err(|_| ("failed", "首帧文件无法解码，请重新选择原图。".into()))
+        })
+        .await
+        .map_err(|_| ("failed", "读取首帧失败".into()))??;
         job.provider_frame_id = Some(
             client
-                .upload_frame(bytes, mime)
+                .upload_frame(jpeg)
                 .await
                 .map_err(|error| ("paused", format!("首帧上传失败 · {error}")))?,
         );

@@ -109,10 +109,10 @@ test("direct workbench links enter through the host instead of showing an empty 
   assert.equal(destination, "/#/projects?view=settings");
   const result = await build({ absWorkingDir: root, entryPoints: ["apps/ui/src/workbench-entry.ts"], bundle: true, format: "esm", platform: "node", write: false });
   const { workbenchEntry } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
-  assert.equal(workbenchEntry(window.location.hash), "/workbench/index.html?v=20261027-merge-config#/projects?view=settings");
-  assert.equal(workbenchEntry("#/settings"), "/workbench/index.html?v=20261027-merge-config#/settings");
-  assert.equal(workbenchEntry("#/unrecognized"), "/workbench/index.html?v=20261027-merge-config");
-  assert.equal(workbenchEntry("#/settings", true), "/workbench/index.html?v=20261030-web-parity#/projects?view=settings");
+  assert.equal(workbenchEntry(window.location.hash), "/workbench/index.html?v=2.2.0-native#/projects?view=settings");
+  assert.equal(workbenchEntry("#/settings"), "/workbench/index.html?v=2.2.0-native#/settings");
+  assert.equal(workbenchEntry("#/unrecognized"), "/workbench/index.html?v=2.2.0-native");
+  assert.equal(workbenchEntry("#/settings", true), "/workbench/index.html?v=2.2.0-web#/projects?view=settings");
 });
 
 test("shell overlays fill the available viewport and release the hidden page's focus", async () => {

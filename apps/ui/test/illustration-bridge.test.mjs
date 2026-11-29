@@ -14,6 +14,7 @@ test("illustration bridge accepts only feature routes and rejects path escapes",
   assert.equal(bridge.illustrationApiPath("/api/projects/aaa-bbb/illustrations?characterPage=2"),"/api/projects/aaa-bbb/illustrations?characterPage=2");
   assert.equal(bridge.illustrationApiPath("/api/illustration-jobs/delete"), "/api/illustration-jobs/delete");
   assert.equal(bridge.illustrationApiPath("/api/video-jobs?page=2"), "/api/video-jobs?page=2");
+  assert.equal(bridge.illustrationApiPath("/api/video-jobs/cleanup"), "/api/video-jobs/cleanup");
   assert.throws(() => bridge.illustrationApiPath("/api/video-jobs/delete"));
   assert.throws(() => bridge.illustrationApiPath("/api/illustration-capabilities/delete"));
   assert.throws(() => bridge.illustrationApiPath("/api/illustration-jobs/delete-extra"));

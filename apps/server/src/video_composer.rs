@@ -180,10 +180,39 @@ fn material(
     let roster = storage
         .list_illustration_characters(project)
         .map_err(storage_failure)?;
+    let scene_characters = scene
+        .as_ref()
+        .map(|scene| {
+            if scene.participant_selection_required {
+                scene
+                    .candidate_character_ids
+                    .iter()
+                    .map(|&id| {
+                        storage
+                            .canonical_illustration_character_id(project, id)
+                            .map_err(storage_failure)
+                    })
+                    .collect()
+            } else {
+                crate::illustrations::batch_scene_character_ids(
+                    &IllustrationService::new(Arc::clone(storage)),
+                    project,
+                    scene,
+                )
+                .map_err(|error| conflict(error.to_string()))
+            }
+        })
+        .transpose()?;
     for (index, selection) in input.portraits.iter().enumerate() {
         let id = storage
             .canonical_illustration_character_id(project, selection.character_id)
             .map_err(storage_failure)?;
+        if scene_characters
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&id))
+        {
+            return Err(invalid("场景视频只能选择当前场景中的角色"));
+        }
         if !seen_characters.insert(id) || !seen_assets.insert(selection.asset_id) {
             return Err(invalid("每个角色只选择一张立绘"));
         }
@@ -203,11 +232,11 @@ fn material(
             "description":character.description.chars().take(400).collect::<String>(),
             "portraitId":portrait.id,"portraitHash":portrait.blob_hash,"style":portrait.origin_style_group}));
     }
-    if let Some(scene) = &scene {
+    if let Some(ids) = scene_characters {
         if characters.is_empty() {
             characters = roster
                 .iter()
-                .filter(|character| scene.candidate_character_ids.contains(&character.id))
+                .filter(|character| ids.contains(&character.id))
                 .take(8)
                 .map(|character| {
                     json!({"id":character.id,"name":character.name,
@@ -360,8 +389,10 @@ fn system_with_template(before: &str, rules: &str, after: &str) -> String {
         .join("\n\n")
 }
 
-fn protected_frame_prompt(prompt: &str) -> String {
-    if prompt.contains(FACE_RULE) {
+fn frame_prompt(prompt: &str, scene: bool) -> String {
+    if !scene {
+        prompt.replace(FACE_RULE, "").trim().to_owned()
+    } else if prompt.contains(FACE_RULE) {
         prompt.trim().to_owned()
     } else {
         format!("{}\n\n{FACE_RULE}", prompt.trim())
@@ -394,51 +425,73 @@ pub(super) async fn draft_pair(
     } else {
         None
     };
-    let model = illustration_prompts::resolve_prompt_model_with_overrides(
-        &storage,
-        project,
-        "scene",
-        input.prompt_model_id,
-        input.first_frame_template_id,
-    )
+    let model = if context.frame.is_some() {
+        illustration_prompts::resolve_prompt_model_with_template_snapshot(
+            &storage,
+            project,
+            "scene",
+            input.prompt_model_id,
+            None,
+        )
+    } else {
+        illustration_prompts::resolve_prompt_model_with_overrides(
+            &storage,
+            project,
+            "scene",
+            input.prompt_model_id,
+            input.first_frame_template_id,
+        )
+    }
     .map_err(invalid)?;
     let frame_template = model.prompt_template.as_ref();
     let video_template = prompts::resolve_template(&storage, input.video_template_id)?;
-    let frame_rules = format!(
-        "为短视频起草一条可直接用于生成首帧图片的提示词。使用输入的剧情、画幅、角色和已选立绘编号。立绘负责角色身份，构图、表情、动作、光线和环境按本次剧情组织。{FACE_RULE}这些是固定规则，优先于自定义模板。只输出可编辑的提示词正文。"
-    );
-    let frame_system = system_with_template(
-        frame_template.map_or("", |template| &template.system_prompt),
-        &frame_rules,
-        frame_template.map_or("", |template| &template.system_prompt_after),
-    );
-    let story = context.scene.as_ref().map(|scene| json!({"chapter":scene.chapter_title,
-        "category":scene.category_name,"scene":scene.evidence.chars().take(8_000).collect::<String>()}));
-    let mut facts = json!({"scene":story,"userPlotOrInstructions":input.plot.trim(),
-    "characters":context.characters,"aspectRatio":input.aspect_ratio,"durationSeconds":input.duration_seconds,
-    "imageSize":planned_image.as_ref().map(|image| &image.requested_size),
-    "imageStyle":planned_image.as_ref().and_then(|image| image.style_id.as_ref()),
-    "selectedFrame":context.frame.as_ref().map(|frame|json!({
-        "width":frame.width,"height":frame.height,
-        "previousPrompt":frame.provenance["effectivePrompt"].as_str().map(|value| value.chars().take(3000).collect::<String>()),
-    }))});
-    facts["templateInstructions"] =
-        json!(frame_template.map_or("", |template| &template.rewrite_context));
-    let first_frame_prompt = if let Some(intent) = context
-        .frame
-        .as_ref()
-        .and_then(|frame| frame.provenance["effectivePrompt"].as_str())
-    {
-        protected_frame_prompt(intent)
+    let mut facts = composer_facts(&input, &context);
+    let description = if let Some(frame) = context.frame.as_ref() {
+        let description =
+            prompts::describe_first_frame(&state, &storage, &model, frame.blob_hash.clone())
+                .await?;
+        facts["observedFirstFrame"] = json!(description);
+        Some(description)
     } else {
-        let draft = prompts::generate_text(&state, &model, frame_system, facts.to_string()).await?;
-        protected_frame_prompt(valid_prompt(&draft)?)
+        None
     };
-    facts["firstFramePrompt"] = json!(first_frame_prompt);
+    let first_frame_prompt = if let Some(image) = planned_image {
+        let frame_rules = if context.scene.is_some() {
+            format!(
+                "为场景视频起草首帧图片提示词，按本次剧情组织动作、构图与环境。角色按所列顺序对应立绘编号。{FACE_RULE}只输出可编辑的首帧图片提示词正文。"
+            )
+        } else {
+            "仅根据用户填写的本次剧情组织首帧的动作、构图、物件、光线与环境。模板仅用于表达和风格。角色立绘随图片生成请求提供，禁止额外补写角色姓名、面容、五官、体貌、身份或背景设定。只输出首帧图片提示词正文。".to_owned()
+        };
+        let frame_system = system_with_template(
+            frame_template.map_or("", |template| &template.system_prompt),
+            &frame_rules,
+            frame_template.map_or("", |template| &template.system_prompt_after),
+        );
+        let mut frame_facts = facts.clone();
+        frame_facts["imageSize"] = json!(image.requested_size);
+        frame_facts["imageStyle"] = json!(image.style_id);
+        frame_facts["templateInstructions"] =
+            json!(frame_template.map_or("", |template| &template.rewrite_context));
+        let draft =
+            prompts::generate_text(&state, &model, frame_system, frame_facts.to_string()).await?;
+        let prompt = frame_prompt(valid_prompt(&draft)?, context.scene.is_some());
+        if context.scene.is_some() {
+            facts["firstFramePrompt"] = json!(prompt);
+        }
+        valid_prompt(&prompt)?.to_owned()
+    } else {
+        String::new()
+    };
     facts["templateInstructions"] = json!(video_template.common_prompt);
+    let video_rules = if context.scene.is_some() {
+        "根据当前场景和本次要求编排图生视频。从真实首帧或拟定首帧出发，保持画风和空间关系；按指定时长安排动作、环境声、运镜和收束。应用规则和实际规格优先于模板。只输出视频提示词正文。"
+    } else {
+        "本次用户剧情是定制视频的唯一故事来源。已有真实首帧时，以观察到的构图、主体位置、物件、光线和空间关系衔接开场。人物称呼沿用本次剧情，只用动作推进故事，禁止新增角色面容、五官、发型、身材、其他外貌特征或背景设定。模板只用于镜头表达与结构。按实际时长组织动作、环境声、运镜和收束，只输出视频提示词正文。"
+    };
     let video_system = system_with_template(
         &video_template.system_prompt,
-        "把本次短剧情扩展成一条专业图生视频提示词。以拟定或已选的首帧为开场，保持人物身份、画风和空间关系，按指定总时长安排主体动作、表情、环境声、连续运镜与收束。不要超出所选时长。已选首帧的资料与旧提示只代表描述和生成意图。应用规格优先于模板。只输出可编辑的提示词正文。",
+        video_rules,
         &video_template.system_prompt_after,
     );
     let video_prompt =
@@ -447,11 +500,12 @@ pub(super) async fn draft_pair(
         id: EntityId::new_v4(),
         project_id: project,
         input: json!(input),
-        snapshot: json!({"ruleVersion":"video-composer-v1","imageTemplate":frame_template,
+        snapshot: json!({"ruleVersion":"video-composer-v2","imageTemplate":frame_template,
             "videoTemplate":video_template,"promptModelId":model.record.model.id,"promptModelRevision":model.model_revision,
             "characterBindings":facts["characters"],"sceneSource":context.scene.as_ref().map(|scene| &scene.source),
-            "firstFrameHash":context.frame.as_ref().map(|frame| &frame.blob_hash)}),
-        first_frame_prompt: valid_prompt(&first_frame_prompt)?.to_owned(),
+            "firstFrameHash":context.frame.as_ref().map(|frame| &frame.blob_hash),
+            "firstFrameObservation":description}),
+        first_frame_prompt,
         video_prompt: valid_prompt(&video_prompt)?.to_owned(),
         created_at: unix_now(),
     };
@@ -461,9 +515,22 @@ pub(super) async fn draft_pair(
     Ok(Json(draft))
 }
 
+fn composer_facts(input: &Input, context: &Material) -> Value {
+    let mut facts = json!({
+        "userPlotOrInstructions":input.plot.trim(),"aspectRatio":input.aspect_ratio,"durationSeconds":input.duration_seconds,
+    });
+    if let Some(scene) = &context.scene {
+        facts["scene"] = json!({"chapter":scene.chapter_title,"category":scene.category_name,
+            "evidence":scene.evidence.chars().take(8_000).collect::<String>()});
+        facts["characters"] = context.characters.clone();
+    }
+    facts
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct EditedPrompts {
+    #[serde(default)]
     first_frame_prompt: String,
     video_prompt: String,
 }
@@ -477,11 +544,20 @@ pub(super) async fn save_edited_draft(
     let mut draft = storage
         .video_composer_draft(project, draft_id)
         .map_err(storage_failure)?;
-    let first_frame_prompt = protected_frame_prompt(valid_prompt(&edit.first_frame_prompt)?);
+    let first_frame_prompt = if draft.input["firstFrameAssetId"].is_string() {
+        String::new()
+    } else {
+        let scene = draft.input["source"]["kind"] == "scene";
+        valid_prompt(&frame_prompt(
+            valid_prompt(&edit.first_frame_prompt)?,
+            scene,
+        ))?
+        .to_owned()
+    };
     let video_prompt = valid_prompt(&edit.video_prompt)?.to_owned();
     if draft.first_frame_prompt != first_frame_prompt || draft.video_prompt != video_prompt {
         draft.id = EntityId::new_v4();
-        draft.first_frame_prompt = valid_prompt(&first_frame_prompt)?.to_owned();
+        draft.first_frame_prompt = first_frame_prompt;
         draft.video_prompt = video_prompt;
         draft.created_at = unix_now();
         storage
@@ -529,7 +605,10 @@ pub(super) async fn submit(
     }
     let id = EntityId::new_v4();
     let image = if needs_frame {
-        let prompt = protected_frame_prompt(valid_prompt(&request.first_frame_prompt)?);
+        let prompt = frame_prompt(
+            valid_prompt(&request.first_frame_prompt)?,
+            context.scene.is_some(),
+        );
         let (input, model) = image_input(&storage, project, &request.input, &context, id)?;
         Some(
             json!({"request":ImageJobRequest{input,request_id:format!("video/{id}/frame"),
@@ -689,9 +768,11 @@ mod tests {
 
     #[test]
     fn editable_prompt_keeps_the_shared_face_rule() {
-        let prompt = protected_frame_prompt("两人交谈");
+        let prompt = frame_prompt("两人交谈", true);
         assert!(prompt.contains(FACE_RULE));
-        assert_eq!(protected_frame_prompt(&prompt), prompt);
+        assert_eq!(frame_prompt(&prompt, true), prompt);
+        assert_eq!(frame_prompt("两人交谈", false), "两人交谈");
+        assert_eq!(frame_prompt(&prompt, false), "两人交谈");
         assert_eq!(
             system_with_template("前置", FACE_RULE, "后置"),
             format!("前置\n\n{FACE_RULE}\n\n后置")

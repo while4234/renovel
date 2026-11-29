@@ -42,11 +42,20 @@ export function VideoRecords({ client, project, sceneId, refresh = 0, assetOrigi
   useEffect(() => {
     let active = true;
     let timer = 0;
+    let pendingRead = false, readAgain = false;
+    const params = new URLSearchParams();
+    if (!assetOrigin) params.set("history", "true");
+    if (sceneId) params.set("sceneId", sceneId);
+    const query = params.size ? "?" + params.toString() : "";
     const read = async () => {
+      if (pendingRead) { readAgain = true; return; }
+      window.clearTimeout(timer);
+      pendingRead = true;
+      readAgain = false;
       try {
         if (!document.hidden) {
-          const result = await client.request<VideoJob[]>("GET", api(project, "/jobs" + (sceneId ? "?sceneId=" + encodeURIComponent(sceneId) : "")));
-          if (active) {
+          const result = await client.request<VideoJob[]>("GET", api(project, "/jobs" + query));
+          if (active && !readAgain) {
             setJobs(previous => {
               const current = new Map(previous.map(job => [job.id,job]));
               return result.map(job => (current.get(job.id)?.revision ?? 0) > job.revision ? current.get(job.id)! : job);
@@ -54,12 +63,15 @@ export function VideoRecords({ client, project, sceneId, refresh = 0, assetOrigi
             setReadError("");
           }
         }
-      } catch (reason) { if (active) setReadError(errorText(reason)); }
-      if (active) timer = window.setTimeout(() => void read(),5000);
+      } catch (reason) { if (active && !readAgain) setReadError(errorText(reason)); }
+      finally { pendingRead = false; }
+      if (active) timer = window.setTimeout(() => void read(), readAgain ? 0 : 5000);
     };
+    const update = () => void read();
+    window.addEventListener(VIDEO_JOBS_CHANGED, update);
     void read();
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [client, project, sceneId, refresh]);
+    return () => { active = false; window.clearTimeout(timer); window.removeEventListener(VIDEO_JOBS_CHANGED, update); };
+  }, [client, project, sceneId, assetOrigin, refresh]);
   const action = async (job: VideoJob, operation: () => Promise<void>) => {
     if (command.current) return;
     command.current = true;

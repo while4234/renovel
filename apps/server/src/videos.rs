@@ -8,7 +8,10 @@ use renovel_providers::{
 };
 use renovel_storage::{
     ModelRecord, StorageError,
-    videos::{VideoFrame, VideoJob, VideoJobNotifications, VideoJobOverviewPage, VideoPromptDraft},
+    videos::{
+        VideoFrame, VideoJob, VideoJobNotifications, VideoJobOverviewPage, VideoNoticeCleanup,
+        VideoNoticeCleanupResult, VideoPromptDraft,
+    },
 };
 use runtime_core::IllustrationService;
 use serde_json::Value;
@@ -29,6 +32,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/video-jobs", get(global_jobs))
         .route("/api/video-jobs/notifications", get(notifications))
+        .route("/api/video-jobs/cleanup", post(clear_notifications))
         .route(
             "/api/projects/{project_id}/videos/jobs",
             get(list_jobs).post(create_job),
@@ -119,6 +123,18 @@ async fn global_jobs(
     .map_err(|_| invalid("后台视频任务读取失败"))?
 }
 
+async fn clear_notifications(
+    State(state): State<AppState>,
+    Json(request): Json<VideoNoticeCleanup>,
+) -> ApiResult<VideoNoticeCleanupResult> {
+    let storage = storage(&state)?;
+    tokio::task::spawn_blocking(move || storage.clear_video_notifications(request))
+        .await
+        .map_err(|_| invalid("视频通知清理失败"))?
+        .map(Json)
+        .map_err(storage_failure)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SceneInput {
@@ -172,6 +188,8 @@ struct DraftRequest {
 #[serde(rename_all = "camelCase")]
 struct JobQuery {
     scene_id: Option<String>,
+    #[serde(default)]
+    history: bool,
 }
 
 #[derive(Deserialize)]
@@ -546,7 +564,12 @@ async fn list_jobs(
 ) -> ApiResult<Vec<VideoJob>> {
     let storage = storage(&state)?;
     storage.get_project(project).map_err(storage_failure)?;
-    let mut jobs = storage.list_video_jobs(project).map_err(storage_failure)?;
+    let mut jobs = if query.history {
+        storage.list_visible_video_jobs(project)
+    } else {
+        storage.list_video_jobs(project)
+    }
+    .map_err(storage_failure)?;
     if let Some(scene) = query.scene_id {
         jobs.retain(|job| job.scene_id.as_deref() == Some(scene.as_str()));
     }

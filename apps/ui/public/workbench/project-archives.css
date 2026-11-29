@@ -1,0 +1,74 @@
+.project-archive-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: min(520px, calc(100% - 24px));
+  max-width: none;
+  height: fit-content;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--bg-base));
+  color: var(--text-primary);
+  box-shadow: var(--shadow-modal);
+  backdrop-filter: blur(16px);
+}
+.project-archive-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.project-archive-dialog::backdrop { background: var(--color-bg-overlay); }
+.project-archive-dialog :is(.archive-header, .archive-footer, .archive-toolbar) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.project-archive-dialog :is(.archive-header, .archive-footer) { justify-content: space-between; padding: 12px 16px; }
+.project-archive-dialog .archive-header { border-bottom: 1px solid var(--border-default); }
+.project-archive-dialog .archive-footer { border-top: 1px solid var(--border-default); }
+.project-archive-dialog h2 { margin: 0; font-size: 17px; }
+.project-archive-dialog .archive-body { min-height: 0; padding: 12px 16px; overflow: auto; overscroll-behavior: contain; }
+.project-archive-dialog .archive-fields { display: grid; gap: 10px; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.project-archive-dialog :is(p, .archive-count) { margin: 0; color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; }
+.project-archive-dialog :is(button, input[type="search"]),
+.project-archive-dialog input[type="file"]::file-selector-button {
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+}
+.project-archive-dialog button:enabled, .project-archive-dialog input[type="file"]::file-selector-button { cursor: pointer; }
+.project-archive-dialog button:disabled { opacity: .55; }
+.project-archive-dialog :is(button, input):focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.project-archive-dialog .archive-primary { margin-inline-start: auto; background: var(--accent-primary); color: var(--accent-contrast); }
+.project-archive-dialog :is(input[type="search"], input[type="file"]) { min-width: 0; max-width: 100%; color: var(--text-primary); }
+.project-archive-dialog .archive-list {
+  display: grid;
+  max-height: min(44dvh, 350px);
+  min-height: 38px;
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+}
+.project-archive-dialog .archive-project {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 10px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.project-archive-dialog .archive-project + .archive-project { border-top: 1px solid var(--border-default); }
+.project-archive-dialog .archive-project:hover { background: var(--overlay-hover); }
+.project-archive-dialog .archive-project span { min-width: 0; overflow-wrap: anywhere; }
+.project-archive-dialog input[type="checkbox"] { flex: none; width: 17px; height: 17px; accent-color: var(--accent-primary); }
+.project-archive-dialog .archive-list > p { padding: 9px 10px; }
+.project-archive-dialog .archive-results { margin: 0; padding-inline-start: 1.5em; overflow-wrap: anywhere; }
+.project-archive-dialog :is(.archive-status, .archive-error):not(:empty) { margin-top: 10px; }
+.project-archive-dialog .archive-status { color: var(--text-primary); }
+.project-archive-dialog .archive-error { color: var(--color-danger); }

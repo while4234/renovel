@@ -5,6 +5,7 @@ mod host_android;
 #[cfg(mobile)]
 use host_android as host;
 mod listening;
+mod project_archive;
 mod updates;
 
 #[cfg(mobile)]
@@ -591,6 +592,7 @@ pub fn run() {
             save_project_settings,
             preview_export,
             create_export,
+            project_archive::native_save_project_archive,
             native_api_base,
             native_choose_directory,
             native_choose_file,

@@ -53,6 +53,7 @@ use tokio_util::sync::CancellationToken;
 mod auth;
 pub mod background_work;
 mod config_bundle;
+mod project_archives;
 mod project_cleanup;
 use background_work::{BackgroundWork, BackgroundWorkLease};
 mod illustration_prompts;
@@ -82,6 +83,7 @@ pub struct AppState {
     illustration_requests: Arc<RewriteRequests>,
     video_requests: Arc<RewriteRequests>,
     project_cleanup_wake: Arc<tokio::sync::Notify>,
+    project_archives: Arc<project_archives::Archives>,
     sync: Option<Arc<sync::SyncCoordinator>>,
     background_work: Arc<BackgroundWork>,
     web_activity: Option<Arc<web_activity::ActiveRequests>>,
@@ -165,6 +167,7 @@ impl AppState {
             illustration_requests: Arc::new(RewriteRequests::default()),
             video_requests: Arc::new(RewriteRequests::default()),
             project_cleanup_wake: Arc::new(tokio::sync::Notify::new()),
+            project_archives: Arc::default(),
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
             web_activity: None,
@@ -182,6 +185,7 @@ impl AppState {
             illustration_requests: Arc::new(RewriteRequests::default()),
             video_requests: Arc::new(RewriteRequests::default()),
             project_cleanup_wake: Arc::new(tokio::sync::Notify::new()),
+            project_archives: Arc::default(),
             sync: None,
             background_work: Arc::new(BackgroundWork::default()),
             web_activity: Some(Arc::new(web_activity::ActiveRequests::default())),
@@ -249,6 +253,7 @@ pub fn secure_router_with_secrets(
 fn base_router() -> Router<AppState> {
     Router::new()
         .route("/api/config-bundle/export", post(config_bundle::export))
+        .merge(project_archives::routes())
         .merge(illustrations::routes())
         .merge(videos::routes())
         .route("/api/auth/status", get(auth_status))

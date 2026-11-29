@@ -74,6 +74,20 @@ export function patchLegacyProjectListSource(source) {
     'onOk:async()=>{const deleted=await g.deleteProject(e.id);deleted?vt.success("已删除"):vt.error(g.error||"删除项目失败")}',
     'onOk:()=>{void g.deleteProject(e.id).then(deleted=>{deleted?vt.success("已删除"):vt.error(g.error||"删除项目失败")})}',
     "project deletion feedback");
+  const archiveActions = `actions:i(()=>[
+    s("button",{class:"m-btn ghost",onClick:()=>window.__RENOVEL_PROJECT_ARCHIVES__?.openExport(P.value,p.value),disabled:!P.value.length},"导出项目包",8,["disabled"]),
+    s("button",{class:"m-btn ghost",onClick:()=>window.__RENOVEL_PROJECT_ARCHIVES__?.openImport(async projects=>{
+      g.catalogueRevision++;
+      await H();
+      if(g.error)throw new Error(g.error);
+      const first=projects.find(project=>!project.alreadyImported);
+      if(first){b.value="all";y.value="";p.value=first.projectId;}
+    })},"导入项目包"),
+    s("button",{class:"m-btn primary",onClick:$}`;
+  patched = replaceOnce(patched,
+    'actions:i(()=>[s("button",{class:"m-btn primary",onClick:$}',
+    archiveActions,
+    "project archive actions");
   for (const [before, after] of [
     ['class:"m-btn ghost",onClick:()=>window.__RENOVEL_ILLUSTRATIONS__?.open({projectId:o.value.id,view:"cover"})', 'class:"m-btn ghost",disabled:g.deletingProjects[o.value.id],onClick:()=>window.__RENOVEL_ILLUSTRATIONS__?.open({projectId:o.value.id,view:"cover"})'],
     ['class:"m-btn primary",onClick:t[3]||(t[3]=a=>U(o.value))', 'class:"m-btn primary",disabled:g.deletingProjects[o.value.id],onClick:t[3]||(t[3]=a=>U(o.value))'],
@@ -94,12 +108,18 @@ export function patchLegacyWizardSource(source) {
     "wizard creating status");
 }
 
+function patchLegacyProjectRouteSource(source) {
+  const preloaded = replaceOnce(source, '"assets/ProjectList-R3GfWTol.js"', '"assets/ProjectList-R3GfWTol.js?v=2.2.0"', "project list preload version");
+  return replaceOnce(preloaded, '"./ProjectList-R3GfWTol.js?v=20261002d"', '"./ProjectList-R3GfWTol.js?v=2.2.0"', "project list import version");
+}
+
 export async function patchLegacyProjectLoading(directory = assetsDir) {
   const files = await readdir(directory);
   const patches = [
     [/^project-[^/]+\.js$/, patchLegacyProjectStoreSource],
     [/^ProjectList-[^/]+\.js$/, patchLegacyProjectListSource],
     [/^Wizard-[^/]+\.js$/, patchLegacyWizardSource],
+    [/^index-BgQ00rP4\.js$/, patchLegacyProjectRouteSource],
   ];
   for (const [pattern, patch] of patches) {
     const matching = files.filter(file => pattern.test(file));

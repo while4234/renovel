@@ -292,6 +292,23 @@ pub struct UpdateInstallStatus {
     pub message: String,
 }
 
+pub fn host_save_project_archive<R: Runtime>(
+    app: &AppHandle<R>,
+    url: &str,
+    filename: &str,
+) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    return app
+        .state::<MobileBridge<R>>()
+        .save_project_archive(url, filename)
+        .map_err(|error| error.to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, url, filename);
+        unavailable()
+    }
+}
+
 pub fn host_update_status<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateInstallStatus, String> {
     #[cfg(target_os = "android")]
     return app

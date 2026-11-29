@@ -161,3 +161,13 @@ of public network latency or physical-phone performance.
 媒体任务角标每五秒合并读取活动数量和最多 200 条终态修订，页面隐藏时暂停，聚焦或本地提交时刷新。最近 400 条已读任务修订保留在当前浏览器。详情仅在对应记录页挂载时观察，离开后停止。删除项目提交后使项目目录失效，旧目录请求不能覆盖当前列表。网络超时后仅查询项目当前状态。
 
 新建项目将初始模板、导出格式和工作区绑定作为同一次提交。工作区从项目入口单独读取。创建响应中断时只按草稿编号查询提交结果，显式重试沿用原草稿的幂等键。确认创建和删除后立即清除待完成的项目目录读取并更新卡片。
+
+## Project archive transfer
+
+The authenticated archive routes are shared with the native loopback host. The Web export request sends selected project IDs and saved reading chapters. The server pins an atomic snapshot and streams the generated ZIP to a temporary file. The browser download uses an authenticated, opaque URL with `Cache-Control: private, no-store`. The server keeps up to four generated files for five minutes and evicts the oldest on overflow. The URL is available again if the browser blocks the automatic download. Expiry or a server restart requires a new export.
+
+Import uploads the selected file as `application/zip` without reading it into JavaScript memory. The server checks the 2 GiB upload limit and the expanded entry budget, verifies blob hashes and project relationships, then publishes the batch in one transaction. A deterministic identity for each archive entry makes manual retry safe if the upload response is interrupted. No mutation is retried automatically. Only one archive preparation or upload is admitted at a time. Temporary upload and unpacking files are removed when the request finishes.
+
+The workbench invalidates the five-second catalogue and affected projection caches on acknowledgement. The catalogue generation fences older in-flight responses and concurrent refreshes share the new read. Imported progress seeds the destination reader when it has no saved position. Native uses its existing file chooser and streams the ZIP to the selected destination, with no archive data retained by the Web cache.
+
+Video notification cleanup saves the dismissed task revision on the server. The overview suppresses that revision across authenticated devices. A newer task revision becomes visible again. The mounted task list fences the pre-cleanup poll, reloads after acknowledgement and refreshes the project history and unread indicator. The media URLs and asset reads still use the existing hash and Range contract. Native receives the same cleanup receipt and manages its local database independently.

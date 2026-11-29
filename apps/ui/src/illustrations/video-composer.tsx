@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createRequestId } from "../request-id";
 import { AssetImage, Empty, Notice, Pager } from "./components";
 import { ImageStyleSelector, PromptModelSelector } from "./generation-settings";
@@ -26,6 +26,16 @@ type Choice = { id: string; name: string; modelKind?: string; provider?: string 
 type Defaults = { imageModelId?: string; videoModelId?: string; illustrationPromptTemplateId?: string; videoPromptTemplateId?: string };
 type Catalog = { models: Choice[]; templates: Choice[]; defaults: Defaults };
 export type ComposerReuse = Partial<Form>;
+
+function scenePortraits(portraits: Portrait[], allowed: Set<string>, redirects?: Record<string, string>): Portrait[] {
+  const seen = new Set<string>();
+  return portraits.flatMap(portrait => {
+    const characterId = resolveCharacterId(portrait.characterId, redirects);
+    if (!allowed.has(characterId) || seen.has(characterId)) return [];
+    seen.add(characterId);
+    return [characterId === portrait.characterId ? portrait : { ...portrait, characterId }];
+  });
+}
 
 function readLocal<T>(key: string): T | null {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") as T | null; } catch { return null; }
@@ -122,7 +132,19 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [characterId, setCharacterId] = useState("");
   const inFlight = useRef(false);
-  const input = form.input;
+  const redirects = workspace.characterRedirects;
+  const allowedCharacters = useMemo(() => {
+    if (!scene) return null;
+    const ids = scene.draft?.charactersConfirmed && !scene.participantSelectionRequired
+      ? scene.draft.characterIds : scene.candidateCharacterIds;
+    return new Set((ids ?? []).map(id => resolveCharacterId(id, redirects)));
+  }, [scene, redirects]);
+  const input = useMemo(() => {
+    if (!allowedCharacters) return form.input;
+    const portraits = scenePortraits(form.input.portraits, allowedCharacters, redirects);
+    return portraits.length === form.input.portraits.length && portraits.every((item, index) => item === form.input.portraits[index])
+      ? form.input : { ...form.input, portraits };
+  }, [allowedCharacters, form.input, redirects]);
   const key = JSON.stringify(input);
   const latestKey = useRef(key);
   latestKey.current = key;
@@ -130,7 +152,13 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
   const usingFrame = Boolean(input.firstFrameAssetId);
   const stale = Boolean(form.draftId && form.draftedFor !== key);
 
-  useEffect(() => { writeLocal(sourceKey, form); }, [sourceKey, form]);
+  useEffect(() => {
+    if (input !== form.input) {
+      setForm(current => current === form ? { ...current, input } : current);
+      return;
+    }
+    writeLocal(sourceKey, form);
+  }, [sourceKey, form, input]);
   useEffect(() => {
     let active = true;
     void Promise.all([
@@ -167,9 +195,11 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
   const imageChoices = catalog.models.filter(model => model.modelKind === "image" || model.provider === "custom_image");
   const videoChoices = catalog.models.filter(model => model.modelKind === "video" || model.provider === "linseek_video");
   const textChoices = catalog.models.filter(model => !imageChoices.includes(model) && !videoChoices.includes(model));
-  const roster = workspace.characterIndex.map(character => ({ character,
-    assets: workspace.assets.filter(asset => asset.purpose === "character" && resolveCharacterId(asset.targetId ?? "", workspace.characterRedirects) === character.id),
+  const roster = workspace.characterIndex.filter(character => !allowedCharacters || allowedCharacters.has(character.id)).map(character => ({ character,
+    assets: workspace.assets.filter(asset => asset.purpose === "character" && resolveCharacterId(asset.targetId ?? "", redirects) === character.id),
   })).filter(item => item.assets.length);
+  const availableCharacters = roster.filter(item => !input.portraits.some(selection => selection.characterId === item.character.id));
+  const characterToAdd = availableCharacters.find(item => item.character.id === characterId);
   const limit = capability?.maxReferenceImages ?? null;
   const count = input.portraits.length;
   const allPortraitsAvailable = input.portraits.every(portrait => roster.some(item => item.character.id === portrait.characterId
@@ -197,11 +227,11 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
     if (latestKey.current !== key) return;
     setForm(current => ({ ...current, firstFramePrompt: draft.firstFramePrompt, videoPrompt: draft.videoPrompt, draftId: draft.id, draftedFor: key }));
     setDrafts(null);
-    return "已生成首帧和视频提示词。";
+    return usingFrame ? "已根据首帧和剧情生成视频提示词。" : "已生成首帧和视频提示词。";
   };
   const saveDraft = async () => {
     const saved = await client.request<Draft>("PATCH", videoApi(project, "/composer/drafts/" + form.draftId), {
-      firstFramePrompt: form.firstFramePrompt,
+      firstFramePrompt: usingFrame ? "" : form.firstFramePrompt,
       videoPrompt: form.videoPrompt,
     });
     if (latestKey.current !== key) return;
@@ -211,7 +241,7 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
     return "提示词草稿已保存到项目。";
   };
   const start = (operation: Operation) => run(operation, async () => {
-    const body = { input, operation, draftId: form.draftId, firstFramePrompt: form.firstFramePrompt, videoPrompt: form.videoPrompt };
+    const body = { input, operation, draftId: form.draftId, firstFramePrompt: usingFrame ? "" : form.firstFramePrompt, videoPrompt: form.videoPrompt };
     const pendingKey = sourceKey + ".pending";
     const intent = JSON.stringify(body);
     const previous = readLocal<{ intent: string; requestId: string }>(pendingKey);
@@ -271,7 +301,7 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
       </select></label> : null}
       <fieldset className="ri-video-characters"><legend>角色立绘</legend>
         <p className="ri-hint">{limit === null ? "按所选模型的参考图能力校验。" : "已选 " + count + " 张，模型上限 " + limit + " 张。"}</p>
-        {!scene && !roster.length && <p className="ri-hint">请先在角色立绘页准备参考图，或直接上传首帧。</p>}
+        {!roster.length && <p className="ri-hint">{scene ? "当前场景没有可选的角色立绘。" : "请先在角色立绘页准备参考图，或直接上传首帧。"}</p>}
         {input.portraits.map(selection => {
           const entry = roster.find(item => item.character.id === selection.characterId);
           const portrait = entry?.assets.find(asset => asset.id === selection.assetId);
@@ -284,13 +314,12 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
             <button type="button" onClick={() => patch({ portraits: input.portraits.filter(item => item.characterId !== selection.characterId) })}>移除角色</button>
           </article>;
         })}
-        <div className="ri-actions"><select aria-label="选择角色" value={characterId} onChange={event => setCharacterId(event.target.value)}>
-          <option value="">请选择角色</option>{roster.filter(item => !input.portraits.some(selection => selection.characterId === item.character.id))
-            .map(item => <option value={item.character.id} key={item.character.id}>{item.character.name}</option>)}
-        </select><button type="button" disabled={!characterId || (limit !== null && count >= limit)} onClick={() => {
-          const entry = roster.find(item => item.character.id === characterId);
-          const asset = entry?.assets.find(item => item.id === entry.character.primaryPortraitAssetId) ?? entry?.assets[0];
-          if (entry && asset) patch({ portraits: [...input.portraits, { characterId, assetId: asset.id }] });
+        <div className="ri-actions"><select aria-label="选择角色" disabled={!availableCharacters.length}
+          value={characterToAdd?.character.id ?? ""} onChange={event => setCharacterId(event.target.value)}>
+          <option value="">请选择角色</option>{availableCharacters.map(item => <option value={item.character.id} key={item.character.id}>{item.character.name}</option>)}
+        </select><button type="button" disabled={!characterToAdd || (limit !== null && count >= limit)} onClick={() => {
+          const asset = characterToAdd?.assets.find(item => item.id === characterToAdd.character.primaryPortraitAssetId) ?? characterToAdd?.assets[0];
+          if (characterToAdd && asset) patch({ portraits: [...input.portraits, { characterId: characterToAdd.character.id, assetId: asset.id }] });
           setCharacterId("");
         }}>添加角色</button></div>
         {input.portraits.some(item => !workspace.assets.find(asset => asset.id === item.assetId)?.originStyleGroup) &&
@@ -299,19 +328,22 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
       {scene && !count && <ImageStyleSelector selected={[input.styleId]} onChange={styles => patch({ styleId: styles[0] })} />}
     </>}
     <PromptModelSelector value={input.promptModelId ?? ""} options={textChoices} onChange={id => patch({ promptModelId: id || null })} />
+    {usingFrame && <p className="ri-hint">提示词模型会读取所选首帧，需要支持图片输入。</p>}
     <div className="ri-video-specs">
-      <SelectChoice label="首帧图片提示词模板" value={input.firstFrameTemplateId} choices={catalog.templates}
-        defaultId={catalog.defaults.illustrationPromptTemplateId} onChange={id => patch({ firstFrameTemplateId: id })} />
+      {!usingFrame && <SelectChoice label="首帧图片提示词模板" value={input.firstFrameTemplateId} choices={catalog.templates}
+        defaultId={catalog.defaults.illustrationPromptTemplateId} onChange={id => patch({ firstFrameTemplateId: id })} />}
       <SelectChoice label="视频提示词模板" value={input.videoTemplateId} choices={catalog.templates}
         defaultId={catalog.defaults.videoPromptTemplateId} onChange={id => patch({ videoTemplateId: id })} />
     </div>
     <div className="ri-actions">
       <button type="button" disabled={Boolean(busy) || !hasPlot || !(usingFrame ? selectedFrame : frameReady)}
-        onClick={() => void run("draft", draftPair)}>{busy === "draft" ? "正在生成两条提示词…" : "生成提示词"}</button>
+        onClick={() => void run("draft", draftPair)}>{usingFrame
+          ? busy === "draft" ? "正在识别首帧并生成视频提示词…" : "生成视频提示词"
+          : busy === "draft" ? "正在生成两条提示词…" : "生成提示词"}</button>
       <button type="button" disabled={Boolean(busy)} onClick={() => void run("history", async () => {
         setDrafts(await client.request<Draft[]>("GET", videoApi(project, "/composer/drafts" + (scene ? "?sceneId=" + encodeURIComponent(scene.id) : ""))));
       })}>历史提示词</button>
-      {form.draftId && !stale && <button type="button" disabled={Boolean(busy) || !form.firstFramePrompt.trim() || !form.videoPrompt.trim()}
+      {form.draftId && !stale && <button type="button" disabled={Boolean(busy) || (!usingFrame && !form.firstFramePrompt.trim()) || !form.videoPrompt.trim()}
         onClick={() => void run("save-draft", saveDraft)}>保存提示词草稿</button>}
       <button type="button" onClick={onOpenRecords}>查看视频记录</button>
     </div>
@@ -322,9 +354,9 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
         setForm({ input: draft.input, firstFramePrompt: draft.firstFramePrompt, videoPrompt: draft.videoPrompt, draftId: draft.id, draftedFor: JSON.stringify(draft.input) });
         setDrafts(null);
       }}>载入此版</button></article>)}</section>}
-    <label className="ri-field"><span>首帧图片提示词</span><textarea rows={5} maxLength={8000} value={form.firstFramePrompt}
-      onChange={event => editPrompt("firstFramePrompt", event.target.value)} /></label>
-    <label className="ri-field"><span>视频提示词</span><textarea rows={5} maxLength={8000} value={form.videoPrompt}
+    {!usingFrame && <label className="ri-field"><span>首帧图片提示词</span><textarea aria-label="首帧图片提示词" rows={5} maxLength={8000} value={form.firstFramePrompt}
+      onChange={event => editPrompt("firstFramePrompt", event.target.value)} /></label>}
+    <label className="ri-field"><span>视频提示词</span><textarea aria-label="视频提示词" rows={5} maxLength={8000} value={form.videoPrompt}
       onChange={event => editPrompt("videoPrompt", event.target.value)} /></label>
     {stale && <Notice>生成条件已变化，请重新起草，或核对并编辑提示词。</Notice>}
     <div className="ri-video-submit">

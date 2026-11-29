@@ -1,7 +1,10 @@
 //! Allowlisted logical project packages. All rows and immutable blobs are
 //! validated before a single database transaction publishes the project.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use rusqlite::{
@@ -19,6 +22,7 @@ use super::{
 mod history;
 #[cfg(test)]
 mod illustration_tests;
+pub(super) mod project_archive;
 
 const SOURCE: &str = "SELECT id FROM sources WHERE project_id = ?1";
 const RUN: &str = "SELECT id FROM runs WHERE project_id = ?1";
@@ -125,7 +129,7 @@ struct ProjectPackage {
     package_version: u32,
     schema_version: i64,
     project_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     sync_key: String,
     #[serde(default)]
     source_hash: Option<String>,
@@ -136,7 +140,25 @@ struct ProjectPackage {
     #[serde(default)]
     rewritten_chapter_count: i64,
     tables: BTreeMap<String, Vec<Map<String, Value>>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     blobs: BTreeMap<String, String>,
+}
+
+trait PackageBlobs {
+    fn byte_len(&self, hash: &str) -> Option<u64>;
+    fn read(&self, hash: &str) -> Result<Cow<'_, [u8]>, StorageError>;
+}
+
+impl PackageBlobs for BTreeMap<String, Vec<u8>> {
+    fn byte_len(&self, hash: &str) -> Option<u64> {
+        self.get(hash).map(|bytes| bytes.len() as u64)
+    }
+
+    fn read(&self, hash: &str) -> Result<Cow<'_, [u8]>, StorageError> {
+        self.get(hash)
+            .map(|bytes| Cow::Borrowed(bytes.as_slice()))
+            .ok_or_else(|| StorageError::BlobMissing(hash.to_owned()))
+    }
 }
 
 /// Validate the identity and source-bound parts of a v2 package before any
@@ -147,7 +169,7 @@ struct ProjectPackage {
 fn validate_package_integrity(
     package: &ProjectPackage,
     entity_project_id: EntityId,
-    decoded_blobs: &BTreeMap<String, Vec<u8>>,
+    decoded_blobs: &impl PackageBlobs,
 ) -> Result<(), StorageError> {
     let root_rows = package
         .tables
@@ -185,7 +207,7 @@ fn validate_package_integrity(
             "target project id is nil",
         ));
     }
-    if package.sync_key.trim().is_empty() || package.source_hash.is_none() {
+    if package.source_hash.is_none() {
         return Err(invalid_package_code(
             "SYNC_PACKAGE_IDENTITY",
             "project package identity is incomplete",
@@ -329,11 +351,7 @@ fn validate_package_integrity(
                 "split node or chapter count is out of range",
             ));
         }
-        validate_split_blob(
-            decoded_blobs.get(&node_hash).expect("required split blob"),
-            node_count,
-            chapter_count,
-        )?;
+        validate_split_blob(&decoded_blobs.read(&node_hash)?, node_count, chapter_count)?;
     }
     if current_split > 0 {
         let current = current_split_rows[0];
@@ -863,12 +881,8 @@ fn required_i64(row: &Map<String, Value>, column: &str, code: &str) -> Result<i6
         .ok_or_else(|| invalid_package_code(code, format!("{column} is missing or invalid")))
 }
 
-fn require_blob(
-    blobs: &BTreeMap<String, Vec<u8>>,
-    hash: &str,
-    code: &str,
-) -> Result<(), StorageError> {
-    if blobs.contains_key(hash) {
+fn require_blob(blobs: &impl PackageBlobs, hash: &str, code: &str) -> Result<(), StorageError> {
+    if blobs.byte_len(hash).is_some() {
         Ok(())
     } else {
         Err(invalid_package_code(
@@ -1245,6 +1259,12 @@ impl Storage {
             decoded_blobs.insert(hash.clone(), bytes);
         }
         if package.package_version >= 2 {
+            if package.sync_key.trim().is_empty() {
+                return Err(invalid_package_code(
+                    "SYNC_PACKAGE_IDENTITY",
+                    "project package identity is incomplete",
+                ));
+            }
             validate_package_integrity(&package, project_id, &decoded_blobs)?;
         }
         let mut connection = self.lock()?;
@@ -1679,6 +1699,13 @@ fn referenced_ids(
     tables: &BTreeMap<String, Vec<Map<String, Value>>>,
     keys: &[&str],
 ) -> BTreeSet<String> {
+    referenced_ids_in_rows(tables.values().flatten(), keys)
+}
+
+fn referenced_ids_in_rows<'a>(
+    rows: impl Iterator<Item = &'a Map<String, Value>>,
+    keys: &[&str],
+) -> BTreeSet<String> {
     fn visit(value: &Value, keys: &[&str], ids: &mut BTreeSet<String>) {
         match value {
             Value::Object(map) => {
@@ -1703,9 +1730,15 @@ fn referenced_ids(
         }
     }
     let mut ids = BTreeSet::new();
-    for rows in tables.values() {
-        for row in rows {
-            visit(&Value::Object(row.clone()), keys, &mut ids);
+    for row in rows {
+        for (key, value) in row {
+            if keys.contains(&key.as_str())
+                && let Some(id) = value.as_str()
+                && EntityId::parse_str(id).is_ok()
+            {
+                ids.insert(id.to_owned());
+            }
+            visit(value, keys, &mut ids);
         }
     }
     ids
@@ -1715,6 +1748,14 @@ fn referenced_ids(
 /// whose `id` must not be mistaken for every unrelated record's generic id.
 fn referenced_template_ids(tables: &BTreeMap<String, Vec<Map<String, Value>>>) -> BTreeSet<String> {
     let mut ids = referenced_ids(tables, &["templateId", "template_id"]);
+    ids.extend(referenced_drawing_template_ids(tables));
+    ids
+}
+
+fn referenced_drawing_template_ids(
+    tables: &BTreeMap<String, Vec<Map<String, Value>>>,
+) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
     for table in ["image_prompt_drafts", "illustration_prompt_tasks"] {
         for row in tables.get(table).into_iter().flatten() {
             // Parse only the database record, never JSON-shaped novel/prompt
@@ -1938,7 +1979,7 @@ fn sql_value(value: &Value) -> Result<SqlValue, StorageError> {
 fn validate_imported_workspace(
     transaction: &rusqlite::Transaction<'_>,
     project_id: EntityId,
-    decoded_blobs: &BTreeMap<String, Vec<u8>>,
+    decoded_blobs: &impl PackageBlobs,
 ) -> Result<(), StorageError> {
     let source: Option<(String, i64, i64, Option<String>, Option<String>)> = transaction
         .query_row(
@@ -1974,15 +2015,13 @@ fn validate_imported_workspace(
             "imported source current revision link is unreadable",
         ));
     }
-    let source_bytes = decoded_blobs.get(&current_source.1).ok_or_else(|| {
+    let source_byte_len = decoded_blobs.byte_len(&current_source.1).ok_or_else(|| {
         invalid_package_code(
             "SYNC_PACKAGE_WORKSPACE_MISSING",
             "current source blob is missing",
         )
     })?;
-    if source_bytes.len() as i64 != current_source.2
-        || sync_sha256_hex(source_bytes) != current_source.1
-    {
+    if i64::try_from(source_byte_len).ok() != Some(current_source.2) {
         return Err(invalid_package_code(
             "SYNC_PACKAGE_SOURCE_BLOB",
             "current source blob cannot be read or verified",
@@ -2016,16 +2055,8 @@ fn validate_imported_workspace(
             "imported current split is not bound to current source",
         ));
     }
-    let split_bytes = decoded_blobs.get(&split.2).ok_or_else(|| {
-        invalid_package_code("SYNC_PACKAGE_SPLIT_BLOB", "current split blob is missing")
-    })?;
-    if sync_sha256_hex(split_bytes) != split.2 {
-        return Err(invalid_package_code(
-            "SYNC_PACKAGE_SPLIT_BLOB",
-            "current split blob checksum cannot be verified",
-        ));
-    }
-    validate_split_blob(split_bytes, split.3, split.4)
+    require_blob(decoded_blobs, &split.2, "SYNC_PACKAGE_SPLIT_BLOB")?;
+    validate_split_blob(&decoded_blobs.read(&split.2)?, split.3, split.4)
 }
 
 fn remap_value(value: &mut Value, mapping: &BTreeMap<String, String>) {

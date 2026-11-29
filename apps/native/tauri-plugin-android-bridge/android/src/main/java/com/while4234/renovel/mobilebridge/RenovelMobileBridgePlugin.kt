@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.provider.OpenableColumns
+import android.provider.DocumentsContract
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -25,6 +26,9 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.Proxy
+import java.net.URI
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.Executors
@@ -34,6 +38,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 private const val MAX_DOCUMENT_BYTES = 50L * 1024L * 1024L
+private const val MAX_PROJECT_ARCHIVE_BYTES = 2L * 1024L * 1024L * 1024L
+private val PROJECT_ARCHIVE_PATH = Regex("^/api/project-archives/[0-9a-f-]{36}/download$")
 private const val KEYSTORE = "AndroidKeyStore"
 private const val KEY_ALIAS = "renovel-credentials-v1"
 private const val PREFS = "renovel-secure-credentials"
@@ -43,6 +49,12 @@ private val OPAQUE_HEX_COLOR = Regex("^#[0-9A-Fa-f]{6}$")
 class CreateDocumentArgs {
     var fileName: String? = null
     var mimeType: String? = null
+}
+
+@InvokeArg
+class SaveProjectArchiveArgs {
+    lateinit var fileName: String
+    lateinit var url: String
 }
 
 @InvokeArg
@@ -280,6 +292,69 @@ class RenovelMobileBridgePlugin(private val activity: Activity) : Plugin(activit
             } catch (error: Exception) {
                 invoke.reject(error.message ?: "unable to write document")
             }
+        }
+    }
+
+    @Command
+    fun saveProjectArchive(invoke: Invoke) {
+        val args = invoke.parseArgs(SaveProjectArchiveArgs::class.java)
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, safeFileName(args.fileName))
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        startActivityForResult(invoke, intent, "saveProjectArchiveResult")
+    }
+
+    @ActivityCallback
+    fun saveProjectArchiveResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
+        val destination = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || destination == null) {
+            invoke.resolve(JSObject().apply { put("saved", false) })
+            return
+        }
+        executor.execute {
+            try {
+                val args = invoke.parseArgs(SaveProjectArchiveArgs::class.java)
+                streamProjectArchive(args.url, checkedContentUri(destination.toString()))
+                invoke.resolve(JSObject().apply { put("saved", true) })
+            } catch (error: Exception) {
+                runCatching { DocumentsContract.deleteDocument(activity.contentResolver, destination) }
+                invoke.reject(error.message ?: "保存项目包失败。")
+            }
+        }
+    }
+
+    private fun streamProjectArchive(url: String, uri: Uri) {
+        val source = URI(url)
+        require(source.scheme == "http" && source.host == "127.0.0.1" && source.port in 1..65535 &&
+            source.rawUserInfo == null && source.rawQuery == null && source.rawFragment == null &&
+            PROJECT_ARCHIVE_PATH.matches(source.rawPath)) { "本地项目包下载地址无效。" }
+        val connection = source.toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 60_000
+            check(connection.responseCode == HttpURLConnection.HTTP_OK) { "项目包链接已过期或无法读取，请重新导出。" }
+            val expected = connection.getHeaderField("Content-Length")?.toLongOrNull()
+            check(expected != null && expected in 1..MAX_PROJECT_ARCHIVE_BYTES) { "项目包大小无效。" }
+            connection.inputStream.use { input ->
+                activity.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var remaining = expected
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count == -1) break
+                        remaining -= count
+                        check(remaining >= 0) { "项目包大小校验失败。" }
+                        output.write(buffer, 0, count)
+                    }
+                    check(remaining == 0L) { "项目包下载不完整，请重试。" }
+                } ?: error("无法写入所选位置。")
+            }
+        } finally {
+            connection.disconnect()
         }
     }
 

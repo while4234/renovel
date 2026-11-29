@@ -1,0 +1,280 @@
+use renovel_domain::{ImageAssetRequest, ProjectCreationRequest};
+use tempfile::TempDir;
+
+use super::*;
+use crate::{RewriteCheckpointUpsert, SummaryChapterSpec};
+
+fn database(root: &TempDir, name: &str) -> Storage {
+    let root = root.path().join(name);
+    Storage::open(root.join("book.db"), root.join("blobs")).unwrap()
+}
+
+#[test]
+fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
+    let root = TempDir::new().unwrap();
+    let origin = database(&root, "from");
+    let target = database(&root, "to");
+    let source = origin.ensure_wizard_source(EntityId::new_v4()).unwrap();
+    let raw = "第一章 出发\n向导带上地图。";
+    let revision = origin
+        .append_source_revision(source.id, 0, raw.as_bytes(), "UTF-8")
+        .unwrap();
+    let split = br#"{"nodes":[{"id":"chapter-1","kind":"chapter","text":"Chapter one"}]}"#;
+    origin
+        .append_split_revision(source.id, 1, "split", "{}", split, 1, 1)
+        .unwrap();
+    let inactive_copy = target.create_project("地图").unwrap();
+    let local_model = origin.create_model(
+        "mock", "story-model", "故事模型",
+        r#"{"baseUrl":"https://original.invalid","credentialRef":"local-only","temperature":0.7}"#,
+    ).unwrap();
+    let (template, _) = origin
+        .create_template_with_revision("章节模板", None, b"{}")
+        .unwrap();
+    origin
+        .create_template_with_revision("其他模板", None, b"{}")
+        .unwrap();
+    let project = origin
+        .create_project_snapshot(&ProjectCreationRequest {
+            project_name: "地图".into(),
+            source_id: source.id,
+            source_revision: 1,
+            split_revision: 1,
+            model_id: local_model.id,
+            template_id: template.id,
+            template_revision: 1,
+            mode: "automatic".into(),
+            concurrency: 2,
+            target_characters: 300,
+            config_json: r#"{"apiKey":"never-archive-this"}"#.into(),
+            idempotency_key: "original-wizard".into(),
+        })
+        .unwrap()
+        .project_id;
+    let other = origin.create_project("选中的空项目").unwrap().id;
+    origin.create_project("未选中的项目").unwrap();
+    let image = origin
+        .store_image_asset(
+            &ImageAssetRequest {
+                project_id: project,
+                purpose: "cover".into(),
+                target_id: None,
+                mime_type: "image/png".into(),
+                width: 1,
+                height: 1,
+                requested_size: None,
+                origin_style_group: None,
+                prompt_draft_id: None,
+                provenance: json!({ "kind": "test" }),
+            },
+            b"cover bytes",
+        )
+        .unwrap();
+    origin.set_image_cover(project, Some(image.id)).unwrap();
+    origin
+        .store_image_asset(
+            &ImageAssetRequest {
+                project_id: other,
+                purpose: "cover".into(),
+                target_id: None,
+                mime_type: "image/png".into(),
+                width: 1,
+                height: 1,
+                requested_size: None,
+                origin_style_group: None,
+                prompt_draft_id: None,
+                provenance: json!({}),
+            },
+            b"cover bytes",
+        )
+        .unwrap();
+    origin
+        .upsert_rewrite_checkpoint(&RewriteCheckpointUpsert {
+            project_id: project,
+            source_id: source.id,
+            source_revision: 1,
+            split_revision: 1,
+            chapter_id: "chapter-1".into(),
+            window_id: "window-1".into(),
+            kind: "scene".into(),
+            status: "succeeded".into(),
+            retry_count: 1,
+            structural_fingerprint: json!({"source":{"id":source.id}}).to_string(),
+            allocation: None,
+            replacement: Some("已有创作成果".into()),
+            expected_original_hash: Some("original".into()),
+            input_hash: Some("input".into()),
+            response_hash: Some("response".into()),
+            model_id: Some(local_model.id.to_string()),
+            model_revision: Some(1),
+            template_id: Some(template.id.to_string()),
+            template_revision: Some(1),
+            generation_context: json!({}),
+            error: None,
+        })
+        .unwrap();
+    origin
+        .start_summary_run(
+            project,
+            source.id,
+            1,
+            1,
+            &revision.blob_hash,
+            "test-snapshot",
+            "{}",
+            "running-summary",
+            &[SummaryChapterSpec {
+                chapter_id: "chapter-1".into(),
+                chapter_order: 0,
+                source_hash: "test-chapter".into(),
+            }],
+        )
+        .unwrap();
+    let position = ProjectReaderProgress {
+        chapter_id: "chapter-1".into(),
+        index: Some(0),
+    };
+    let archive = origin.project_archive_file().unwrap();
+    let mut contents = origin
+        .write_project_archive(
+            &[project, other],
+            &BTreeMap::from([(project, position.clone())]),
+            archive.reopen().unwrap(),
+        )
+        .unwrap();
+    let mut zip = ZipArchive::new(&mut contents).unwrap();
+    let mut metadata = String::new();
+    zip.by_name(&project_path(project))
+        .unwrap()
+        .read_to_string(&mut metadata)
+        .unwrap();
+    assert!(!metadata.contains("never-archive-this"));
+    assert!(!metadata.contains("local-only"));
+    assert!(!metadata.contains("original.invalid"));
+    assert!(!metadata.contains("其他模板"));
+    assert!(!metadata.contains("syncKey"));
+    assert_eq!(
+        zip.file_names()
+            .filter(|name| name.ends_with(&image.blob_hash))
+            .count(),
+        1
+    );
+    assert_eq!(
+        zip.file_names()
+            .filter(|name| name.starts_with("projects/"))
+            .count(),
+        2
+    );
+
+    let cases = target
+        .import_project_archive(archive.reopen().unwrap())
+        .unwrap();
+    let imported = cases[0].project_id;
+    assert_eq!(cases[0].reader_progress, Some(position));
+    assert_eq!(cases[0].name, "地图（导入）");
+    assert!(cases[0].models_need_setup);
+    assert_eq!(target.get_project(inactive_copy.id).unwrap().name, "地图");
+    assert_eq!(target.list_projects().unwrap().len(), 3);
+    assert_ne!(imported, project);
+    let replay = target
+        .import_project_archive(archive.reopen().unwrap())
+        .unwrap();
+    assert!(replay.iter().all(|project| project.already_imported));
+    assert_eq!(target.list_projects().unwrap().len(), 3);
+    assert_eq!(
+        origin.list_summary_runs(project).unwrap()[0].status,
+        "running"
+    );
+    drop(target);
+
+    let target = database(&root, "to");
+    let source = target.get_source_for_project(imported).unwrap();
+    assert_eq!(target.read_source_revision_text(source.id, 1).unwrap(), raw);
+    assert_eq!(target.read_split_revision(source.id, 1).unwrap(), split);
+    let snapshot = target.get_project_snapshot(imported).unwrap();
+    assert_eq!(
+        target
+            .read_template_revision(snapshot.template_id, 1)
+            .unwrap(),
+        b"{}"
+    );
+    assert_eq!(
+        target.list_summary_runs(imported).unwrap()[0].status,
+        "paused"
+    );
+    let product = target
+        .list_rewrite_checkpoints(imported, source.id, 1, 1, None, None, None)
+        .unwrap()
+        .remove(0);
+    assert_eq!(product.replacement.as_deref(), Some("已有创作成果"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&product.structural_fingerprint).unwrap()["source"]["id"],
+        source.id.to_string()
+    );
+    let cover = target.image_cover(imported).unwrap().unwrap();
+    assert_ne!(cover.id, image.id);
+    assert_eq!(target.read_blob(&cover.blob_hash).unwrap(), b"cover bytes");
+    assert!(
+        target
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sync_project_keys)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn malformed_second_project_rolls_back_the_archive() {
+    let root = TempDir::new().unwrap();
+    let origin = database(&root, "before");
+    let target = database(&root, "after");
+    let existing = target.create_project("Local work").unwrap();
+    let first = origin.create_project("First book").unwrap();
+    let original = origin.create_source(first.id).unwrap();
+    let bytes = b"first book contents";
+    let blob = origin
+        .append_source_revision(original.id, 0, bytes, "UTF-8")
+        .unwrap();
+    let second = origin.create_project("Second book").unwrap();
+    let package = origin
+        .write_project_archive(
+            &[first.id, second.id],
+            &BTreeMap::new(),
+            tempfile::tempfile().unwrap(),
+        )
+        .unwrap();
+    let mut source = ZipArchive::new(package).unwrap();
+    let mut altered = ZipWriter::new(tempfile::tempfile().unwrap());
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        altered
+            .start_file(entry.name(), SimpleFileOptions::default())
+            .unwrap();
+        if entry.name() == project_path(second.id) {
+            let mut document: Value = serde_json::from_reader(entry).unwrap();
+            document["project"]["tables"]["projects"][0]["unexpected"] = json!(true);
+            serde_json::to_writer(&mut altered, &document).unwrap();
+        } else {
+            io::copy(&mut entry, &mut altered).unwrap();
+        }
+    }
+    assert!(
+        target
+            .import_project_archive(altered.finish().unwrap())
+            .is_err()
+    );
+    assert_eq!(
+        target
+            .list_projects()
+            .unwrap()
+            .into_iter()
+            .map(|project| project.id)
+            .collect::<Vec<_>>(),
+        vec![existing.id]
+    );
+    assert!(!target.blobs.path_for(&blob.blob_hash).exists());
+}
