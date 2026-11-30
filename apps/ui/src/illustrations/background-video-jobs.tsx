@@ -191,7 +191,7 @@ export function BackgroundVideoJobs({ client, onOpenProject }: {
     <div className="ri-background-list" key={page}>
       {confirmation ? <section className="ri-background-cleanup" aria-labelledby="ri-video-cleanup-confirm">
         <h3 id="ri-video-cleanup-confirm">{confirmation.scope === "selected" ? "清理已选视频通知" : confirmation.scope === "failed" ? "清空视频失败事件" : "清空全部视频通知"}</h3>
-        <p>清理也会更新项目生成记录。已保存的首帧和成片可在项目资产库查看。</p>
+        <p>待核对或保存失败的任务仍可在项目生成记录中处理。已保存的首帧和成片可在项目资产库查看。</p>
         {clearError && <p className="ri-background-error" role="alert">{clearError}</p>}
         <div className="ri-background-cleanup-actions">
           <button ref={cancelButton} type="button" disabled={clearing} onClick={cancel}>取消</button>

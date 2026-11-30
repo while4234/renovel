@@ -74,7 +74,9 @@ fn storage(state: &AppState) -> Result<Arc<Storage>, Response> {
 fn archive_error(error: ProjectArchiveError) -> Response {
     use ProjectArchiveError::*;
     match error {
-        TooLarge => problem(StatusCode::PAYLOAD_TOO_LARGE, &error.to_string()),
+        TooLarge | ProjectMetadataTooLarge => {
+            problem(StatusCode::PAYLOAD_TOO_LARGE, &error.to_string())
+        }
         MissingProject(_) => problem(StatusCode::NOT_FOUND, &error.to_string()),
         Invalid(_) => problem(StatusCode::UNPROCESSABLE_ENTITY, &error.to_string()),
         Zip(_) | Json(_) | Storage(renovel_storage::StorageError::InvalidPipelineConfig(_)) => {

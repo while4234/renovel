@@ -10,6 +10,26 @@ fn database(root: &TempDir, name: &str) -> Storage {
 }
 
 #[test]
+fn project_metadata_budget_allows_two_gib_per_project_with_a_separate_expanded_limit() {
+    let two_gib = 2 * 1024 * 1024 * 1024;
+    let mut budget = EntryBudget {
+        bytes: 0,
+        entries: 0,
+    };
+    assert!(matches!(
+        budget.add_project_metadata(two_gib + 1),
+        Err(ProjectArchiveError::ProjectMetadataTooLarge)
+    ));
+    for _ in 0..2 {
+        budget.add_project_metadata(two_gib).unwrap();
+    }
+    assert!(matches!(
+        budget.add_project_metadata(1),
+        Err(ProjectArchiveError::TooLarge)
+    ));
+}
+
+#[test]
 fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
     let root = TempDir::new().unwrap();
     let origin = database(&root, "from");
@@ -113,7 +133,7 @@ fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
             error: None,
         })
         .unwrap();
-    origin
+    let run = origin
         .start_summary_run(
             project,
             source.id,
@@ -128,6 +148,75 @@ fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
                 chapter_order: 0,
                 source_hash: "test-chapter".into(),
             }],
+        )
+        .unwrap();
+    let task = &origin.list_summary_chapters(run.id).unwrap()[0];
+    let summary = origin
+        .append_summary_revision(
+            task.id,
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            Some("{}"),
+            Some("{}"),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    let bindings = [("chapter-1".into(), summary.id)];
+    for _ in 0..2 {
+        origin
+            .append_approved_scene_set(
+                project,
+                source.id,
+                1,
+                1,
+                run.id,
+                &revision.blob_hash,
+                r#"{"scenes":[],"reviewed":[],"categoryRules":[]}"#,
+                &json!([summary.id]).to_string(),
+                &bindings,
+            )
+            .unwrap();
+    }
+
+    for result in ["早期改写", "当前改写"] {
+        let patch_set = renovel_domain::PatchSet {
+            plan_id: "plan".into(),
+            chapter_id: "chapter-1".into(),
+            source_hash: revision.blob_hash.clone(),
+            original_hash: revision.blob_hash.clone(),
+            result_hash: sync_sha256_hex(result.as_bytes()),
+            quality_status: "passed".into(),
+            patches: Vec::new(),
+            budget: None,
+        };
+        origin
+            .append_rewrite_revision(
+                project,
+                source.id,
+                1,
+                1,
+                "chapter-1",
+                &revision.blob_hash,
+                "plan",
+                "input",
+                result,
+                &patch_set,
+                result,
+                "passed",
+            )
+            .unwrap();
+    }
+    origin
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO export_snapshots(id, project_id, source_id, source_revision, split_revision,
+                source_hash, mode, snapshot_hash, snapshot_json, created_at)
+             VALUES (?1, ?2, ?3, 1, 1, ?4, 'selected', 'previous-export', '{}', 1)",
+            params![EntityId::new_v4().to_string(), project.to_string(), source.id.to_string(), revision.blob_hash],
         )
         .unwrap();
     let position = ProjectReaderProgress {
@@ -191,6 +280,22 @@ fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
     let source = target.get_source_for_project(imported).unwrap();
     assert_eq!(target.read_source_revision_text(source.id, 1).unwrap(), raw);
     assert_eq!(target.read_split_revision(source.id, 1).unwrap(), split);
+    let run = &target.list_summary_runs(imported).unwrap()[0];
+    let approvals = target.list_approved_scene_sets(run.id).unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].revision, 2);
+    assert_eq!(approvals[0].status, "current");
+    assert_eq!(approvals[0].summary_revision_ids.len(), 1);
+    let revisions = target
+        .list_rewrite_revisions(source.id, 1, "chapter-1")
+        .unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(
+        target.read_rewrite_revision_text(revisions[0].id).unwrap(),
+        "当前改写"
+    );
+    assert!(target.list_export_snapshots(imported).unwrap().is_empty());
+    assert_eq!(origin.list_export_snapshots(project).unwrap().len(), 1);
     let snapshot = target.get_project_snapshot(imported).unwrap();
     assert_eq!(
         target
@@ -225,6 +330,73 @@ fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
             )
             .unwrap()
     );
+}
+
+#[test]
+fn archive_skips_unavailable_unbound_template_history_and_keeps_used_revisions() {
+    let root = TempDir::new().unwrap();
+    let origin = database(&root, "legacy");
+    let target = database(&root, "receiver");
+    let project = origin.create_project("Book with older templates").unwrap();
+    let shared_external_id = "template-from-synced-settings";
+    let (template, unused) = origin
+        .create_template_with_revision("Project template", Some(shared_external_id), b"old")
+        .unwrap();
+    let (local, _) = target
+        .create_template_with_revision("Project template", Some(shared_external_id), b"local")
+        .unwrap();
+    let bound = origin
+        .append_template_revision(template.id, 1, b"project prompt")
+        .unwrap();
+    let current = origin
+        .append_template_revision(template.id, 2, b"current prompt")
+        .unwrap();
+    origin
+        .create_template_snapshot(project.id, template.id, bound.revision)
+        .unwrap();
+    fs::remove_file(origin.blobs.path_for(&unused.blob_hash)).unwrap();
+
+    let export = || {
+        origin.write_project_archive(
+            &[project.id],
+            &BTreeMap::new(),
+            tempfile::tempfile().unwrap(),
+        )
+    };
+    let imported = target.import_project_archive(export().unwrap()).unwrap();
+    let snapshots = target
+        .list_template_snapshots(imported[0].project_id)
+        .unwrap();
+    assert_eq!(snapshots.len(), 1);
+    let imported_template = snapshots[0].template_id;
+    assert_ne!(imported_template, local.id);
+    assert_eq!(
+        target.read_template_revision(local.id, 1).unwrap(),
+        b"local"
+    );
+    assert_eq!(
+        target
+            .read_template_revision(imported_template, bound.revision)
+            .unwrap(),
+        b"project prompt"
+    );
+    assert_eq!(
+        target
+            .read_template_revision(imported_template, current.revision)
+            .unwrap(),
+        b"current prompt"
+    );
+    assert!(
+        target
+            .read_template_revision(imported_template, unused.revision)
+            .is_err()
+    );
+
+    fs::remove_file(origin.blobs.path_for(&current.blob_hash)).unwrap();
+    assert!(matches!(export(), Err(ProjectArchiveError::Invalid(_))));
+    origin.put_blob(b"current prompt").unwrap();
+    fs::remove_file(origin.blobs.path_for(&bound.blob_hash)).unwrap();
+    assert!(matches!(export(), Err(ProjectArchiveError::Invalid(_))));
 }
 
 #[test]

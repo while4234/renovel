@@ -6,6 +6,23 @@ use rusqlite::Transaction;
 type Row = Map<String, Value>;
 type Tables = BTreeMap<String, Vec<Row>>;
 
+const TEMPLATE_BINDINGS: &[(&str, &str)] = &[
+    ("templateId", "templateRevision"),
+    ("template_id", "template_revision"),
+    ("rewriteTemplateId", "rewriteTemplateRevision"),
+    ("rewrite_template_id", "rewrite_template_revision"),
+    ("summaryTemplateId", "summaryTemplateRevision"),
+    ("summary_template_id", "summary_template_revision"),
+    ("firstFrameTemplateId", "firstFrameTemplateRevision"),
+    ("videoTemplateId", "videoTemplateRevision"),
+    ("promptTemplateId", "promptTemplateRevision"),
+    ("prompt_template_id", "prompt_template_revision"),
+    (
+        "illustrationPromptTemplateId",
+        "illustrationPromptTemplateRevision",
+    ),
+];
+
 fn owned_tables() -> Vec<(&'static str, String)> {
     let mut tables = project_tables();
     tables.extend([
@@ -21,6 +38,31 @@ fn owned_tables() -> Vec<(&'static str, String)> {
         ("character_merge_analyses", "project_id = ?1".into()),
     ]);
     tables
+}
+
+fn progress_condition(table: &str, owned_condition: String) -> String {
+    const CURRENT_APPROVALS: &str = "SELECT a.id FROM approved_scene_sets a
+        JOIN sources s ON s.id = a.source_id AND s.project_id = a.project_id
+        WHERE a.project_id = ?1 AND a.status = 'current'
+          AND a.source_revision = s.current_revision AND a.split_revision = s.current_split_revision";
+    const CURRENT_REWRITES: &str = "SELECT c.revision_id FROM rewrite_current c
+        JOIN rewrite_revisions r ON r.id = c.revision_id
+        JOIN sources s ON s.id = c.source_id AND s.project_id = r.project_id
+        WHERE s.project_id = ?1 AND c.source_revision = s.current_revision
+          AND r.split_revision = s.current_split_revision AND r.status = 'current'";
+    // Older archives can still restore all their rows. Only a new export
+    // selects the material needed to resume work on this source and split.
+    match table {
+        "approved_scene_sets" => format!("id IN ({CURRENT_APPROVALS})"),
+        "approved_scene_set_chapters" => format!("set_id IN ({CURRENT_APPROVALS})"),
+        "rewrite_revisions" => format!("id IN ({CURRENT_REWRITES})"),
+        "rewrite_current" => format!("revision_id IN ({CURRENT_REWRITES})"),
+        "rewrite_checkpoints" => "project_id = ?1 AND (source_id, source_revision, split_revision) IN
+            (SELECT id, current_revision, current_split_revision FROM sources WHERE project_id = ?1)"
+            .into(),
+        "rewrite_window_cache" | "export_snapshots" | "export_snapshot_images" => "0".into(),
+        _ => owned_condition,
+    }
 }
 
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, ProjectArchiveError> {
@@ -49,24 +91,88 @@ fn template_ids(tables: &Tables) -> BTreeSet<String> {
         .iter()
         .filter(|(table, _)| !matches!(table.as_str(), "templates" | "template_revisions"))
         .flat_map(|(_, rows)| rows);
-    let mut ids = referenced_ids_in_rows(
-        project_rows,
-        &[
-            "templateId",
-            "template_id",
-            "rewriteTemplateId",
-            "summaryTemplateId",
-            "firstFrameTemplateId",
-            "videoTemplateId",
-            "promptTemplateId",
-            "prompt_template_id",
-            "illustrationPromptTemplateId",
-            "rewrite_template_id",
-            "summary_template_id",
-        ],
-    );
+    let keys: Vec<_> = TEMPLATE_BINDINGS.iter().map(|&(key, _)| key).collect();
+    let mut ids = referenced_ids_in_rows(project_rows, &keys);
     ids.extend(referenced_drawing_template_ids(tables));
     ids
+}
+
+type TemplateRevisions = BTreeSet<(String, i64)>;
+
+fn collect_revision(row: &Row, id: &str, revision: &str, needed: &mut TemplateRevisions) {
+    if let (Some(id), Some(revision)) = (value(row, id), row.get(revision).and_then(Value::as_i64))
+    {
+        needed.insert((id.to_owned(), revision));
+    }
+}
+
+fn collect_template_bindings(row: &Row, needed: &mut TemplateRevisions) {
+    for &(id, revision) in TEMPLATE_BINDINGS {
+        collect_revision(row, id, revision, needed);
+    }
+    if let Some(template) = row.get("promptTemplate").and_then(Value::as_object) {
+        collect_revision(template, "id", "revision", needed);
+    }
+}
+
+fn visit_template_bindings(value: &Value, needed: &mut TemplateRevisions) {
+    match value {
+        Value::Object(row) => {
+            collect_template_bindings(row, needed);
+            for value in row.values() {
+                visit_template_bindings(value, needed);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                visit_template_bindings(value, needed);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn required_template_revisions(tables: &Tables) -> TemplateRevisions {
+    let mut needed = BTreeSet::new();
+    for template in table_rows(tables, "templates") {
+        collect_revision(template, "id", "current_revision", &mut needed);
+    }
+    for row in tables.values().flatten() {
+        collect_template_bindings(row, &mut needed);
+        for (key, value) in row {
+            if (key.ends_with("_json") || key == "structural_fingerprint")
+                && let Some(json) = value.as_str()
+                && let Ok(document) = serde_json::from_str(json)
+            {
+                visit_template_bindings(&document, &mut needed);
+            }
+        }
+    }
+    needed
+}
+
+fn drop_unavailable_template_history(tables: &Tables, revisions: &mut Vec<Row>, blob_root: &Path) {
+    let mut required = None;
+    revisions.retain(|row| {
+        let Some(hash) = value(row, "blob_hash").filter(|hash| valid_hash(hash)) else {
+            return true;
+        };
+        if !matches!(fs::metadata(blob_root.join(hash)), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        {
+            return true;
+        }
+        let (Some(id), Some(revision)) = (
+            value(row, "template_id"),
+            row.get("revision").and_then(Value::as_i64),
+        ) else {
+            return true;
+        };
+        // Older catalog transfers could leave metadata for revisions whose
+        // bytes were never copied. Keep the current and project-bound versions.
+        required
+            .get_or_insert_with(|| required_template_revisions(tables))
+            .contains(&(id.to_owned(), revision))
+    });
 }
 
 fn model_ids(tables: &Tables) -> BTreeSet<String> {
@@ -92,11 +198,17 @@ fn model_ids(tables: &Tables) -> BTreeSet<String> {
 pub(super) fn capture(
     transaction: &Transaction<'_>,
     id: EntityId,
+    blob_root: &Path,
 ) -> Result<ProjectPackage, ProjectArchiveError> {
     let root = id.to_string();
     let mut tables = BTreeMap::new();
     for (table, condition) in owned_tables() {
-        let rows = dump_rows(transaction, table, &condition, &root)?;
+        let rows = dump_rows(
+            transaction,
+            table,
+            &progress_condition(table, condition),
+            &root,
+        )?;
         if table == "projects" && rows.is_empty() {
             return Err(ProjectArchiveError::MissingProject(id));
         }
@@ -110,23 +222,21 @@ pub(super) fn capture(
         return Err(ProjectArchiveError::MissingProject(id));
     }
     let templates = template_ids(&tables);
-    tables.insert(
-        "templates".into(),
-        dump_rows_by_ids(transaction, "templates", "id", &templates)?,
-    );
-    tables.insert(
-        "template_revisions".into(),
-        dump_rows_by_ids(transaction, "template_revisions", "template_id", &templates)?,
-    );
+    let mut template_rows = dump_rows_by_ids(transaction, "templates", "id", &templates)?;
+    for template in &mut template_rows {
+        template.insert("external_id".into(), Value::Null);
+    }
+    tables.insert("templates".into(), template_rows);
+    let mut revisions =
+        dump_rows_by_ids(transaction, "template_revisions", "template_id", &templates)?;
+    drop_unavailable_template_history(&tables, &mut revisions, blob_root);
+    tables.insert("template_revisions".into(), revisions);
     let (source_hash, split_revision, chapter_count) = sql(transaction.query_row(
         "SELECT sr.blob_hash, s.current_split_revision, COALESCE((SELECT chapter_count FROM split_revisions sp WHERE sp.source_id=s.id AND sp.revision=s.current_split_revision),0)
          FROM sources s LEFT JOIN source_revisions sr ON sr.source_id=s.id AND sr.revision=s.current_revision WHERE s.project_id=?1",
         [&root], |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
     ).optional())?.unwrap_or((None, 0, 0));
-    let rewritten_chapter_count = sql(transaction.query_row(
-        "SELECT COUNT(*) FROM rewrite_current rc JOIN sources s ON s.id=rc.source_id WHERE s.project_id=?1",
-        [&root], |row| row.get(0),
-    ))?;
+    let rewritten_chapter_count = table_rows(&tables, "rewrite_current").len() as i64;
     prepare_rows(&mut tables, &BTreeMap::new(), None)?;
     Ok(ProjectPackage {
         package_version: VERSION,
@@ -406,6 +516,9 @@ impl ArchiveTables {
                     value(&row, "name").unwrap_or("导入的模板"),
                 )?;
                 row.insert("name".into(), json!(title));
+                // The imported copy has its own identity even when this device
+                // already has the template through configuration sync.
+                row.insert("external_id".into(), Value::Null);
                 insert_rows(transaction, "templates", &[row], false)?;
             }
         }

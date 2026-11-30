@@ -179,7 +179,13 @@ const JOB_COLUMNS: &str = "id,project_id,scene_id,request_id,input_json,model_id
 const ACTIVE_STATUSES: &str =
     "('queued','generating_frame','uploading','waiting_slot','submitting','polling','downloading')";
 const VISIBLE_JOB: &str = "NOT EXISTS(SELECT 1 FROM video_job_dismissals d WHERE d.job_id=job.id AND d.revision=job.revision)";
-const CLEARABLE_JOB: &str = "(job.status IN ('succeeded','failed','cancelled') OR (job.status='paused' AND job.provider_request_id IS NULL))";
+const RECOVERABLE_FAILURE: &str = "job.status IN ('frame_unknown','unknown','download_failed')";
+
+fn clearable_video_notice() -> String {
+    format!(
+        "(job.status IN ('succeeded','failed','cancelled') OR {RECOVERABLE_FAILURE} OR (job.status='paused' AND job.provider_request_id IS NULL))"
+    )
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -487,7 +493,12 @@ impl Storage {
         &self,
         project: EntityId,
     ) -> Result<Vec<VideoJob>, StorageError> {
-        self.query_video_jobs(project, VISIBLE_JOB)
+        // These tasks have stopped locally but still offer recovery in the
+        // project, even after the user dismisses their background notice.
+        self.query_video_jobs(
+            project,
+            &format!("({VISIBLE_JOB} OR {RECOVERABLE_FAILURE})"),
+        )
     }
 
     fn query_video_jobs(
@@ -510,10 +521,11 @@ impl Storage {
     ) -> Result<VideoJobOverviewPage, StorageError> {
         const PAGE_SIZE: i64 = 10;
         let connection = self.lock()?;
+        let clearable = clearable_video_notice();
         let (total, clearable_count, failed_count): (i64, i64, i64) = connection.query_row(
             &format!(
-                "SELECT COUNT(*), COUNT(*) FILTER(WHERE {CLEARABLE_JOB}),
-              COUNT(*) FILTER(WHERE {CLEARABLE_JOB} AND job.status<>'succeeded')
+                "SELECT COUNT(*), COUNT(*) FILTER(WHERE {clearable}),
+              COUNT(*) FILTER(WHERE {clearable} AND job.status<>'succeeded')
               FROM video_jobs job WHERE {VISIBLE_JOB}"
             ),
             [],
@@ -522,7 +534,7 @@ impl Storage {
         let total_pages = 1 + (total - 1).max(0) / PAGE_SIZE;
         let page = requested_page.clamp(1, total_pages);
         let mut statement = connection.prepare(&format!(
-            "SELECT job.id,job.project_id,projects.name,job.status,job.error,job.updated_at,job.input_json,job.revision,{CLEARABLE_JOB}
+            "SELECT job.id,job.project_id,projects.name,job.status,job.error,job.updated_at,job.input_json,job.revision,{clearable}
              FROM video_jobs job JOIN projects ON projects.id=job.project_id WHERE {VISIBLE_JOB}
              ORDER BY (job.status IN {ACTIVE_STATUSES}) DESC,job.created_at DESC,job.rowid DESC
              LIMIT ?1 OFFSET ?2"
@@ -590,9 +602,10 @@ impl Storage {
     ) -> Result<VideoNoticeCleanupResult, StorageError> {
         let mut connection = self.lock()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let clearable = clearable_video_notice();
         let selection = format!(
             "INSERT OR REPLACE INTO video_job_dismissals(job_id,revision)
-             SELECT job.id,job.revision FROM video_jobs job WHERE {VISIBLE_JOB} AND {CLEARABLE_JOB}"
+             SELECT job.id,job.revision FROM video_jobs job WHERE {VISIBLE_JOB} AND {clearable}"
         );
         let (cleared, skipped) = match request {
             VideoNoticeCleanup::Selected { jobs } => {
@@ -786,6 +799,9 @@ mod tests {
             ("paused", None, None),
             ("paused", Some("req_existing"), None),
             ("polling", Some("req_active"), None),
+            ("frame_unknown", None, None),
+            ("unknown", None, None),
+            ("download_failed", Some("req_generated"), None),
         ] {
             let id = EntityId::new_v4();
             storage.lock().unwrap().execute(
@@ -796,11 +812,15 @@ mod tests {
             ids.push(id);
         }
         let overview = storage.video_job_overview(1).unwrap();
-        assert_eq!((overview.clearable_count, overview.failed_count), (4, 2));
-        let cleared = storage
-            .clear_video_notifications(VideoNoticeCleanup::Failed)
-            .unwrap();
-        assert_eq!((cleared.cleared, cleared.skipped), (2, 0));
+        assert_eq!((overview.clearable_count, overview.failed_count), (7, 5));
+        assert!(
+            overview
+                .jobs
+                .iter()
+                .find(|job| job.id == ids[6])
+                .unwrap()
+                .clearable
+        );
         let selected = storage
             .clear_video_notifications(VideoNoticeCleanup::Selected {
                 jobs: vec![
@@ -816,10 +836,18 @@ mod tests {
                         id: ids[5],
                         revision: 1,
                     },
+                    VideoNoticeSelection {
+                        id: ids[6],
+                        revision: 1,
+                    },
                 ],
             })
             .unwrap();
-        assert_eq!((selected.cleared, selected.skipped), (1, 2));
+        assert_eq!((selected.cleared, selected.skipped), (2, 2));
+        let cleared = storage
+            .clear_video_notifications(VideoNoticeCleanup::Failed)
+            .unwrap();
+        assert_eq!((cleared.cleared, cleared.skipped), (4, 0));
         assert_eq!(
             storage
                 .clear_video_notifications(VideoNoticeCleanup::All)
@@ -830,13 +858,14 @@ mod tests {
         drop(storage);
         let storage = Storage::open(db, blobs).unwrap();
         let visible = storage.list_visible_video_jobs(project.id).unwrap();
-        assert_eq!(visible.len(), 2);
-        assert!(visible.iter().all(|job| [ids[4], ids[5]].contains(&job.id)));
+        assert_eq!(visible.len(), 5);
+        assert!(visible.iter().all(|job| ids[4..].contains(&job.id)));
+        assert_eq!(storage.video_job_overview(1).unwrap().jobs.len(), 2);
         let notices = storage.video_job_notifications().unwrap();
         assert_eq!(notices.active_count, 1);
         assert_eq!(notices.results.len(), 1);
         assert_eq!(notices.results[0].id, ids[4]);
-        assert_eq!(storage.list_video_jobs(project.id).unwrap().len(), 6);
+        assert_eq!(storage.list_video_jobs(project.id).unwrap().len(), 9);
         assert_eq!(
             storage
                 .read_blob(
@@ -850,15 +879,16 @@ mod tests {
                 .unwrap(),
             b"completed movie"
         );
-        let mut paused = storage.video_job(ids[3]).unwrap();
-        paused.status = "queued".into();
-        storage.checkpoint_video_job(&mut paused).unwrap();
+        let mut recovered = storage.video_job(ids[6]).unwrap();
+        recovered.status = "queued".into();
+        storage.checkpoint_video_job(&mut recovered).unwrap();
         assert!(
             storage
-                .list_visible_video_jobs(project.id)
+                .video_job_overview(1)
                 .unwrap()
+                .jobs
                 .iter()
-                .any(|job| job.id == paused.id)
+                .any(|job| job.id == recovered.id && !job.clearable)
         );
     }
 

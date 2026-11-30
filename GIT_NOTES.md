@@ -2449,3 +2449,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Web 更新后环回、公网和固定局域网返回相同版本的工作台资源并保持登录鉴权。内置浏览器打开固定局域网登录页。 [公网](https://renovel.top/) · [固定局域网](http://192.168.1.8:8791/)
 - 合约与类型检查通过，Rust 视频专项 5 项和资产工作台浏览器回归 18 项通过。截图、尺寸和检查回执保存在 .codex/acceptance-image/20261130-v2.3.2-first-frame/。 [主分支 CI](https://github.com/while4234/renovel/actions/workflows/ci.yml?query=branch%3Amain)
 - Windows 与 Android 的 2.3.2 稳定发布记录。 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.2) · [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.2)
+
+## 2026-11-30 — 2.3.3 项目进度包与视频通知
+
+- 项目包导出当前审批、改写和继续运行所需的断点，省去已被替代的审批及改写版本、窗口缓存和可重新生成的导出快照。单工程记录上限为 2048 MiB，项目记录使用六级无损压缩。缺失且未引用的旧提示词版本可以跳过，模板副本可与目标设备原有模板并存。
+- Windows 原位升级后在系统保存窗口导出实际工程。精简包比首次导出的包减少约 79%，保留最新审批、当前改写、续作断点和原文。2.3.2 服务已导入精简包。Windows 安装包 SHA-256 为 555c4f24ff15d63d79c56d4177379d1fc53dce782cd6c4ab1f700aff5f52ac70。
+- Android 在停用语音的模拟器界面包进行文件选择、章节读取与尺寸验证。正式轻量 APK 的 SHA-256 为 75919e349bbb17d47aa3128f13be456eb35598b728ad6f079d5b3e93c7476f49，发布使用原有签名，版本码 2003003。真机安装和语音由用户验收。
+- 视频任务可清理首帧或提交结果待核对及成片保存失败的通知。项目内的恢复操作仍可使用。390×844 隔离认证 Web 通过 ZIP、重启后读取、单条和批量清理及六种皮肤状态。固定局域网与 HTTPS 已部署。Web 服务 SHA-256 为 e6811dc3b43b88963235cb5b9be6d4288f6dbff19dcc3c9b4938835ae5815f12。
+- 正式验收截图、签名及更新清单、完整本机检查与对应提交 CI 回执见 .codex/acceptance-image/20261130-v2.3.3-project-transfer/。 [GitHub 版本](https://github.com/while4234/renovel-releases/releases/tag/v2.3.3) · [Gitee 版本](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.3)

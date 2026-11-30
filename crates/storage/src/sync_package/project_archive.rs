@@ -21,7 +21,9 @@ const PROJECT_SCHEMA: i64 = 31;
 const MANIFEST: &str = "manifest.json";
 const MAX_PROJECTS: usize = 256;
 const MAX_ENTRIES: usize = 65_536;
-const MAX_METADATA_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 32 * 1024;
+const MAX_SPLIT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_PROJECT_METADATA_BYTES: u64 = 2048 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_PROJECT_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -31,6 +33,8 @@ pub enum ProjectArchiveError {
     Invalid(String),
     #[error("项目包超出大小或数量上限，请分批操作。单个 ZIP 上限为 2 GiB。")]
     TooLarge,
+    #[error("单个项目解压后的记录超过 2048 MiB，无法完整导入或导出。")]
+    ProjectMetadataTooLarge,
     #[error("所选项目已不存在（{0}），请刷新工作台后重试。")]
     MissingProject(EntityId),
     #[error(transparent)]
@@ -98,7 +102,7 @@ impl PackageBlobs for BlobFiles {
         let size = self
             .byte_len(hash)
             .ok_or_else(|| StorageError::BlobMissing(hash.to_owned()))?;
-        if size > MAX_METADATA_BYTES {
+        if size > MAX_SPLIT_BYTES {
             return Err(super::invalid_package(
                 "split data exceeds the project archive limit",
             ));
@@ -120,6 +124,13 @@ impl EntryBudget {
             return Err(ProjectArchiveError::TooLarge);
         }
         Ok(())
+    }
+
+    fn add_project_metadata(&mut self, size: u64) -> Result<(), ProjectArchiveError> {
+        if size > MAX_PROJECT_METADATA_BYTES {
+            return Err(ProjectArchiveError::ProjectMetadataTooLarge);
+        }
+        self.add(size, MAX_PROJECT_METADATA_BYTES)
     }
 }
 
@@ -177,14 +188,10 @@ fn copy_checksummed(
     Ok((size, format!("{:x}", digest.finalize())))
 }
 
-fn entry_options(size: u64) -> SimpleFileOptions {
+fn compressed_entry_options(level: i64) -> SimpleFileOptions {
     SimpleFileOptions::default()
-        .compression_method(if size >= 16 * 1024 * 1024 {
-            CompressionMethod::Stored
-        } else {
-            CompressionMethod::Deflated
-        })
-        .compression_level((size < 16 * 1024 * 1024).then_some(1))
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(level))
 }
 
 impl Storage {
@@ -217,7 +224,7 @@ impl Storage {
         };
         budget.add(
             encode_file(&directory.join(MANIFEST), &manifest)?,
-            MAX_METADATA_BYTES,
+            MAX_MANIFEST_BYTES,
         )?;
         let mut blobs = BTreeMap::new();
         {
@@ -229,7 +236,7 @@ impl Storage {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StorageError::from)?;
             for &id in project_ids {
-                let project = rows::capture(&transaction, id)?;
+                let project = rows::capture(&transaction, id, &self.blobs.root)?;
                 for hash in rows::blob_hashes(&project.tables)? {
                     if blobs.contains_key(&hash) {
                         continue;
@@ -261,10 +268,10 @@ impl Storage {
                         .filter(|position| position.valid())
                         .cloned(),
                 };
-                budget.add(
-                    encode_file(&directory.join(project_path(id)), &entry)?,
-                    MAX_METADATA_BYTES,
-                )?;
+                budget.add_project_metadata(encode_file(
+                    &directory.join(project_path(id)),
+                    &entry,
+                )?)?;
             }
             transaction.commit().map_err(StorageError::from)?;
         }
@@ -273,13 +280,18 @@ impl Storage {
             .chain(project_ids.iter().copied().map(project_path))
         {
             let mut input = File::open(directory.join(&path))?;
-            zip.start_file(path, entry_options(input.metadata()?.len()))?;
+            zip.start_file(path, compressed_entry_options(6))?;
             io::copy(&mut input, &mut zip)?;
         }
         for (hash, size) in blobs {
             let path = format!("blobs/{hash}");
             let input = File::open(directory.join(&path))?;
-            zip.start_file(path, entry_options(size))?;
+            let options = if size >= 16 * 1024 * 1024 {
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
+            } else {
+                compressed_entry_options(1)
+            };
+            zip.start_file(path, options)?;
             let (copied, actual) = copy_checksummed(input, &mut zip, size)?;
             if copied != size || actual != hash {
                 return Err(invalid("项目内容文件已损坏，无法生成完整项目包。"));
@@ -309,10 +321,10 @@ impl Storage {
         }
         let manifest: Manifest = {
             let entry = zip.by_name(MANIFEST)?;
-            if entry.size() > 32 * 1024 {
+            if entry.size() > MAX_MANIFEST_BYTES {
                 return Err(ProjectArchiveError::TooLarge);
             }
-            serde_json::from_reader(BufReader::new(entry.take(32 * 1024 + 1)))?
+            serde_json::from_reader(BufReader::new(entry.take(MAX_MANIFEST_BYTES + 1)))?
         };
         if manifest.format != FORMAT || manifest.version != VERSION || manifest.archive_id.is_nil()
         {
@@ -471,14 +483,13 @@ fn stage_import(
         let name = entry.name().to_owned();
         let size = entry.size();
         let hash = name.strip_prefix("blobs/").filter(|hash| valid_hash(hash));
-        budget.add(
-            size,
-            if hash.is_some() {
-                MAX_PROJECT_ARCHIVE_BYTES
-            } else {
-                MAX_METADATA_BYTES
-            },
-        )?;
+        if name == MANIFEST {
+            budget.add(size, MAX_MANIFEST_BYTES)?;
+        } else if hash.is_some() {
+            budget.add(size, MAX_PROJECT_ARCHIVE_BYTES)?;
+        } else {
+            budget.add_project_metadata(size)?;
+        }
         if name == MANIFEST && !seen_manifest {
             seen_manifest = true;
             continue;
