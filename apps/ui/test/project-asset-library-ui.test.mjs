@@ -84,7 +84,7 @@ const client=new IllustrationClient(async(command,args)=>{
  if(command==='illustration_request'&&args.method==='POST'&&args.path===videoPath+'/composer/drafts') {
    videoTest.promptRequests.push(args.body);
    await finishStage('finishDraft');
-   return {id:'draft-fixture',firstFramePrompt:'',videoPrompt:'镜头扫过大厅。'};
+   return {id:'draft-fixture',firstFramePrompt:args.body.firstFrameAssetId?'':'旅行者的正脸清晰入画。',videoPrompt:'镜头扫过大厅。'};
  }
  if(command==='illustration_request'&&args.method==='PUT'&&args.path.endsWith('/primary-portrait')) {
    const character=characters.find(character=>args.path.includes('/characters/'+character.id+'/'));
@@ -301,6 +301,30 @@ test('a prompt retry reuses recognition unless the server invalidates it', { ski
     ['向导走进展厅。', 'obs-1'], ['向导走进展厅。', 'obs-1'],
   ]);
   assert.equal(await page.evaluate(() => window.videoTest.observations.length), 2);
+});
+
+test('both video composers draft directly with an unknown-style portrait', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t, { primaryPortraits: { 'actor-0': 'unknown' } });
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  const tabs = page.getByRole('navigation', { name: '媒体工作台分类' });
+  const composer = page.locator('.ri-video-composer');
+  for (const name of ['场景视频', '定制视频']) {
+    await tabs.getByRole('button', { name, exact: true }).click();
+    if (name === '场景视频') await page.locator('.ri-scene').first().click();
+    else await composer.getByLabel('简短剧情').fill('旅行者在展厅摊开地图。');
+    await composer.getByLabel('选择角色').selectOption('actor-0');
+    await composer.getByRole('button', { name: '添加角色', exact: true }).click();
+    assert.equal(await composer.getByRole('checkbox', { name: '确认画风未知的立绘可搭配' }).count(), 0);
+    await composer.getByRole('button', { name: '生成提示词', exact: true }).click();
+    await composer.getByRole('status').getByText('已生成首帧和视频提示词。').waitFor();
+    assert.equal(await composer.getByLabel('首帧图片提示词', { exact: true }).inputValue(), '旅行者的正脸清晰入画。');
+  }
+  const requests = await page.evaluate(() => window.videoTest.promptRequests);
+  assert.deepEqual(requests.map(input => input.source.kind), ['scene', 'custom']);
+  for (const input of requests) {
+    assert.deepEqual(input.portraits, [{ characterId: 'actor-0', assetId: 'unknown' }]);
+    assert.ok(!input.unknownStyleConfirmed);
+  }
 });
 
 test('scene video scopes portraits to the current scene and removes stale saved choices', { skip: !chromium }, async t => {

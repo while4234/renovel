@@ -2439,3 +2439,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Web 服务 SHA-256 `f02cf5b2aabe567198df5a14f32c27339aec5e15eee3cffb7c4f55ff174c25a3`。390×844 隔离认证流程通过上传、一次点击触发两次请求、图片预览、重新登录、模型与草稿持久化、配置包导出和回导。公网及固定局域网更新后均返回新版资源和登录页。独立运行 21 项浏览器回归，全部通过。
 - 本机 `check:ci` 通过。UI 403 项通过、152 项默认跳过，皮肤 26 项通过，Rust 工作区、合约、类型检查及构建通过。
 - [GitHub 发行版](https://github.com/while4234/renovel-releases/releases/tag/v2.3.1) · [Gitee 发行版](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.1) · [主分支 CI](https://github.com/while4234/renovel/actions/workflows/ci.yml?query=branch%3Amain)
+
+## 2026-11-30 — 2.3.2 立绘选用与视频首帧正脸构图
+
+- 场景视频和定制视频可在选用画风未知的立绘后直接生成提示词。新首帧提示词内置每位角色正对镜头、五官清晰可辨的构图规则。编辑草稿和提交图片任务时均写入此规则，旧草稿提交时替换原有的侧面构图规则。
+- Windows 从现有 2.3.1 安装原位升级并启动。合成图片模型验证两个入口从起草到首帧图片保存，重启后读取成功，原有 90 个项目核对一致。Windows 安装包 SHA-256 为 c4cd452328215b561819c91cf8be76d24cd7e9875bed4400f29ab8993b640ab8。
+- Android 安装界面验收包并检查两个入口的五种尺寸及 320×280，恢复 390×844。辅助 APK SHA-256 为 5fd3b99df61d64d32a1313f477a78d7d989aa2c4d5c72952b1164eb799a8f924。正式轻量 APK 进入系统更新确认，版本码 2003002，SHA-256 为 96b90756a038cd9ad03ea9d73031a153ee6d22d03fc3f55557bbcc11ac25fa1b。真机生成与语音待实测。
+- Web 在 390×844 隔离认证浏览器走通两种新首帧流程，核对认证和请求防护，重启后重新登录仍可读回模型、草稿和首帧。Web 服务 SHA-256 为 18d8d1642a7ab1e573e0c0a5f1c741b7bcb10af546776620b999be425606509e。
+- Web 更新后环回、公网和固定局域网返回相同版本的工作台资源并保持登录鉴权。内置浏览器打开固定局域网登录页。 [公网](https://renovel.top/) · [固定局域网](http://192.168.1.8:8791/)
+- 合约与类型检查通过，Rust 视频专项 5 项和资产工作台浏览器回归 18 项通过。截图、尺寸和检查回执保存在 .codex/acceptance-image/20261130-v2.3.2-first-frame/。 [主分支 CI](https://github.com/while4234/renovel/actions/workflows/ci.yml?query=branch%3Amain)
+- Windows 与 Android 的 2.3.2 稳定发布记录。 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.2) · [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.2)

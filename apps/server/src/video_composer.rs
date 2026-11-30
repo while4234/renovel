@@ -5,7 +5,8 @@ use renovel_providers::image_capability_for_config;
 use renovel_storage::videos::{VideoComposerDraft, VideoFrameObservation};
 
 pub(super) const PURPOSE: &str = "video_first_frame";
-pub(super) const FACE_RULE: &str = "清晰展示每个角色的外貌与脸部。每张立绘按编号只对应一个角色，保持各自的身份与五官。安排足够的脸部画面占比和均匀光照，正面或清晰的四分之三侧面，脸部完整、清晰对焦，人物彼此无遮挡，脸部不被道具、阴影或画框裁切。";
+const FACE_RULE: &str = "镜头从正面拍摄画面中的每位角色，每位角色的脸都正对镜头。每张正脸完整入画，脸部有足够的画面占比、清晰对焦和均匀光照，五官清晰可辨。避开侧脸、背影，以及人物、道具、阴影或画框造成的遮挡和裁切。使用立绘作为参考时，保留每位角色对应立绘的五官特征。";
+const LEGACY_FACE_RULE: &str = "清晰展示每个角色的外貌与脸部。每张立绘按编号只对应一个角色，保持各自的身份与五官。安排足够的脸部画面占比和均匀光照，正面或清晰的四分之三侧面，脸部完整、清晰对焦，人物彼此无遮挡，脸部不被道具、阴影或画框裁切。";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
@@ -48,6 +49,7 @@ pub(super) struct Input {
     image_size: Option<String>,
     image_resolution: Option<String>,
     style_id: Option<String>,
+    // Keep the legacy field in persisted input and request comparisons.
     #[serde(default)]
     unknown_style_confirmed: bool,
     video_model_id: Option<EntityId>,
@@ -347,20 +349,10 @@ fn image_input(
         .into_iter()
         .flatten()
         .filter_map(|item| item["style"].as_str())
+        .filter(|group| !group.is_empty())
         .collect();
     if editing && groups.len() > 1 {
         return Err(invalid("请选择同一画风的角色立绘"));
-    }
-    if editing
-        && !input.unknown_style_confirmed
-        && material
-            .characters
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|item| item["style"].is_null())
-    {
-        return Err(invalid("请确认所选立绘中画风未知的图片可搭配"));
     }
     let size = input
         .image_size
@@ -406,7 +398,7 @@ fn image_input(
                 .iter()
                 .map(|item| item.character_id)
                 .collect(),
-            unknown_style_confirmed: input.unknown_style_confirmed,
+            unknown_style_confirmed: editing,
             requested_size: size,
             resolution: input.image_resolution.clone(),
             context_revision: None,
@@ -423,14 +415,12 @@ fn system_with_template(before: &str, rules: &str, after: &str) -> String {
         .join("\n\n")
 }
 
-fn frame_prompt(prompt: &str, scene: bool) -> String {
-    if !scene {
-        prompt.replace(FACE_RULE, "").trim().to_owned()
-    } else if prompt.contains(FACE_RULE) {
-        prompt.trim().to_owned()
-    } else {
-        format!("{}\n\n{FACE_RULE}", prompt.trim())
+fn frame_prompt(prompt: &str) -> Result<String, Response> {
+    let body = prompt.replace(LEGACY_FACE_RULE, "").replace(FACE_RULE, "");
+    if body.trim().is_empty() && !prompt.trim().is_empty() {
+        return Ok(FACE_RULE.to_owned());
     }
+    Ok(format!("{}\n\n{FACE_RULE}", valid_prompt(&body)?))
 }
 
 pub(super) async fn list_draft_pairs(
@@ -527,16 +517,17 @@ pub(super) async fn draft_pair(
     };
     let first_frame_prompt = if let Some(image) = planned_image {
         let frame_rules = if context.scene.is_some() {
-            format!(
-                "为场景视频起草首帧图片提示词，按本次剧情组织动作、构图与环境。角色按所列顺序对应立绘编号。{FACE_RULE}只输出可编辑的首帧图片提示词正文。"
-            )
+            "为场景视频起草首帧图片提示词，按本次剧情组织动作、构图与环境。有立绘时，角色按所列顺序对应立绘编号，保持各自的身份与五官。只输出可编辑的首帧图片提示词正文。"
         } else {
-            "仅根据用户填写的本次剧情组织首帧的动作、构图、物件、光线与环境。模板仅用于表达和风格。角色立绘随图片生成请求提供，禁止额外补写角色姓名、面容、五官、体貌、身份或背景设定。只输出首帧图片提示词正文。".to_owned()
+            "仅根据用户填写的本次剧情组织首帧的动作、构图、物件、光线与环境。模板仅用于表达和风格。角色立绘随图片生成请求提供，禁止额外补写角色姓名、面容、五官、体貌、身份或背景设定。只输出首帧图片提示词正文。"
         };
         let frame_system = system_with_template(
             frame_template.map_or("", |template| &template.system_prompt),
-            &frame_rules,
+            frame_rules,
             frame_template.map_or("", |template| &template.system_prompt_after),
+        );
+        let frame_system = format!(
+            "{frame_system}\n\n首帧的正面构图优先于模板和剧情中的冲突镜头安排，必须写入提示词正文。\n{FACE_RULE}"
         );
         let mut frame_facts = facts.clone();
         frame_facts["imageSize"] = json!(image.requested_size);
@@ -545,11 +536,11 @@ pub(super) async fn draft_pair(
             json!(frame_template.map_or("", |template| &template.rewrite_context));
         let draft =
             prompts::generate_text(&state, &model, frame_system, frame_facts.to_string()).await?;
-        let prompt = frame_prompt(valid_prompt(&draft)?, context.scene.is_some());
+        let prompt = frame_prompt(&draft)?;
         if context.scene.is_some() {
             facts["firstFramePrompt"] = json!(prompt);
         }
-        valid_prompt(&prompt)?.to_owned()
+        prompt
     } else {
         String::new()
     };
@@ -572,7 +563,7 @@ pub(super) async fn draft_pair(
         id: EntityId::new_v4(),
         project_id: project,
         input: json!(input),
-        snapshot: json!({"ruleVersion":"video-composer-v3","imageTemplate":frame_template,
+        snapshot: json!({"ruleVersion":"video-composer-v4","imageTemplate":frame_template,
             "videoTemplate":video_template,"promptModelId":model.record.model.id,"promptModelRevision":model.model_revision,
             "characterBindings":facts["characters"],"sceneSource":context.scene.as_ref().map(|scene| &scene.source),
             "firstFrameHash":context.frame.as_ref().map(|frame| &frame.blob_hash),
@@ -625,12 +616,7 @@ pub(super) async fn save_edited_draft(
     let first_frame_prompt = if draft.input["firstFrameAssetId"].is_string() {
         String::new()
     } else {
-        let scene = draft.input["source"]["kind"] == "scene";
-        valid_prompt(&frame_prompt(
-            valid_prompt(&edit.first_frame_prompt)?,
-            scene,
-        ))?
-        .to_owned()
+        frame_prompt(&edit.first_frame_prompt)?
     };
     let video_prompt = valid_prompt(&edit.video_prompt)?.to_owned();
     if draft.first_frame_prompt != first_frame_prompt || draft.video_prompt != video_prompt {
@@ -683,10 +669,7 @@ pub(super) async fn submit(
     }
     let id = EntityId::new_v4();
     let image = if needs_frame {
-        let prompt = frame_prompt(
-            valid_prompt(&request.first_frame_prompt)?,
-            context.scene.is_some(),
-        );
+        let prompt = frame_prompt(&request.first_frame_prompt)?;
         let (input, model) = image_input(&storage, project, &request.input, &context, id)?;
         Some(
             json!({"request":ImageJobRequest{input,request_id:format!("video/{id}/frame"),
@@ -846,11 +829,17 @@ mod tests {
 
     #[test]
     fn editable_prompt_keeps_the_shared_face_rule() {
-        let prompt = frame_prompt("两人交谈", true);
-        assert!(prompt.contains(FACE_RULE));
-        assert_eq!(frame_prompt(&prompt, true), prompt);
-        assert_eq!(frame_prompt("两人交谈", false), "两人交谈");
-        assert_eq!(frame_prompt(&prompt, false), "两人交谈");
+        let prompt = frame_prompt("两人交谈").unwrap();
+        assert_eq!(prompt, format!("两人交谈\n\n{FACE_RULE}"));
+        assert_eq!(frame_prompt(&prompt).unwrap(), prompt);
+        assert_eq!(
+            frame_prompt(&format!("两人交谈\n\n{LEGACY_FACE_RULE}")).unwrap(),
+            prompt
+        );
+        let full_prompt = "景".repeat(8_000);
+        let with_rule = frame_prompt(&full_prompt).unwrap();
+        assert_eq!(frame_prompt(&with_rule).unwrap(), with_rule);
+        assert!(frame_prompt(" ").is_err());
         assert_eq!(
             system_with_template("前置", FACE_RULE, "后置"),
             format!("前置\n\n{FACE_RULE}\n\n后置")

@@ -362,8 +362,6 @@ export function VideoComposer({ project, scene, title, workspace, client, reused
           if (characterToAdd && asset) patch({ portraits: [...input.portraits, { characterId: characterToAdd.character.id, assetId: asset.id }] });
           setCharacterId("");
         }}>添加角色</button></div>
-        {input.portraits.some(item => !workspace.assets.find(asset => asset.id === item.assetId)?.originStyleGroup) &&
-          <label className="ri-check"><input type="checkbox" checked={input.unknownStyleConfirmed} onChange={event => patch({ unknownStyleConfirmed: event.target.checked })} />确认画风未知的立绘可搭配</label>}
       </fieldset>
       {scene && !count && <ImageStyleSelector selected={[input.styleId]} onChange={styles => patch({ styleId: styles[0] })} />}
     </>}

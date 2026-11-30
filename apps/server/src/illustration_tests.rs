@@ -541,6 +541,116 @@ fn prompt_input(purpose: &str) -> Value {
         "referenceAssetIds":[],"participantCharacterIds":[],"unknownStyleConfirmed":false})
 }
 
+#[tokio::test]
+async fn new_video_frames_accept_unknown_portraits_and_use_frontal_faces_in_both_composers() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let fixture = Fixture::new();
+    let provider = FakeProvider::start().await;
+    let project = fixture.project();
+    let (character, scene_id) = fixture.prepared_scene(project);
+    let scene = runtime_core::IllustrationService::new(Arc::clone(&fixture.storage))
+        .scene(project, &scene_id)
+        .unwrap();
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQCGgAAAGEAPEM84MXAAAAAElFTkSuQmCC").unwrap();
+    let portrait = fixture
+        .storage
+        .store_image_asset(
+            &renovel_domain::ImageAssetRequest {
+                project_id: project,
+                purpose: "character".into(),
+                target_id: Some(character.to_string()),
+                mime_type: "image/png".into(),
+                width: 1,
+                height: 1,
+                requested_size: None,
+                origin_style_group: None,
+                prompt_draft_id: None,
+                provenance: json!({"origin":"upload"}),
+            },
+            &png,
+        )
+        .unwrap();
+    let image_model = create_image(&fixture, &provider).await;
+    let writer = create_text(&fixture, &provider, "gpt-5").await;
+    let template_after = "要求镜头从角色背后拍摄。";
+    let document = json!({"schemaVersion":2,"id":"frame-shot-fixture","name":"Frame shot","revision":1,
+        "systemPrompt":"用自然光。","systemPromptAfter":template_after,"summaryPrompt":"概括剧情。",
+        "identification":{"categories":[]},"rewriting":{"commonPrompt":"","categoryPrompts":{}}});
+    let (template, _) = fixture
+        .storage
+        .create_template_with_revision("Frame shot", None, &serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    let draft_path = format!("/api/projects/{project}/videos/composer/drafts");
+    let jobs_path = format!("/api/projects/{project}/videos/jobs");
+    for (index, source) in [
+        json!({"kind":"scene","sceneId":scene_id,"sceneRevision":scene.source.summary_revision_id}),
+        json!({"kind":"custom"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut input = json!({"source":source,"plot":"在庭院摊开地图。","durationSeconds":5,"aspectRatio":"16:9",
+            "portraits":[{"characterId":character,"assetId":portrait.id}],"imageModelId":image_model["id"],
+            "promptModelId":writer,"firstFrameTemplateId":template.id});
+        if index == 0 {
+            input["unknownStyleConfirmed"] = json!(false);
+        }
+        let (status, draft) = request(&fixture.app, "POST", &draft_path, input.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{draft}");
+        assert!(
+            draft["firstFramePrompt"]
+                .as_str()
+                .unwrap()
+                .contains("正对镜头")
+        );
+        {
+            let calls = provider.completions.lock().unwrap();
+            let system = calls[2 * index]["messages"][0]["content"].as_str().unwrap();
+            assert!(system.find(template_after).unwrap() < system.find("正对镜头").unwrap());
+            let video_system = calls[2 * index + 1]["messages"][0]["content"]
+                .as_str()
+                .unwrap();
+            assert!(!video_system.contains("正对镜头"));
+        }
+
+        let (status, edited) = request(
+            &fixture.app,
+            "PATCH",
+            &format!("{draft_path}/{}", draft["id"].as_str().unwrap()),
+            json!({"firstFramePrompt":"旅行者摊开地图。","videoPrompt":"镜头缓缓靠近地图。"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        assert!(
+            edited["firstFramePrompt"]
+                .as_str()
+                .unwrap()
+                .contains("正对镜头")
+        );
+        assert_eq!(edited["videoPrompt"], "镜头缓缓靠近地图。");
+
+        let (status, job) = request(
+            &fixture.app,
+            "POST",
+            &jobs_path,
+            json!({
+                "requestId":EntityId::new_v4(),"input":input,"operation":"frame_only",
+                "draftId":edited["id"],"firstFramePrompt":"旅行者摊开地图。",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+        wait_for_image_request(&provider, index + 1).await;
+        let sent = provider.image_requests.lock().unwrap()[index]["multipart"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(sent.contains("旅行者摊开地图。") && sent.contains("正对镜头"));
+        provider.image_release.notify_one();
+    }
+}
+
 fn image_job_input(project_id: EntityId, model: &Value, request_id: &str) -> Value {
     let mut input = prompt_input("cover");
     input["projectId"] = json!(project_id);
