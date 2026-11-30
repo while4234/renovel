@@ -35,6 +35,10 @@ for(const character of characters)character.primaryPortraitAssetId=window.fixtur
 data.placements=(window.fixtureSettings.insertedAssets??[]).map(assetId=>({id:'placed-'+assetId,sceneId:assetId,assetId}));
 const frameList=[];
 const videoTest=window.videoTest={ submissions:[], uploads:[], observations:[], promptRequests:[] };
+function finishStage(stage) {
+ if(!window.fixtureSettings.holdVideoStages)return;
+ return new Promise((resolve,reject)=>{ videoTest[stage]=message=>message?reject(Error(message)):resolve(); });
+}
 const videoBridge=createIllustrationBridge(() => { throw Error('Expected a file upload'); },async (path,init)=>{
  if(path!==videoPath+'/first-frames'||init.method!=='POST')throw Error('Unexpected upload '+path);
  videoTest.uploads.push({name:init.body.name, mime:init.headers['Content-Type']});
@@ -42,7 +46,7 @@ const videoBridge=createIllustrationBridge(() => { throw Error('Expected a file 
  frameList.push(saved);
  return Response.json(saved);
 });
-const videoJob=(id,sceneId,chapterTitle,blobHash,origin)=>({id,sceneId,blobHash,status:blobHash?'succeeded':'queued',revision:1,
+const videoJob=(id,sceneId,chapterTitle,blobHash,origin)=>({id,sceneId,blobHash,frameBlobHash:blobHash,status:blobHash?'succeeded':'queued',revision:1,
  input:{origin,chapterTitle,request:{input:{durationSeconds:5,aspectRatio:'16:9'}}}});
 const jobs=[videoJob('custom',null,null,'saved-custom','custom'),videoJob('scene','scene-0','场景成片','saved-scene','scene'),
  videoJob('legacy','scene-1','旧场景成片','saved-legacy'),videoJob('pending-scene','scene-2','尚未完成的场景',null,'scene'),
@@ -55,6 +59,13 @@ const client=new IllustrationClient(async(command,args)=>{
  if(command==='upload_video_frame')return videoBridge.uploadVideoFrame(args.path);
  if(command==='illustration_asset_url')return {url:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'};
  if(command==='illustration_release_asset_url')return {};
+ if(command==='video_media_url'&&args.path.endsWith('/first-frame')) {
+   const portrait=args.path.endsWith('/custom/first-frame');
+   const image=document.createElement('canvas');
+   image.width=portrait?1080:1920;
+   image.height=portrait?1920:1080;
+   return image.toDataURL();
+ }
  if(command==='illustration_request'&&[videoPath+'/jobs',videoPath+'/jobs?history=true'].includes(args.path)) {
    if(args.method==='GET')return jobs;
    if(args.method==='POST'){
@@ -66,11 +77,13 @@ const client=new IllustrationClient(async(command,args)=>{
  if(command==='illustration_request'&&args.method==='GET'&&args.path===videoPath+'/first-frames')return frameList;
  if(command==='illustration_request'&&args.method==='POST'&&args.path.endsWith('/observe')) {
    videoTest.observations.push(args.body);
+   await finishStage('finishObservation');
    return {id:'obs-'+videoTest.observations.length,assetId:args.path.split('/').at(-2),
      modelId:args.body.visionModelId??'vision',modelRevision:1,description:'一个女生，穿蓝色外套，站在门旁。'};
  }
  if(command==='illustration_request'&&args.method==='POST'&&args.path===videoPath+'/composer/drafts') {
    videoTest.promptRequests.push(args.body);
+   await finishStage('finishDraft');
    return {id:'draft-fixture',firstFramePrompt:'',videoPrompt:'镜头扫过大厅。'};
  }
  if(command==='illustration_request'&&args.method==='PUT'&&args.path.endsWith('/primary-portrait')) {
@@ -136,6 +149,29 @@ test('the project asset library opens the matching video tab and shows only save
   }
 });
 
+test('video asset cards contain landscape and portrait first-frame previews at their original ratios', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t);
+  for (const [tab, ratio] of [['场景视频', 16 / 9], ['定制视频', 9 / 16]]) {
+    await modal.getByRole('tab', { name: tab, exact: true }).click();
+    const card = modal.locator('.ri-video-job').first();
+    await card.getByRole('button', { name: '查看首帧', exact: true }).click();
+    const image = card.getByRole('img', { name: '任务首帧', exact: true });
+    await image.evaluate(element => element.decode());
+    for (const [width, height] of [[320, 740], [390, 844], [844, 390], [1280, 800]]) {
+      await page.setViewportSize({ width, height });
+      const dimensions = await image.evaluate(element => {
+        const imageBounds = element.getBoundingClientRect();
+        const cardBounds = element.closest('article').getBoundingClientRect();
+        const scrollPort = element.closest('.ri-modal-content');
+        return { width: imageBounds.width, height: imageBounds.height, cardWidth: cardBounds.width, overflow: scrollPort.scrollWidth > scrollPort.clientWidth };
+      });
+      assert.equal(dimensions.overflow, false, `${tab} fits at ${width}×${height}`);
+      assert.ok(dimensions.width <= dimensions.cardWidth);
+      assert.ok(Math.abs(dimensions.width / dimensions.height - ratio) < .01, `${tab} retains ${ratio} at ${width}×${height}`);
+    }
+  }
+});
+
 test('both video composers acknowledge queued submissions beside the visible generation button', { skip: !chromium }, async t => {
   const { page, modal } = await render(t);
   await modal.getByRole('button', { name: '关闭', exact: true }).click();
@@ -188,28 +224,36 @@ test('both video composers acknowledge queued submissions beside the visible gen
   assert.notEqual(requests[0].requestId, requests[1].requestId);
 });
 
-test('each video composer opens the file picker and selects the uploaded first frame', { skip: !chromium }, async t => {
-  const { page, modal } = await render(t);
+async function uploadFirstFrame(page, composer, fileName) {
+  const picked = page.waitForEvent('filechooser');
+  await composer.getByRole('button', { name: '上传首帧' }).click();
+  await (await picked).setFiles({ name: fileName, mimeType: 'image/png', buffer: Buffer.from('test image') });
+  await composer.getByRole('status').getByText('首帧已上传。', { exact: true }).waitFor();
+  await composer.getByRole('img', { name: '已选首帧' }).waitFor();
+}
+
+test('each video composer uploads a first frame and runs both prompt stages from one click', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t, { holdVideoStages: true });
   await modal.getByRole('button', { name: '关闭', exact: true }).click();
   const tabs = page.getByRole('navigation', { name: '媒体工作台分类' });
   const composer = page.locator('.ri-video-composer');
-  for (const [name, fileName] of [['定制视频', 'custom.png'], ['场景视频', 'scene.png']]) {
+  for (const [index, [name, fileName]] of [['定制视频', 'custom.png'], ['场景视频', 'scene.png']].entries()) {
     await tabs.getByRole('button', { name, exact: true }).click();
     if (name === '场景视频') await page.locator('.ri-scene').first().click();
     else await composer.getByLabel('简短剧情').fill('镜头扫过大厅。');
-    const picked = page.waitForEvent('filechooser');
-    await composer.getByRole('button', { name: '上传首帧' }).click();
-    await (await picked).setFiles({ name: fileName, mimeType: 'image/png', buffer: Buffer.from('test image') });
-    await composer.getByRole('status').getByText('首帧已上传，可以开始识图。', { exact: true }).waitFor();
-    await composer.getByRole('img', { name: '已选首帧' }).waitFor();
+    await uploadFirstFrame(page, composer, fileName);
     assert.equal(await composer.getByLabel('首帧图片提示词', { exact: true }).count(), 0);
     assert.equal(await composer.getByLabel('首帧图片提示词模板', { exact: true }).count(), 0);
     const draft = composer.getByRole('button', { name: '生成视频提示词', exact: true });
-    assert.equal(await draft.isDisabled(), true);
-    await composer.getByRole('button', { name: '识别首帧', exact: true }).click();
-    await composer.getByRole('status').getByText('一个女生，穿蓝色外套，站在门旁。').waitFor();
-    if (name === '定制视频') await composer.getByLabel('简短剧情').fill('她走进大厅。');
+    assert.equal(await composer.getByRole('button', { name: '识别首帧', exact: true }).count(), 0);
     await draft.click();
+    await composer.getByRole('status').getByText('正在识别首帧…', { exact: true }).waitFor();
+    assert.equal(await draft.isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.videoTest.promptRequests.length), index);
+    await page.evaluate(() => window.videoTest.finishObservation());
+    await composer.getByRole('status').getByText('一个女生，穿蓝色外套，站在门旁。').waitFor();
+    assert.equal(await composer.getByRole('button', { name: '正在生成视频提示词…', exact: true }).isDisabled(), true);
+    await page.evaluate(() => window.videoTest.finishDraft());
     await composer.getByRole('status').getByText('已根据首帧和剧情生成视频提示词。', { exact: true }).waitFor();
     assert.equal(await composer.getByLabel('视频提示词', { exact: true }).inputValue(), '镜头扫过大厅。');
     assert.equal(await composer.getByRole('button', { name: '单独生成视频', exact: true }).isEnabled(), true);
@@ -222,6 +266,41 @@ test('each video composer opens the file picker and selects the uploaded first f
   assert.deepEqual(await page.evaluate(() => window.videoTest.observations), [
     { visionModelId: null, promptModelId: null }, { visionModelId: null, promptModelId: null },
   ]);
+});
+
+test('a prompt retry reuses recognition unless the server invalidates it', { skip: !chromium }, async t => {
+  const { page, modal } = await render(t, { holdVideoStages: true });
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('navigation', { name: '媒体工作台分类' }).getByRole('button', { name: '定制视频', exact: true }).click();
+  const composer = page.locator('.ri-video-composer');
+  const plot = composer.getByLabel('简短剧情');
+  await plot.fill('向导在门旁等候。');
+  await uploadFirstFrame(page, composer, 'custom.png');
+  const draft = composer.getByRole('button', { name: '生成视频提示词', exact: true });
+  const description = composer.getByRole('status').getByText('一个女生，穿蓝色外套，站在门旁。');
+  await draft.click();
+  await composer.getByRole('status').getByText('正在识别首帧…', { exact: true }).waitFor();
+  await plot.fill('向导走进展厅。');
+  await page.evaluate(() => window.videoTest.finishObservation());
+  await description.waitFor();
+  assert.equal(await page.evaluate(() => window.videoTest.promptRequests.length), 0, 'plot changes stop drafting with outdated inputs');
+
+  await draft.click();
+  await page.evaluate(() => window.videoTest.finishDraft('测试起草失败'));
+  await composer.getByRole('alert').getByText('测试起草失败').waitFor();
+  assert.equal(await description.isVisible(), true);
+  await draft.click();
+  await page.evaluate(() => window.videoTest.finishDraft('首帧或识图模型已更新，请重新识别首帧'));
+  await composer.getByRole('alert').getByText('首帧或识图模型已更新。请再次点击「生成视频提示词」。').waitFor();
+  assert.equal(await description.count(), 0);
+  await draft.click();
+  await composer.getByRole('status').getByText('正在识别首帧…', { exact: true }).waitFor();
+  await page.evaluate(() => window.videoTest.finishObservation('测试识图失败'));
+  await composer.getByRole('alert').getByText('首帧识别失败。测试识图失败').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.videoTest.promptRequests.map(body => [body.plot, body.firstFrameObservationId])), [
+    ['向导走进展厅。', 'obs-1'], ['向导走进展厅。', 'obs-1'],
+  ]);
+  assert.equal(await page.evaluate(() => window.videoTest.observations.length), 2);
 });
 
 test('scene video scopes portraits to the current scene and removes stale saved choices', { skip: !chromium }, async t => {

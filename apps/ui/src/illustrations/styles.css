@@ -130,7 +130,11 @@
   padding: .75rem; border: 1px solid var(--border-color); border-radius: .5rem;
 }
 .ri-video-frame img { max-width: 100%; max-height: 15rem; object-fit: contain; justify-self: start; }
-.ri-video-job { border: 1px solid var(--border-color); border-radius: .5rem; padding: .75rem; overflow-wrap: anywhere; }
+.ri-video-job { min-width: 0; border: 1px solid var(--border-color); border-radius: .5rem; padding: .75rem; overflow-wrap: anywhere; }
+.ri-video-frame-preview {
+  display: block; width: auto; height: auto; max-width: 100%; max-height: min(55dvh, 30rem);
+  object-fit: contain; margin-bottom: .5rem;
+}
 .ri-video-player { display: grid; gap: .5rem; margin-top: .75rem; justify-items: start; }
 .ri-video-player video { width: min(100%, 50rem); max-height: min(55vh, 30rem); }
 .ri-video-player video::-webkit-media-controls-fullscreen-button { display: none; }

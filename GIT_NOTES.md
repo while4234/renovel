@@ -2429,3 +2429,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - 本机 `check:ci` 通过，UI 403 项通过、150 项默认跳过，皮肤 26 项通过，Rust 工作区及构建通过。另执行 47 项浏览器回归，全部通过。
 - Web 部署脚本按内容更新工作台两个脚本的版本链接，并在三个入口核对实际 HTML 链接及两份脚本哈希。再次重启后 Android 模拟器通过固定局域网读取 HTML 和认证状态。此项为 Web 部署工具调整，用已验收的 Windows 和 Android 哈希重新打包校验。
 - 清理 2.1.0 批次的 6 个旧制品，保留 2.3.0、2.2.0、2.1.1。清理候选 183,292,414 字节，D 盘清理后可用 108,785,143,808 字节。
+
+## 2026-11-30 — 2.3.1 自动起草视频提示词与首帧预览
+
+- 场景视频与定制视频上传或选择首帧后，点击一次即可识图并按剧情起草，界面显示识图结果。文字起草重试沿用有效结果，变化的剧情和首帧会阻止旧请求接续。
+- 项目资产库视频卡片按图片本身的比例显示首帧，宽度受卡片约束。Windows 记录五种尺寸，Android 模拟器记录五种尺寸和 320×280 矮屏。截图和请求时序在 `.codex/acceptance-image/20261130-v2.3.1-video-preview/`。
+- Windows 2.3.0 原安装升级后重开可读草稿，余下 90 个原项目 ID 与升级前一致。Windows 安装包 SHA-256 `ce2116c756e487c8b32891fb2d95dd2ed14b58779d4c9f518ce7e4afa00e8df6`。
+- Android 正式 LITE APK 进入系统更新确认，版本码 `2003001`，SHA-256 `5625c9d5c9d861a8b3cad89296addfcac367c553407a111907a91c3aba20d0ca`。停用语音的本地模拟器验收 APK SHA-256 `52ba9833387f60375ce9fead1e55a5ccfa7492065c2fd6e0e98f8a631cd9ae16`，真机功能和语音待用户验收。
+- Web 服务 SHA-256 `f02cf5b2aabe567198df5a14f32c27339aec5e15eee3cffb7c4f55ff174c25a3`。390×844 隔离认证流程通过上传、一次点击触发两次请求、图片预览、重新登录、模型与草稿持久化、配置包导出和回导。公网及固定局域网更新后均返回新版资源和登录页。独立运行 21 项浏览器回归，全部通过。
+- 本机 `check:ci` 通过。UI 403 项通过、152 项默认跳过，皮肤 26 项通过，Rust 工作区、合约、类型检查及构建通过。
+- [GitHub 发行版](https://github.com/while4234/renovel-releases/releases/tag/v2.3.1) · [Gitee 发行版](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.1) · [主分支 CI](https://github.com/while4234/renovel/actions/workflows/ci.yml?query=branch%3Amain)
