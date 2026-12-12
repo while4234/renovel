@@ -1960,6 +1960,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   // workspace snapshot.  Persist only chapter ids and ordering metadata; the
   // source-bound plans and scene products remain in the existing resume record.
   const automaticRewriteQueueOrder = new Map<string, string[]>();
+  // Explicit chapter regeneration requests have their own FIFO lane. Keep
+  // this order across a bridge restart so queued manual work is recoverable.
+  const manualRewriteQueueOrder = new Map<string, string[]>();
   const rewriteResumeStorageKey = (projectId: string): string => `renovel.rewrite-resume.v1.${projectId}`;
   // Resume records contain every source-bound plan and successful scene for a
   // project. Re-serializing that growing record after every chapter makes a
@@ -2066,6 +2069,42 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       // the durable workspace shows the chapters as published.
     }
   };
+  const hydrateManualRewriteQueueOrder = (projectId: string): string[] => {
+    const cached = manualRewriteQueueOrder.get(projectId);
+    if (cached) return [...cached];
+    const storage = rewriteResumeStorage();
+    if (!storage) {
+      manualRewriteQueueOrder.set(projectId, []);
+      return [];
+    }
+    try {
+      const parsed = record(JSON.parse(storage.getItem(rewriteResumeStorageKey(projectId)) ?? "{}"));
+      const queue = [...new Set((Array.isArray(parsed.manualRewriteQueue) ? parsed.manualRewriteQueue : [])
+        .map((chapterId) => stringValue(chapterId).trim())
+        .filter(Boolean))];
+      manualRewriteQueueOrder.set(projectId, queue);
+      return [...queue];
+    } catch {
+      manualRewriteQueueOrder.set(projectId, []);
+      return [];
+    }
+  };
+  const persistManualRewriteQueueOrder = (projectId: string, queue: string[]): void => {
+    const normalized = [...new Set(queue.map((chapterId) => stringValue(chapterId).trim()).filter(Boolean))];
+    manualRewriteQueueOrder.set(projectId, normalized);
+    const storage = rewriteResumeStorage();
+    if (!storage) return;
+    try {
+      const parsed = record(JSON.parse(storage.getItem(rewriteResumeStorageKey(projectId)) ?? "{}"));
+      storage.setItem(rewriteResumeStorageKey(projectId), JSON.stringify({
+        ...parsed,
+        version: 1,
+        manualRewriteQueue: normalized,
+      }));
+    } catch {
+      // The in-memory queue remains authoritative until the next bridge turn.
+    }
+  };
   const hydrateRewriteResumeState = (projectId: string): void => {
     if (!projectId || rewriteResumeStorageHydrated.has(projectId)) return;
     rewriteResumeStorageHydrated.add(projectId);
@@ -2122,6 +2161,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         .map((chapterId) => stringValue(chapterId).trim())
         .filter(Boolean))];
       automaticRewriteQueueOrder.set(projectId, queue);
+      const manualQueue = [...new Set((Array.isArray(parsed.manualRewriteQueue) ? parsed.manualRewriteQueue : [])
+        .map((chapterId) => stringValue(chapterId).trim())
+        .filter(Boolean))];
+      manualRewriteQueueOrder.set(projectId, manualQueue);
       if (attempts.size) rewriteSceneResults.set(projectId, attempts);
       if (outcomes.size) rewriteChapterOutcomes.set(projectId, outcomes);
     } catch {
@@ -2160,6 +2203,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         attempts,
         outcomes,
         automaticRewriteQueue: automaticRewriteQueueOrder.get(projectId) ?? [],
+        manualRewriteQueue: manualRewriteQueueOrder.get(projectId) ?? [],
       }));
     } catch {
       // The in-memory Map remains authoritative for the current run if the
@@ -2175,6 +2219,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     rewriteSceneResults.delete(projectId);
     rewriteChapterOutcomes.delete(projectId);
     automaticRewriteQueueOrder.delete(projectId);
+    manualRewriteQueueOrder.delete(projectId);
     rewriteResumePersistCounts.delete(projectId);
     rewriteResumeStorageHydrated.add(projectId);
     try { rewriteResumeStorage()?.removeItem(rewriteResumeStorageKey(projectId)); } catch { /* best effort */ }
@@ -4671,7 +4716,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             if (requestedIds.size === 0) return failure("没有可重试的改写章节，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
           }
           if (command === "retry_failed" && rewriteOnly && automaticExecution && !automaticExecution.cancelRequested && !automaticExecution.terminal) {
-            const rewriteExecution = rewriteExecutions.get(projectId);
+            let rewriteExecution = rewriteExecutions.get(projectId);
             const newIds = new Set([...requestedIds].filter(chapterId => !automaticExecution.retrying.has(`4:${chapterId}`)
               && !rewriteExecution?.activeChapterIds.has(chapterId) && !rewriteExecution?.pendingChapters?.has(chapterId)));
             if (webExecutionLeaseEnabled) {
@@ -4701,10 +4746,19 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           }
           if (command === "regenerate_rewrite" && automaticExecution && !automaticExecution.cancelRequested && !automaticExecution.terminal) {
             if (!requestedIds.size) return failure("请选择要重新改写的章节", "REWRITE_CHAPTER_REQUIRED");
+            const requestedWorkspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
+            const availableChapterIds = new Set(
+              (Array.isArray(requestedWorkspace.chapters) ? requestedWorkspace.chapters : [])
+                .map(record)
+                .map((chapter) => stringValue(chapter.id))
+                .filter(Boolean),
+            );
+            const missingChapterIds = [...requestedIds].filter((chapterId) => !availableChapterIds.has(chapterId));
+            if (missingChapterIds.length) return failure(`重写章节不存在：${missingChapterIds.join("、")}`, "REWRITE_RETRY_NOT_FOUND");
             // Keep the request inside the automatic execution so it shares the
             // configured pool. Priority 6 is reserved for this explicit user
             // action and is admitted before retry and ordinary rewrite work.
-            const rewriteExecution = rewriteExecutions.get(projectId);
+            let rewriteExecution = rewriteExecutions.get(projectId);
             // A chapter can already have a scheduler reservation or sit in the
             // ordinary rewrite backlog when the user clicks “重新改写”.  That
             // reservation is not a manual request: promote it into the FIFO
@@ -4720,50 +4774,63 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               automaticExecution.manualRewriteOrder.push(chapterId);
               automaticExecution.manualRewriteQueue.add(chapterId);
             }
+            persistManualRewriteQueueOrder(projectId, automaticExecution.manualRewriteOrder);
             await clearDurableRewriteCheckpoints(projectId, newIds);
             if (automaticExecutions.get(projectId) !== automaticExecution || automaticExecution.cancelRequested || automaticExecution.terminal) {
               for (const chapterId of newIds) removeManualRewriteChapter(automaticExecution, chapterId);
               return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
             }
             const rewriteExecutionAfterPreparation = rewriteExecutions.get(projectId);
-            if (rewriteExecutionAfterPreparation && (
-              rewriteExecutionAfterPreparation.closing
+            if (!rewriteExecutionAfterPreparation
+              || rewriteExecutionAfterPreparation !== rewriteExecution
+              || rewriteExecutionAfterPreparation.closing
               || rewriteExecutionAfterPreparation.acceptingWork === false
-              || rewriteExecutionAfterPreparation.cancelRequested
-            )) {
-              for (const chapterId of newIds) removeManualRewriteChapter(automaticExecution, chapterId);
-              return invokeCore(command, { ...value, chapterIds: [...requestedIds] }, transportOptions);
+              || rewriteExecutionAfterPreparation.cancelRequested) {
+              // Keep the manual order alive. The automatic scheduler will
+              // hand it to a fresh worker instead of appending to a closing
+              // worker that can no longer wake its dispatcher.
+              rewriteExecution = undefined;
             }
             const attempts = rewriteSceneResults.get(projectId);
             const outcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
             rewriteChapterOutcomes.set(projectId, outcomes);
             if (rewriteExecution) {
-              rewriteExecution.pendingChapters ??= new Map();
-              rewriteExecution.pendingPriorities ??= new Set();
-              rewriteExecution.forceChapterIds ??= new Set();
+              const candidateRewriteExecution = rewriteExecution;
+              candidateRewriteExecution.pendingChapters ??= new Map();
+              candidateRewriteExecution.pendingPriorities ??= new Set();
+              candidateRewriteExecution.forceChapterIds ??= new Set();
               const queuedChapterIds = new Set(
-                [...newIds].filter((chapterId) => !rewriteExecution.activeChapterIds.has(chapterId)),
+                [...newIds].filter((chapterId) => !candidateRewriteExecution.activeChapterIds.has(chapterId)),
               );
               let workspaceChapters = new Map<string, Record<string, unknown>>();
-              if ([...queuedChapterIds].some((chapterId) => !rewriteExecution.pendingChapters?.has(chapterId))) {
+              if ([...queuedChapterIds].some((chapterId) => !candidateRewriteExecution.pendingChapters?.has(chapterId))) {
                 const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
                 workspaceChapters = new Map(
                   (Array.isArray(workspace.chapters) ? workspace.chapters : [])
                     .map(record)
                     .map((chapter) => [stringValue(chapter.id), chapter]),
                 );
+                const liveRewriteExecution = rewriteExecutions.get(projectId);
+                if (!liveRewriteExecution || liveRewriteExecution !== candidateRewriteExecution
+                  || liveRewriteExecution.closing
+                  || liveRewriteExecution.acceptingWork === false
+                  || liveRewriteExecution.cancelRequested) {
+                  rewriteExecution = undefined;
+                }
               }
-              for (const chapterId of queuedChapterIds) {
-                if (rewriteExecution.activeChapterIds.has(chapterId)) continue;
-                const chapter = rewriteExecution.pendingChapters.get(chapterId) ?? workspaceChapters.get(chapterId);
+              const attachedRewriteExecution = rewriteExecution === candidateRewriteExecution
+                ? candidateRewriteExecution
+                : undefined;
+              for (const chapterId of attachedRewriteExecution ? queuedChapterIds : []) {
+                if (attachedRewriteExecution!.activeChapterIds.has(chapterId)) continue;
+                const chapter = attachedRewriteExecution!.pendingChapters?.get(chapterId) ?? workspaceChapters.get(chapterId);
                 if (!chapter) continue;
-                rewriteExecution.chapterIds?.add(chapterId);
-                rewriteExecution.pendingChapters.set(chapterId, chapter);
-                rewriteExecution.pendingPriorities.add(chapterId);
-                rewriteExecution.forceChapterIds.add(chapterId);
+                attachedRewriteExecution!.chapterIds?.add(chapterId);
+                attachedRewriteExecution!.pendingChapters?.set(chapterId, chapter);
+                attachedRewriteExecution!.pendingPriorities?.add(chapterId);
+                attachedRewriteExecution!.forceChapterIds?.add(chapterId);
                 // The dynamic worker now owns this queue entry. Keep the
-                // manual order for FIFO ranking, but do not leave the
-                // scheduler's terminal check blocked by a stale manual flag.
+                // manual order until the chapter reaches a terminal result.
                 automaticExecution.manualRewriteQueue.delete(chapterId);
                 automaticExecution.queuedRewrite.add(`4:${chapterId}`);
                 const chapterTitle = stringValue(chapter.title, chapterId);
@@ -4775,10 +4842,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                   activeTaskLog(4, chapterId, chapterTitle, "queued"),
                 );
               }
-              rewriteExecution.closing = false;
-              rewriteExecution.acceptingWork = true;
-              rewriteExecution.publishProgress?.();
-              rewriteExecution.onWorkAvailable?.();
+              if (rewriteExecution) {
+                rewriteExecution.closing = false;
+                rewriteExecution.acceptingWork = true;
+                rewriteExecution.publishProgress?.();
+                rewriteExecution.onWorkAvailable?.();
+              }
             }
             for (const chapterId of newIds) {
               attempts?.delete(chapterId);
@@ -6010,7 +6079,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const removeManualRewriteChapter = (execution: AutomaticExecution, chapterId: string): void => {
     if (!chapterId) return;
     execution.manualRewriteQueue.delete(chapterId);
-    execution.manualRewriteOrder = execution.manualRewriteOrder.filter((queuedId) => queuedId !== chapterId);
+    const nextOrder = execution.manualRewriteOrder.filter((queuedId) => queuedId !== chapterId);
+    if (nextOrder.length !== execution.manualRewriteOrder.length) {
+      execution.manualRewriteOrder = nextOrder;
+      persistManualRewriteQueueOrder(execution.projectId, nextOrder);
+    }
   };
 
   /**
@@ -6349,6 +6422,28 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const snapshot = record(workspace.snapshot);
     const workspaceProject = record(workspace.project);
     const persistedRewriteQueue = hydrateAutomaticRewriteQueueOrder(projectId);
+    const persistedManualRewriteQueue = hydrateManualRewriteQueueOrder(projectId);
+    const workspaceChapterIds = new Set(
+      (Array.isArray(workspace.chapters) ? workspace.chapters : [])
+        .map(record)
+        .map((chapter) => stringValue(chapter.id))
+        .filter(Boolean),
+    );
+    const persistedManualOutcomes = rewriteChapterOutcomes.get(projectId) ?? new Map<string, Record<string, unknown>>();
+    const persistedManualQueue = workspaceChapterIds.size
+      ? persistedManualRewriteQueue.filter((chapterId) => {
+        if (!workspaceChapterIds.has(chapterId)) return false;
+        const outcomeStatus = stringValue(persistedManualOutcomes.get(chapterId)?.status).toLowerCase();
+        if (["completed", "skipped"].includes(outcomeStatus)) return false;
+        // A missing outcome means the click may have been persisted just
+        // before the queued marker. Preserve it so a restart cannot discard
+        // a request that was accepted during that small write window.
+        return true;
+      })
+      : persistedManualRewriteQueue;
+    if (persistedManualQueue.length !== persistedManualRewriteQueue.length) {
+      persistManualRewriteQueueOrder(projectId, persistedManualQueue);
+    }
     const durableStage = numberValue(
       workspaceProject.currentStage
         ?? workspaceProject.current_stage
@@ -6358,7 +6453,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     const rememberedStage = Math.max(
       durableStage,
       projectStageOverrides.get(projectId) ?? 0,
-      persistedRewriteQueue.length ? 4 : 0,
+      persistedRewriteQueue.length || persistedManualQueue.length ? 4 : 0,
     );
     // A pause/resume at rewrite must keep the workbench on rewrite.  The
     // automatic scheduler still shares one pool, but resetting the bridge
@@ -6454,8 +6549,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       retryReadyAt: new Map(),
       activeTasks: new Map(),
       admittedSummaryTasks: new Set(),
-      manualRewriteQueue: new Set(),
-      manualRewriteOrder: [],
+      manualRewriteQueue: new Set(persistedManualQueue),
+      manualRewriteOrder: [...persistedManualQueue],
       rewriteQueueOrder: hydrateAutomaticRewriteQueueOrder(projectId),
       rewriteTaskLogs: new Map(),
     };
@@ -6701,6 +6796,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         chapterTitle: stringValue(chapter.title, chapterId),
         qualityStatus: "no_scene_skipped",
       });
+      removeManualRewriteChapter(execution, chapterId);
       removeAutomaticRewriteQueueChapter(projectId, chapterId);
       execution.rewriteQueueOrder = (automaticRewriteQueueOrder.get(projectId) ?? execution.rewriteQueueOrder)
         .filter((queuedChapterId) => queuedChapterId !== chapterId);
@@ -6806,7 +6902,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           autoRetryCount: retryCount,
           maxConcurrency,
           retryDelayMs: execution.rewriteRetryDelayMs,
-          onChapterStarted,
+          onChapterStarted: (chapterId) => {
+            // Dynamic manual requests are admitted after the initial batch
+            // starts. Include them in the batch's terminal cleanup so a
+            // final failure releases its manual FIFO entry as well.
+            chapterIds.add(chapterId);
+            onChapterStarted?.(chapterId);
+          },
           onChapterSettled,
           onSlotAvailable,
           waitForSlot,
@@ -6987,6 +7089,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const manualRewriteTasks: Record<string, unknown>[] = [];
         const retryRewriteTasks: Record<string, unknown>[] = [];
         const rewriteTasks: Record<string, unknown>[] = [];
+        const liveRewriteExecutionForCollection = rewriteExecutions.get(projectId);
 
         for (const chapter of chapters) {
           const chapterId = stringValue(chapter.id);
@@ -7117,6 +7220,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // marker hide an approved chapter from the automatic rewrite queue.
           // `chapterHasResumableRewrite` above already handles the durable
           // published case, while the no-candidate branch handles skips.
+          if (manualRewriteRequested && liveRewriteExecutionForCollection?.activeChapterIds.has(chapterId)) continue;
           if (manualRewriteRequested) manualRewriteTasks.push(chapter);
           else if (execution.retrying.has(keyFor(4, chapterId))) retryRewriteTasks.push(chapter);
           else rewriteTasks.push(chapter);
@@ -7335,7 +7439,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         const terminal = chapters.every((chapter) => {
           const chapterId = stringValue(chapter.id);
           if (!chapterId || skipped.has(chapterId) || execution.failed.has(chapterId)) return true;
-          if (execution.manualRewriteQueue.has(chapterId)) return false;
+          if (execution.manualRewriteOrder.includes(chapterId)) return false;
           const summary = record(chapter.summary);
           const summaryStatus = summaryStageStatus(summary, "summary");
           const identificationStatus = summaryStageStatus(summary, "identification");
@@ -7344,7 +7448,18 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           return stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status) === "completed"
             || stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status) === "skipped";
         });
-        if (terminal && execution.activeTasks.size === 0 && execution.queuedRewrite.size === 0) {
+        const hasPendingManualRewrite = execution.manualRewriteOrder.length > 0;
+        const hasPendingRewriteWorker = Boolean(
+          rewriteExecution
+          && ((rewriteExecution.pendingChapters?.size ?? 0) > 0
+            || rewriteExecution.activeChapterIds.size > 0
+            || execution.queuedRewrite.size > 0),
+        );
+        if (terminal
+          && !hasPendingManualRewrite
+          && !hasPendingRewriteWorker
+          && execution.activeTasks.size === 0
+          && execution.queuedRewrite.size === 0) {
           await persistDefaultSceneReview(projectId, runId).catch(() => undefined);
           const failedCount = execution.failed.size;
           execution.terminal = true;
@@ -8772,6 +8887,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                 // for the whole multi-chapter batch to drain lets the outer
                 // scheduler re-admit it between error and batch completion.
                 automaticExecution.failed.add(job.chapterId);
+                removeManualRewriteChapter(automaticExecution, job.chapterId);
                 automaticExecution.retryReadyAt.delete(`4:${job.chapterId}`);
                 automaticExecution.retrying.delete(`4:${job.chapterId}`);
               }
@@ -8829,6 +8945,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           // its queue snapshot. Recheck the live queue before closing it.
           if (pendingChapters.size > 0 || chapterCursor < chapters.length) continue;
           execution.closing = true;
+          // The close fence is checked again after it is published. A manual
+          // enqueue that arrived on the same scheduler turn must keep this
+          // worker open instead of leaving a UI-only queued row behind.
+          if (pendingChapters.size > 0 || chapterCursor < chapters.length) {
+            execution.closing = false;
+            execution.acceptingWork = true;
+            continue;
+          }
           execution.acceptingWork = false;
           break;
         }

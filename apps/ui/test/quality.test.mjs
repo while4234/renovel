@@ -20,14 +20,14 @@ test("shared UI metric counts graphemes, punctuation and Unicode whitespace cons
   }
 });
 
-test("UI net growth does not count source newlines against the 1000-character target", () => {
+test("UI net growth uses the 70 percent quality threshold", () => {
   const original = "原".repeat(1200) + "\r\n".repeat(20);
   assert.equal(countGraphemesNonWhitespace(original), 1200);
-  for (const added of [999, 1000, 1001]) {
+  for (const added of [699, 700, 701]) {
     const candidate = original + "增".repeat(added);
     const delta = countGraphemesNonWhitespace(candidate) - countGraphemesNonWhitespace(original);
     assert.equal(delta, added);
-    assert.equal(delta < 1000, added === 999);
+    assert.equal(delta < 700, added === 699);
   }
 });
 
@@ -47,11 +47,13 @@ test("legacy workbench bundle uses the shared grapheme metric for quality retry 
   const helpers = Function(`${source.slice(start, end)}; return { ge, isQualityTooShort };`)();
   const ge = helpers.ge;
   const original = "原".repeat(1200) + "\r\n".repeat(20);
-  const candidate = original + "增".repeat(1000);
+  const shortCandidate = original + "增".repeat(699);
+  const passedCandidate = original + "增".repeat(700);
   assert.equal(ge(original), countGraphemesNonWhitespace(original));
-  assert.equal(ge(candidate) - ge(original), 1000);
-  assert.equal(helpers.isQualityTooShort({ expandWordCount: 1000 }, { rewrittenContent: candidate, wordCount: ge(original), stageStatus: { 4: { qualityStatus: "passed", actualDelta: 1000 } } }), false);
-  assert.equal(helpers.isQualityTooShort({ expandWordCount: 1000 }, { rewrittenContent: candidate, wordCount: ge(original), stageStatus: { 4: { qualityStatus: "too_short", actualDelta: 999 } } }), true);
+  assert.equal(ge(shortCandidate) - ge(original), 699);
+  assert.equal(ge(passedCandidate) - ge(original), 700);
+  assert.equal(helpers.isQualityTooShort({ expandWordCount: 1000 }, { rewrittenContent: shortCandidate, wordCount: ge(original) }), true);
+  assert.equal(helpers.isQualityTooShort({ expandWordCount: 1000 }, { rewrittenContent: passedCandidate, wordCount: ge(original) }), false);
 });
 
 test("quality retry uses persisted status when compact index omits rewrite text", async () => {

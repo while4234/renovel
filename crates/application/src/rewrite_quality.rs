@@ -14,9 +14,10 @@ use unicode_segmentation::UnicodeSegmentation;
 pub const QUALITY_METRIC_VERSION: &str = "GraphemeNonWhitespaceV1";
 pub const MIN_TARGET_DELTA: usize = 300;
 pub const MAX_TARGET_DELTA: usize = 20_000;
-/// A candidate is only considered short when it misses at least ten percent
-/// of the requested net growth. Over-generation remains valid prose output.
-pub const DEFAULT_TOLERANCE_PERCENT: u8 = 10;
+/// A candidate is only considered short when it misses at least thirty percent
+/// of the requested net growth. The default lower bound is therefore 70% of
+/// the requested net delta. Over-generation remains valid prose output.
+pub const DEFAULT_TOLERANCE_PERCENT: u8 = 30;
 pub const MAX_QUALITY_REPAIR_ROUNDS: u8 = 2;
 
 /// The quality status is deliberately separate from request/transport state.
@@ -547,17 +548,25 @@ mod tests {
         assert!(quality_bounds(MIN_TARGET_DELTA - 1).is_err());
         assert!(quality_bounds(MAX_TARGET_DELTA + 1).is_err());
         let bounds = quality_bounds(MAX_TARGET_DELTA).expect("upper bound");
-        assert_eq!(bounds.lower_bound, 18_000);
-        assert_eq!(bounds.upper_bound, 22_000);
+        assert_eq!(bounds.lower_bound, 14_000);
+        assert_eq!(bounds.upper_bound, 26_000);
+        assert_eq!(
+            quality_bounds(1_500).expect("1500 target").lower_bound,
+            1_050
+        );
+        assert_eq!(
+            quality_bounds(20_000).expect("20000 target").lower_bound,
+            14_000
+        );
     }
 
     #[test]
     fn evaluation_uses_net_delta_and_marks_only_shortfall() {
         let original = "a".repeat(1000);
-        let short = evaluate_quality(&original, &"b".repeat(1449), 500).expect("short");
-        assert_eq!(short.actual_delta, 449);
+        let short = evaluate_quality(&original, &"b".repeat(1349), 500).expect("short");
+        assert_eq!(short.actual_delta, 349);
         assert_eq!(short.status, QualityStatus::TooShort);
-        let passed = evaluate_quality(&original, &"b".repeat(1500), 500).expect("passed");
+        let passed = evaluate_quality(&original, &"b".repeat(1350), 500).expect("passed");
         assert_eq!(passed.status, QualityStatus::Passed);
         let over = evaluate_quality(&original, &"b".repeat(2000), 500).expect("over");
         assert_eq!(over.actual_delta, 1000);
@@ -570,7 +579,7 @@ mod tests {
         let candidate = format!("{}{}", original, "增".repeat(2000));
         let evaluation = evaluate_quality(&original, &candidate, 1500).expect("quality");
         assert_eq!(evaluation.actual_delta, 2000);
-        assert_eq!(evaluation.lower_bound, 1350);
+        assert_eq!(evaluation.lower_bound, 1050);
         assert_eq!(evaluation.status, QualityStatus::Passed);
     }
 
@@ -578,8 +587,8 @@ mod tests {
     fn exact_target_boundary_uses_net_delta_for_999_1000_1001() {
         let original = "原".repeat(1200);
         for (added, expected_status) in [
-            (899usize, QualityStatus::TooShort),
-            (900usize, QualityStatus::Passed),
+            (699usize, QualityStatus::TooShort),
+            (700usize, QualityStatus::Passed),
             (1000usize, QualityStatus::Passed),
             (1001usize, QualityStatus::Passed),
         ] {
@@ -653,12 +662,12 @@ mod tests {
     fn deficit_is_allocated_without_accumulating_original_target() {
         let passed = evaluate_quality("a", &"b".repeat(501), 500).expect("quality");
         assert!(quality_adjustment(&passed).is_none());
-        let evaluation = evaluate_quality("a", &"b".repeat(442), 500).expect("quality");
+        let evaluation = evaluate_quality("a", &"b".repeat(342), 500).expect("quality");
         let adjustment = quality_adjustment(&evaluation).expect("short adjustment");
         let allocation =
             allocate_adjustment(&adjustment, &[("a".to_owned(), 1), ("b".to_owned(), 2)]);
-        assert_eq!(allocation.values().sum::<usize>(), 59);
-        assert_eq!(allocation["a"] + allocation["b"], 59);
+        assert_eq!(allocation.values().sum::<usize>(), 159);
+        assert_eq!(allocation["a"] + allocation["b"], 159);
     }
 
     #[test]

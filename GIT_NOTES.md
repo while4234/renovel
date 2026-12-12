@@ -2457,3 +2457,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Android 在停用语音的模拟器界面包进行文件选择、章节读取与尺寸验证。正式轻量 APK 的 SHA-256 为 75919e349bbb17d47aa3128f13be456eb35598b728ad6f079d5b3e93c7476f49，发布使用原有签名，版本码 2003003。真机安装和语音由用户验收。
 - 视频任务可清理首帧或提交结果待核对及成片保存失败的通知。项目内的恢复操作仍可使用。390×844 隔离认证 Web 通过 ZIP、重启后读取、单条和批量清理及六种皮肤状态。固定局域网与 HTTPS 已部署。Web 服务 SHA-256 为 e6811dc3b43b88963235cb5b9be6d4288f6dbff19dcc3c9b4938835ae5815f12。
 - 正式验收截图、签名及更新清单、完整本机检查与对应提交 CI 回执见 .codex/acceptance-image/20261130-v2.3.3-project-transfer/。 [GitHub 版本](https://github.com/while4234/renovel-releases/releases/tag/v2.3.3) · [Gitee 版本](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.3)
+# 2026-12-12 — 2.3.4 手动改写 FIFO 与 70% 质量下限
+
+- `manualRewriteOrder` 持久化未完成请求 FIFO。章节终态前保留顺序，工作进程关闭或关闭窗口内到达新请求时由自动调度器交给后续 worker。最终失败、成功和跳过都会释放请求。自动终止同时检查手动顺序、worker 活动章节、待处理章节和排队任务。
+- Rust 质量默认短缺容差调整为 30%，按 `GraphemeNonWhitespaceV1` 的净增字数评估，边界为 699 不足、700 达标。旧版 Web 工作台回退判断和规格说明已同步。
+- 新增十章手动队列并发/终态回归以及 checkpoint 读取期间 worker 关闭竞态回归。`npm.cmd run check:ci` 通过：UI 405 通过 / 153 跳过，Skin 26 通过，Rust 工作区、合约、类型检查、构建通过。
+- Windows 2.3.4 便携程序已使用现有用户数据启动并重开，14 个项目仍可见；截图 `.codex/acceptance-image/20261212-v2.3.4-rewrite-quality/windows-1282x802-launch.jpg`。按用户要求未运行 NSIS 安装程序。便携程序 SHA-256 `1e326bfc4f3d7f1c4574c491227b1b740158a4af75ff6d7e6967b82c2ed76ecd`，NSIS SHA-256 `5be8a450a1f7167d9037dd38c451d97ca1fbed7eb9d54f9cd53c174741eb3bd5`。
+- Android 正式 LITE APK 已构建并验签，SHA-256 `c2e3dcdfbb626e0c4aa07a8573e5534f8ab860d0a56a82bdf202d7d62cf84b1`。另用停用语音的验收 APK 安装进入工作台，SHA-256 `01906025c54d1f025e92eda4b22956f3f2e1b94e19aec38b2e5deaab9eca4a30`。生产运行、语音和手机业务仍由用户验收。
+- Web 服务及 UI 已部署，环回、固定局域网和 HTTPS 登录入口均通过校验，服务 SHA-256 `6f78e0ba9861bbc356b52a39cb1e1d7e08cd799d142a8c55334df589bedb5ba4`。认证 Web 在 `女生宿舍` 第五页仅发出两次手动请求后回到空闲，观察到失败数由 0 变 1、字数不足由 7 变 6。页面内容涉及学生/宿舍和明确性描写，年龄无法核实，因此停止后续模型请求。十章实际验收未通过，用户确认静态验证足以继续代码交付，回执见 `.codex/acceptance-image/20261212-v2.3.4-rewrite-quality/web-deployment.json`。按用户要求未安装 NSIS。源推送和双源发布结果待补记。

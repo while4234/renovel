@@ -286,7 +286,7 @@ impl Default for QualityToleranceResponse {
 }
 
 const fn default_tolerance_percent() -> u8 {
-    10
+    30
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -382,5 +382,15 @@ mod tests {
         let value = serde_json::to_value(response).expect("runtime DTO serializes");
         assert_eq!(value["capabilities"][0], "runtime.health");
         assert!(value.get("businessData").is_none());
+    }
+
+    #[test]
+    fn rewrite_quality_tolerance_defaults_to_thirty_percent_shortfall() {
+        let value = serde_json::to_value(QualityToleranceResponse::default())
+            .expect("quality tolerance serializes");
+        assert_eq!(value["upperPercent"], 30);
+        let decoded: QualityToleranceResponse =
+            serde_json::from_value(serde_json::json!({})).expect("default tolerance decodes");
+        assert_eq!(decoded.upper_percent, 30);
     }
 }

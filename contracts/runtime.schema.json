@@ -447,7 +447,7 @@
         "qualityRepairRound": { "type": "integer", "minimum": 0, "default": 0 },
         "qualityTolerance": {
           "type": "object",
-          "properties": { "upperPercent": { "type": "integer", "minimum": 0, "maximum": 100, "default": 20 } }
+          "properties": { "upperPercent": { "type": "integer", "minimum": 0, "maximum": 100, "default": 30 } }
         }
       }
     },

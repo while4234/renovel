@@ -1415,12 +1415,24 @@ async fn allocate_rewrite(
         )
             .into_response();
     }
-    if request.plan.windows.len() <= 1 {
+    let allocation_mode = match runtime_core::rewrite_allocation_mode(&snapshot.config_json) {
+        Ok(mode) => mode,
+        Err(error) => return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response(),
+    };
+    if request.plan.windows.len() <= 1
+        || allocation_mode == renovel_domain::RewriteAllocationMode::Proportional
+    {
+        let source = if request.plan.windows.len() <= 1 {
+            "single_scene"
+        } else {
+            "proportional"
+        };
         return finalized_allocation_response(
             &request.plan,
             default_rewrite_allocation(&request.plan),
             &snapshot,
-            "single_scene",
+            source,
+            allocation_mode,
         );
     }
     // Scene grouping/budget allocation belongs to the summary model role;
@@ -1571,7 +1583,13 @@ async fn allocate_rewrite(
             };
         groups.extend(part_groups);
     }
-    finalized_allocation_response(&request.plan, groups, &snapshot, allocation_source)
+    finalized_allocation_response(
+        &request.plan,
+        groups,
+        &snapshot,
+        allocation_source,
+        allocation_mode,
+    )
 }
 
 fn finalized_allocation_response(
@@ -1579,6 +1597,7 @@ fn finalized_allocation_response(
     mut groups: Vec<RewriteAllocationGroup>,
     snapshot: &ProjectSnapshot,
     source: &str,
+    allocation_mode: renovel_domain::RewriteAllocationMode,
 ) -> Response {
     let minimum = match runtime_core::min_scene_expansion_characters(&snapshot.config_json) {
         Ok(value) => value,
@@ -1606,12 +1625,13 @@ fn finalized_allocation_response(
         .flat_map(|group| group.budgets.iter())
         .map(|budget| (budget.window_id.clone(), budget.target_delta))
         .collect();
-    let finalized = match runtime_core::finalize_rewrite_budget(
+    let finalized = match runtime_core::finalize_rewrite_budget_with_mode(
         plan,
         &allocations,
         minimum,
         maximum,
         source,
+        allocation_mode,
         max_output,
     ) {
         Ok(plan) => plan,
@@ -9098,13 +9118,13 @@ mod tests {
             &format!("{}{}", original, "增".repeat(1400)),
         );
         assert_eq!(reopened["targetDelta"], 1500);
-        assert_eq!(reopened["lowerBound"], 1350);
+        assert_eq!(reopened["lowerBound"], 1050);
         assert_eq!(reopened["measuredStatus"], "passed");
         let short = rewrite_quality_payload(
             &changed_snapshot,
             &original,
             &budget_revision,
-            &format!("{}{}", original, "增".repeat(1200)),
+            &format!("{}{}", original, "增".repeat(1000)),
         );
         assert_eq!(short["measuredStatus"], "too_short");
     }

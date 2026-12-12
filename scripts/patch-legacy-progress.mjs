@@ -18,6 +18,12 @@ const patches = [
     replacement: 'function isQualityTooShort(c,r){if(!r)return!1;const h=r.stageStatus?.[4],m=String(h?.qualityStatus||r.qualityStatus||"").toLowerCase();if(m)return m==="too_short";if(!r.rewrittenContent)return!1;',
   },
   {
+    name: "quality retry uses the 70 percent threshold",
+    alreadyPatched: 'return t<Math.ceil(e*.7)}',
+    original: 'return t<e}',
+    replacement: 'return t<Math.ceil(e*.7)}',
+  },
+  {
     name: "rewrite statistics use compact publication metadata",
     alreadyPatched: 'status===x.COMPLETED&&(!!g.rewrittenContent||g.rewriteTextAvailable===!0):!1',
     alreadyPatchedAlternatives: ['status===x.COMPLETED&&(!!Be.rewrittenContent||Be.rewriteTextAvailable===!0):!1'],
