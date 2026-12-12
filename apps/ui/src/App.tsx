@@ -922,7 +922,6 @@ function ProjectSettingsPanel({ projectId }: { projectId: string }) {
     </Card>
     <Card>
       <div className="card-heading"><div><h2>基础配置</h2><p className="field-hint">项目级重试次数对总结、识别、场景分配和正文改写分别计数；模型间隔在模型管理中独立设置。</p></div></div>
-      <label className="field"><span>字数分配模式</span><select className="text-input" value={projectAllocationMode} disabled={Boolean(preview?.lock)} onChange={(event) => updateProjectAllocationMode(normalizeRewriteAllocationMode(event.target.value))}><option value="proportional">按原文比例（默认）</option><option value="model">模型分配</option></select></label>
       <div className="wizard-grid">
         <TextField label="章节计划加料总字数" type="number" min={300} max={20000} step={1} disabled={Boolean(preview?.lock)} value={Number(strategySettings.targetCharacters ?? parseConfig(draft.configJson).targetCharacters ?? 1000)} onChange={(event) => updateProjectBudget("targetCharacters", Number(event.target.value))} hint="每章按所选模式分配给参与改写的场景；上下限会调整最终总数。" />
         <TextField label="每场景最低加料字数" type="number" min={0} max={20000} step={1} disabled={Boolean(preview?.lock)} value={Number(strategySettings.minSceneExpansionCharacters ?? parseConfig(draft.configJson).minSceneExpansionCharacters ?? 150)} onChange={(event) => updateProjectBudget("minSceneExpansionCharacters", Number(event.target.value))} hint="低于此值时补足，可能使最终总数超过计划值；0 表示关闭保底。" />

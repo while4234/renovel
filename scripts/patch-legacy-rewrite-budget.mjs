@@ -101,3 +101,77 @@ for (const name of ["ProjectEditDialog-HBPVTwhR.js", "Wizard-DMWAeO_F.js", "proj
   }
   await writeFile(file, source, "utf8");
 }
+
+{
+  const file = path.join(assets, "ProjectEditDialog-HBPVTwhR.js");
+  let source = await readFile(file, "utf8");
+  if (!source.includes('"data-renovel-allocation-mode":"project"')) {
+    source = replaceRequired(
+      source,
+      'autoRetryCount:3,exportFormat:"txt",aiConfig:null',
+      'autoRetryCount:3,rewriteAllocationMode:"proportional",exportFormat:"txt",aiConfig:null',
+    );
+    source = replaceRequired(
+      source,
+      'o.autoRetryCount=3,o.exportFormat="txt",o.aiConfig=null',
+      'o.autoRetryCount=3,o.rewriteAllocationMode="proportional",o.exportFormat="txt",o.aiConfig=null',
+    );
+    source = replaceRequired(
+      source,
+      'o.autoRetryCount=i.project.autoRetryCount??3,o.exportFormat=i.project.exportFormat==="epub"?"epub":"txt"',
+      'o.autoRetryCount=i.project.autoRetryCount??3,o.rewriteAllocationMode=i.project.rewriteAllocationMode??"proportional",o.exportFormat=i.project.exportFormat==="epub"?"epub":"txt"',
+    );
+    source = replaceRequired(
+      source,
+      'maxSceneExpansionCharacters:o.maxSceneExpansionCharacters,autoRetryCount:o.autoRetryCount,exportFormat:o.exportFormat,',
+      'maxSceneExpansionCharacters:o.maxSceneExpansionCharacters,rewriteAllocationMode:o.rewriteAllocationMode,autoRetryCount:o.autoRetryCount,exportFormat:o.exportFormat,',
+    );
+    const exportField = ',e("div",{class:"field export-format-field"';
+    const allocationField = ',e("div",{class:"field allocation-mode-field","data-renovel-allocation-mode":"project"},[e("div",{class:"label"},"字数分配模式"),e("select",{class:"ped-select",value:o.rewriteAllocationMode,disabled:p.value,onChange:a=>o.rewriteAllocationMode=a.target.value},[e("option",{value:"proportional"},"按原文比例（默认）"),e("option",{value:"model"},"模型分配")]),e("div",{class:"field-tip"},"按原文比例不调用分配模型；模型分配会调用总结模型。两种模式都应用场景字数上下限。")])';
+    source = replaceRequired(source, exportField, allocationField + exportField);
+    await writeFile(file, source, "utf8");
+  }
+  const oldModeHydration = 'o.maxSceneExpansionCharacters=s.maxSceneExpansionCharacters??o.maxSceneExpansionCharacters??0,o.rewriteAllocationMode=s.rewriteAllocationMode==="model"?"model":"proportional"}catch{}})());await fe();';
+  const unpatchedModeHydration = 'o.maxSceneExpansionCharacters=s.maxSceneExpansionCharacters??o.maxSceneExpansionCharacters??0}catch{}})());await fe();';
+  const correctModeHydration = 'o.maxSceneExpansionCharacters=s.maxSceneExpansionCharacters??o.maxSceneExpansionCharacters??0}catch{}})(),o.rewriteAllocationMode=t.data.rewriteAllocationMode==="model"?"model":"proportional");await fe();';
+  if (source.includes(oldModeHydration)) source = source.replace(oldModeHydration, correctModeHydration);
+  else if (source.includes(unpatchedModeHydration)) source = source.replace(unpatchedModeHydration, correctModeHydration);
+  else if (!source.includes(correctModeHydration)) throw new Error("legacy ProjectEditDialog allocation-mode hydration anchor missing");
+  await writeFile(file, source, "utf8");
+}
+
+{
+  const file = path.join(assets, "Wizard-DMWAeO_F.js");
+  let source = await readFile(file, "utf8");
+  if (!source.includes('"data-renovel-allocation-mode":"wizard"')) {
+    source = replaceRequired(
+      source,
+      'maxSceneExpansionCharacters:0,autoRetryCount:3,exportFormat:"txt",modelId:null',
+      'maxSceneExpansionCharacters:0,rewriteAllocationMode:"proportional",autoRetryCount:3,exportFormat:"txt",modelId:null',
+    );
+    source = replaceRequired(
+      source,
+      'maxSceneExpansionCharacters:i.maxSceneExpansionCharacters,autoRetryCount:i.autoRetryCount,exportFormat:i.exportFormat,',
+      'maxSceneExpansionCharacters:i.maxSceneExpansionCharacters,rewriteAllocationMode:i.rewriteAllocationMode??"proportional",autoRetryCount:i.autoRetryCount,exportFormat:i.exportFormat,',
+    );
+    const retryField = 't("div",{class:"field retry-count-field","data-renovel-retry-count":"wizard"';
+    const allocationField = 't("div",{class:"field allocation-mode-field","data-renovel-allocation-mode":"wizard"},[t("h3",{class:"section-title"},"字数分配模式"),t("select",{class:"ped-select allocation-mode-select",value:e.formData.rewriteAllocationMode??"proportional",onChange:V=>e.formData.rewriteAllocationMode=V.target.value},[t("option",{value:"proportional"},"按原文比例（默认）"),t("option",{value:"model"},"模型分配")]),t("p",{class:"section-tip"},"按原文比例不调用分配模型；模型分配会调用总结模型。两种模式都应用场景字数上下限。")]),';
+    source = replaceRequired(source, retryField, allocationField + retryField);
+    await writeFile(file, source, "utf8");
+  }
+  const selectAnchor = 'class:"ped-select",value:e.formData.rewriteAllocationMode??"proportional"';
+  if (source.includes(selectAnchor)) {
+    source = source.replace(selectAnchor, 'class:"ped-select allocation-mode-select",value:e.formData.rewriteAllocationMode??"proportional"');
+    await writeFile(file, source, "utf8");
+  }
+}
+
+{
+  const file = path.join(assets, "Wizard-DA7O3k4k.css");
+  let source = await readFile(file, "utf8");
+  const style = ".allocation-mode-select[data-v-14951355]{display:block;width:min(100%,320px);min-height:40px;padding:0 12px;border:1px solid var(--border-default);border-radius:var(--radius-md);background:var(--bg-primary);color:var(--text-primary);font-size:14px}.allocation-mode-select[data-v-14951355]:focus{border-color:var(--border-focus);outline:none}";
+  if (!source.includes(".allocation-mode-select[data-v-14951355]")) {
+    source += `\n${style}\n`;
+    await writeFile(file, source, "utf8");
+  }
+}

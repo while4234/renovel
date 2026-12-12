@@ -2488,3 +2488,14 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - 已为该已知竞态准备 2.3.6 修复：手动队列章节按 FIFO 进入共享模型请求池，请求登记后立即释放顺序门闩，不等待前项结束。十章手动队列完整回归本地连续运行 50 次、随后再运行 20 次均通过；源码契约测试 60 项通过。版本升至 2.3.6，完整 `npm.cmd run check:ci` 通过，Android versionCode `2003006`。
 - 2.3.6 Windows 便携程序 SHA-256 `0ff32aa21a49818981e13fb685c76f5c216cc797840e139ab937d154488f6882`，NSIS SHA-256 `e219879c773a376b9a834ed9d33cbf32ba32015223db144da93e218910d242d1`，updater 签名 SHA-256 `cf2cf8435f8331d60564b80ba7ebdf17c821ca52f0e64fa7fd05a387cfc11e8b`。Android LITE APK SHA-256 `5560f8f18eed1633a7854c667eed379961c7bac9700fe8f0881251b506592b88`，沿用已验证 signer。严格 `release:check` 和 `release:package` 通过。按用户要求未安装 Windows 包，未重复电脑端或 Android 功能验收。
 - 2.3.6 回执为 `.codex/acceptance-image/20261212-v2.3.6-manual-fifo/acceptance-receipt.json`，源码摘要 `644dff5551814317a4c863f2d52d533f4dbe9d7826197105084a9a83f49aeaf8`。源码提交 `74ee6b9fb1a99353c5c0007c6c3e6c3ec050dfe3` 已推送，精确提交 GitHub Actions run `48968470799` 通过（https://github.com/while4234/renovel/actions/runs/48968470799）。2.3.6 已发布至 GitHub `https://github.com/while4234/renovel-releases/releases/tag/v2.3.6` 和 Gitee `https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.6`。八个附件的匿名下载 SHA-256、GitHub 最新更新清单和 Gitee 稳定版发现均通过。Windows 升级及 Android 功能验收按用户授权记录为 `not_run`；Windows 安装包未安装，Web 未部署。
+
+## 2026-12-12 — 2.3.7 字数分配模式入口修复（待发布）
+
+- 修复旧版项目配置弹窗未显示字数分配模式的问题。Windows 桌面、Android 和 Web 共用的项目设置弹窗现可读取、选择并保存模式；Android 旧版新建项目 Wizard 也提供按原文比例/模型分配选项。现代 React 项目设置保留单一字数分配区域。
+- 新增 Workbench 旧模块的 `v=2.3.7` 缓存参数，避免部署后浏览器继续复用旧版项目设置弹窗、Wizard 或进度代码。缓存参数替换覆盖既有 query 并保持幂等。
+- 最终 `npm.cmd run check:ci` 通过；`node --test apps/ui/test/workbench.test.mjs` 62 项通过；严格 `release:check` 通过。`git diff --check` 通过。
+- Windows 2.3.7 LITE 便携程序 SHA-256 `ce6424f29d2891093a3c2da6ae2061e82dec602808323268981824effa903520`，NSIS 安装包 SHA-256 `e0b220878f63c9fc4fe0097072eba39712c11582ece4ec24920830d651a6fb68`，updater 签名 SHA-256 `6cd343fd8c6a444d1e6ce3acc803d2289f3b0dd0da75f4e38fd329e34cc92a0f`。按用户要求不安装安装器、不重复桌面验收。
+- Android 2.3.7 LITE arm64 APK SHA-256 `53c1a16b3ae94936cabd891bb4ebc990826b41056383b0c5d0b8f12611892933`，签名验证通过，版本码 `2003007`，签名证书 SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`。按用户要求不重复 Android 原生验收。
+- Web 已部署并重启服务。本机 `http://127.0.0.1:8790`、固定 LAN `http://192.168.1.8:8791`、公网 `https://renovel.top` 均 HTTP 200。三处 Workbench 入口均包含 `index-BgQ00rP4.js?v=2.3.7`，项目弹窗、Wizard JS/CSS、项目列表及进度 JS 五项资源 SHA-256 均与本地构建一致。
+- 认证浏览器自动填入用户提供口令后，本机和公网登录均返回 `invalid credentials`。没有试用其他口令。认证后的设置界面未能目视检查。用户要求之后测试时自动填入口令，本机仅保存 DPAPI 加密且由 Git 忽略的副本，口令值未写入仓库、日志或本记录。
+- 代码提交、`release:package`、验收回执、推送、GitHub/Gitee 稳定发布与附件验证仍待完成。发布时将 Windows 安装升级和 Android 验收按授权诚实记录为 `not_run`。

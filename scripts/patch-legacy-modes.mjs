@@ -20,7 +20,9 @@ async function patchAsset(fileName, patches) {
       .replaceAll(/,o\.maxSceneExpansionCharacters=(?:i\.project\.maxSceneExpansionCharacters\?\?0|0)/g, "")
       .replaceAll(/maxSceneExpansionCharacters:(?:0|o\.maxSceneExpansionCharacters|i\.maxSceneExpansionCharacters),/g, "")
       .replaceAll(/,o\.minSceneExpansionCharacters=(?:i\.project\.minSceneExpansionCharacters\?\?150|150)/g, "")
-      .replaceAll(/minSceneExpansionCharacters:(?:150|o\.minSceneExpansionCharacters|i\.minSceneExpansionCharacters),/g, "");
+      .replaceAll(/minSceneExpansionCharacters:(?:150|o\.minSceneExpansionCharacters|i\.minSceneExpansionCharacters),/g, "")
+      .replaceAll(/,o\.rewriteAllocationMode=(?:i\.project\.rewriteAllocationMode\?\?"proportional"|"proportional")/g, "")
+      .replaceAll(/rewriteAllocationMode:(?:"proportional"|o\.rewriteAllocationMode|i\.rewriteAllocationMode\?\?"proportional"),/g, "");
     if (priorShape.includes(patch.replacement) || completedRevisions.some(revision => priorShape.includes(revision))) continue;
     if (!source.includes(patch.original)) {
       throw new Error(`legacy asset is not at the expected revision (${fileName}: ${patch.name})`);

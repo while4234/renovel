@@ -4,9 +4,22 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { versionAssetReferences } from "../../../scripts/legacy-asset-cache-keys.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (file) => readFile(path.join(root, file), "utf8");
+
+test("legacy Workbench cache versions replace existing query values without duplication", () => {
+  const asset = "Progress-DLX7DR-T.js";
+  assert.equal(
+    versionAssetReferences(`import("./${asset}?v=20261031-layout-category")`, asset, "2.3.7"),
+    `import("./${asset}?v=2.3.7")`,
+  );
+  assert.equal(
+    versionAssetReferences(`"assets/${asset}","${asset}?v=2.3.7"`, asset, "2.3.7"),
+    `"assets/${asset}?v=2.3.7","${asset}?v=2.3.7"`,
+  );
+});
 
 test("long text workbench keeps the five source-bound stages and both retry lanes", async () => {
   const source = await read("apps/ui/src/workbench.tsx");
@@ -842,6 +855,28 @@ test("retry configuration is visible in both modern and legacy project settings"
   assert.equal((wizard.match(/class:"field retry-count-field"/g) ?? []).length, 1);
   assert.match(projectDialog, /"data-renovel-retry-count":"project"/);
   assert.match(wizard, /"data-renovel-retry-count":"wizard"/);
+});
+
+test("allocation mode is visible and persisted in legacy desktop, Web, and Android entry points", async () => {
+  const app = await read("apps/ui/src/App.tsx");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const dialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js");
+  const wizard = await read("apps/ui/public/workbench/assets/Wizard-DMWAeO_F.js");
+  const wizardCss = await read("apps/ui/public/workbench/assets/Wizard-DA7O3k4k.css");
+  const patchScript = await read("scripts/patch-legacy-rewrite-budget.mjs");
+
+  assert.match(app, /字数分配模式/);
+  assert.equal((app.match(/<span>字数分配模式<\/span>/g) ?? []).length, 1);
+  assert.match(dialog, /"data-renovel-allocation-mode":"project"/);
+  assert.match(dialog, /rewriteAllocationMode:o\.rewriteAllocationMode/);
+  assert.match(dialog, /rewriteAllocationMode=t\.data\.rewriteAllocationMode==="model"\?"model":"proportional"/);
+  assert.match(wizard, /"data-renovel-allocation-mode":"wizard"/);
+  assert.match(wizard, /class:"ped-select allocation-mode-select"/);
+  assert.match(wizard, /rewriteAllocationMode:i\.rewriteAllocationMode\?\?"proportional"/);
+  assert.match(wizardCss, /\.allocation-mode-select\[data-v-14951355\]/);
+  assert.match(bridge, /rewriteAllocationMode: normalizeRewriteAllocationMode\(data\.rewriteAllocationMode\)/);
+  assert.match(bridge, /rewriteAllocationMode: data\.rewriteAllocationMode === undefined \? undefined : normalizeRewriteAllocationMode\(data\.rewriteAllocationMode\)/);
+  assert.match(patchScript, /data-renovel-allocation-mode/);
 });
 
 test("legacy model management exposes one provider retry interval field", async () => {

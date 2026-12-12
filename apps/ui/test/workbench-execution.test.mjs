@@ -3648,6 +3648,7 @@ test("project role changes persist independently and preserve project prompt cop
       summaryTemplateId: "summary-template",
       rewriteTemplateId: "rewrite-template",
       templateRevision: 109,
+      rewriteAllocationMode: "model",
       customPrompts: { breakthroughPrompt: "Stale global editor value" },
       roleTemplatesOnly: true,
     },
@@ -3660,6 +3661,7 @@ test("project role changes persist independently and preserve project prompt cop
   assert.equal(reopened.data.rewriteTemplateId, "rewrite-template");
   assert.equal(reopened.data.summaryTemplateRevision, 2);
   assert.equal(reopened.data.rewriteTemplateRevision, 7);
+  assert.equal(reopened.data.rewriteAllocationMode, "model");
   const strategy = JSON.parse(saved.strategyJson);
   assert.equal(strategy.summaryTemplateDocument.systemPrompt, "Summary rule");
   assert.equal(strategy.rewriteTemplateDocument.systemPrompt, "Rewrite rule");
@@ -3673,6 +3675,7 @@ test("project role changes persist independently and preserve project prompt cop
   assert.equal(final.data.summaryTemplateRevision, 2);
   assert.equal(final.data.rewriteTemplateId, "next-rewrite-template");
   assert.equal(final.data.rewriteTemplateRevision, 3);
+  assert.equal(final.data.rewriteAllocationMode, "model");
   assert.equal(JSON.parse(saved.strategyJson).summaryTemplateDocument.systemPrompt, "Summary rule");
 });
 

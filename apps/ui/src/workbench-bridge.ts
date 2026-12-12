@@ -3706,6 +3706,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const settings = await readProjectSettings(options.requestJson, projectId);
           const ai = parseJson(settings.aiJson);
           const base = parseJson(settings.baseJson);
+          const strategy = parseJson(settings.strategyJson);
           const config = parseJson(settings.configJson);
           const rewriteModelId = stringValue(ai.rewriteModelId ?? ai.rewrite_model_id ?? ai.modelId ?? ai.model_id).trim();
           const summaryModelId = stringValue(ai.summaryModelId ?? ai.summary_model_id ?? rewriteModelId).trim();
@@ -3721,6 +3722,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             rewriteTemplateId: rewriteTemplateId || null,
             summaryTemplateRevision: summaryTemplateRevision || null,
             rewriteTemplateRevision: rewriteTemplateRevision || null,
+            rewriteAllocationMode: normalizeRewriteAllocationMode(strategy.rewriteAllocationMode ?? strategy.rewrite_allocation_mode ?? config.rewriteAllocationMode),
             exportFormat: normalizeExportFormat(config.exportFormat),
           });
         }
@@ -3965,6 +3967,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             targetCharacters: numberValue(data.expandWordCount, 1000),
             minSceneExpansionCharacters: data.minSceneExpansionCharacters ?? 150,
             maxSceneExpansionCharacters: data.maxSceneExpansionCharacters ?? 0,
+            rewriteAllocationMode: normalizeRewriteAllocationMode(data.rewriteAllocationMode),
             idempotencyKey: "renovel-" + draftId,
             createdAt: 0, updatedAt: 0, revision: 0,
             options: { exportFormat, summaryTemplateDocument, rewriteTemplateDocument },
@@ -4068,6 +4071,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             targetCharacters: numberValue(data.expandWordCount, NaN),
             minSceneExpansionCharacters: data.minSceneExpansionCharacters === undefined ? undefined : numberValue(data.minSceneExpansionCharacters, NaN),
             maxSceneExpansionCharacters: data.maxSceneExpansionCharacters === undefined ? undefined : numberValue(data.maxSceneExpansionCharacters, NaN),
+            rewriteAllocationMode: data.rewriteAllocationMode === undefined ? undefined : normalizeRewriteAllocationMode(data.rewriteAllocationMode),
             autoRetryCount: numberValue(data.autoRetryCount, NaN),
             exportFormat: data.exportFormat === undefined ? undefined : normalizeExportFormat(data.exportFormat),
             templateDocument: nextRewriteDocument,
