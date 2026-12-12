@@ -8,7 +8,7 @@
 | Android | 共用项目设置弹窗可切换模式，目录和新执行快照读取保存后的值。正式 arm64 LITE APK SHA-256 `bc2aca67788a6208cca9ff48f478bff1e5b7ece42a7a933ae5bbec1b2c80999c`，版本码 `2003008`，签名与现有发布证书一致。 | 按用户要求未重复 Android 原生功能或布局验收；APK 构建和签名检查已完成。 |
 | 认证 Web | 2.3.8 UI/server 部署到本机、固定 LAN 与公网。三处登录状态均 `initialized: true`，未认证项目 API 保持保护；Workbench 入口 `index-BgQ00rP4.js?v=2.3.8-web1`、新版 React 包及旧版项目设置模块均 HTTP 200。LAN 地址保持 `http://192.168.1.8:8791/`。 | 浏览器停留在登录页，本轮未打开认证后的项目设置或实际项目。 |
 
-完整 `npm.cmd run check:ci` 通过：UI 412 项通过、153 项按既有标记跳过，Skin 26 项、Rust 工作区、契约、类型检查和生产构建通过。处理模式读写、后续 execution snapshot、项目目录优先级、旧桥缓存刷新均有回归测试。`npm.cmd run release:check -- --strict` 与 `npm.cmd run release:package -- docs/release/2.3.8.md` 通过。Windows 安装器未安装；Windows 原生重复验收及 Android 原生验收按用户要求未执行。远端提交 CI 和 GitHub/Gitee 稳定发布待完成。
+完整 `npm.cmd run check:ci` 通过：UI 412 项通过、153 项按既有标记跳过，Skin 26 项、Rust 工作区、契约、类型检查和生产构建通过。处理模式读写、后续 execution snapshot、项目目录优先级、旧桥缓存刷新均有回归测试。`npm.cmd run release:check -- --strict` 与 `npm.cmd run release:package -- docs/release/2.3.8.md` 通过。Windows 安装器未安装；Windows 原生重复验收及 Android 原生验收按用户要求未执行。提交 `9fd36725d6d65897eaed92f5f386cbc9105edf66` 的 GitHub CI run `49009202622` 通过。2.3.8 已稳定发布到 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.8) 与 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.8)，八个附件在双源匿名哈希复核及最新更新发现检查通过。认证后的 Web 项目操作仍未做，登录页和当前资源已核对。
 
 ## 2.3.7 字数分配模式入口修复（2026-12-12）
 
