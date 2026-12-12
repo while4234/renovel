@@ -279,12 +279,22 @@ repository.
 
 ## Acceptance artifact retention
 
-- At the end of each delivery, and before a native build when disk space is
-  low, inspect `.codex/acceptance-image/` and clean obsolete package backups.
-  Keep the latest **three delivered build/version batches**, counting Windows
-  and Android artifacts from the same delivery as one batch. Older builds that
-  reuse a version number (historically `0.1.0`) are separate batches; do not keep
-  every historical package merely because its version string is the same.
+- After each acceptance batch completes, and before a native build when disk
+  space is low, inspect `.codex/acceptance-image/` and remove regenerable build
+  output so repeated iterations do not accumulate compiler caches.
+  `target/release/` is the single retained local Windows runnable directory.
+  Preserve `target/sherpa-onnx-prebuilt/` because native builds use it as an
+  input. Remove other direct `target/` build directories and nested `target` or
+  `*-target` directories under acceptance evidence.
+- Remove copied compiler binaries and acceptance-only APKs outside official
+  `packages/` or `releases/` directories. Acceptance database files under
+  `.codex/acceptance-image/` are test snapshots and should be removed after the
+  corresponding acceptance batch is complete.
+- Keep the latest **three delivered build/version batches** of official
+  packages, counting Windows and Android artifacts from the same delivery as
+  one batch. Older builds that reuse a version number (historically `0.1.0`)
+  are separate batches; do not keep every historical package merely because
+  its version string is the same.
 - Protect the active acceptance batch until it is complete, including any
   old/new pair still needed for upgrade verification. Within retained batches,
   prefer the final accepted packages over superseded rebuilds. Keep the full
@@ -292,21 +302,24 @@ repository.
 - Remove only identified obsolete installers, APKs, portable binaries,
   distribution archives, and their generated installation copies. Keep small
   screenshots, hashes, receipts and logs as historical evidence. Do not delete
-  source, signing keys, toolchains, user databases, credentials, listening
-  models/progress, or another active task's files as part of this routine.
+  source, signing keys, toolchains, `.renovel-data`, active user databases,
+  credentials, listening models/progress, or another active task's files as
+  part of this routine. Database snapshots inside completed acceptance batches
+  are covered by the test-snapshot cleanup above.
 - Inventory the candidates first, check that every resolved deletion target is
-  inside this project's `.codex/acceptance-image/`, and check that no running app
-  uses a targeted installation. Use native PowerShell file operations or a
-  repository cleanup tool with explicit containment checks; never broad-drive
-  deletion. Record retained batches, reclaimed bytes and free disk space in
-  the handoff. This is a delivery/low-space maintenance rule, not a scheduled
-  background task.
-- Run `powershell -File scripts/acceptance-cleanup.ps1` to preview the retained
-  batches and exact file list; after reviewing it, run the same command with
-  `-Apply`. The script keeps three batches and refuses cleanup of a running
-  acceptance installation. Its receipt is `cleanup-latest.json` in the ignored
-  evidence directory. Protect an active upgrade baseline manually if it falls
-  outside those three batches; do not delete it before its verification ends.
+  inside this project's `target/` or `.codex/acceptance-image/`, and check that
+  no running app uses a targeted installation. Use native PowerShell file
+  operations or the repository cleanup tool with explicit containment checks;
+  never broad-drive deletion. Record retained batches, reclaimed bytes and
+  free disk space in the handoff.
+- Preview with
+  `powershell -File scripts/acceptance-cleanup.ps1 -PruneBuildOutputs -PruneAcceptanceDatabases -PruneLegacyBackups`,
+  then review and run the same command with `-Apply`. The script keeps three
+  official package batches and refuses cleanup of running installations or
+  linked output directories. Its
+  receipt is `cleanup-latest.json` in the ignored evidence directory. Protect
+  an active upgrade baseline manually if it falls outside those three batches;
+  do not delete it before its verification ends.
 
 ## Required release commands
 

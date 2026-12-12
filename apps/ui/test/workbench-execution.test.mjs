@@ -9,11 +9,11 @@ let bridgeModulePromise;
 
 // Mock HTTP allocation responses use the same public shape as the native server.
 // Provider failure behavior remains in each test's handler.
-function finalizedAllocationFixture(initialPlan, rawGroups, minimum = 150) {
+function finalizedAllocationFixture(initialPlan, rawGroups, minimum = 150, allocationMode = "proportional") {
   const raw = new Map(rawGroups.flatMap(group => group.budgets).map(budget => [budget.windowId, budget.targetDelta]));
   const windows = initialPlan.windows.map(window => ({ ...window, targetDelta: Math.max(raw.get(window.windowId), minimum) }));
   const effective = windows.reduce((sum, window) => sum + window.targetDelta, 0);
-  const budget = { version: 2, requestedTargetDelta: initialPlan.targetDelta, minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: 0, effectiveTargetDelta: effective, source: initialPlan.windows.length > 1 ? "model" : "single_scene", windows: windows.map(window => ({ windowId: window.windowId, allocatedTargetDelta: raw.get(window.windowId), targetDelta: window.targetDelta })) };
+  const budget = { version: 3, requestedTargetDelta: initialPlan.targetDelta, minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: 0, allocationMode, effectiveTargetDelta: effective, source: initialPlan.windows.length > 1 ? allocationMode : "single_scene", windows: windows.map(window => ({ windowId: window.windowId, allocatedTargetDelta: raw.get(window.windowId), targetDelta: window.targetDelta })) };
   return { plan: { ...initialPlan, windows, budget, targetDelta: effective, totalTargetDelta: effective }, budget, groups: rawGroups.map(group => ({ ...group, budgets: group.budgets.map(budget => ({ ...budget, targetDelta: Math.max(budget.targetDelta, minimum) })) })) };
 }
 
@@ -32,16 +32,27 @@ async function loadBridgeModule() {
     assert.ok(source, "esbuild must produce the bridge module");
     const module = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
     return { ...module, createWorkbenchBridge(options) {
+      let allocationMode = "proportional";
       const requestJson = async (url, init = {}) => {
         // Web observation resets failure metadata; business scene products
         // remain owned by each fixture's existing checkpoint/generation state.
         if (url.endsWith("/activity/retry") && init.method === "POST") return { chapterIds: JSON.parse(init.body).chapterIds ?? [] };
+        if (url.includes("/settings") && init.method !== "PUT") {
+          const response = await options.requestJson(url, init);
+          const settings = response?.settings ?? {};
+          try {
+            const strategy = JSON.parse(settings.strategyJson ?? "{}");
+            const config = JSON.parse(settings.configJson ?? "{}");
+            allocationMode = strategy.rewriteAllocationMode ?? config.rewriteAllocationMode ?? allocationMode;
+          } catch { /* Keep the proportional default for legacy fixtures. */ }
+          return response;
+        }
         if (url !== "/api/rewrite/allocate" || init.method !== "POST") return options.requestJson(url, init);
         const body = JSON.parse(init.body);
         const raw = body.plan.windows.length > 1 ? await options.requestJson(url, init)
           : { groups: body.plan.windows.map(window => ({ windowIds: [window.windowId], budgets: [{ windowId: window.windowId, targetDelta: window.targetDelta }] })) };
         if (raw.plan) return raw;
-        return finalizedAllocationFixture(body.plan, raw.groups);
+        return finalizedAllocationFixture(body.plan, raw.groups, 150, allocationMode);
       };
       return module.createWorkbenchBridge({ ...options, requestJson });
     } };
@@ -208,12 +219,12 @@ function summary(status = "running") {
   };
 }
 
-function settings(summarySkipChapterIds = []) {
+function settings(summarySkipChapterIds = [], rewriteAllocationMode = "model") {
   return {
     revision: 1,
     baseJson: "{}",
     aiJson: "{}",
-    strategyJson: JSON.stringify({ summarySkipChapterIds }),
+    strategyJson: JSON.stringify({ summarySkipChapterIds, rewriteAllocationMode }),
     configJson: "{}",
   };
 }

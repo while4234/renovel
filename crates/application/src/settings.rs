@@ -247,6 +247,11 @@ impl SettingsService {
             "summaryTemplateSnapshotId".to_owned(),
             Value::String(summary_template_snapshot.id.to_string()),
         );
+        let allocation_config = strategy
+            .get("rewriteAllocationMode")
+            .or_else(|| config_object.get("rewriteAllocationMode"))
+            .cloned()
+            .unwrap_or_else(|| Value::String("proportional".to_owned()));
         let minimum = strategy
             .get("minSceneExpansionCharacters")
             .or_else(|| config_object.get("minSceneExpansionCharacters"))
@@ -278,8 +283,19 @@ impl SettingsService {
             group: "strategy".to_owned(),
             message,
         })?;
+        let allocation_mode = crate::rewrite_budget::rewrite_allocation_mode(
+            &serde_json::json!({ "rewriteAllocationMode": allocation_config }).to_string(),
+        )
+        .map_err(|message| SettingsError::InvalidJson {
+            group: "strategy".to_owned(),
+            message,
+        })?;
         config_object.insert("minSceneExpansionCharacters".to_owned(), minimum);
         config_object.insert("maxSceneExpansionCharacters".to_owned(), maximum);
+        config_object.insert(
+            "rewriteAllocationMode".to_owned(),
+            Value::String(allocation_mode.as_str().to_owned()),
+        );
         snapshot.config_json =
             serde_json::to_string(&config).map_err(|error| SettingsError::InvalidJson {
                 group: "config".to_owned(),
@@ -470,7 +486,11 @@ impl SettingsService {
             Err(StorageError::NotFound { .. }) => serde_json::json!({}),
             Err(error) => return Err(error.into()),
         };
-        for key in ["minSceneExpansionCharacters", "maxSceneExpansionCharacters"] {
+        for key in [
+            "minSceneExpansionCharacters",
+            "maxSceneExpansionCharacters",
+            "rewriteAllocationMode",
+        ] {
             if let Some(value) = strategy.get(key) {
                 limits[key] = value.clone();
             }
@@ -494,6 +514,12 @@ impl SettingsService {
                 message,
             },
         )?;
+        crate::rewrite_budget::rewrite_allocation_mode(&limits_json).map_err(|message| {
+            SettingsError::InvalidJson {
+                group: "strategy".to_owned(),
+                message,
+            }
+        })?;
         if let Some(retry_count) = strategy
             .get("autoRetryCount")
             .or_else(|| strategy.get("auto_retry_count"))
@@ -1026,7 +1052,8 @@ fn dependencies_for_field(field: &str) -> &'static [&'static str] {
         "base.targetCharacters"
         | "strategy.targetCharacters"
         | "strategy.minSceneExpansionCharacters"
-        | "strategy.maxSceneExpansionCharacters" => &["rewrite_plan", "quality"],
+        | "strategy.maxSceneExpansionCharacters"
+        | "strategy.rewriteAllocationMode" => &["rewrite_plan", "quality"],
         "base.tolerancePercent" | "strategy.tolerancePercent" | "strategy.target" => &["quality"],
         "strategy.generalRules" | "strategy.categoryRules" | "strategy.rewriteRules" => {
             &["rewrite_plan", "rewrite_output", "quality"]
@@ -1171,9 +1198,7 @@ mod tests {
             expected_revision: settings.revision,
             base_json: settings.base_json,
             ai_json: settings.ai_json,
-            strategy_json:
-                r#"{"minSceneExpansionCharacters":150,"maxSceneExpansionCharacters":700}"#
-                    .to_owned(),
+            strategy_json: r#"{"minSceneExpansionCharacters":150,"maxSceneExpansionCharacters":700,"rewriteAllocationMode":"model"}"#.to_owned(),
             config_json: settings.config_json,
         };
         let preview = service.preview(project.id, &payload).unwrap();
@@ -1189,17 +1214,18 @@ mod tests {
             r#"{"maxSceneExpansionCharacters":149}"#,
             r#"{"maxSceneExpansionCharacters":700.5}"#,
             r#"{"maxSceneExpansionCharacters":-1}"#,
+            r#"{"rewriteAllocationMode":"random"}"#,
         ] {
             payload.strategy_json = invalid.to_owned();
             assert!(service.preview(project.id, &payload).is_err());
         }
-        payload.strategy_json =
-            r#"{"minSceneExpansionCharacters":0,"maxSceneExpansionCharacters":0}"#.to_owned();
+        payload.strategy_json = r#"{"minSceneExpansionCharacters":0,"maxSceneExpansionCharacters":0,"rewriteAllocationMode":"model"}"#.to_owned();
         service.save(project.id, &payload).unwrap();
         let saved: Value =
             serde_json::from_str(&service.get(project.id).unwrap().strategy_json).unwrap();
         assert_eq!(saved["minSceneExpansionCharacters"], 0);
         assert_eq!(saved["maxSceneExpansionCharacters"], 0);
+        assert_eq!(saved["rewriteAllocationMode"], "model");
     }
 
     #[test]
@@ -1208,6 +1234,10 @@ mod tests {
             ("base.timeout", Vec::<&str>::new()),
             ("base.concurrency", Vec::<&str>::new()),
             ("strategy.targetCharacters", vec!["rewrite_plan", "quality"]),
+            (
+                "strategy.rewriteAllocationMode",
+                vec!["rewrite_plan", "quality"],
+            ),
             (
                 "strategy.minSceneExpansionCharacters",
                 vec!["rewrite_plan", "quality"],

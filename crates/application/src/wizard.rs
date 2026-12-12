@@ -111,6 +111,7 @@ impl ProjectWizardService {
             min_scene_expansion_characters: renovel_domain::default_min_scene_expansion_characters(
             ),
             max_scene_expansion_characters: 0,
+            rewrite_allocation_mode: renovel_domain::RewriteAllocationMode::Proportional,
             idempotency_key: String::new(),
             created_at: 0,
             updated_at: 0,
@@ -394,6 +395,7 @@ impl ProjectWizardService {
             "targetCharacters": effective.target_characters,
             "minSceneExpansionCharacters": effective.min_scene_expansion_characters,
             "maxSceneExpansionCharacters": effective.max_scene_expansion_characters,
+            "rewriteAllocationMode": effective.rewrite_allocation_mode.as_str(),
             "sourceRevision": source_revision,
             "splitRevision": split_revision,
             // Keep modelId as the legacy alias for the rewrite role.  The
@@ -776,6 +778,7 @@ mod tests {
         );
         let snapshot_config: serde_json::Value =
             serde_json::from_str(&created.snapshot.config_json).expect("snapshot config");
+        assert_eq!(snapshot_config["rewriteAllocationMode"], "proportional");
         assert_eq!(snapshot_config["minSceneExpansionCharacters"], 150);
         assert_eq!(snapshot_config["maxSceneExpansionCharacters"], 700);
         assert_eq!(snapshot_config["rewriteModelId"], model.id.to_string());

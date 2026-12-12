@@ -222,6 +222,31 @@ pub struct DerivedInvalidation {
 /// references to immutable source/split/model/template revisions and the
 /// values entered in the wizard, so refreshing the UI never changes global
 /// configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewriteAllocationMode {
+    #[default]
+    Proportional,
+    Model,
+}
+
+impl RewriteAllocationMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Proportional => "proportional",
+            Self::Model => "model",
+        }
+    }
+
+    const fn legacy_snapshot_default() -> Self {
+        Self::Model
+    }
+}
+
+fn default_legacy_rewrite_allocation_mode() -> RewriteAllocationMode {
+    RewriteAllocationMode::legacy_snapshot_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectWizardDraft {
@@ -270,6 +295,8 @@ pub struct ProjectWizardDraft {
     pub min_scene_expansion_characters: i64,
     #[serde(default)]
     pub max_scene_expansion_characters: i64,
+    #[serde(default)]
+    pub rewrite_allocation_mode: RewriteAllocationMode,
     pub idempotency_key: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -812,6 +839,8 @@ pub struct RewriteBudgetSnapshot {
     pub min_scene_expansion_characters: usize,
     #[serde(default)]
     pub max_scene_expansion_characters: usize,
+    #[serde(default = "default_legacy_rewrite_allocation_mode")]
+    pub allocation_mode: RewriteAllocationMode,
     pub effective_target_delta: usize,
     pub source: String,
     pub windows: Vec<RewriteWindowBudget>,

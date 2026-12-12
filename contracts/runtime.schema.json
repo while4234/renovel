@@ -377,8 +377,9 @@
         "requestedTargetDelta": { "type": "integer", "minimum": 0 },
         "minSceneExpansionCharacters": { "type": "integer", "minimum": 0, "maximum": 20000 },
         "maxSceneExpansionCharacters": { "type": "integer", "minimum": 0, "maximum": 20000, "default": 0 },
+        "allocationMode": { "enum": ["proportional", "model"], "default": "model" },
         "effectiveTargetDelta": { "type": "integer", "minimum": 0 },
-        "source": { "enum": ["model", "single_scene", "deterministic_fallback"] },
+        "source": { "enum": ["model", "single_scene", "proportional", "deterministic_fallback"] },
         "windows": { "type": "array", "items": {
           "type": "object", "required": ["windowId", "allocatedTargetDelta", "targetDelta"],
           "properties": {

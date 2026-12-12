@@ -390,14 +390,19 @@ function parseRewriteAllocation(plan: Record<string, unknown>, windows: Record<s
   return groups;
 }
 
-function rewriteBudgetMatches(plan: Record<string, unknown>, target: number, minimum: number, maximum: number): boolean {
-  const budget = record(plan.budget);
-  return budget.version === 2 && budget.requestedTargetDelta === target && budget.minSceneExpansionCharacters === minimum && budget.maxSceneExpansionCharacters === maximum;
+function normalizeRewriteAllocationMode(value: unknown): "proportional" | "model" {
+  return value === "model" ? "model" : "proportional";
 }
 
-function readFinalRewritePlan(initial: Record<string, unknown>, payload: unknown, target: number, minimum: number, maximum: number): Record<string, unknown> {
+function rewriteBudgetMatches(plan: Record<string, unknown>, target: number, minimum: number, maximum: number, allocationMode: "proportional" | "model"): boolean {
+  const budget = record(plan.budget);
+  const storedMode = budget.allocationMode === undefined ? "model" : budget.allocationMode;
+  return budget.version === 3 && budget.requestedTargetDelta === target && budget.minSceneExpansionCharacters === minimum && budget.maxSceneExpansionCharacters === maximum && storedMode === allocationMode;
+}
+
+function readFinalRewritePlan(initial: Record<string, unknown>, payload: unknown, target: number, minimum: number, maximum: number, allocationMode: "proportional" | "model"): Record<string, unknown> {
   const plan = record(record(payload).plan);
-  if (!rewriteBudgetMatches(plan, target, minimum, maximum)) throw new Error("字数分配缺少有效的最终预算，请更新服务端后重试");
+  if (!rewriteBudgetMatches(plan, target, minimum, maximum, allocationMode)) throw new Error("字数分配缺少有效的最终预算，请更新服务端后重试");
   const initialWindows = new Map((Array.isArray(initial.windows) ? initial.windows : []).map(record).map((window) => [stringValue(window.windowId), window]));
   const windows = (Array.isArray(plan.windows) ? plan.windows : []).map(record);
   if (windows.length !== initialWindows.size || windows.some((window) => {
@@ -607,6 +612,7 @@ type ProjectSettingsPatch = {
   targetCharacters?: number;
   minSceneExpansionCharacters?: number;
   maxSceneExpansionCharacters?: number;
+  rewriteAllocationMode?: "proportional" | "model";
   autoRetryCount?: number;
   exportFormat?: "txt" | "epub";
   templateDocument?: Record<string, unknown>;
@@ -657,6 +663,7 @@ async function writeProjectSettings(
   if (Number.isFinite(patch.targetCharacters)) strategy.targetCharacters = patch.targetCharacters;
   if (patch.minSceneExpansionCharacters !== undefined) strategy.minSceneExpansionCharacters = patch.minSceneExpansionCharacters;
   if (patch.maxSceneExpansionCharacters !== undefined) strategy.maxSceneExpansionCharacters = patch.maxSceneExpansionCharacters;
+  if (patch.rewriteAllocationMode !== undefined) strategy.rewriteAllocationMode = normalizeRewriteAllocationMode(patch.rewriteAllocationMode);
   if (Number.isFinite(patch.autoRetryCount)) strategy.autoRetryCount = Math.max(0, Math.min(10, Number(patch.autoRetryCount)));
   if (Array.isArray(patch.summarySkipChapterIds)) {
     strategy.summarySkipChapterIds = [...new Set(patch.summarySkipChapterIds.map((chapterId) => stringValue(chapterId).trim()).filter(Boolean))].sort();
@@ -664,6 +671,7 @@ async function writeProjectSettings(
   if (patch.rewriteKeepOriginalChapterIds) strategy.rewriteKeepOriginalChapterIds = [...new Set(patch.rewriteKeepOriginalChapterIds)].sort();
   const config = parseJson(settings.configJson);
   if (patch.exportFormat === "txt" || patch.exportFormat === "epub") config.exportFormat = patch.exportFormat;
+  if (patch.rewriteAllocationMode !== undefined) config.rewriteAllocationMode = normalizeRewriteAllocationMode(patch.rewriteAllocationMode);
   const base = parseJson(settings.baseJson);
   if (patch.templateId?.trim()) base.templateId = patch.templateId.trim();
   if (Number.isFinite(patch.templateRevision)) base.templateRevision = patch.templateRevision;
@@ -816,6 +824,7 @@ function legacyProject(
     expandWordCount: targetCharacters,
     minSceneExpansionCharacters: numberValue(strategy.minSceneExpansionCharacters ?? effectiveConfig.minSceneExpansionCharacters, 150),
     maxSceneExpansionCharacters: numberValue(strategy.maxSceneExpansionCharacters ?? effectiveConfig.maxSceneExpansionCharacters, 0),
+    rewriteAllocationMode: normalizeRewriteAllocationMode(strategy.rewriteAllocationMode ?? effectiveConfig.rewriteAllocationMode),
     concurrency,
     bookMetadata: metadata ?? { title: stringValue(project.name), totalChapters: 0, totalWords: 0 },
     snapshot: snapshot ?? null,
@@ -1538,6 +1547,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     autoRetryCount?: number;
     maxConcurrency?: number;
     retryDelayMs?: number;
+    rewriteAllocationMode?: "proportional" | "model";
     onChapterStarted?: (chapterId: string) => void;
     onChapterSettled?: (chapterId: string) => void;
     onSlotAvailable?: () => void;
@@ -1994,6 +2004,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         targetCharacters,
         minSceneExpansionCharacters: numberValue(parsed.minSceneExpansionCharacters, -1),
         maxSceneExpansionCharacters: numberValue(parsed.maxSceneExpansionCharacters, -1),
+        rewriteAllocationMode: normalizeRewriteAllocationMode(parsed.rewriteAllocationMode),
         budgetVersion: numberValue(parsed.budgetVersion, 0),
         chapter: record(parsed.chapter),
         scenes,
@@ -6046,6 +6057,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     publishedRewriteSeen: Set<string>;
     summaryRetryDelayMs: number;
     rewriteRetryDelayMs: number;
+    rewriteAllocationMode: "proportional" | "model";
     // The automatic scheduler owns one project-local pool and accounts for
     // every summary, identification, and rewrite chapter task in it.
     rewriteConcurrency: number;
@@ -6282,6 +6294,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         ...activeTaskLog(stage, chapterId, chapterTitle),
         ...(taskId ? { taskId } : {}),
         ...(stringValue(item.status) ? { status: stringValue(item.status) as ActiveTaskLog["status"] } : {}),
+        ...(item.consumesProviderSlot === false ? { consumesProviderSlot: false } : {}),
         ...(item.visibleInTaskLog === false ? { visibleInTaskLog: false } : {}),
         ...(stringValue(item.label) ? { label: stringValue(item.label) } : {}),
       } satisfies ActiveTaskLog;
@@ -6474,9 +6487,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       snapshotConfig.rewriteModelConfig ?? snapshotConfig.modelConfig,
     ));
     let configuredConcurrency = numberValue(snapshot.concurrency, 3);
+    let configuredAllocationMode = normalizeRewriteAllocationMode(snapshotConfig.rewriteAllocationMode);
     try {
       const settings = await readProjectSettings(options.requestJson, projectId);
       const strategy = parseJson(settings.strategyJson);
+      configuredAllocationMode = normalizeRewriteAllocationMode(
+        strategy.rewriteAllocationMode ?? strategy.rewrite_allocation_mode ?? snapshotConfig.rewriteAllocationMode,
+      );
       retryCount = Math.max(0, Math.min(10, numberValue(
         strategy.autoRetryCount ?? strategy.auto_retry_count,
         retryCount,
@@ -6544,6 +6561,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       publishedRewriteSeen: new Set(),
       summaryRetryDelayMs,
       rewriteRetryDelayMs,
+      rewriteAllocationMode: configuredAllocationMode,
       rewriteConcurrency: configuredConcurrency,
       activeSummaryTaskLogs: [],
       retryReadyAt: new Map(),
@@ -6902,6 +6920,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           autoRetryCount: retryCount,
           maxConcurrency,
           retryDelayMs: execution.rewriteRetryDelayMs,
+          rewriteAllocationMode: execution.rewriteAllocationMode,
           onChapterStarted: (chapterId) => {
             // Dynamic manual requests are admitted after the initial batch
             // starts. Include them in the batch's terminal cleanup so a
@@ -7499,7 +7518,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
 
   const rewriteExecutionOptionsForProject = async (
     projectId: string,
-  ): Promise<Pick<RewriteExecution, "autoRetryCount" | "maxConcurrency" | "retryDelayMs">> => {
+  ): Promise<Pick<RewriteExecution, "autoRetryCount" | "maxConcurrency" | "retryDelayMs" | "rewriteAllocationMode">> => {
     // Independent Web reads overlap; absorb the optional settings error here
     // so it cannot become an unhandled rejection while the workspace loads.
     const webSettings = compactWebImport ? options.requestJson<{ settings?: Record<string, unknown> }>(`/api/projects/${encodeURIComponent(projectId)}/settings`).catch(() => undefined) : undefined;
@@ -7515,10 +7534,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     // This matters after a pause/restart where the immutable run snapshot is
     // intentionally still carrying the old model/template inputs.
     let settingsConcurrency = Number.NaN;
+    let rewriteAllocationMode = normalizeRewriteAllocationMode(config.rewriteAllocationMode);
     try {
       const settingsResponse = webSettings ? await webSettings : await options.requestJson<{ settings?: Record<string, unknown> }>(`/api/projects/${encodeURIComponent(projectId)}/settings`);
       const settings = record(settingsResponse?.settings);
       const strategy = parseJson(settings.strategyJson ?? settings.strategy_json);
+      rewriteAllocationMode = normalizeRewriteAllocationMode(
+        strategy.rewriteAllocationMode ?? strategy.rewrite_allocation_mode ?? config.rewriteAllocationMode,
+      );
       configuredRetryCount = Math.max(0, Math.min(10, numberValue(
         strategy.autoRetryCount ?? strategy.auto_retry_count,
         configuredRetryCount,
@@ -7531,6 +7554,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       autoRetryCount: configuredRetryCount,
       maxConcurrency: Math.max(1, Math.min(64, Number.isFinite(settingsConcurrency) ? settingsConcurrency : numberValue(snapshot.concurrency, 3))),
       retryDelayMs: retryDelayMsFromConfig(parseJson(config.rewriteModelConfig ?? config.modelConfig)),
+      rewriteAllocationMode,
     };
   };
 
@@ -7719,7 +7743,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
         if (checkpoint.chapterId !== chapterId || !["succeeded", "completed", "published", "valid", "reused"].includes(checkpoint.status)) continue;
         if (checkpoint.kind === "allocation") {
           try {
-            const finalPlan = readFinalRewritePlan({ windows }, savedAllocation, numberValue(currentBinding.targetCharacters), numberValue(currentBinding.minSceneExpansionCharacters, 150), numberValue(currentBinding.maxSceneExpansionCharacters, 0));
+            const finalPlan = readFinalRewritePlan({ windows }, savedAllocation, numberValue(currentBinding.targetCharacters), numberValue(currentBinding.minSceneExpansionCharacters, 150), numberValue(currentBinding.maxSceneExpansionCharacters, 0), normalizeRewriteAllocationMode(currentBinding.rewriteAllocationMode));
             // Source/split scope is fixed by the query; source-bound windows and
             // the budget policy must still agree after a model/template switch.
             attempt.plan = finalPlan;
@@ -8094,8 +8118,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
       const approved = await request<{ set?: unknown }>(`/api/summary-runs/${encodeURIComponent(stringValue(run.id))}/approved-scenes`);
       const approvedSet = record(approved.set);
       const targetCharacters = Math.max(300, Math.min(20_000, numberValue(snapshot.targetCharacters ?? snapshot.target_characters, 1000)));
-      const minSceneExpansionCharacters = numberValue(parseJson(snapshot.configJson ?? snapshot.config_json).minSceneExpansionCharacters, 150);
-      const maxSceneExpansionCharacters = numberValue(parseJson(snapshot.configJson ?? snapshot.config_json).maxSceneExpansionCharacters, 0);
+      const allocationConfig = parseJson(snapshot.configJson ?? snapshot.config_json);
+      const minSceneExpansionCharacters = numberValue(allocationConfig.minSceneExpansionCharacters, 150);
+      const maxSceneExpansionCharacters = numberValue(allocationConfig.maxSceneExpansionCharacters, 0);
+      const rewriteAllocationMode = normalizeRewriteAllocationMode(
+        execution.rewriteAllocationMode ?? allocationConfig.rewriteAllocationMode,
+      );
       // The deterministic planner returns the same id for the same source and
       // scenes. Add a run nonce before publication so a cancelled run's
       // server-side fence cannot poison the next retry of the same chapter.
@@ -8189,7 +8217,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           targetCharacters,
           minSceneExpansionCharacters,
           maxSceneExpansionCharacters,
-          budgetVersion: 2,
+          rewriteAllocationMode,
+          budgetVersion: 3,
           chapter: chapterPayload(chapter),
           scenes: chapterScenes.map((scene) => ({
             id: stringValue(scene.id),
@@ -8198,7 +8227,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           })),
         }));
         const cachedAttempt = chapterAttempts.get(chapterId);
-        if (cachedAttempt && rewriteBindingsMatch(cachedAttempt.binding, binding) && cachedAttempt.plan && rewriteBudgetMatches(cachedAttempt.plan, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters) && cachedAttempt.windows?.length) {
+        if (cachedAttempt && rewriteBindingsMatch(cachedAttempt.binding, binding) && cachedAttempt.plan && rewriteBudgetMatches(cachedAttempt.plan, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters, rewriteAllocationMode) && cachedAttempt.windows?.length) {
           cachedAttempt.binding = binding;
           cachedAttempt.generationContext = generationContext;
           cachedAttempt.sceneGenerationContexts ??= new Map();
@@ -8292,7 +8321,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           retryCounts: reusableAttempt
             ? (reusableAttempt.retryCounts ?? new Map())
             : new Map(),
-          ...(reusableAttempt?.allocationGroups && rewriteBindingsMatch(reusableAttempt.binding, binding) && rewriteBudgetMatches(record(reusableAttempt.plan), targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters)
+          ...(reusableAttempt?.allocationGroups && rewriteBindingsMatch(reusableAttempt.binding, binding) && rewriteBudgetMatches(record(reusableAttempt.plan), targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters, rewriteAllocationMode)
             ? { allocationGroups: reusableAttempt.allocationGroups, plan: reusableAttempt.plan, windows: reusableAttempt.windows }
             : {}),
         });
@@ -8506,13 +8535,14 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             // plan remains the publication contract; provider output never
             // receives authority over coordinates or source text.
             let allocationGroups = attempt.allocationGroups ?? defaultRewriteAllocation(childPlan, job.windows);
-            if (!attempt.allocationGroups || !rewriteBudgetMatches(childPlan, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters)) {
+            if (!attempt.allocationGroups || !rewriteBudgetMatches(childPlan, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters, rewriteAllocationMode)) {
               const allocationPlanId = `${childPlanId}:allocation`;
               execution.planIds.add(allocationPlanId);
-              setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "queued");
+              const allocationNeedsModel = rewriteAllocationMode === "model" && job.windows.length > 1;
+              setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "queued", "", allocationNeedsModel, true);
               emitProgress();
               let allocationAdmittedAt = 0;
-              const allocateRequest: typeof rewriteModelRequest = job.windows.length > 1 ? rewriteModelRequest : async (operation, onAdmitted, onReleased) => {
+              const allocateRequest: typeof rewriteModelRequest = allocationNeedsModel ? rewriteModelRequest : async (operation, onAdmitted, onReleased) => {
                 onAdmitted?.();
                 try { return await operation(); } finally { onReleased?.(); }
               };
@@ -8536,7 +8566,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                       ),
                       () => {
                         allocationAdmittedAt = Date.now();
-                        setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "running", "", job.windows.length > 1);
+                        setRewriteTaskLog(job.chapterId, job.title, "allocation", "字数分配", "running", "", allocationNeedsModel, true);
                         emitProgress();
                       },
                       () => {
@@ -8549,7 +8579,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
                         emitProgress();
                       },
                     );
-                    childPlan = readFinalRewritePlan(childPlan, allocation, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters);
+                    childPlan = readFinalRewritePlan(childPlan, allocation, targetCharacters, minSceneExpansionCharacters, maxSceneExpansionCharacters, rewriteAllocationMode);
                     childPlanId = stringValue(childPlan.planId);
                     execution.planIds.add(childPlanId);
                     chapterTarget = numberValue(childPlan.totalTargetDelta);
@@ -8590,7 +8620,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             attempt.windows = job.windows;
             attempt.sceneBudgets ??= new Map();
             const budgetSnapshot = record(childPlan.budget);
-            const budgetLabel = `原计划 ${targetCharacters} 字／调整后 ${chapterTarget} 字${budgetSnapshot.source === "deterministic_fallback" ? " · 本地回退分配" : ""}`;
+            const allocationModeLabel = budgetSnapshot.allocationMode === "model" ? "模型分配" : "按原文比例";
+            const budgetLabel = `原计划 ${targetCharacters} 字／调整后 ${chapterTarget} 字 · ${allocationModeLabel}${budgetSnapshot.source === "deterministic_fallback" ? " · 本地回退分配" : ""}`;
             setRewriteTaskLog(job.chapterId, job.title, "allocation", `字数分配 · ${budgetLabel}`, "completed");
             projectOutcomes.set(job.chapterId, { status: "running", chapterTitle: job.title, targetCharacters: chapterTarget, windowCount, budget: budgetSnapshot });
             executionEmit("pipeline-chapter-status", { projectId, chapterId: job.chapterId, stage: 4, status: "running", targetCharacters: chapterTarget, budget: budgetSnapshot });
@@ -9005,7 +9036,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
   const executeRewrite = async (
     projectId: string,
     chapterIds?: Set<string>,
-    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency" | "retryDelayMs" | "onChapterStarted" | "onChapterSettled" | "onSlotAvailable" | "waitForSlot" | "pendingChapters" | "pendingPriorities" | "forceChapterIds" | "rewritePriority" | "taskLogs" | "onWorkAvailable" | "waitForWork" | "acceptingWork" | "modelRequest"> = {},
+    executionOptions: Pick<RewriteExecution, "automatic" | "autoRetryCount" | "maxConcurrency" | "retryDelayMs" | "rewriteAllocationMode" | "onChapterStarted" | "onChapterSettled" | "onSlotAvailable" | "waitForSlot" | "pendingChapters" | "pendingPriorities" | "forceChapterIds" | "rewritePriority" | "taskLogs" | "onWorkAvailable" | "waitForWork" | "acceptingWork" | "modelRequest"> = {},
   ): Promise<boolean> => {
     const existing = rewriteExecutions.get(projectId);
     if (existing) return false;

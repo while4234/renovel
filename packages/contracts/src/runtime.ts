@@ -266,6 +266,7 @@ export interface RewriteBudgetSnapshot {
   requestedTargetDelta: number;
   minSceneExpansionCharacters: number;
   maxSceneExpansionCharacters?: number;
+  allocationMode?: "proportional" | "model";
   effectiveTargetDelta: number;
   source: string;
   windows: Array<{ windowId: string; allocatedTargetDelta: number; targetDelta: number }>;

@@ -1417,7 +1417,9 @@ async fn allocate_rewrite(
     }
     let allocation_mode = match runtime_core::rewrite_allocation_mode(&snapshot.config_json) {
         Ok(mode) => mode,
-        Err(error) => return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response(),
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+        }
     };
     if request.plan.windows.len() <= 1
         || allocation_mode == renovel_domain::RewriteAllocationMode::Proportional
@@ -1427,9 +1429,35 @@ async fn allocate_rewrite(
         } else {
             "proportional"
         };
+        let groups = if allocation_mode == renovel_domain::RewriteAllocationMode::Proportional {
+            let allocations = match runtime_core::proportional_rewrite_allocations(&request.plan) {
+                Ok(allocations) => allocations,
+                Err(error) => {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({"error": error})),
+                    )
+                        .into_response();
+                }
+            };
+            request
+                .plan
+                .windows
+                .iter()
+                .map(|window| RewriteAllocationGroup {
+                    window_ids: vec![window.window_id.clone()],
+                    budgets: vec![RewriteAllocationBudget {
+                        window_id: window.window_id.clone(),
+                        target_delta: allocations[&window.window_id],
+                    }],
+                })
+                .collect()
+        } else {
+            default_rewrite_allocation(&request.plan)
+        };
         return finalized_allocation_response(
             &request.plan,
-            default_rewrite_allocation(&request.plan),
+            groups,
             &snapshot,
             source,
             allocation_mode,
@@ -9103,6 +9131,7 @@ mod tests {
                 requested_target_delta: 1000,
                 min_scene_expansion_characters: 150,
                 max_scene_expansion_characters: 0,
+                allocation_mode: renovel_domain::RewriteAllocationMode::Model,
                 effective_target_delta: 1500,
                 source: "model".to_owned(),
                 windows: vec![],
@@ -12003,6 +12032,7 @@ mod tests {
         plan.total_target_delta = 1000;
         for (index, window) in plan.windows.iter_mut().enumerate() {
             window.target_delta = [100, 900][index];
+            window.weight = [1, 3][index];
             window.start_byte = index * 12;
             window.end_byte = index * 12 + 12;
             window
@@ -12036,9 +12066,8 @@ mod tests {
     }
 
     /// The e2957ec golden messages omit the chapter-wide identification list as of 1.0.0.
-    /// Exercise the real HTTP provider transport, including template loading,
-    /// allocation and generation, rather than just comparing helper strings.
-    /// Both zero disables the clamps, not the new model-allocation algorithm.
+    /// Exercise the real HTTP provider transport, including allocation-mode
+    /// selection and generation, rather than just comparing helper strings.
     #[tokio::test]
     async fn scene_limits_preserve_legacy_generation_rules_on_the_provider_wire() {
         use std::sync::Mutex;
@@ -12108,14 +12137,51 @@ mod tests {
         })).await;
         let baseline: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("rewrite_legacy_prompt_fixture.json")).unwrap();
-        for (minimum, maximum, expected, source_name, allocation_calls) in [
-            (0, 0, [800, 200], "model", 1),
-            (150, 700, [700, 200], "model", 1),
-            (150, 0, [800, 200], "model", 1),
+        for (minimum, maximum, mode, expected, source_name, allocation_calls) in [
+            (
+                0,
+                0,
+                renovel_domain::RewriteAllocationMode::Model,
+                [800, 200],
+                "model",
+                1,
+            ),
+            (
+                150,
+                700,
+                renovel_domain::RewriteAllocationMode::Model,
+                [700, 200],
+                "model",
+                1,
+            ),
+            (
+                150,
+                0,
+                renovel_domain::RewriteAllocationMode::Model,
+                [800, 200],
+                "model",
+                1,
+            ),
+            (
+                0,
+                0,
+                renovel_domain::RewriteAllocationMode::Proportional,
+                [251, 749],
+                "proportional",
+                0,
+            ),
+            (
+                700,
+                0,
+                renovel_domain::RewriteAllocationMode::Proportional,
+                [700, 749],
+                "proportional",
+                0,
+            ),
         ] {
             requests.lock().unwrap().clear();
             let mut draft = runtime_core::ProjectWizardService::default_draft(uuid::Uuid::new_v4());
-            draft.project_name = format!("Compatibility {minimum}/{maximum}");
+            draft.project_name = format!("Compatibility {minimum}/{maximum}/{}", mode.as_str());
             draft.step = 6;
             draft.source_id = Some(source.id);
             draft.source_revision = Some(1);
@@ -12126,6 +12192,7 @@ mod tests {
             draft.target_characters = 1000;
             draft.min_scene_expansion_characters = minimum;
             draft.max_scene_expansion_characters = maximum;
+            draft.rewrite_allocation_mode = mode;
             let created = budget_test_post(
                 &app,
                 "/api/project-wizard/create",
@@ -12141,12 +12208,15 @@ mod tests {
                 "plan":compatibility_plan(),"chapters":chapters
             })).await;
             assert_eq!(allocation["budget"]["source"], source_name);
+            assert_eq!(allocation["budget"]["allocationMode"], mode.as_str());
             assert_eq!(requests.lock().unwrap().len(), allocation_calls);
-            assert!(
-                requests.lock().unwrap()[0]
-                    .to_string()
-                    .contains("C_IDENTIFICATION_ONLY")
-            );
+            if allocation_calls > 0 {
+                assert!(
+                    requests.lock().unwrap()[0]
+                        .to_string()
+                        .contains("C_IDENTIFICATION_ONLY")
+                );
+            }
             for (index, target) in expected.iter().enumerate() {
                 let mut plan = allocation["plan"].clone();
                 plan["windows"] = json!([plan["windows"][index].clone()]);

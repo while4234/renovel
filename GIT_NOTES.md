@@ -2465,3 +2465,19 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows 2.3.4 便携程序已使用现有用户数据启动并重开，14 个项目仍可见；截图 `.codex/acceptance-image/20261212-v2.3.4-rewrite-quality/windows-1282x802-launch.jpg`。按用户要求未运行 NSIS 安装程序。便携程序 SHA-256 `1e326bfc4f3d7f1c4574c491227b1b740158a4af75ff6d7e6967b82c2ed76ecd`，NSIS SHA-256 `5be8a450a1f7167d9037dd38c451d97ca1fbed7eb9d54f9cd53c174741eb3bd5`。
 - Android 正式 LITE APK 已构建并验签，SHA-256 `c2e3dcdfbb626e0c4aa07a8573e5534f8ab860d0a56a82bdf202d7d62cf84b1`。另用停用语音的验收 APK 安装进入工作台，SHA-256 `01906025c54d1f025e92eda4b22956f3f2e1b94e19aec38b2e5deaab9eca4a30`。生产运行、语音和手机业务仍由用户验收。
 - Web 服务及 UI 已部署，环回、固定局域网和 HTTPS 登录入口均通过校验，服务 SHA-256 `6f78e0ba9861bbc356b52a39cb1e1d7e08cd799d142a8c55334df589bedb5ba4`。认证 Web 在 `女生宿舍` 第五页仅发出两次手动请求后回到空闲，观察到失败数由 0 变 1、字数不足由 7 变 6。页面内容涉及学生/宿舍和明确性描写，年龄无法核实，因此停止后续模型请求。十章实际验收未通过，用户确认静态验证足以继续代码交付，回执见 `.codex/acceptance-image/20261212-v2.3.4-rewrite-quality/web-deployment.json`。按用户要求未安装 NSIS。源推送和双源发布结果待补记。
+
+## 2026-12-12 — D 盘项目构建缓存与验收备份清理
+
+- 清理 `target/debug`、Android/iOS Cargo 构建目录、旧验收批次中的 target/runner 输出与重复可执行文件，保留 `target/release` 和 `target/sherpa-onnx-prebuilt`。另删除旧验收批次中的 91 个数据库快照及明确标记的历史备份目录。
+- 清理前 D 盘可用空间约 49.6 GiB，清理后约 243.0 GiB，按前后空闲字节数净增 207,669,850,112 字节（约 193.45 GiB）。清理后项目目录按文件长度统计约 76.95 GiB。
+- 保留 `.renovel-data`、语音模型、Android AVD、工具链、Web 部署、当前验收截图和正式包目录。`target/release/renovel-native.exe` SHA-256 仍为 `1e326bfc4f3d7f1c4574c491227b1b740158a4af75ff6d7e6967b82c2ed76ecd`。
+- 在 `AGENTS.md` 记录每轮验收后清理规则，并扩展 `scripts/acceptance-cleanup.ps1`。执行 `-Apply -PruneBuildOutputs -PruneAcceptanceDatabases -PruneLegacyBackups` 后再次预览为 0 个候选项。
+
+## 2026-12-12 — 2.3.5 按原文比例分配字数
+
+- 新增 proportional/model 字数分配模式。新项目和缺少模式字段的已有项目默认按原文片段字数比例分配，不调用字数分配模型；模型分配仍可在向导和项目设置中选择。最低字数和最高字数约束沿用现有预算 finalize 流程，预算快照记录模式，历史快照兼容按 model 读取。
+- 本地静态回归 `npm.cmd run check:ci` 通过；比例权重、最小字数、设置持久化、旧预算兼容及服务端 provider 调用数均有测试。`git diff --check` 通过。2.3.5 严格包检查与 `release:package` 通过。
+- Windows 2.3.5 正式包已构建。便携程序 SHA-256 `fb55838a015d2759fb69d35d2857b7b34ca13d94d2e6427f9f023da7df1291a0`，NSIS SHA-256 `a9b9f1efb065f3057dbe379e6d14f07fb0b260b7a4c28ce128d89dc8c13c40d2`。用户确认电脑端功能测试成功，按要求未安装 NSIS 包，也未重复桌面验收。
+- Android 2.3.5 正式轻量 APK SHA-256 `165577171f64fd9e4219dc9d638fe52c515f658b37d32eafd2fa113569b11eba`，已构建并验签。停用语音的 UI 验收 APK 仅用于隔离模拟器布局截图，不得发布。
+- 本地 Web UI 显示认证登录页，尚未登录；局域网 API 端口 4317 被现有服务占用，未完成认证 Web 检查或部署。
+- 发布回执缺少 Windows 升级验收。按用户明确要求未安装 Windows 包，不能将未执行的升级检查标记为通过。双源安装包尚未发布。源码提交及远端精确提交 CI 待记录。

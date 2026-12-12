@@ -13094,6 +13094,7 @@ mod tests {
                 requested_target_delta: 300,
                 min_scene_expansion_characters: 500,
                 max_scene_expansion_characters: 0,
+                allocation_mode: renovel_domain::RewriteAllocationMode::Model,
                 effective_target_delta: 500,
                 source: "single_scene".to_owned(),
                 windows: vec![renovel_domain::RewriteWindowBudget {

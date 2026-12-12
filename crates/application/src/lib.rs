@@ -48,8 +48,9 @@ pub use rewrite::{
 pub use rewrite_plan::{RewritePlanError, RewritePlanService, build_rewrite_plan};
 mod rewrite_budget;
 pub use rewrite_budget::{
-    REWRITE_BUDGET_VERSION, finalize_rewrite_budget, max_scene_expansion_characters,
-    min_scene_expansion_characters, validate_scene_expansion_limits,
+    REWRITE_BUDGET_VERSION, finalize_rewrite_budget, finalize_rewrite_budget_with_mode,
+    max_scene_expansion_characters, min_scene_expansion_characters,
+    proportional_rewrite_allocations, rewrite_allocation_mode, validate_scene_expansion_limits,
 };
 pub use rewrite_quality::{
     ChapterExecutionStatus, ChapterRetryState, DEFAULT_TOLERANCE_PERCENT,

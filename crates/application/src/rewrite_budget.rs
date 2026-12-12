@@ -2,10 +2,80 @@
 
 use std::collections::BTreeMap;
 
-use renovel_domain::{RewriteBudgetSnapshot, RewritePlan, RewriteWindowBudget};
+use renovel_domain::{
+    RewriteAllocationMode, RewriteBudgetSnapshot, RewritePlan, RewriteWindowBudget,
+};
 use sha2::{Digest, Sha256};
 
-pub const REWRITE_BUDGET_VERSION: u8 = 2;
+pub const REWRITE_BUDGET_VERSION: u8 = 3;
+
+pub fn rewrite_allocation_mode(config_json: &str) -> Result<RewriteAllocationMode, String> {
+    let config: serde_json::Value = serde_json::from_str(config_json)
+        .map_err(|error| format!("invalid project configuration: {error}"))?;
+    let Some(value) = config
+        .get("rewriteAllocationMode")
+        .or_else(|| config.get("rewrite_allocation_mode"))
+    else {
+        return Ok(RewriteAllocationMode::Proportional);
+    };
+    serde_json::from_value(value.clone())
+        .map_err(|_| "字数分配模式必须为 proportional 或 model".to_owned())
+}
+
+pub fn proportional_rewrite_allocations(
+    plan: &RewritePlan,
+) -> Result<BTreeMap<String, usize>, String> {
+    let requested = plan
+        .budget
+        .as_ref()
+        .map_or(plan.target_delta, |budget| budget.requested_target_delta);
+    if plan.windows.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let total_weight = plan
+        .windows
+        .iter()
+        .try_fold(0u128, |total, window| {
+            total.checked_add(window.weight as u128)
+        })
+        .ok_or_else(|| "proportional allocation weight overflow".to_owned())?;
+    if total_weight == 0 {
+        return Err("approved ranges contain no non-whitespace text".to_owned());
+    }
+
+    let minimum = usize::from(requested >= plan.windows.len());
+    let distributable = requested - minimum * plan.windows.len();
+    let mut allocated = 0usize;
+    let mut values = Vec::with_capacity(plan.windows.len());
+    let mut remainders = Vec::with_capacity(plan.windows.len());
+    for (index, window) in plan.windows.iter().enumerate() {
+        let numerator = (distributable as u128)
+            .checked_mul(window.weight as u128)
+            .ok_or_else(|| "proportional allocation total overflow".to_owned())?;
+        let proportional = (numerator / total_weight) as usize;
+        allocated = allocated
+            .checked_add(proportional)
+            .ok_or_else(|| "proportional allocation total overflow".to_owned())?;
+        values.push(proportional + minimum);
+        remainders.push((numerator % total_weight, index));
+    }
+    let remaining = distributable
+        .checked_sub(allocated)
+        .ok_or_else(|| "proportional allocation total overflow".to_owned())?;
+    remainders.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    for (_, index) in remainders.into_iter().take(remaining) {
+        values[index] += 1;
+    }
+    if values.iter().sum::<usize>() != requested {
+        return Err("proportional allocation total overflow".to_owned());
+    }
+    Ok(plan
+        .windows
+        .iter()
+        .zip(values)
+        .map(|(window, target)| (window.window_id.clone(), target))
+        .collect())
+}
 
 pub fn max_scene_expansion_characters(config_json: &str) -> Result<usize, String> {
     let config: serde_json::Value = serde_json::from_str(config_json)
@@ -49,6 +119,26 @@ pub fn finalize_rewrite_budget(
     minimum: usize,
     maximum: usize,
     source: &str,
+    max_output_tokens: usize,
+) -> Result<RewritePlan, String> {
+    finalize_rewrite_budget_with_mode(
+        plan,
+        allocations,
+        minimum,
+        maximum,
+        source,
+        RewriteAllocationMode::Model,
+        max_output_tokens,
+    )
+}
+
+pub fn finalize_rewrite_budget_with_mode(
+    plan: &RewritePlan,
+    allocations: &BTreeMap<String, usize>,
+    minimum: usize,
+    maximum: usize,
+    source: &str,
+    allocation_mode: RewriteAllocationMode,
     max_output_tokens: usize,
 ) -> Result<RewritePlan, String> {
     validate_scene_expansion_limits(minimum, maximum)?;
@@ -105,6 +195,7 @@ pub fn finalize_rewrite_budget(
         requested_target_delta: requested,
         min_scene_expansion_characters: minimum,
         max_scene_expansion_characters: maximum,
+        allocation_mode,
         effective_target_delta: effective,
         source: source.to_owned(),
         windows,
@@ -216,6 +307,15 @@ mod tests {
     fn defaults_validation_and_capacity_are_explicit() {
         assert_eq!(min_scene_expansion_characters("{}").unwrap(), 150);
         assert_eq!(
+            rewrite_allocation_mode("{}").unwrap(),
+            RewriteAllocationMode::Proportional
+        );
+        assert_eq!(
+            rewrite_allocation_mode(r#"{"rewriteAllocationMode":"model"}"#).unwrap(),
+            RewriteAllocationMode::Model
+        );
+        assert!(rewrite_allocation_mode(r#"{"rewriteAllocationMode":"random"}"#).is_err());
+        assert_eq!(
             min_scene_expansion_characters(r#"{"minSceneExpansionCharacters":0}"#).unwrap(),
             0
         );
@@ -287,6 +387,65 @@ mod tests {
         assert_eq!(
             quality.status,
             crate::rewrite_quality::QualityStatus::Passed
+        );
+    }
+
+    #[test]
+    fn allocation_mode_is_recorded_and_legacy_budget_defaults_to_model() {
+        let (plan, allocations) = plan(&[250, 750]);
+        let proportional = finalize_rewrite_budget_with_mode(
+            &plan,
+            &allocations,
+            500,
+            0,
+            "proportional",
+            RewriteAllocationMode::Proportional,
+            12000,
+        )
+        .unwrap();
+        let budget = proportional.budget.unwrap();
+        assert_eq!(budget.allocation_mode, RewriteAllocationMode::Proportional);
+        assert_eq!(
+            budget
+                .windows
+                .iter()
+                .map(|window| window.target_delta)
+                .collect::<Vec<_>>(),
+            vec![500, 750]
+        );
+        let legacy: RewriteBudgetSnapshot = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "requestedTargetDelta": 1000,
+            "minSceneExpansionCharacters": 150,
+            "effectiveTargetDelta": 1000,
+            "source": "model",
+            "windows": []
+        }))
+        .unwrap();
+        assert_eq!(legacy.allocation_mode, RewriteAllocationMode::Model);
+    }
+
+    #[test]
+    fn proportional_allocation_uses_window_weights_and_stable_largest_remainders() {
+        let (mut plan, _) = plan(&[1, 1, 1]);
+        plan.target_delta = 10;
+        for (window, weight) in plan.windows.iter_mut().zip([1, 1, 1]) {
+            window.weight = weight;
+        }
+        let allocations = proportional_rewrite_allocations(&plan).unwrap();
+        assert_eq!(
+            allocations.values().copied().collect::<Vec<_>>(),
+            vec![4, 3, 3]
+        );
+
+        plan.target_delta = 101;
+        for (window, weight) in plan.windows.iter_mut().zip([1, 3, 2]) {
+            window.weight = weight;
+        }
+        let allocations = proportional_rewrite_allocations(&plan).unwrap();
+        assert_eq!(
+            allocations.values().copied().collect::<Vec<_>>(),
+            vec![17, 50, 34]
         );
     }
 }

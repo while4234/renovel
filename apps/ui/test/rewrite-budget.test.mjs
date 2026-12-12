@@ -5,8 +5,8 @@ import { build } from "esbuild";
 const bundled = await build({ entryPoints: [new URL("../src/workbench-bridge.ts", import.meta.url).pathname.replace(/^\/(\w:)/, "$1")], bundle: true, format: "esm", platform: "node", write: false });
 const { createWorkbenchBridge } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`);
 
-function fixture(raw, initialMinimum = 150, initialMaximum = 0) {
-  let minimum = initialMinimum, maximum = initialMaximum, allocations = 0, failWindow = -1;
+function fixture(raw, initialMinimum = 150, initialMaximum = 0, initialMode = "proportional") {
+  let minimum = initialMinimum, maximum = initialMaximum, allocationMode = initialMode, allocations = 0, failWindow = -1;
   const calls = [], publications = [], checkpoints = new Map(), events = [];
   const total = raw.reduce((sum, value) => sum + value, 0);
   const candidates = raw.map((_, i) => ({ id: `scene-${i}`, chapterId: "chapter", reviewRequired: false, source: { categoryId: "scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文", endQuote: "原文" } }));
@@ -16,10 +16,10 @@ function fixture(raw, initialMinimum = 150, initialMaximum = 0) {
     const method = init.method ?? "GET", body = init.body ? JSON.parse(init.body) : {};
     if (url.includes("/execution/recover")) return { recovered: 0 };
     if (url === "/api/models") return { models: [] };
-    if (url.endsWith("/settings")) return { settings: { revision: 1, baseJson: "{}", aiJson: "{}", strategyJson: JSON.stringify({ minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: maximum }), configJson: "{}" } };
+    if (url.endsWith("/settings")) return { settings: { revision: 1, baseJson: "{}", aiJson: "{}", strategyJson: JSON.stringify({ minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: maximum, rewriteAllocationMode: allocationMode }), configJson: "{}" } };
     if (url.includes("/workspace")) return {
       project: { id: "project", name: "预算验收", status: "pending", currentStage: 4 },
-      snapshot: { targetCharacters: total, concurrency: 3, mode: "semi_automatic", configJson: JSON.stringify({ autoRetryCount: 0, minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: maximum }) },
+      snapshot: { targetCharacters: total, concurrency: 3, mode: "semi_automatic", configJson: JSON.stringify({ autoRetryCount: 0, minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: maximum, rewriteAllocationMode: allocationMode }) },
       source: { id: "source", revision: 1, hash: "source" }, split: { revision: 1 }, summaryRun: run,
       chapters: [{ id: "chapter", title: "预算章节", text: "原文".repeat(4000), order: 0, needsRewrite: true, summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: '{"plot":"neutral"}', identificationJson: JSON.stringify({ scenes: candidates }) }, rewriteReason: { scenes: candidates } }],
     };
@@ -31,7 +31,7 @@ function fixture(raw, initialMinimum = 150, initialMaximum = 0) {
       allocations++;
       const finalWindows = windows.map(window => ({ ...window, targetDelta: Math.min(Math.max(window.targetDelta, minimum), maximum || Infinity) }));
       const effective = finalWindows.reduce((sum, window) => sum + window.targetDelta, 0);
-      const budget = { version: 2, source: raw.length === 1 ? "single_scene" : "model", requestedTargetDelta: total, minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: maximum, effectiveTargetDelta: effective, windows: finalWindows.map((window, i) => ({ windowId: window.windowId, allocatedTargetDelta: raw[i], targetDelta: window.targetDelta })) };
+      const budget = { version: 3, source: raw.length === 1 ? "single_scene" : allocationMode === "model" ? "model" : "proportional", allocationMode, requestedTargetDelta: total, minSceneExpansionCharacters: minimum, maxSceneExpansionCharacters: maximum, effectiveTargetDelta: effective, windows: finalWindows.map((window, i) => ({ windowId: window.windowId, allocatedTargetDelta: raw[i], targetDelta: window.targetDelta })) };
       return { plan: { ...body.plan, windows: finalWindows, targetDelta: effective, totalTargetDelta: effective, budget }, budget, groups: finalWindows.map(window => ({ windowIds: [window.windowId], budgets: [{ windowId: window.windowId, targetDelta: window.targetDelta }] })) };
     }
     if (url === "/api/rewrite/generate") {
@@ -57,6 +57,8 @@ function fixture(raw, initialMinimum = 150, initialMaximum = 0) {
     get allocations() { return allocations; },
     set minimum(value) { minimum = value; },
     set maximum(value) { maximum = value; },
+    set allocationMode(value) { allocationMode = value; },
+    get allocationMode() { return allocationMode; },
     set failWindow(value) { failWindow = value; },
     bridge: () => createWorkbenchBridge({ requestJson, authFetch: async () => { throw Error("unexpected transport"); }, iframe: () => ({ contentWindow: { postMessage: event => events.push(event) } }) }),
   };
@@ -122,5 +124,22 @@ test("cold resume after a ceiling change reuses only unchanged successful budget
     assert.deepEqual([0, 1, 2].map(i => state.calls.filter(plan => plan.windows[0].windowId === `window-${i}`).length), [2, 1, 2]);
     assert.equal(state.publications[0].plan.totalTargetDelta, 1300);
     assert.equal(state.checkpoints.get("scene:window-0").generationContext.targetDelta, 600);
+  } finally { globalThis.window = previous; }
+});
+
+test("switching allocation mode recalculates budgets and reuses scenes whose final targets stay equal", async () => {
+  const previous = globalThis.window;
+  globalThis.window = { location: { origin: "http://renovel.test" } };
+  try {
+    const state = fixture([250, 250], 0, 0, "proportional");
+    await state.bridge().invoke("start_rewrite_stage", { projectId: "project" });
+    assert.equal(state.allocations, 1);
+    assert.equal(state.calls.length, 2);
+    state.allocationMode = "model";
+    await state.bridge().invoke("start_rewrite_stage", { projectId: "project" });
+    assert.equal(state.allocations, 2, "mode changes invalidate the allocation snapshot");
+    assert.equal(state.calls.length, 2, "matching final budgets retain successful scene output");
+    const allocationLogs = state.events.flatMap(event => event.payload?.activeTaskLogs ?? []).filter(task => task.taskId === "allocation");
+    assert.ok(allocationLogs.some(task => task.consumesProviderSlot === false));
   } finally { globalThis.window = previous; }
 });
