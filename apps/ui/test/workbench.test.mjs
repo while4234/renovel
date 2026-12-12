@@ -19,6 +19,56 @@ test("legacy Workbench cache versions replace existing query values without dupl
     versionAssetReferences(`"assets/${asset}","${asset}?v=2.3.7"`, asset, "2.3.7"),
     `"assets/${asset}?v=2.3.7","${asset}?v=2.3.7"`,
   );
+  const wizard = "Wizard-DMWAeO_F.js";
+  assert.equal(
+    versionAssetReferences(`"${wizard}?web-txt=revision-2"`, wizard, "2.3.8-web1"),
+    `"${wizard}?web-txt=revision-2"`,
+  );
+  assert.equal(
+    versionAssetReferences(`"${wizard}?v=2.3.7-web1"`, wizard, "2.3.8-web1"),
+    `"${wizard}?v=2.3.8-web1"`,
+  );
+});
+
+test("legacy Web iframe refreshes a stale host bridge before saving allocation mode", async () => {
+  const frontend = await read("apps/ui/src/workbench-frontend.tsx");
+  const webImport = await read("apps/ui/public/workbench/web-import.js");
+  const workbenchIndex = await read("apps/ui/public/workbench/index.html");
+  assert.match(frontend, /Object\.defineProperty\(bridgeRef\.current, "allocationModeBridgeVersion", \{ value: 1 \}\)/);
+  assert.match(webImport, /hostBridge\.allocationModeBridgeVersion !== 1/);
+  assert.match(webImport, /window\.parent\.location\.reload\(\)/);
+  assert.match(webImport, /window\.parent\.sessionStorage\.getItem\(hostVersionRefreshKey\) !== "1"/);
+  assert.match(workbenchIndex, /web-import\.js\?v=2\.3\.8-web1/);
+
+  const run = (bridgeVersion, refreshAttempted, native = false) => {
+    let reloads = 0;
+    const values = new Map(refreshAttempted ? [["renovel-workbench-host-allocation-mode-v1", "1"]] : []);
+    const parent = {
+      __RENOVEL_WORKBENCH__: bridgeVersion === null ? undefined : { allocationModeBridgeVersion: bridgeVersion },
+      __TAURI_INTERNALS__: native ? {} : undefined,
+      location: { reload: () => { reloads += 1; } },
+      sessionStorage: {
+        getItem: key => values.get(key) ?? null,
+        setItem: (key, value) => values.set(key, value),
+        removeItem: key => values.delete(key),
+      },
+    };
+    const appended = [];
+    runInNewContext(webImport, {
+      window: { parent },
+      document: { createElement: () => ({ set type(value) {}, set textContent(value) { this.text = value; } }), head: { appendChild: value => appended.push(value) } },
+      JSON,
+    });
+    return { reloads, appended: appended.length, values };
+  };
+
+  const staleHost = run(0, false);
+  assert.equal(staleHost.reloads, 1);
+  assert.equal(staleHost.appended, 0);
+  assert.equal(staleHost.values.get("renovel-workbench-host-allocation-mode-v1"), "1");
+  assert.deepEqual(run(1, false), { reloads: 0, appended: 1, values: new Map() });
+  assert.equal(run(0, true).reloads, 0);
+  assert.equal(run(0, false, true).reloads, 0);
 });
 
 test("long text workbench keeps the five source-bound stages and both retry lanes", async () => {
@@ -877,6 +927,25 @@ test("allocation mode is visible and persisted in legacy desktop, Web, and Andro
   assert.match(bridge, /rewriteAllocationMode: normalizeRewriteAllocationMode\(data\.rewriteAllocationMode\)/);
   assert.match(bridge, /rewriteAllocationMode: data\.rewriteAllocationMode === undefined \? undefined : normalizeRewriteAllocationMode\(data\.rewriteAllocationMode\)/);
   assert.match(patchScript, /data-renovel-allocation-mode/);
+});
+
+test("processing mode can be changed in modern and shared project settings", async () => {
+  const app = await read("apps/ui/src/App.tsx");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  const dialog = await read("apps/ui/public/workbench/assets/ProjectEditDialog-HBPVTwhR.js");
+  const modePatch = await read("scripts/patch-legacy-modes.mjs");
+  const settingsPatch = await read("scripts/patch-legacy-rewrite-budget.mjs");
+
+  assert.match(app, /<SegmentedControl label="运行模式"/);
+  assert.match(app, /processingModeChanged/);
+  assert.match(bridge, /processingMode: data\.processingMode === undefined && data\.defaultMode === undefined/);
+  assert.match(bridge, /strategy\.processingMode = normalizeProcessingMode\(patch\.processingMode\)/);
+  assert.match(bridge, /config\.processingMode = normalizeProcessingMode\(patch\.processingMode\)/);
+  assert.match(dialog, /onClick:\(\)=>!p\.value&&\(o\.defaultMode="auto"\)/);
+  assert.match(dialog, /onClick:\(\)=>!p\.value&&\(o\.defaultMode="semi-auto"\)/);
+  assert.doesNotMatch(dialog, /mode-card-sm[^\]]*disabled:!0/);
+  assert.match(modePatch, /运行期间锁定，空闲时可切换/);
+  assert.match(settingsPatch, /defaultMode:o\.defaultMode/);
 });
 
 test("legacy model management exposes one provider retry interval field", async () => {

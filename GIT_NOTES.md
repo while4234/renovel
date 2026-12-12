@@ -2499,3 +2499,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Web 已部署并重启服务。本机 `http://127.0.0.1:8790`、固定 LAN `http://192.168.1.8:8791`、公网 `https://renovel.top` 均 HTTP 200。三处 Workbench 入口均包含 `index-BgQ00rP4.js?v=2.3.7`，项目弹窗、Wizard JS/CSS、项目列表及进度 JS 五项资源 SHA-256 均与本地构建一致。
 - 认证浏览器自动填入用户提供口令后，本机和公网登录均返回 `invalid credentials`。没有试用其他口令。认证后的设置界面未能目视检查。用户要求之后测试时自动填入口令，本机仅保存 DPAPI 加密且由 Git 忽略的副本，口令值未写入仓库、日志或本记录。
 - 代码提交、`release:package`、验收回执、推送、GitHub/Gitee 稳定发布与附件验证仍待完成。发布时将 Windows 安装升级和 Android 验收按授权诚实记录为 `not_run`。
+
+## 2026-12-13 — 2.3.8 项目模式可编辑与 Web 字数分配修复
+
+- 项目设置现在可以切换自动/半自动模式。共享旧版弹窗用于 Windows、Android 和 Web；React 项目设置页也增加运行模式选择。保存写入项目策略，服务端后续执行快照与目录优先读取该值；进行中的任务继续使用原快照。
+- Web 旧版 Workbench 检测到过期宿主桥接时刷新宿主一次。静态资源版本参数升级到 `2.3.8-web1`，保留 `web-txt` 动态导入语义。
+- 回归覆盖项目设置写入、后续执行快照模式、目录模式优先级和旧版缓存桥接。`npm.cmd run check:ci` 通过，UI 412 项通过、153 项既有跳过，Skin 26 项、Rust 工作区、合约、类型检查及构建通过。`npm.cmd run release:check -- --strict` 与 `release:package` 通过。
+- Windows 2.3.8 LITE portable SHA-256 `f3137ec5efd13f9c51897baf602da356711dc648833aff6c6396418c569871d6`，NSIS SHA-256 `4fb9ef98d2468e8ad567068e77fc706a70e54ed7fd07631d2c6042c13f8e34f0`，updater signature SHA-256 `a371b027daaf20e0a09e1af7b1f78b73f10b6c87cecb735d2e301c02972973ea`。用户要求不安装 Windows 安装器、不重复桌面验收。
+- Android 2.3.8 LITE arm64 APK SHA-256 `bc2aca67788a6208cca9ff48f478bff1e5b7ece42a7a933ae5bbec1b2c80999c`，versionCode `2003008`，沿用签名证书 SHA-256 `9bd96c4a9f3540c540e7049b98f6d49dbe4644ec97f1ffc241f299074b819fb7`。按用户要求 Android 原生验收为 `not_run`。
+- Web server/UI 已部署并通过 `restart-web-deployment.ps1 -Action Start`。`http://127.0.0.1:8790`、固定 LAN `http://192.168.1.8:8791`、`https://renovel.top` 均返回 initialized login 状态。三处 2.3.8 Workbench entry、React bundle 和 legacy project settings bundle 返回 HTTP 200。浏览器停在未认证登录页，真实账号登录和认证后的项目设置未核验。
+- 回执 `.codex/acceptance-image/20261213-v2.3.8-processing-mode/acceptance-receipt.json` 记录 sourceDigest `61d577a7da7d808ac34ac7db515879bc37b9f038f8a2cf0aa6a6381e5db5787e`、Windows/Android 哈希、Windows upgrade 和 Android native `not_run`，本地 CI `passed`。源码推送、精确提交 CI 和 GitHub/Gitee 发布及附件匿名哈希验证待完成。

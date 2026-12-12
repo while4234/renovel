@@ -6,7 +6,7 @@ import { versionAssetReferences } from "./legacy-asset-cache-keys.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const workbench = path.join(root, "apps/ui/dist/workbench");
 const assets = path.join(workbench, "assets");
-const version = JSON.parse(await readFile(path.join(root, "package.json"), "utf8")).version;
+const version = `${JSON.parse(await readFile(path.join(root, "package.json"), "utf8")).version}-web1`;
 const cacheTargetPatterns = [
   /^ProjectEditDialog-[A-Za-z0-9_-]{8}\.js$/u,
   /^Wizard-[A-Za-z0-9_-]{8}\.(?:js|css)$/u,
@@ -31,9 +31,15 @@ for (const file of await filesBelow(workbench)) {
   let updated = original;
   if (path.basename(file) === "index.html") {
     updated = updated.replace(/(\/workbench\/assets\/index-[A-Za-z0-9_-]{8}\.js\?v=)[^"&]+/u, `$1${version}`);
+    updated = updated.replace(/(\/workbench\/web-import\.js\?v=)[^"&]+/u, `$1${version}`);
   }
-  for (const name of cacheTargets) {
-    updated = versionAssetReferences(updated, name, version);
+  if (path.basename(file) === "web-import.js") {
+    updated = updated.replace(/(\?web-txt=)[^"&]+/gu, `$1${version}`);
+  }
+  if (path.basename(file) !== "web-import.js") {
+    for (const name of cacheTargets) {
+      updated = versionAssetReferences(updated, name, version);
+    }
   }
   if (updated !== original) await writeFile(file, updated, "utf8");
 }

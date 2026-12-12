@@ -589,6 +589,7 @@ async function readProjectSettings(
 }
 
 type ProjectSettingsPatch = {
+  processingMode?: ProcessingMode;
   modelId?: string;
   summaryModelId?: string;
   rewriteModelId?: string;
@@ -664,6 +665,7 @@ async function writeProjectSettings(
   if (patch.minSceneExpansionCharacters !== undefined) strategy.minSceneExpansionCharacters = patch.minSceneExpansionCharacters;
   if (patch.maxSceneExpansionCharacters !== undefined) strategy.maxSceneExpansionCharacters = patch.maxSceneExpansionCharacters;
   if (patch.rewriteAllocationMode !== undefined) strategy.rewriteAllocationMode = normalizeRewriteAllocationMode(patch.rewriteAllocationMode);
+  if (patch.processingMode !== undefined) strategy.processingMode = normalizeProcessingMode(patch.processingMode);
   if (Number.isFinite(patch.autoRetryCount)) strategy.autoRetryCount = Math.max(0, Math.min(10, Number(patch.autoRetryCount)));
   if (Array.isArray(patch.summarySkipChapterIds)) {
     strategy.summarySkipChapterIds = [...new Set(patch.summarySkipChapterIds.map((chapterId) => stringValue(chapterId).trim()).filter(Boolean))].sort();
@@ -672,6 +674,10 @@ async function writeProjectSettings(
   const config = parseJson(settings.configJson);
   if (patch.exportFormat === "txt" || patch.exportFormat === "epub") config.exportFormat = patch.exportFormat;
   if (patch.rewriteAllocationMode !== undefined) config.rewriteAllocationMode = normalizeRewriteAllocationMode(patch.rewriteAllocationMode);
+  if (patch.processingMode !== undefined) {
+    config.mode = normalizeProcessingMode(patch.processingMode);
+    config.processingMode = normalizeProcessingMode(patch.processingMode);
+  }
   const base = parseJson(settings.baseJson);
   if (patch.templateId?.trim()) base.templateId = patch.templateId.trim();
   if (Number.isFinite(patch.templateRevision)) base.templateRevision = patch.templateRevision;
@@ -778,7 +784,9 @@ function legacyProject(
     numberValue(project.concurrency ?? project.maxConcurrency ?? project.max_concurrency, 1),
   );
   const processingMode = normalizeProcessingMode(
-    frozenSnapshot.mode
+    strategy.processingMode
+      ?? strategy.processing_mode
+      ?? frozenSnapshot.mode
       ?? frozenSnapshot.processingMode
       ?? frozenSnapshot.processing_mode
       ?? effectiveConfig.processingMode
@@ -3723,6 +3731,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             summaryTemplateRevision: summaryTemplateRevision || null,
             rewriteTemplateRevision: rewriteTemplateRevision || null,
             rewriteAllocationMode: normalizeRewriteAllocationMode(strategy.rewriteAllocationMode ?? strategy.rewrite_allocation_mode ?? config.rewriteAllocationMode),
+            processingMode: strategy.processingMode === "automatic" || strategy.processingMode === "semi_automatic"
+              ? strategy.processingMode
+              : null,
             exportFormat: normalizeExportFormat(config.exportFormat),
           });
         }
@@ -4068,6 +4079,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             summaryTemplateId: selectedSummaryTemplateId || undefined,
             summaryTemplateRevision: Number.isFinite(selectedSummaryTemplateRevision) ? selectedSummaryTemplateRevision : undefined,
             concurrency: numberValue(data.concurrency, NaN),
+            processingMode: data.processingMode === undefined && data.defaultMode === undefined
+              ? undefined
+              : normalizeProcessingMode(data.processingMode ?? data.defaultMode),
             targetCharacters: numberValue(data.expandWordCount, NaN),
             minSceneExpansionCharacters: data.minSceneExpansionCharacters === undefined ? undefined : numberValue(data.minSceneExpansionCharacters, NaN),
             maxSceneExpansionCharacters: data.maxSceneExpansionCharacters === undefined ? undefined : numberValue(data.maxSceneExpansionCharacters, NaN),
@@ -4092,6 +4106,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             if (settledStatus && !["paused", ...summaryTerminalStatuses].includes(settledStatus)) throw error;
             savedSettings = await writeProjectSettings(options.requestJson, projectId, settingsPatch);
           }
+          projectCatalogVersion += 1;
+          projectCatalogLoading = null;
+          readCache.invalidate();
           if (nextProjectName && nextProjectName !== currentProjectName) {
             await options.requestJson(`/api/projects/${encodeURIComponent(projectId)}`, {
               method: "PUT",

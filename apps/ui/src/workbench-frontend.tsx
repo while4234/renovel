@@ -74,6 +74,9 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
       authFetch,
       iframe: () => frameRef.current,
     });
+    if (!isNativeRuntime()) {
+      Object.defineProperty(bridgeRef.current, "allocationModeBridgeVersion", { value: 1 });
+    }
     window.__RENOVEL_WORKBENCH__ = bridgeRef.current;
   }
   const supportsWindowDrag = isNativeRuntime() && !isAndroidRuntime();

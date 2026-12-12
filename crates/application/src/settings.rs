@@ -111,6 +111,21 @@ impl SettingsService {
             insert_role_snapshot(config_object, "summary", &binding);
         }
         let strategy = parse_group("strategy", &settings.strategy_json)?;
+        if let Some(value) = strategy
+            .get("processingMode")
+            .or_else(|| strategy.get("processing_mode"))
+        {
+            let mode = value
+                .as_str()
+                .and_then(crate::wizard::normalize_processing_mode)
+                .ok_or_else(|| SettingsError::InvalidJson {
+                    group: "strategy".to_owned(),
+                    message: "processingMode must be automatic or semi_automatic".to_owned(),
+                })?;
+            snapshot.mode = mode.to_owned();
+            config_object.insert("mode".to_owned(), Value::String(mode.to_owned()));
+            config_object.insert("processingMode".to_owned(), Value::String(mode.to_owned()));
+        }
         let base = parse_group("base", &settings.base_json)?;
         if let Some(retry_count) = strategy
             .get("autoRetryCount")
@@ -471,7 +486,27 @@ impl SettingsService {
         // persisted.  The immutable creation snapshot remains untouched.
         let base = parse_group("base", &payload.base_json)?;
         let base_json = canonical_template_json(&self.storage, base)?;
-        let strategy = parse_group("strategy", &payload.strategy_json)?;
+        let mut strategy = parse_group("strategy", &payload.strategy_json)?;
+        let mut strategy_json = payload.strategy_json.clone();
+        if let Some(value) = strategy
+            .get("processingMode")
+            .or_else(|| strategy.get("processing_mode"))
+            .cloned()
+        {
+            let mode = value
+                .as_str()
+                .and_then(crate::wizard::normalize_processing_mode)
+                .ok_or_else(|| SettingsError::InvalidJson {
+                    group: "strategy".to_owned(),
+                    message: "processingMode must be automatic or semi_automatic".to_owned(),
+                })?;
+            let object = strategy
+                .as_object_mut()
+                .expect("strategy JSON is parsed as an object");
+            object.insert("processingMode".to_owned(), Value::String(mode.to_owned()));
+            object.remove("processing_mode");
+            strategy_json = strategy.to_string();
+        }
         if strategy
             .get("minSceneExpansionCharacters")
             .is_some_and(|value| !value.as_u64().is_some_and(|value| value <= 20_000))
@@ -535,7 +570,7 @@ impl SettingsService {
             expected_revision: payload.expected_revision,
             base_json,
             ai_json,
-            strategy_json: payload.strategy_json.clone(),
+            strategy_json,
             config_json: payload.config_json.clone(),
         })
     }
@@ -1042,6 +1077,7 @@ fn dependencies_for_field(field: &str) -> &'static [&'static str] {
         | "base.projectName"
         | "base.concurrency"
         | "strategy.concurrency"
+        | "strategy.processingMode"
         | "strategy.autoRetryCount"
         | "ai.timeout"
         | "ai.timeoutSeconds"
@@ -1242,6 +1278,7 @@ mod tests {
                 "strategy.minSceneExpansionCharacters",
                 vec!["rewrite_plan", "quality"],
             ),
+            ("strategy.processingMode", vec![]),
             (
                 "strategy.generalRules",
                 vec!["rewrite_plan", "rewrite_output", "quality"],
@@ -1364,7 +1401,7 @@ mod tests {
                     expected_revision: current.revision,
                     base_json: current.base_json.clone(),
                     ai_json: serde_json::to_string(&ai).expect("ai json"),
-                    strategy_json: r#"{"concurrency":3,"targetCharacters":1000}"#.to_owned(),
+                    strategy_json: r#"{"concurrency":3,"targetCharacters":1000,"processingMode":"semi_automatic"}"#.to_owned(),
                     config_json: current.config_json.clone(),
                 },
             )
@@ -1374,6 +1411,11 @@ mod tests {
         let effective = service
             .execution_snapshot(creation_snapshot.project_id)
             .expect("effective snapshot");
+        assert_eq!(effective.mode, "semi_automatic");
+        let effective_config: Value =
+            serde_json::from_str(&effective.config_json).expect("effective config");
+        assert_eq!(effective_config["mode"], "semi_automatic");
+        assert_eq!(effective_config["processingMode"], "semi_automatic");
         assert_eq!(effective.model_id, new_model.id);
         assert_eq!(effective.concurrency, 3);
         assert_eq!(effective.target_characters, 1000);
@@ -1393,7 +1435,9 @@ mod tests {
                     expected_revision: saved.revision,
                     base_json: saved.base_json.clone(),
                     ai_json: saved.ai_json.clone(),
-                    strategy_json: r#"{"concurrency":3,"targetCharacters":300}"#.to_owned(),
+                    strategy_json:
+                        r#"{"concurrency":3,"targetCharacters":300,"processingMode":"automatic"}"#
+                            .to_owned(),
                     config_json: saved.config_json.clone(),
                 },
             )
@@ -1403,6 +1447,7 @@ mod tests {
             .expect("effective lower target snapshot");
         assert_eq!(saved_lower_target.revision, saved.revision + 1);
         assert_eq!(lower_target_effective.target_characters, 300);
+        assert_eq!(lower_target_effective.mode, "automatic");
 
         // Existing runs retain their serialized creation snapshot. Changing
         // settings must never mutate the model used by an already-started run.

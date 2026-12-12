@@ -102,6 +102,9 @@ function defaultDraft(id = newId()): WizardDraft {
 function normalizeRewriteAllocationMode(value: unknown): WizardDraft["rewriteAllocationMode"] {
   return value === "model" ? "model" : "proportional";
 }
+function normalizeProcessingMode(value: unknown): WizardDraft["mode"] {
+  return value === "automatic" || value === "auto" ? "automatic" : "semi_automatic";
+}
 async function readJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(url, init);
   if (response.status === 204) return {} as T;
@@ -794,16 +797,27 @@ function ProjectSettingsPanel({ projectId }: { projectId: string }) {
   const [models, setModels] = useState<Model[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [preview, setPreview] = useState<SettingsImpactPreview | null>(null);
+  const [processingMode, setProcessingMode] = useState<WizardDraft["mode"]>("semi_automatic");
+  const [processingModeChanged, setProcessingModeChanged] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const load = async () => {
     try {
-      const [payload, modelPayload, templatePayload] = await Promise.all([
+      const [payload, modelPayload, templatePayload, projectPayload] = await Promise.all([
         requestJson<{ settings: ProjectSettings }>(`/api/projects/${projectId}/settings`),
         requestJson<{ models?: RawModel[] }>("/api/models"),
         requestJson<{ templates?: RawTemplate[] }>("/api/templates"),
+        requestJson<{ snapshot?: Record<string, unknown> }>(`/api/projects/${projectId}`),
       ]);
+      const strategy = parseConfig(payload.settings.strategyJson);
+      const snapshot = readRecord(projectPayload.snapshot);
+      const snapshotConfig = parseConfig(snapshot.configJson ?? snapshot.config_json);
+      setProcessingMode(normalizeProcessingMode(
+        strategy.processingMode ?? strategy.processing_mode
+          ?? snapshot.mode ?? snapshot.processingMode ?? snapshotConfig.processingMode ?? snapshotConfig.mode,
+      ));
+      setProcessingModeChanged(false);
       const nextModels = (modelPayload.models ?? []).map(normalizeModel);
       await hydrateNativeModelCredentials(nextModels);
       setModels(nextModels);
@@ -815,9 +829,17 @@ function ProjectSettingsPanel({ projectId }: { projectId: string }) {
   useEffect(() => { void load(); }, [projectId]);
   useEffect(() => {
     if (!settings || !draft) return;
-    const timer = window.setTimeout(() => { void requestJson<{ preview: SettingsImpactPreview }>(`/api/projects/${projectId}/settings/impact`, { method: "POST", body: JSON.stringify({ expectedRevision: settings.revision, ...draft }) }).then((payload) => setPreview(payload.preview)).catch((cause) => setError(cause instanceof Error ? cause.message : "无法预览设置影响")); }, 250);
+    const timer = window.setTimeout(() => {
+      const strategyJson = processingModeChanged
+        ? JSON.stringify({ ...parseConfig(draft.strategyJson), processingMode })
+        : draft.strategyJson;
+      void requestJson<{ preview: SettingsImpactPreview }>(`/api/projects/${projectId}/settings/impact`, {
+        method: "POST",
+        body: JSON.stringify({ expectedRevision: settings.revision, ...draft, strategyJson }),
+      }).then((payload) => setPreview(payload.preview)).catch((cause) => setError(cause instanceof Error ? cause.message : "无法预览设置影响"));
+    }, 250);
     return () => window.clearTimeout(timer);
-  }, [projectId, settings, draft]);
+  }, [projectId, settings, draft, processingMode, processingModeChanged]);
   const update = (field: keyof NonNullable<typeof draft>, value: string) => setDraft((current) => current ? { ...current, [field]: value } : current);
   const templateSelection = (() => {
     const base = parseConfig(draft?.baseJson);
@@ -892,7 +914,20 @@ function ProjectSettingsPanel({ projectId }: { projectId: string }) {
   });
   const save = async () => {
     if (!settings || !draft) return;
-    try { setBusy(true); setError(""); setNotice(""); const payload = await requestJson<{ settings: ProjectSettings }>(`/api/projects/${projectId}/settings`, { method: "PUT", body: JSON.stringify({ expectedRevision: settings.revision, ...draft }) }); setSettings(payload.settings); setDraft({ baseJson: payload.settings.baseJson, aiJson: payload.settings.aiJson, strategyJson: payload.settings.strategyJson, configJson: payload.settings.configJson }); setNotice("项目副本已保存；受影响结果已标记为失效，历史版本仍可查看。"); }
+    try {
+      setBusy(true); setError(""); setNotice("");
+      const strategyJson = processingModeChanged
+        ? JSON.stringify({ ...parseConfig(draft.strategyJson), processingMode })
+        : draft.strategyJson;
+      const payload = await requestJson<{ settings: ProjectSettings }>(`/api/projects/${projectId}/settings`, {
+        method: "PUT",
+        body: JSON.stringify({ expectedRevision: settings.revision, ...draft, strategyJson }),
+      });
+      setSettings(payload.settings);
+      setDraft({ baseJson: payload.settings.baseJson, aiJson: payload.settings.aiJson, strategyJson: payload.settings.strategyJson, configJson: payload.settings.configJson });
+      setProcessingModeChanged(false);
+      setNotice("项目设置已保存，后续新任务将使用所选处理模式。");
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : "无法保存项目设置"); }
     finally { setBusy(false); }
   };
@@ -902,6 +937,10 @@ function ProjectSettingsPanel({ projectId }: { projectId: string }) {
     {error ? <p className="field-error" role="alert">{error}</p> : null}
     {notice ? <p className="field-hint" role="status">{notice}</p> : null}
     {preview?.lock ? <Card className="settings-lock-card"><strong>当前已锁定：{preview.lock.kind}</strong><p>{preview.lock.reason}</p><p>影响章节：{preview.lock.affectedChapters.toLocaleString()} 章。任务完成或停止后才能保存。</p></Card> : null}
+    <Card>
+      <div className="card-heading"><div><h2>处理模式</h2><p className="field-hint">保存后应用于后续新任务，已启动的任务继续使用原设置。</p></div></div>
+      <SegmentedControl label="运行模式" options={[{ value: "semi_automatic", label: "半自动模式", description: "分阶段审核后进入下一步" }, { value: "automatic", label: "自动模式", description: "章节完成后立即排队改写" }]} value={processingMode} onChange={(value) => { setProcessingMode(value); setProcessingModeChanged(true); }} />
+    </Card>
     <Card>
       <div className="card-heading"><div><h2>阶段模型</h2><p className="field-hint">总结模型负责总结和场景识别；改写模型负责生成正文。字数分配使用下方选定的模式。</p></div></div>
       <div className="wizard-grid">

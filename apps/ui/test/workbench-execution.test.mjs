@@ -3632,7 +3632,7 @@ test("project role changes persist independently and preserve project prompt cop
       return { settings: saved };
     }
     if (url.startsWith("/api/projects/project-neutral/workspace")) {
-      return { project: { id: "project-neutral", name: "Project" }, snapshot: { configJson: saved.baseJson }, chapters: [] };
+      return { project: { id: "project-neutral", name: "Project" }, snapshot: { mode: "semi_automatic", configJson: saved.baseJson }, chapters: [] };
     }
     const templateId = url.match(/^\/api\/templates\/(.+)\/document$/)?.[1];
     if (templateId && documents[templateId]) return { document: documents[templateId] };
@@ -3649,11 +3649,14 @@ test("project role changes persist independently and preserve project prompt cop
       rewriteTemplateId: "rewrite-template",
       templateRevision: 109,
       rewriteAllocationMode: "model",
+      defaultMode: "auto",
       customPrompts: { breakthroughPrompt: "Stale global editor value" },
       roleTemplatesOnly: true,
     },
   });
   assert.equal(changed.success, true, changed.error?.message);
+  assert.equal(changed.data.defaultMode, "auto");
+  assert.equal(changed.data.processingMode, "automatic");
   const reopened = await createWorkbenchBridge(options).invoke("get_project_settings", { id: "project-neutral" });
   assert.equal(reopened.data.summaryModelId, "summary-model");
   assert.equal(reopened.data.rewriteModelId, "rewrite-model");
@@ -3662,7 +3665,9 @@ test("project role changes persist independently and preserve project prompt cop
   assert.equal(reopened.data.summaryTemplateRevision, 2);
   assert.equal(reopened.data.rewriteTemplateRevision, 7);
   assert.equal(reopened.data.rewriteAllocationMode, "model");
+  assert.equal(reopened.data.processingMode, "automatic");
   const strategy = JSON.parse(saved.strategyJson);
+  assert.equal(strategy.processingMode, "automatic");
   assert.equal(strategy.summaryTemplateDocument.systemPrompt, "Summary rule");
   assert.equal(strategy.rewriteTemplateDocument.systemPrompt, "Rewrite rule");
 

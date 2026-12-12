@@ -105,6 +105,13 @@ for (const name of ["ProjectEditDialog-HBPVTwhR.js", "Wizard-DMWAeO_F.js", "proj
 {
   const file = path.join(assets, "ProjectEditDialog-HBPVTwhR.js");
   let source = await readFile(file, "utf8");
+  if (!source.includes("defaultMode:o.defaultMode")) {
+    source = replaceRequired(
+      source,
+      'const t={name:o.name,concurrency:o.concurrency,expandWordCount:o.expandWordCount,',
+      'const t={name:o.name,defaultMode:o.defaultMode,concurrency:o.concurrency,expandWordCount:o.expandWordCount,',
+    );
+  }
   if (!source.includes('"data-renovel-allocation-mode":"project"')) {
     source = replaceRequired(
       source,
@@ -133,9 +140,11 @@ for (const name of ["ProjectEditDialog-HBPVTwhR.js", "Wizard-DMWAeO_F.js", "proj
   }
   const oldModeHydration = 'o.maxSceneExpansionCharacters=s.maxSceneExpansionCharacters??o.maxSceneExpansionCharacters??0,o.rewriteAllocationMode=s.rewriteAllocationMode==="model"?"model":"proportional"}catch{}})());await fe();';
   const unpatchedModeHydration = 'o.maxSceneExpansionCharacters=s.maxSceneExpansionCharacters??o.maxSceneExpansionCharacters??0}catch{}})());await fe();';
-  const correctModeHydration = 'o.maxSceneExpansionCharacters=s.maxSceneExpansionCharacters??o.maxSceneExpansionCharacters??0}catch{}})(),o.rewriteAllocationMode=t.data.rewriteAllocationMode==="model"?"model":"proportional");await fe();';
+  const existingModeHydration = 'o.maxSceneExpansionCharacters=s.maxSceneExpansionCharacters??o.maxSceneExpansionCharacters??0}catch{}})(),o.rewriteAllocationMode=t.data.rewriteAllocationMode==="model"?"model":"proportional");await fe();';
+  const correctModeHydration = 'o.maxSceneExpansionCharacters=s.maxSceneExpansionCharacters??o.maxSceneExpansionCharacters??0}catch{}})(),o.defaultMode=t.data.processingMode==="automatic"?"auto":t.data.processingMode==="semi_automatic"?"semi-auto":o.defaultMode,o.rewriteAllocationMode=t.data.rewriteAllocationMode==="model"?"model":"proportional");await fe();';
   if (source.includes(oldModeHydration)) source = source.replace(oldModeHydration, correctModeHydration);
   else if (source.includes(unpatchedModeHydration)) source = source.replace(unpatchedModeHydration, correctModeHydration);
+  else if (source.includes(existingModeHydration)) source = source.replace(existingModeHydration, correctModeHydration);
   else if (!source.includes(correctModeHydration)) throw new Error("legacy ProjectEditDialog allocation-mode hydration anchor missing");
   await writeFile(file, source, "utf8");
 }

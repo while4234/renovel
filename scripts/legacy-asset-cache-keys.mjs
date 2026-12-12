@@ -12,7 +12,14 @@ export function versionAssetReferences(source, name, version) {
     if (source.startsWith("?v=", cursor)) {
       const terminator = source.slice(cursor).search(/["'\s),\]]/u);
       cursor += terminator < 0 ? source.length - cursor : terminator;
+      output += `?v=${version}`;
+    } else if (source.startsWith("?", cursor)) {
+      const terminator = source.slice(cursor).search(/["'\s),\]]/u);
+      const queryEnd = terminator < 0 ? source.length : cursor + terminator;
+      output += source.slice(cursor, queryEnd);
+      cursor = queryEnd;
+    } else {
+      output += `?v=${version}`;
     }
-    output += `?v=${version}`;
   }
 }

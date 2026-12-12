@@ -3120,10 +3120,12 @@ impl Storage {
                 .as_deref()
                 .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
                 .unwrap_or_else(|| serde_json::json!({}));
-            let processing_mode = snapshot_mode.or_else(|| {
-                strategy_value(&["processingMode", "processing_mode", "mode"])
-                    .and_then(|value| value.as_str().map(str::to_owned))
-            });
+            let processing_mode = strategy_value(&["processingMode", "processing_mode"])
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .or(snapshot_mode)
+                .or_else(|| {
+                    strategy_value(&["mode"]).and_then(|value| value.as_str().map(str::to_owned))
+                });
             let concurrency = snapshot_concurrency.or_else(|| {
                 strategy_value(&["concurrency", "maxConcurrency", "max_concurrency"])
                     .and_then(|value| value.as_i64())
@@ -11437,6 +11439,71 @@ mod tests {
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, project.id);
         assert_eq!(projects[0].name, "persisted project");
+    }
+
+    #[test]
+    fn project_catalog_uses_saved_processing_mode_before_creation_snapshot() {
+        let (_directory, storage) = storage();
+        let source = storage
+            .ensure_wizard_source(Uuid::new_v4())
+            .expect("staging source");
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"fixture", "UTF-8")
+            .expect("source revision");
+        let split_revision = storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "processing-mode-split",
+                "{}",
+                br#"{"nodes":[{"kind":"chapter","title":"fixture","text":"fixture","byte_start":0,"byte_end":7,"chapter_index":0}]}"#,
+                1,
+                1,
+            )
+            .expect("split revision");
+        let model = storage
+            .create_model("mock", "processing-mode-model", "Processing mode", "{}")
+            .expect("model");
+        let (template, revision) = storage
+            .create_template_with_revision("processing mode", None, br#"{"schemaVersion":2}"#)
+            .expect("template");
+        let snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "可切换处理模式".to_owned(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split_revision.revision,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: revision.revision,
+                mode: "semi_automatic".to_owned(),
+                concurrency: 1,
+                target_characters: 500,
+                config_json: "{}".to_owned(),
+                idempotency_key: "processing-mode-catalog".to_owned(),
+            })
+            .expect("creation snapshot");
+
+        let current = storage
+            .get_or_create_project_settings(snapshot.project_id)
+            .expect("project settings");
+        let mut strategy: serde_json::Value =
+            serde_json::from_str(&current.strategy_json).expect("strategy JSON");
+        strategy["processingMode"] = serde_json::Value::String("automatic".to_owned());
+        storage
+            .save_project_settings(
+                snapshot.project_id,
+                current.revision,
+                &current.base_json,
+                &current.ai_json,
+                &strategy.to_string(),
+                &current.config_json,
+                &[],
+            )
+            .expect("save processing mode");
+
+        let catalog = storage.list_project_catalog().expect("project catalog");
+        assert_eq!(catalog[0].processing_mode.as_deref(), Some("automatic"));
     }
 
     #[test]
