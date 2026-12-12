@@ -2480,4 +2480,6 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows 2.3.5 正式包已构建。便携程序 SHA-256 `fb55838a015d2759fb69d35d2857b7b34ca13d94d2e6427f9f023da7df1291a0`，NSIS SHA-256 `a9b9f1efb065f3057dbe379e6d14f07fb0b260b7a4c28ce128d89dc8c13c40d2`。用户确认电脑端功能测试成功，按要求未安装 NSIS 包，也未重复桌面验收。
 - Android 2.3.5 正式轻量 APK SHA-256 `165577171f64fd9e4219dc9d638fe52c515f658b37d32eafd2fa113569b11eba`，已构建并验签。停用语音的 UI 验收 APK 仅用于隔离模拟器布局截图，不得发布。
 - 本地 Web UI 显示认证登录页，尚未登录；局域网 API 端口 4317 被现有服务占用，未完成认证 Web 检查或部署。
-- 发布回执缺少 Windows 升级验收。按用户明确要求未安装 Windows 包，不能将未执行的升级检查标记为通过。双源安装包尚未发布。源码提交及远端精确提交 CI 待记录。
+- 发布工具新增两项严格显式授权路径，允许将 Windows 升级和 Android 验收真实记录为 `not_run`；对应参数和原因缺一时仍拒绝发布。发布工具测试 11 项通过，完整 `npm.cmd run check:ci` 通过。
+- 发布源码摘要更新为 `f4b2ce750ab14fabce49f620a3883eafce931ee8afd8281075e01b604ccb212b`，重新打包绑定原 Windows/Android 正式包哈希。验收回执 `.codex/acceptance-image/20261212-v2.3.5-proportional-budget/acceptance-receipt.json` 以用户确认记录 Windows 功能通过，Windows 升级和 Android 功能验收均为 `not_run`。
+- 功能提交 `42d8b8f6d562cccf30d047cc2d28b1a77a93baa1` 已推送 `origin/main`，GitHub Actions run `48959293134` 通过（https://github.com/while4234/renovel/actions/runs/48959293134）。发布工具适配提交和双源包发布结果待记录。

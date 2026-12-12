@@ -87,13 +87,27 @@ Gitee 没有私密 Release 草稿：准备阶段附件公开，但预发布被�
 发布；若第二站发布失败，重新运行同一命令可继续，已发布附件必须与本机验收哈希一致，
 脚本不会覆盖稳定版本。修复安装包须使用更高版本。
 
+当用户明确授权不安装 Windows 正式包并直接上传时，验收回执必须保留真实状态
+`windowsUpgrade: not_run`，并设置
+`windowsUpgradeSkipReason: user_requested_no_installer_install`。使用
+`--allow-windows-upgrade-skip` 显式发布此回执。此授权不代表升级验收通过，也不放宽
+Windows 功能结果、签名、哈希、源码或 CI 校验。Android 验收按下方单独的授权规则处理。
+
+当用户明确确认电脑端功能测试足够且要求不重复验收时，可将未执行的 Android 验收记录为
+`androidNative: not_run` 和
+`androidAcceptanceSkipReason: user_confirmed_desktop_test_sufficient`，并显式传入
+`--allow-android-acceptance-skip`。这只记录用户授权的未执行状态，不代表 Android 验收通过，
+也不放宽正式 APK 的版本、签名和哈希校验。
+
 若发布机器已经配置 `HTTP_PROXY` / `HTTPS_PROXY`，但 Node 下载 GitHub 附件仍超时，
 可在执行发布命令的终端设置 `$env:NODE_USE_ENV_PROXY='1'`，让 Node 使用现有代理环境。
 这只影响本机发布进程，不修改系统网络设置；重试发布会复核已发布文件，不覆盖稳定附件。
 本次已验证此恢复流程。[Node 官方说明](https://nodejs.org/api/cli.html)
 
 验收 JSON 必须包含 `sourceDigest`、`windowsSha256`、`androidSha256`，以及实际结果
-`windowsNative`、`androidNative`、`windowsUpgrade`、`checkCi`。发布要求四项为 `passed`。
+`windowsNative`、`androidNative`、`windowsUpgrade`、`checkCi`。通常四项均须为 `passed`。
+只有当前交付获得用户明确授权时，才可按上面的记录方式将 `windowsUpgrade` 设为 `not_run`，
+并显式传入跳过参数。
 截图、尺寸/DPR/safe-area、测试步骤、日志和已知限制保存在同目录。只记录实际结果，
 不能把测试通过当作原生验收。Android 完整业务功能仍由用户验收。
 

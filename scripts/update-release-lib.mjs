@@ -19,6 +19,20 @@ export function publicationCiState({ runs, head, checkCi, allowPending = false }
   throw new Error("The exact source commit must pass remote CI before publication");
 }
 
+export function windowsUpgradeAccepted(acceptance, { allowUserAuthorizedSkip = false } = {}) {
+  return acceptance.windowsUpgrade === "passed" || (
+    allowUserAuthorizedSkip
+    && acceptance.windowsUpgrade === "not_run"
+    && acceptance.windowsUpgradeSkipReason === "user_requested_no_installer_install"
+  );
+}
+
+export function androidAcceptanceSkipped(acceptance, { allowUserAuthorizedSkip = false } = {}) {
+  return allowUserAuthorizedSkip
+    && acceptance.androidNative === "not_run"
+    && acceptance.androidAcceptanceSkipReason === "user_confirmed_desktop_test_sufficient";
+}
+
 export function draftReleaseId(releases, tag) {
   const release = releases.find(item => item.tag_name === tag);
   if (!release || release.draft !== true || !Number.isSafeInteger(release.id) || release.id < 1) throw new Error("Expected an uploaded draft release for this tag");

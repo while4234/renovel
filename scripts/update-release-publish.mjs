@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { digest, github, repository, sourceDigest, androidVersionCode, draftReleaseId, publicationCiState } from "./update-release-lib.mjs";
+import { digest, github, repository, sourceDigest, androidVersionCode, draftReleaseId, publicationCiState, windowsUpgradeAccepted, androidAcceptanceSkipped } from "./update-release-lib.mjs";
 import { giteeToken, prepareGiteeRelease, publishGiteeRelease, giteeAssetUrl, verifyAnonymousFile } from "./update-release-gitee.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -12,6 +12,8 @@ const receipt = JSON.parse(readFileSync(path.join(output, "local-receipt.json"),
 const acceptancePath = process.argv[2];
 if (!acceptancePath) throw new Error("Usage: npm run release:publish -- <native-acceptance-receipt.json>");
 const acceptance = JSON.parse(readFileSync(path.resolve(root, acceptancePath), "utf8"));
+const allowWindowsUpgradeSkip = process.argv.includes("--allow-windows-upgrade-skip");
+const allowAndroidAcceptanceSkip = process.argv.includes("--allow-android-acceptance-skip");
 const androidLayoutAccepted = acceptance.androidNative === "passed" || (
   process.argv.includes("--allow-android-layout-fallback") && acceptance.androidLayout === "passed"
   && ["desktop-emulation", "browser-emulation"].includes(acceptance.androidLayoutMethod)
@@ -22,12 +24,15 @@ const androidEmulatorAccepted = process.argv.includes("--allow-android-ui-accept
   && acceptance.androidLayoutMethod === "emulator-ui-build" && acceptance.androidFallbackAuthorized === true
   && acceptance.androidUiBuild?.speechDisabled === true && acceptance.androidUiBuild?.installEntry === "passed"
   && /^[a-f0-9]{64}$/.test(acceptance.androidUiBuild?.sha256 ?? "");
+const androidAcceptanceNotRun = androidAcceptanceSkipped(acceptance, { allowUserAuthorizedSkip: allowAndroidAcceptanceSkip });
 if (androidEmulatorAccepted && digest(readFileSync(path.resolve(root, acceptance.androidUiBuild.artifact))) !== acceptance.androidUiBuild.sha256) {
   throw new Error("Android emulator acceptance APK differs from its recorded artifact");
 }
 const source = sourceDigest(root);
 if (receipt.version !== version || receipt.sourceDigest !== source) throw new Error("Source changed after packaging; rebuild/reaccept/repackage before publishing");
-if (acceptance.windowsSha256 !== receipt.windowsSha256 || acceptance.androidSha256 !== receipt.androidSha256 || acceptance.windowsNative !== "passed" || !(androidLayoutAccepted || androidEmulatorAccepted) || acceptance.windowsUpgrade !== "passed" || acceptance.sourceDigest !== source) throw new Error("Native upgrade and layout acceptance receipts do not match the release");
+if (acceptance.windowsSha256 !== receipt.windowsSha256 || acceptance.androidSha256 !== receipt.androidSha256 || acceptance.windowsNative !== "passed" || !(androidLayoutAccepted || androidEmulatorAccepted || androidAcceptanceNotRun) || !windowsUpgradeAccepted(acceptance, { allowUserAuthorizedSkip: allowWindowsUpgradeSkip }) || acceptance.sourceDigest !== source) throw new Error("Native upgrade and layout acceptance receipts do not match the release");
+if (acceptance.windowsUpgrade === "not_run") console.log("Windows upgrade acceptance skipped under explicit user authorization; installer was not installed.");
+if (androidAcceptanceNotRun) console.log("Android acceptance skipped under explicit user authorization; signed package checks remain required.");
 if (execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim()) throw new Error("Commit intended changes before publishing");
 const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
 const runs = JSON.parse(github(["run", "list", "--repo", "while4234/renovel", "--commit", head, "--workflow", "ci.yml", "--json", "status,conclusion,headSha", "--limit", "10"], root));

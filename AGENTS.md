@@ -350,4 +350,15 @@ Android arm64 release APK is
   requested launch check, then package and publish the signed installer and
   other release artifacts directly. Record that no separate installer install
   was performed when the user explicitly requests this path.
+- If the user explicitly authorizes publishing without a Windows installer or
+  upgrade test, record `windowsUpgrade: not_run` and
+  `windowsUpgradeSkipReason: user_requested_no_installer_install`. Pass
+  `--allow-windows-upgrade-skip` to the publisher. Never record this waiver as
+  a passed upgrade test. All remaining release checks still apply.
+- If the user explicitly confirms desktop functional testing is sufficient and
+  requests no repeated acceptance, record unperformed Android acceptance as
+  `androidNative: not_run` with
+  `androidAcceptanceSkipReason: user_confirmed_desktop_test_sufficient`, then
+  pass `--allow-android-acceptance-skip`. Do not report Android acceptance as
+  passed. Signed package, version, hash, source and CI checks remain required.
 

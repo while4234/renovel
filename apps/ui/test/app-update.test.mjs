@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createHash, sign } from "node:crypto";
-import { androidVersionCode, manifests, verifyUpdaterSignature, draftReleaseId, publicationCiState } from "../../../scripts/update-release-lib.mjs";
+import { androidVersionCode, manifests, verifyUpdaterSignature, draftReleaseId, publicationCiState, windowsUpgradeAccepted, androidAcceptanceSkipped } from "../../../scripts/update-release-lib.mjs";
 import { verifyNativeVoice } from "../../../scripts/listening-package.mjs";
 import { giteeAssetUrl, assertGiteeReleaseOrder } from "../../../scripts/update-release-gitee.mjs";
 
@@ -35,6 +35,29 @@ test("publication requires CI success for the exact commit and records deferred 
   assert.equal(publicationCiState(input), "passed");
   assert.throws(() => publicationCiState({ ...input, head: "another" }), /must pass remote CI/);
   assert.equal(publicationCiState({ ...input, checkCi: "pending", allowPending: true }), "pending");
+});
+
+test("Windows upgrade acceptance can be skipped only by an explicit user-authorized release flag", () => {
+  assert.equal(windowsUpgradeAccepted({ windowsUpgrade: "passed" }), true);
+  const skipped = {
+    windowsUpgrade: "not_run",
+    windowsUpgradeSkipReason: "user_requested_no_installer_install",
+  };
+  assert.equal(windowsUpgradeAccepted(skipped), false);
+  assert.equal(windowsUpgradeAccepted({ ...skipped, windowsUpgradeSkipReason: "unspecified" }, { allowUserAuthorizedSkip: true }), false);
+  assert.equal(windowsUpgradeAccepted({ ...skipped, windowsUpgrade: "passed" }, { allowUserAuthorizedSkip: true }), true);
+  assert.equal(windowsUpgradeAccepted(skipped, { allowUserAuthorizedSkip: true }), true);
+});
+
+test("Android acceptance can be skipped only when the user confirms desktop testing is sufficient", () => {
+  const skipped = {
+    androidNative: "not_run",
+    androidAcceptanceSkipReason: "user_confirmed_desktop_test_sufficient",
+  };
+  assert.equal(androidAcceptanceSkipped(skipped), false);
+  assert.equal(androidAcceptanceSkipped({ ...skipped, androidAcceptanceSkipReason: "unspecified" }, { allowUserAuthorizedSkip: true }), false);
+  assert.equal(androidAcceptanceSkipped({ ...skipped, androidNative: "passed" }, { allowUserAuthorizedSkip: true }), false);
+  assert.equal(androidAcceptanceSkipped(skipped, { allowUserAuthorizedSkip: true }), true);
 });
 
 test("release versions are stable, bounded and ordered numerically", () => {
