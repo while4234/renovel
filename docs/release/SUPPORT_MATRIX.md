@@ -8,7 +8,7 @@
 | Android | 2.3.6 正式轻量 APK 已构建并验签。 | 按用户要求不重复 Android 原生/布局验收。 |
 | 认证 Web | UI、服务器可由完整构建生成。 | 本地认证 Web 未登录，LAN profile API 端口 4317 被旧服务占用，未部署或执行登录后检查。 |
 
-自动化回归：最终 `npm.cmd run check:ci` 与精确提交 GitHub Actions 结果待记录。手动队列回归本地连续运行 50 次通过，完整套件上一轮 CI 曾因该队列顺序测试失败，修复后需以新提交 CI 复核。
+自动化回归：`npm.cmd run check:ci` 通过，UI 408 项通过 / 153 项跳过、Skin 26 项通过，Rust 工作区和构建通过。手动队列回归连续 50 次及随后 20 次均通过。精确提交 `74ee6b9fb1a99353c5c0007c6c3e6c3ec050dfe3` 的 GitHub Actions run `48968470799` 通过。2.3.6 已发布至 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.6) 和 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.6)，八个附件的匿名下载 SHA-256、GitHub 最新清单与 Gitee 稳定版发现均通过。Windows 升级和 Android 原生验收按用户授权记录为 `not_run`，Windows 安装包未安装。认证 Web 未登录，未部署本版本。
 
 ## 2.3.5 按原文比例字数分配（2026-12-12）
 
