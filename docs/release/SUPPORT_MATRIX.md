@@ -10,6 +10,8 @@
 
 自动化测试不能替代安装验收。完整命令、三端界限、截图及制品哈希见 `.codex/HANDOFF.md` 与 `.codex/acceptance-image/20261213-v2.3.10/`。Android 正式包仍待真机验收。
 
+2.3.10 已发布至 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.10) 与 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.10)。源码提交 `c269ccf1032ad6f19279c0d2bf46c0086c2488e6` 的 [GitHub Actions CI](https://github.com/while4234/renovel/actions/runs/49098757977) 通过。双源附件匿名哈希及两端稳定清单已复核通过。发布脚本在末尾 Node `fetch` 读取 GitHub 最新清单时遇到 TLS `ECONNRESET`，代理重试仍失败；使用系统 `curl` 手动核对了 GitHub/Gitee 清单版本和 Windows/Android 哈希，Gitee 稳定版发现正常。
+
 ## 2.3.8 项目处理模式可编辑与 Web 字数分配修复（2026-12-13）
 
 | 平台 | 已验证结果 | 未验证范围 |

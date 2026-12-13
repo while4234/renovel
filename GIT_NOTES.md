@@ -10,7 +10,8 @@
 - Windows 2.3.3 测试安装已用 2.3.10 NSIS 包升级并启动。安装包 SHA-256 `54b0b08ab41f6167f6631dc55bf46a3dcaf07e7f3dc4b3bce1777c40c4eb30b2`，更新签名文件 SHA-256 `4ab4c5d6421f1ab9aed37fb8b36bd2422ff2f87a4db5c9f1f36f92de67a08b5c`，便携程序 SHA-256 `e704082f715e13f7c326aa4c22530d6220b911ebffacc2834c1d519b3b53ba01`。已启动并加载项目列表；同一测试项目的阶段行为由桥接回归覆盖。
 - Android UI 验收包已安装并启动，证据目录为 `.codex/acceptance-image/20261213-v2.3.10/`。UI 验收 APK SHA-256 `9461a5a726cfca98fd30d0b81056f83b8fe942923a121c1c72498fd24e480b17`，测试屏幕报告 390×844、density override 160。正式 arm64 LITE APK 已另行重建，版本码 `2003010`，SHA-256 `c3a80bd7d21d78b35f421e7f8de130959675fb6547e1fd1e8bffe1e72f4dc1b7`。正式包未在已知会因 x86_64 翻译层而崩溃的模拟器上运行；语音和真机功能仍待用户验收。
 - 截图：`desktop-launch.png`、`android-launch.png`。发布证据和安装回执在同目录。
-- 发布状态：本地安装、构建与 Web 实际流程已验收；源码提交、双源发布和对应提交 CI 结果待完成。
+- 发布完成：源码提交 `c269ccf1032ad6f19279c0d2bf46c0086c2488e6` 已推送至 `origin/main`。2.3.10 稳定版已发布到 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.10) 与 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.10)。Windows NSIS、签名文件、Android arm64 APK 及清单等 8 个附件均通过双源匿名 SHA-256 校验；两端稳定清单的版本和安装包哈希与本地回执相符，Gitee 稳定发行版发现包含 `v2.3.10`。对应 GitHub Actions CI [run 49098757977](https://github.com/while4234/renovel/actions/runs/49098757977) 已成功。
+- 发布脚本完成双源附件校验后，在最后的 GitHub 最新清单读取中遇到 Node `fetch` TLS `ECONNRESET`。启用 `NODE_USE_ENV_PROXY=1` 重试仍复现。使用系统 `curl` 经配置代理独立读取 GitHub/Gitee 的 `latest.json` 与 Android 清单，均确认版本 `2.3.10`，且 Windows/Android SHA-256 与本地回执一致；Gitee 稳定发现 API 也已复核。源码与制品发布均已完成，剩余问题仅为发布脚本最终探测的 Node 代理兼容性。
 
 # 2026-11-29 — 2.2.0 项目包和视频流程
 
