@@ -226,6 +226,21 @@ pub(super) fn read(
     };
     let storage = wizard.storage();
     let snapshot = storage.get_project_snapshot(project_id)?;
+    let processing_mode = state
+        .service
+        .settings()
+        .and_then(|settings| settings.get(project_id).ok())
+        .and_then(|settings| {
+            serde_json::from_str::<serde_json::Value>(&settings.strategy_json).ok()
+        })
+        .and_then(|strategy| {
+            strategy
+                .get("processingMode")
+                .or_else(|| strategy.get("processing_mode"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| snapshot.mode.clone());
     let split = storage.get_split_revision(snapshot.source_id, snapshot.split_revision)?;
     let index = storage.split_chapter_index(&split.node_blob_hash)?;
     let runs = storage.list_summary_runs(project_id)?;
@@ -357,7 +372,7 @@ pub(super) fn read(
                 "pending": total.saturating_sub(succeeded + running + failed)}})
     }).collect::<Vec<_>>();
     Ok(json!({"projectId": project_id, "runStatus": run_status,
-        "processingMode": snapshot.mode,
+        "processingMode": processing_mode,
         "sourceId": snapshot.source_id, "sourceRevision": snapshot.source_revision, "splitRevision": snapshot.split_revision,
         "chapters": chapters, "tasks": tasks}))
 }

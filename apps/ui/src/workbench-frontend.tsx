@@ -28,7 +28,7 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
       stop?.();
       stop = installWebTaskStatus(frame, requestJson, activity => {
         bridgeRef.current?.observeWebActivity(activity?.projectId ?? "", activity?.tasks);
-        if (activity) bridgeRef.current?.ensureWebExecution(activity.projectId, activity.runStatus, activity.processingMode ?? "");
+        if (activity) bridgeRef.current?.ensureWebExecution(activity.projectId, activity.runStatus, activity.processingMode ?? "", activity.tasks);
       });
     };
     frame.addEventListener("load", load);

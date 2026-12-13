@@ -1645,6 +1645,37 @@ test("project catalog hydrates automatic mode and configured concurrency without
   assert.equal(project.autoRetryCount, 2);
 });
 
+test("Web automatic resume recognizes active rewrite work after summary run completion", async (t) => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  globalThis.window = { location: { origin: "http://renovel.test" } };
+  globalThis.document = {};
+  const calls = [];
+  const bridge = createWorkbenchBridge({
+    requestJson: async (url, init = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith("/activity/lease")) return { acquired: false };
+      throw new Error(`unexpected Web resume request: ${url}`);
+    },
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: () => undefined } }),
+  });
+  try {
+    bridge.ensureWebExecution("project-web-resume", "completed", "automatic", [
+      { chapterId: "chapter-1", stage: 4, status: "running", kind: "scene" },
+    ]);
+    for (let attempt = 0; attempt < 50 && !calls.length; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(calls[0]?.url, "/api/projects/project-web-resume/activity/lease");
+    assert.equal(calls[0]?.init.method, "POST");
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});
+
 function createNavigationBackend(summarySkipChapterIds) {
   const calls = [];
   const events = [];
@@ -2102,6 +2133,85 @@ test("automatic scheduler fences a published chapter while workspace lags", asyn
   assert.ok(events.some((event) => event.event === "pipeline-project-status"
     && event.payload.status === "pending"
     && event.payload.currentStage === 5));
+});
+
+test("automatic Start follows the current project mode when its summary snapshot is semi-automatic", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  globalThis.window ??= { location: { origin: "http://renovel.test" } };
+  const projectId = "project-current-automatic-mode";
+  const runId = "run-current-automatic-mode";
+  const events = [];
+  const processStages = [];
+  let identificationStatus = "queued";
+  const run = {
+    id: runId,
+    status: "completed",
+    sourceId: "source-current-mode",
+    sourceRevision: 1,
+    splitRevision: 1,
+  };
+  const workspace = () => ({
+    project: { id: projectId, name: "模式修改恢复回归", status: "pending", currentStage: 2 },
+    // Existing summary runs retain their creation-time mode by design.
+    snapshot: {
+      id: "snapshot-current-mode",
+      mode: "semi_automatic",
+      processingMode: "semi_automatic",
+      concurrency: 1,
+      configJson: JSON.stringify({ mode: "semi_automatic", processingMode: "semi_automatic", autoRetryCount: 0 }),
+    },
+    source: { id: "source-current-mode", revision: 1 },
+    split: { id: "split-current-mode", revision: 1 },
+    summaryRun: run,
+    chapters: [{
+      id: "chapter-current-mode",
+      title: "已总结待识别章节",
+      order: 0,
+      text: "原文",
+      summary: {
+        summaryStatus: "succeeded",
+        identificationStatus,
+        summaryJson: JSON.stringify({ plot: "总结已完成" }),
+        identificationJson: identificationStatus === "succeeded" ? JSON.stringify({ scenes: [] }) : "",
+      },
+    }],
+  });
+  const savedSettings = {
+    ...settings(),
+    strategyJson: JSON.stringify({ processingMode: "automatic", concurrency: 1, autoRetryCount: 0 }),
+    configJson: JSON.stringify({ mode: "automatic", processingMode: "automatic", autoRetryCount: 0 }),
+  };
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: savedSettings };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs` && method === "GET") return { runs: [run] };
+    if (url === `/api/summary-runs/${runId}/process` && method === "POST") {
+      const body = JSON.parse(init.body ?? "{}");
+      processStages.push(body.stage ?? "all");
+      assert.equal(body.stage, "identification", "automatic mode resumes at the unfinished post-summary stage");
+      identificationStatus = "succeeded";
+      return { run };
+    }
+    if (url === `/api/summary-runs/${runId}/scene-candidates`) return { candidates: [] };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: { scenes: [], categoryRules: [] } };
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected current-mode request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({
+    requestJson,
+    authFetch: async () => { throw new Error("authFetch is not part of this test"); },
+    iframe: () => ({ contentWindow: { postMessage: (message) => events.push(message) } }),
+  });
+
+  const result = await bridge.invoke("start_pipeline", { request: { projectId } });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(processStages, ["identification"]);
+  assert.ok(events.some((event) => event.event === "pipeline-project-status"
+    && event.payload.currentStage === 5), "the automatic run reaches a later stage after identification");
 });
 
 test("automatic mode keeps its execution alive across a transient progress disconnect", async () => {

@@ -62,10 +62,23 @@ repository.
 - Use the ChatGPT in-app browser (IAB) for Web development and testing by
   default, including in new Codex windows. Do not default to taking over the
   user's Chrome profile, native Chrome control, or a Playwright runtime.
-- If the IAB is unauthenticated, stop at the login form and let the user enter
-  the management password. Never guess, extract, copy, or persist credentials.
+- If the IAB is unauthenticated, automatically enter a management password only
+  when the user explicitly provides it in the current conversation and
+  authorizes login, or when an approved OS credential store supplies it. Do not
+  pause for manual entry in those cases. Never guess, extract, or persist
+  credentials in project files, memory files, command arguments, or test data.
+- For this local Web deployment, the approved Windows Credential Manager target
+  is `RENovel/WebAdmin`. Reuse its credential only for the local RENovel
+  management login.
 
 ## Build and acceptance
+
+### Web Workbench cache versioning and authentication
+
+- The React host must build its `/workbench/index.html?v=...` URL from the current UI package version. Never hard-code a Workbench cache version. Keep a regression test that fails whenever the host URL stops tracking the package version; stale host shells can continue loading an older iframe even after the server and static files are replaced.
+- Pipeline routing must use the current mode saved in that project's settings. A summary-run snapshot is immutable execution input and may still say `semi_automatic` after the project is changed to `automatic`; it must not decide which stages Start runs. Keep a regression where an old semi-automatic snapshot plus current automatic settings resumes at identification, and preserve each project's independent mode.
+- Windows network tests must bind loopback and avoid mDNS/multicast discovery unless the test specifically validates those network capabilities. Cargo gives test executables changing hash-based paths, so broad firewall exceptions or `cfg!(test)` assumptions in a dependency crate can cause repeated Defender prompts. Keep LAN listeners and mDNS enabled only in production paths that need device pairing.
+- For Web acceptance, use the active authenticated browser session when available. If login is required, use a management password only when the user supplies it in the current session and authorizes login, or the approved `RENovel/WebAdmin` Windows Credential Manager entry provides it. Automatically complete that local login without asking the user to type it. Never store plaintext passwords in `AGENTS.md`, source, Git notes, handoff files, command arguments, or test fixtures. Do not guess or extract credentials from project files or browser state.
 
 ### Same-LAN Web access
 

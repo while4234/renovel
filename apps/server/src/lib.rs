@@ -3786,9 +3786,34 @@ async fn process_summary_run(
             );
         }
     };
+    let automatic_mode = state
+        .service
+        .settings()
+        .and_then(|settings| {
+            summary
+                .storage()
+                .get_summary_run(run_id)
+                .ok()
+                .and_then(|run| settings.get(run.project_id).ok())
+        })
+        .and_then(|settings| {
+            serde_json::from_str::<serde_json::Value>(&settings.strategy_json).ok()
+        })
+        .and_then(|strategy| {
+            strategy
+                .get("processingMode")
+                .or_else(|| strategy.get("processing_mode"))
+                .and_then(serde_json::Value::as_str)
+                .map(|mode| matches!(mode, "automatic" | "auto"))
+        });
     let result = tokio::task::spawn_blocking(move || {
         let _activity = activity;
-        service.run_stage_for_chapters(run_id, request.stage, &request.chapter_ids)
+        service.run_stage_for_chapters_with_mode(
+            run_id,
+            request.stage,
+            &request.chapter_ids,
+            automatic_mode,
+        )
     })
     .await;
     match result {
@@ -10719,6 +10744,31 @@ mod tests {
                 error: Some(json!({"message": "provider fixture failure"})),
             })
             .expect("failed checkpoint");
+
+        let current_settings = storage
+            .get_or_create_project_settings(snapshot.project_id)
+            .expect("project settings");
+        let mut strategy: serde_json::Value =
+            serde_json::from_str(&current_settings.strategy_json).expect("strategy");
+        strategy["processingMode"] = json!("semi_automatic");
+        storage
+            .save_project_settings(
+                snapshot.project_id,
+                current_settings.revision,
+                &current_settings.base_json,
+                &current_settings.ai_json,
+                &strategy.to_string(),
+                &current_settings.config_json,
+                &[],
+            )
+            .expect("change project processing mode");
+        let activity_state = AppState::new(RuntimeService::with_storage(
+            HostKind::Web,
+            Arc::clone(&storage),
+        ));
+        let activity =
+            web_activity::read(&activity_state, snapshot.project_id).expect("current Web activity");
+        assert_eq!(activity["processingMode"], "semi_automatic");
 
         let response = router_with_storage(RuntimeService::new(HostKind::Web), storage)
             .oneshot(

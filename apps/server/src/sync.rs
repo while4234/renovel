@@ -519,7 +519,14 @@ impl SyncCoordinator {
         let task = tokio::spawn(async move {
             coordinator.accept_loop(listener).await;
         });
-        let (mdns, mdns_task) = self.start_mdns(address).unwrap_or((None, None));
+        // Unit tests connect to their loopback listeners directly. Starting
+        // mDNS there opens multicast sockets on every network interface and
+        // causes Windows Firewall to prompt for each hashed test executable.
+        let (mdns, mdns_task) = if cfg!(test) {
+            (None, None)
+        } else {
+            self.start_mdns(address).unwrap_or((None, None))
+        };
         let mut state = self
             .state
             .lock()
@@ -3889,6 +3896,8 @@ mod tests {
         );
         left.start().await.expect("left start");
         right.start().await.expect("right start");
+        assert!(left.state.lock().expect("left state lock").mdns.is_none());
+        assert!(right.state.lock().expect("right state lock").mdns.is_none());
         let right_state = right.state().expect("right state");
         let right_port = right_state.port.expect("right port");
         let right_code = right_state.pairing_code.expect("right code");

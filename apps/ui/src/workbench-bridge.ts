@@ -588,6 +588,25 @@ async function readProjectSettings(
   return payload.settings;
 }
 
+function projectProcessingMode(
+  settings: ProjectSettingsResponse["settings"] | undefined,
+  fallback: unknown,
+): ProcessingMode {
+  const fallbackMode = normalizeProcessingMode(fallback);
+  if (!settings) return fallbackMode;
+  const strategy = parseJson(settings.strategyJson);
+  const config = parseJson(settings.configJson);
+  return normalizeProcessingMode(
+    strategy.processingMode
+      ?? strategy.processing_mode
+      ?? config.processingMode
+      ?? config.processing_mode
+      ?? config.mode
+      ?? fallback,
+    fallbackMode,
+  );
+}
+
 type ProjectSettingsPatch = {
   processingMode?: ProcessingMode;
   modelId?: string;
@@ -4569,16 +4588,24 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const preservedRewriteOutcomes = rewriteChapterOutcomes.get(projectId);
           await prepareProjectExecutionStart(projectId, true);
           if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
-          const startWorkspace = await options.requestJson<Record<string, unknown>>(compactWebImport ? executionWorkspacePath(projectId) : `/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`);
+          const [startWorkspace, startSettings] = await Promise.all([
+            options.requestJson<Record<string, unknown>>(
+              compactWebImport
+                ? executionWorkspacePath(projectId)
+                : `/api/projects/${encodeURIComponent(projectId)}/workspace?summaryOnly=true`,
+            ),
+            readProjectSettings(options.requestJson, projectId),
+          ]);
           if (!isCurrentProjectExecution(projectId, executionEpoch)) return result({ cancelled: true });
           const startSnapshot = record(startWorkspace.snapshot);
           const startConfig = parseJson(startSnapshot.configJson ?? startSnapshot.config_json);
-           const processingMode = normalizeProcessingMode(
-             startSnapshot.mode
-               ?? startSnapshot.processingMode
-               ?? startConfig.processingMode
-               ?? startConfig.mode,
-           );
+          const processingMode = projectProcessingMode(
+            startSettings,
+            startSnapshot.mode
+              ?? startSnapshot.processingMode
+              ?? startConfig.processingMode
+              ?? startConfig.mode,
+          );
           if (!projectStageOverrides.has(projectId)) {
             const skippedChapterIds = await readSummarySkipChapterIds(options.requestJson, projectId);
             applyInferredProjectProgress(record(startWorkspace.project), startWorkspace, skippedChapterIds);
@@ -5476,9 +5503,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     return running;
   };
 
-  const ensureWebExecution = (projectId: string, runStatus: string, processingMode: string): void => {
+  const ensureWebExecution = (projectId: string, runStatus: string, processingMode: string, tasks: unknown[] = []): void => {
     if (!compactWebImport || !projectId || processingMode.trim().toLowerCase() !== "automatic") return;
-    if (!["queued", "running", "processing"].includes(runStatus.trim().toLowerCase())) return;
+    const activeRun = ["queued", "running", "processing"].includes(runStatus.trim().toLowerCase());
+    const activeTask = tasks.some((value) => ["queued", "running", "processing", "retrying"].includes(
+      stringValue(record(value).status).trim().toLowerCase(),
+    ));
+    if (!activeRun && !activeTask) return;
     if (automaticExecutions.has(projectId) || webExecutionResumeCommands.has(projectId)) return;
     const cooldownUntil = webExecutionResumeCooldown.get(projectId) ?? 0;
     if (cooldownUntil > Date.now()) return;

@@ -512,6 +512,20 @@ impl SummaryService {
         stage: SummaryProcessStage,
         chapter_ids: &[String],
     ) -> Result<SummaryRunResult, SummaryError> {
+        self.run_stage_for_chapters_with_mode(run_id, stage, chapter_ids, None)
+    }
+
+    /// Run one scheduler-owned slice using the current project mode when
+    /// available. The summary run still owns its immutable model/template
+    /// snapshot; mode only controls server-side scheduling and operation
+    /// locking for this request.
+    pub fn run_stage_for_chapters_with_mode(
+        &self,
+        run_id: EntityId,
+        stage: SummaryProcessStage,
+        chapter_ids: &[String],
+        automatic_mode: Option<bool>,
+    ) -> Result<SummaryRunResult, SummaryError> {
         let all_tasks = self.storage.list_summary_chapters(run_id)?;
         let selected = if chapter_ids.is_empty() {
             all_tasks
@@ -547,11 +561,13 @@ impl SummaryService {
             return Err(SummaryError::Stopped);
         }
         let snapshot = serde_json::from_str::<Value>(&run.snapshot_json).unwrap_or(Value::Null);
-        let automatic_mode = snapshot
-            .get("mode")
-            .or_else(|| snapshot.get("processingMode"))
-            .and_then(Value::as_str)
-            .is_some_and(|value| matches!(value, "automatic" | "auto"));
+        let automatic_mode = automatic_mode.unwrap_or_else(|| {
+            snapshot
+                .get("mode")
+                .or_else(|| snapshot.get("processingMode"))
+                .and_then(Value::as_str)
+                .is_some_and(|value| matches!(value, "automatic" | "auto"))
+        });
         // The desktop automatic scheduler owns the shared priority pool for
         // summary, identification, and rewrite requests.  A direct/full
         // summary request must still honor the configured project limit; it
@@ -2090,6 +2106,7 @@ fn parse_json_document<T: DeserializeOwned>(text: &str) -> Result<T, serde_json:
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
     use tempfile::TempDir;
@@ -2224,6 +2241,48 @@ mod tests {
     struct ParallelSummaryModel {
         active: AtomicUsize,
         max_active: AtomicUsize,
+    }
+
+    #[derive(Debug, Default)]
+    struct ConcurrentSliceSummaryModel {
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+        arrivals: Mutex<usize>,
+        both_arrived: Condvar,
+    }
+
+    impl SummaryModel for ConcurrentSliceSummaryModel {
+        fn generate(
+            &self,
+            input: &SummaryModelInput,
+        ) -> Result<SummaryModelOutput, SummaryModelError> {
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(active, Ordering::SeqCst);
+            let mut arrivals = self.arrivals.lock().expect("arrival lock");
+            *arrivals += 1;
+            self.both_arrived.notify_all();
+            let arrivals = self
+                .both_arrived
+                .wait_timeout_while(arrivals, Duration::from_secs(5), |arrivals| *arrivals < 2)
+                .expect("arrival wait")
+                .0;
+            drop(arrivals);
+            self.active.fetch_sub(1, Ordering::SeqCst);
+
+            let text = match input.task {
+                SummaryTaskKind::Summary | SummaryTaskKind::RepairSummary => {
+                    r#"{"characters":[],"keyEvents":["事件"],"plot":"剧情"}"#
+                }
+                SummaryTaskKind::Identification
+                | SummaryTaskKind::IdentificationAudit
+                | SummaryTaskKind::RepairIdentification => r#"{"scenes":[]}"#,
+            };
+            Ok(SummaryModelOutput {
+                text: text.to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                refusal: None,
+            })
+        }
     }
 
     impl SummaryModel for ParallelSummaryModel {
@@ -2540,6 +2599,58 @@ mod tests {
                 .all(|chapter| chapter.status == "succeeded")
         );
         assert!(model.max_active.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn current_automatic_mode_allows_parallel_slices_on_a_legacy_semi_run() {
+        let (_directory, storage, project_id, source_id) = fixture();
+        let model = Arc::new(ConcurrentSliceSummaryModel::default());
+        let service = SummaryService::with_model(storage, model.clone());
+        let run = service
+            .start(
+                project_id,
+                SummaryRunRequest {
+                    source_id,
+                    source_revision: 1,
+                    split_revision: 1,
+                    snapshot_json: r#"{"mode":"semi_automatic","concurrency":2,"templateId":"frozen-template"}"#.to_owned(),
+                    idempotency_key: "legacy-semi-auto-resume".to_owned(),
+                    options: SummaryOptions::default(),
+                },
+            )
+            .expect("legacy semi-automatic run");
+
+        let run_id = run.id;
+        let chapter_zero = service.clone();
+        let first = thread::spawn(move || {
+            chapter_zero.run_stage_for_chapters_with_mode(
+                run_id,
+                SummaryProcessStage::Summary,
+                &["chapter-0".to_owned()],
+                Some(true),
+            )
+        });
+        let chapter_one = service.clone();
+        let second = thread::spawn(move || {
+            chapter_one.run_stage_for_chapters_with_mode(
+                run_id,
+                SummaryProcessStage::Summary,
+                &["chapter-1".to_owned()],
+                Some(true),
+            )
+        });
+
+        assert!(first.join().expect("first worker").is_ok());
+        assert!(second.join().expect("second worker").is_ok());
+        assert!(model.max_active.load(Ordering::SeqCst) >= 2);
+        let unchanged = service
+            .storage()
+            .get_summary_run(run_id)
+            .expect("run snapshot");
+        let snapshot: Value =
+            serde_json::from_str(&unchanged.snapshot_json).expect("snapshot JSON");
+        assert_eq!(snapshot["mode"], "semi_automatic");
+        assert_eq!(snapshot["templateId"], "frozen-template");
     }
 
     #[test]
