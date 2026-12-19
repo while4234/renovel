@@ -87,7 +87,7 @@ impl SettingsService {
         let mut snapshot = self.storage.get_project_snapshot(project_id)?;
         let settings = self.get(project_id)?;
         let ai = parse_group("ai", &settings.ai_json)?;
-        if let Some(binding) = role_model_binding(&self.storage, &ai, "rewrite")? {
+        if let Some(binding) = optional_role_model_binding(&self.storage, &ai, "rewrite")? {
             snapshot.model_id = binding.model_id;
             snapshot.model_revision = binding.model_revision;
             snapshot.model_config_json = binding.model_config_json;
@@ -104,10 +104,10 @@ impl SettingsService {
                 message: "project snapshot config must be a JSON object".to_owned(),
             });
         };
-        if let Some(binding) = role_model_binding(&self.storage, &ai, "rewrite")? {
+        if let Some(binding) = optional_role_model_binding(&self.storage, &ai, "rewrite")? {
             insert_role_snapshot(config_object, "rewrite", &binding);
         }
-        if let Some(binding) = role_model_binding(&self.storage, &ai, "summary")? {
+        if let Some(binding) = optional_role_model_binding(&self.storage, &ai, "summary")? {
             insert_role_snapshot(config_object, "summary", &binding);
         }
         let strategy = parse_group("strategy", &settings.strategy_json)?;
@@ -619,6 +619,23 @@ struct ModelBinding {
     model_id: EntityId,
     model_revision: i64,
     model_config_json: String,
+}
+
+/// Older project archives can retain a role binding whose catalog record was
+/// removed on this device.  Reading the workspace must still succeed so the
+/// settings editor can replace that stale binding.  Saving remains strict and
+/// validates the newly selected model record through `canonical_ai_json`.
+fn optional_role_model_binding(
+    storage: &Storage,
+    ai: &Value,
+    role: &str,
+) -> Result<Option<ModelBinding>, SettingsError> {
+    match role_model_binding(storage, ai, role) {
+        Err(SettingsError::Storage(StorageError::NotFound { entity, .. })) if entity == "model" => {
+            Ok(None)
+        }
+        result => result,
+    }
 }
 
 fn canonical_ai_json(storage: &Storage, ai: Value) -> Result<String, SettingsError> {
@@ -1221,6 +1238,70 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["quality", "rewrite_plan"]
         );
+    }
+
+    #[test]
+    fn execution_snapshot_survives_a_missing_historical_role_model() {
+        let directory = TempDir::new().unwrap();
+        let storage = Arc::new(Storage::open_in_memory(directory.path().join("blobs")).unwrap());
+        let project = storage.create_project("stale model binding").unwrap();
+        let source = storage.create_source(project.id).unwrap();
+        let source_revision = storage
+            .append_source_revision(source.id, 0, b"fixture chapter", "UTF-8")
+            .unwrap();
+        let split_revision = storage
+            .append_split_revision(
+                source.id,
+                source_revision.revision,
+                "stale-model-split",
+                "{}",
+                br#"{"nodes":[{"kind":"chapter","title":"fixture","text":"fixture chapter","byte_start":0,"byte_end":15,"chapter_index":0}]}"#,
+                1,
+                1,
+            )
+            .unwrap();
+        let model = storage
+            .create_model("mock", "fixture-model", "Fixture model", "{}")
+            .unwrap();
+        let (template, revision) = storage
+            .create_template_with_revision("fixture template", None, br#"{}"#)
+            .unwrap();
+        let snapshot = storage
+            .create_project_snapshot(&ProjectCreationRequest {
+                project_name: "stale model binding snapshot".into(),
+                source_id: source.id,
+                source_revision: source_revision.revision,
+                split_revision: split_revision.revision,
+                model_id: model.id,
+                template_id: template.id,
+                template_revision: revision.revision,
+                mode: "automatic".into(),
+                concurrency: 1,
+                target_characters: 300,
+                config_json: "{}".into(),
+                idempotency_key: "stale-model-binding".into(),
+            })
+            .unwrap();
+        let settings = storage
+            .get_or_create_project_settings(snapshot.project_id)
+            .unwrap();
+        let mut ai: Value = serde_json::from_str(&settings.ai_json).unwrap();
+        ai["summaryModelId"] = Value::String(EntityId::new_v4().to_string());
+        storage
+            .save_project_settings(
+                snapshot.project_id,
+                settings.revision,
+                &settings.base_json,
+                &ai.to_string(),
+                &settings.strategy_json,
+                &settings.config_json,
+                &[],
+            )
+            .unwrap();
+
+        let service = SettingsService::new(storage);
+        let effective = service.execution_snapshot(snapshot.project_id).unwrap();
+        assert_eq!(effective.model_id, model.id);
     }
 
     #[test]

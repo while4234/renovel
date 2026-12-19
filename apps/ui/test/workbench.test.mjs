@@ -455,13 +455,16 @@ test("project creation and settings expose independent summary and rewrite model
 
 test("legacy wizard keeps role selections after the model step is unmounted", async () => {
   const legacyBridge = await read("apps/ui/public/workbench/bridge.js");
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
   assert.match(legacyBridge, /var roleSelections = \{ summary: "", rewrite: "" \}/);
   assert.match(legacyBridge, /summary\.select\.addEventListener\("change"/);
   assert.match(legacyBridge, /rewrite\.select\.addEventListener\("change"/);
-  assert.match(legacyBridge, /var summaryValue = summary && summary\.value \? String\(summary\.value\) : \(dialog \? "" : roleSelections\.summary\)/);
-  assert.match(legacyBridge, /var rewriteValue = rewrite && rewrite\.value \? String\(rewrite\.value\) : \(dialog \? "" : roleSelections\.rewrite\)/);
+  assert.match(legacyBridge, /var summaryValue = summary && summary\.value \? String\(summary\.value\) : roleSelections\.summary/);
+  assert.match(legacyBridge, /var rewriteValue = rewrite && rewrite\.value \? String\(rewrite\.value\) : roleSelections\.rewrite/);
   assert.match(legacyBridge, /patch\.summaryModelId = summaryValue/);
   assert.match(legacyBridge, /patch\.rewriteModelId = rewriteValue/);
+  assert.match(legacyBridge, /patch\.roleModelsOnly = true/);
+  assert.match(bridge, /const roleModelsOnly = data\.roleModelsOnly === true/);
 });
 
 test("quality-short published bodies stay completed and remain repairable", async () => {

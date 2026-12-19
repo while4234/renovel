@@ -30,6 +30,23 @@ const PIPELINE: &str = "SELECT id FROM pipeline_runs WHERE project_id = ?1";
 const SUMMARY: &str = "SELECT id FROM summary_runs WHERE project_id = ?1";
 const SNAPSHOT_TEMPLATE: &str = "SELECT template_id FROM template_snapshots WHERE project_id = ?1";
 const SNAPSHOT_MODEL: &str = "SELECT model_id FROM project_snapshots WHERE project_id = ?1";
+// Project settings can bind different models to each processing stage. Keep
+// every binding key in one list so project packages and sync imports preserve
+// all foreign-key placeholders when the model catalog itself is omitted.
+const MODEL_BINDING_KEYS: &[&str] = &[
+    "modelId",
+    "model_id",
+    "summaryModelId",
+    "summary_model_id",
+    "rewriteModelId",
+    "rewrite_model_id",
+    "promptModelId",
+    "prompt_model_id",
+    "imageModelId",
+    "image_model_id",
+    "videoModelId",
+    "video_model_id",
+];
 
 fn project_tables() -> Vec<(&'static str, String)> {
     vec![
@@ -1002,7 +1019,7 @@ impl Storage {
             30
         };
         if include_models {
-            let mut model_ids = referenced_ids(&tables, &["modelId", "model_id"]);
+            let mut model_ids = referenced_ids(&tables, MODEL_BINDING_KEYS);
             model_ids.extend(query_ids(
                 &transaction,
                 SNAPSHOT_MODEL,
@@ -1782,7 +1799,7 @@ fn ensure_dependency_placeholders(
     transaction: &rusqlite::Transaction<'_>,
     tables: &mut BTreeMap<String, Vec<Map<String, Value>>>,
 ) -> Result<(), StorageError> {
-    let model_ids = referenced_ids(tables, &["modelId", "model_id"]);
+    let model_ids = referenced_ids(tables, MODEL_BINDING_KEYS);
     let model_rows = tables.entry("models".to_owned()).or_default();
     for id in model_ids {
         if model_rows

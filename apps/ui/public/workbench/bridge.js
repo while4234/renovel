@@ -612,10 +612,10 @@
     var summary = roleSelect("总结模型", "renovel-summary-model");
     var rewrite = roleSelect("改写模型", "renovel-rewrite-model");
     summary.select.addEventListener("change", function () {
-      if (!dialog) roleSelections.summary = String(summary.select.value || "");
+      roleSelections.summary = String(summary.select.value || "");
     });
     rewrite.select.addEventListener("change", function () {
-      if (!dialog) roleSelections.rewrite = String(rewrite.select.value || "");
+      roleSelections.rewrite = String(rewrite.select.value || "");
     });
     panel.appendChild(summary.wrapper);
     panel.appendChild(rewrite.wrapper);
@@ -647,10 +647,8 @@
       });
       if (!summary.select.value && models[0]) summary.select.value = String(models[0].id || "");
       if (!rewrite.select.value && models[0]) rewrite.select.value = String(models[0].id || "");
-      if (!dialog) {
-        roleSelections.summary = String(summary.select.value || "");
-        roleSelections.rewrite = String(rewrite.select.value || "");
-      }
+      roleSelections.summary = String(summary.select.value || "");
+      roleSelections.rewrite = String(rewrite.select.value || "");
     });
   }
 
@@ -661,8 +659,8 @@
     var summary = scope.querySelector(".renovel-summary-model");
     var rewrite = scope.querySelector(".renovel-rewrite-model");
     var dialog = projectDialog();
-    var summaryValue = summary && summary.value ? String(summary.value) : (dialog ? "" : roleSelections.summary);
-    var rewriteValue = rewrite && rewrite.value ? String(rewrite.value) : (dialog ? "" : roleSelections.rewrite);
+    var summaryValue = summary && summary.value ? String(summary.value) : roleSelections.summary;
+    var rewriteValue = rewrite && rewrite.value ? String(rewrite.value) : roleSelections.rewrite;
     var summaryTemplate = scope.querySelector(".renovel-summary-template");
     var rewriteTemplate = scope.querySelector(".renovel-rewrite-template");
     var summaryTemplateValue = summaryTemplate && summaryTemplate.value ? String(summaryTemplate.value) : (dialog ? "" : templateSelections.summary);
@@ -681,6 +679,18 @@
     if (rewriteTemplateValue && rewriteTemplateRevision > 0) patch.rewriteTemplateRevision = rewriteTemplateRevision;
     if (summaryTemplateValue || rewriteTemplateValue) {
       patch.roleTemplatesOnly = !(dialog ? dialog.__renovelPromptEdited : wizardPromptEdited);
+    }
+    if ((summaryValue || rewriteValue) && !(dialog && dialog.__renovelPromptEdited) && !wizardPromptEdited) {
+      // Model-only edits must not require a full source workspace read.  An
+      // older imported project can have a missing source blob or stale model
+      // binding, while the selected catalog rows are still sufficient to save
+      // its two role bindings.
+      patch.roleModelsOnly = true;
+      delete patch.summaryTemplateId;
+      delete patch.rewriteTemplateId;
+      delete patch.summaryTemplateRevision;
+      delete patch.rewriteTemplateRevision;
+      delete patch.roleTemplatesOnly;
     }
     if (!Object.keys(patch).length) return args;
     if (command === "update_project" && args.data && typeof args.data === "object") {

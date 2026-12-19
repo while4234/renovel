@@ -4084,9 +4084,20 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             return invoke("get_project", { id: projectId });
           }
           const workspacePath = `/api/projects/${encodeURIComponent(projectId)}/workspace${isNativeRuntime() ? "" : "?view=index"}`;
-          const [workspace, currentSettings] = isNativeRuntime()
-            ? [await options.requestJson<Record<string, unknown>>(workspacePath), await readProjectSettings(options.requestJson, projectId)]
-            : await Promise.all([options.requestJson<Record<string, unknown>>(workspacePath), readProjectSettings(options.requestJson, projectId)]);
+          const roleModelsOnly = data.roleModelsOnly === true;
+          const [workspace, currentSettings] = roleModelsOnly
+            ? await Promise.all([
+              options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}`)
+                .then((payload) => ({
+                  project: payload.project,
+                  snapshot: payload.snapshot,
+                  chapters: [],
+                })),
+              readProjectSettings(options.requestJson, projectId),
+            ])
+            : isNativeRuntime()
+              ? [await options.requestJson<Record<string, unknown>>(workspacePath), await readProjectSettings(options.requestJson, projectId)]
+              : await Promise.all([options.requestJson<Record<string, unknown>>(workspacePath), readProjectSettings(options.requestJson, projectId)]);
           const currentProject = record(workspace.project);
           const currentBase = parseJson(currentSettings.baseJson);
           const nextProjectName = stringValue(data.name).trim();
@@ -4096,10 +4107,12 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             || (!stringValue(data.rewriteTemplateId).trim() ? stringValue(data.templateId).trim() : "");
           const currentRewriteTemplateId = stringValue(currentBase.rewriteTemplateId ?? currentBase.templateId).trim();
           const currentSummaryTemplateId = stringValue(currentBase.summaryTemplateId ?? currentRewriteTemplateId).trim();
-          const currentRewriteDocument = selectedRewriteTemplateId && selectedRewriteTemplateId !== currentRewriteTemplateId
+          const currentRewriteDocument = roleModelsOnly ? {}
+            : selectedRewriteTemplateId && selectedRewriteTemplateId !== currentRewriteTemplateId
             ? await fetchDocument(selectedRewriteTemplateId)
             : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot), undefined, "rewrite", isNativeRuntime() ? undefined : currentSettings);
-          const currentSummaryDocument = selectedSummaryTemplateId && selectedSummaryTemplateId !== currentSummaryTemplateId
+          const currentSummaryDocument = roleModelsOnly ? {}
+            : selectedSummaryTemplateId && selectedSummaryTemplateId !== currentSummaryTemplateId
             ? await fetchDocument(selectedSummaryTemplateId)
             : await fetchProjectTemplateDocument(projectId, record(workspace.snapshot), undefined, "summary", isNativeRuntime() ? undefined : currentSettings);
           const selectedRewriteTemplateRevision = numberValue(
@@ -4141,9 +4154,9 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             rewriteAllocationMode: data.rewriteAllocationMode === undefined ? undefined : normalizeRewriteAllocationMode(data.rewriteAllocationMode),
             autoRetryCount: numberValue(data.autoRetryCount, NaN),
             exportFormat: data.exportFormat === undefined ? undefined : normalizeExportFormat(data.exportFormat),
-            templateDocument: nextRewriteDocument,
-            summaryTemplateDocument: nextSummaryDocument,
-            rewriteTemplateDocument: nextRewriteDocument,
+            templateDocument: roleModelsOnly ? undefined : nextRewriteDocument,
+            summaryTemplateDocument: roleModelsOnly ? undefined : nextSummaryDocument,
+            rewriteTemplateDocument: roleModelsOnly ? undefined : nextRewriteDocument,
           };
           let savedSettings: ProjectSettingsResponse["settings"] | undefined;
           try {

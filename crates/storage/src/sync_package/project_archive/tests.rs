@@ -48,6 +48,14 @@ fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
         "mock", "story-model", "故事模型",
         r#"{"baseUrl":"https://original.invalid","credentialRef":"local-only","temperature":0.7}"#,
     ).unwrap();
+    let summary_model = origin
+        .create_model(
+            "mock-summary",
+            "summary-model",
+            "总结模型",
+            r#"{"baseUrl":"https://summary.invalid","credentialRef":"summary-only"}"#,
+        )
+        .unwrap();
     let (template, _) = origin
         .create_template_with_revision("章节模板", None, b"{}")
         .unwrap();
@@ -71,6 +79,20 @@ fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
         })
         .unwrap()
         .project_id;
+    let settings = origin.get_or_create_project_settings(project).unwrap();
+    let mut ai = serde_json::from_str::<Value>(&settings.ai_json).unwrap();
+    ai["summaryModelId"] = json!(summary_model.id);
+    origin
+        .save_project_settings(
+            project,
+            settings.revision,
+            &settings.base_json,
+            &ai.to_string(),
+            &settings.strategy_json,
+            &settings.config_json,
+            &[],
+        )
+        .unwrap();
     let other = origin.create_project("选中的空项目").unwrap().id;
     origin.create_project("未选中的项目").unwrap();
     let image = origin
@@ -262,6 +284,9 @@ fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
     assert_eq!(cases[0].reader_progress, Some(position));
     assert_eq!(cases[0].name, "地图（导入）");
     assert!(cases[0].models_need_setup);
+    assert!(target.get_model_record(local_model.id).is_ok());
+    assert!(target.get_model_record(summary_model.id).is_ok());
+    assert!(target.list_model_records().unwrap().is_empty());
     assert_eq!(target.get_project(inactive_copy.id).unwrap().name, "地图");
     assert_eq!(target.list_projects().unwrap().len(), 3);
     assert_ne!(imported, project);
