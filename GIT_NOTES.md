@@ -2571,3 +2571,13 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - 版本文件和 `docs/release/2.3.13.md` 已准备。Windows/Android 正式包构建、提交推送与 GitHub/Gitee 发布待完成。
 
 
+
+## 2026-12-19 — 2.3.13 质量重试场景缓存修复已发布
+
+- 修复 Web“重试字数不达标章节”复用成功场景 checkpoint 和内存场景产物的问题。质量重试现在清除目标章节的 `scene` 产物并保留 `allocation` checkpoint，随后重新进入模型生成。
+- 新增 `apps/ui/test/workbench-execution.test.mjs` 回归，确认重试会再次调用 `/api/rewrite/generate` 并发布新结果。`npm.cmd run check:ci` 通过，UI 571 项中 418 通过、153 个既有跳过，Skin 26 项和 Rust 工作区通过。
+- 2.3.13 Web 已部署，真实浏览器重试观察到实际 AI 改写任务、章节字数增长和质量计数下降，用户确认手动验收通过。
+- Windows LITE 便携程序 SHA-256 `2b80afefd7299941cd22360edb5f34bbc1f266de87249b421f9144d413a906b1`，NSIS 安装器 SHA-256 `d30dfee4efbcb46b41a7c9267cbc97a675b3f51531c2af2b2902eb599d7e86b9`，Android arm64 LITE APK SHA-256 `1c5a2c8704f6579108cb99e15df6bde5957e3ef1e5b9f31685861580499648a2`。
+- 构建基线提交 `8e857a5ae02862b7c100716f9618a8c20d3e9580` 已推送 `origin/main`。精确提交 CI run `50493678461` 通过。
+- 2.3.13 已发布至 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.13) 和 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.13)。八个附件已上传并完成哈希校验，GitHub `latest.json`、`android-latest.json` 和 Gitee 稳定版发现均为 2.3.13。
+- Windows 升级和 Android 原生功能验收按用户此前授权记录为 `not_run`。正式包通过签名、版本、LITE 语音运行库和无模型权重检查。
