@@ -2581,4 +2581,5 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - 构建基线提交 `8e857a5ae02862b7c100716f9618a8c20d3e9580` 已推送 `origin/main`。精确提交 CI run `50493678461` 通过。
 - 2.3.13 已发布至 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.13) 和 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.13)。八个附件已上传并完成哈希校验，GitHub `latest.json`、`android-latest.json` 和 Gitee 稳定版发现均为 2.3.13。
 - Windows 升级和 Android 原生功能验收按用户此前授权记录为 `not_run`。正式包通过签名、版本、LITE 语音运行库和无模型权重检查。
-- 发布后文档记录提交 `80e96f80763574cb783823828e8397eeb91fcb55` 已推送，精确 CI run `50496414314` 通过。
+- 发布后文档记录提交 `80e96f80763574cb783823828e8397eeb91fcb55` 已推送，精确 CI run `50496414314` 通过。 最终记录提交 `75ce578866c9bbd3f4644f043f509943fb585582` 已推送。
+
