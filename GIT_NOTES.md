@@ -2562,3 +2562,11 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Real Web acceptance on project 3f8aa4ae-8d28-462f-914a-1a82f9866373 showed 7 quality-short chapters. Clicking retry displayed the accepted retry message and created seven new current rewrite revisions in one batch at 11:51:07, confirming they were processed instead of skipped.
 - UI regression suite remains 67/67. Web deployment restarted and loopback plus current dynamic WLAN 192.168.1.7 health checks passed.
 - Bumped release to 2.3.12. Built Windows NSIS installer and Android arm64 production APK. Native functional acceptance was not run per user instruction.
+
+## 2026-12-19 — 2.3.13 质量重试场景缓存修复（提交 cf12fad89cd9c5933ae8b313f998ed1f3bf8fc96，发布中）
+
+- 修复 Web“重试字数不达标章节”复用成功场景 checkpoint 和内存场景产物的问题。质量重试现在清除目标章节的 `scene` 产物并保留 `allocation` checkpoint，随后重新进入模型生成。
+- 新增 `apps/ui/test/workbench-execution.test.mjs` 回归，确认重试会再次调用 `/api/rewrite/generate` 并发布新结果。UI execution suite 69/69 通过，UI/Rust 构建通过。
+- 2.3.13 Web 已部署，真实浏览器重试观察到 AI 改写任务、章节字数增长和质量计数下降，用户确认手动验收通过。
+- 版本文件和 `docs/release/2.3.13.md` 已准备。Windows/Android 正式包构建、提交推送与 GitHub/Gitee 发布待完成。
+

@@ -2296,7 +2296,11 @@ export function createWorkbenchBridge(options: BridgeOptions) {
     }
     if (changed) persistRewriteResumeState(projectId);
   };
-  const clearDurableRewriteCheckpoints = async (projectId: string, chapterIds?: Set<string>): Promise<void> => {
+  const clearDurableRewriteCheckpoints = async (
+    projectId: string,
+    chapterIds?: Set<string>,
+    kind?: DurableRewriteCheckpoint["kind"],
+  ): Promise<void> => {
     try {
       const workspace = await options.requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/workspace?view=index`);
       const source = record(workspace.source);
@@ -2314,12 +2318,42 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           splitRevision: String(splitRevision),
         });
         if (chapterId) query.set("chapterId", chapterId);
+        if (kind) query.set("kind", kind);
         await options.requestJson(`/api/rewrite/checkpoints?${query.toString()}`, { method: "DELETE" });
       }));
-      durableRewriteCheckpoints.delete(projectId);
+      const checkpoints = durableRewriteCheckpoints.get(projectId);
+      if (!checkpoints) return;
+      if (!kind && !chapterIds?.size) {
+        durableRewriteCheckpoints.delete(projectId);
+        return;
+      }
+      for (const [key, checkpoint] of checkpoints) {
+        if (kind && checkpoint.kind !== kind) continue;
+        if (chapterIds?.size && !chapterIds.has(checkpoint.chapterId)) continue;
+        checkpoints.delete(key);
+      }
     } catch {
       // Older hosts do not expose the optional durable checkpoint endpoint.
     }
+  };
+  const clearRewriteSceneProducts = (projectId: string, chapterIds?: Set<string>): void => {
+    const attempts = rewriteSceneResults.get(projectId);
+    if (!attempts) return;
+    let changed = false;
+    for (const [chapterId, attempt] of attempts) {
+      if (chapterIds && !chapterIds.has(chapterId)) continue;
+      if (attempt.replacements.size || attempt.sceneBudgets?.size || attempt.sceneGenerationContexts.size) {
+        attempt.replacements.clear();
+        attempt.sceneBudgets?.clear();
+        attempt.sceneGenerationContexts.clear();
+        changed = true;
+      }
+    }
+    if (changed) persistRewriteResumeState(projectId);
+  };
+  const resetQualityRetryProducts = async (projectId: string, chapterIds: Set<string>): Promise<void> => {
+    clearRewriteSceneProducts(projectId, chapterIds);
+    await clearDurableRewriteCheckpoints(projectId, chapterIds, "scene");
   };
   // A rewrite batch is terminal after every scheduled job has settled, even
   // when one or more jobs failed or produced a too-short result.  Keep this
@@ -4814,6 +4848,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
             let rewriteExecution = rewriteExecutions.get(projectId);
             const newIds = new Set([...requestedIds].filter(chapterId => !automaticExecution.retrying.has(`4:${chapterId}`)
               && !rewriteExecution?.activeChapterIds.has(chapterId) && !rewriteExecution?.pendingChapters?.has(chapterId)));
+            if (qualityRetry && newIds.size) await resetQualityRetryProducts(projectId, newIds);
             if (webExecutionLeaseEnabled) {
               await resetWebRewriteActivity(projectId, newIds);
               if (automaticExecutions.get(projectId) !== automaticExecution || automaticExecution.terminal) {
@@ -5063,6 +5098,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               const chapters = new Map((Array.isArray(workspace.chapters) ? workspace.chapters : []).map(record).map(chapter => [stringValue(chapter.id), chapter]));
               if ([...requestedIds].some(chapterId => !chapters.has(chapterId))) return failure("重试章节不存在，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
               const newIds = new Set([...requestedIds].filter(chapterId => !execution.activeChapterIds.has(chapterId) && !execution.retryChapterIds.has(chapterId)));
+              if (qualityRetry && newIds.size) await resetQualityRetryProducts(projectId, newIds);
               if (webExecutionLeaseEnabled) {
                 await resetWebRewriteActivity(projectId, newIds);
                 if (rewriteExecutions.get(projectId) !== execution) {
@@ -5193,6 +5229,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           if (value.rewriteOnly === true && requestedIds.size === 0) {
             return failure("没有可重试的改写章节，请刷新后重试", "REWRITE_RETRY_NOT_FOUND");
           }
+          if (qualityRetry && requestedIds.size) await resetQualityRetryProducts(projectId, requestedIds);
           // Technical retry starts a new independent retry budget for the
           // selected unfinished chapters while retaining their successful
           // scene products and allocation checkpoint.

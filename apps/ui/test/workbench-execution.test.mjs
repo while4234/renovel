@@ -4296,6 +4296,92 @@ test("a failed scene retry reuses successful scenes without regenerating the cha
   assert.equal(publishCount, 2);
 });
 
+test("quality retry clears durable scene products before calling the model again", async () => {
+  const { createWorkbenchBridge } = await loadBridgeModule();
+  const projectId = "project-quality-retry-scene-cache";
+  const runId = "run-quality-retry-scene-cache";
+  const chapterId = "chapter-quality-retry-scene-cache";
+  const candidate = { id: "scene-quality-retry", chapterId, reviewRequired: false, source: { categoryId: "literary_scene", startParagraphId: "p1", endParagraphId: "p1", startQuote: "原文" } };
+  const summaryRun = { id: runId, status: "completed", sourceId: "source-quality-retry", sourceRevision: 1, splitRevision: 1 };
+  const checkpoints = new Map();
+  const deleted = [];
+  let generationCalls = 0;
+  let publishCalls = 0;
+  let published = false;
+  const workspace = () => ({
+    project: { id: projectId, name: "质量重试缓存验收", status: "pending", currentStage: 4 },
+    snapshot: { id: "snapshot-quality-retry", mode: "semi_automatic", processingMode: "semi_automatic", targetCharacters: 500, configJson: JSON.stringify({ autoRetryCount: 0 }) },
+    source: { id: "source-quality-retry", revision: 1, hash: "source-hash" },
+    split: { id: "split-quality-retry", revision: 1 },
+    summaryRun,
+    chapters: [{
+      id: chapterId,
+      title: "质量重试章节",
+      order: 0,
+      text: "原文",
+      needsRewrite: true,
+      ...(published ? { currentRewrite: { status: "current", text: "短的改写", textAvailable: true, qualityStatus: "too_short" } } : {}),
+      summary: { summaryStatus: "succeeded", identificationStatus: "succeeded", summaryJson: JSON.stringify({ plot: "已总结" }), identificationJson: JSON.stringify({ scenes: [{}] }) },
+      rewriteReason: { scenes: [{ id: candidate.id }] },
+    }],
+  });
+  const requestJson = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url.endsWith("/activity/lease")) return { acquired: true };
+    if (url.endsWith("/activity/retry") && method === "POST") return { chapterIds: JSON.parse(init.body).chapterIds ?? [] };
+    if (url.includes("/execution/recover")) return { recovered: 0 };
+    if (url === "/api/models") return { models: [] };
+    if (url === `/api/projects/${projectId}/settings`) return { settings: settings() };
+    if (url.startsWith(`/api/projects/${projectId}/workspace`)) return workspace();
+    if (url === `/api/projects/${projectId}/summary-runs`) return { runs: [summaryRun] };
+    if (url.startsWith(`/api/summary-runs/${runId}/scene-candidates`)) return { candidates: [candidate] };
+    if (url === `/api/summary-runs/${runId}/approved-scenes` && (method === "GET" || method === "POST")) return { set: { scenes: [candidate], categoryRules: [] } };
+    if (url === "/api/rewrite/plan" && method === "POST") return { plan: { planId: "plan-quality-retry", targetDelta: 500, totalTargetDelta: 500, skipped: false, windows: [{ windowId: "window-quality-retry", targetDelta: 500, startByte: 0, endByte: 5, expectedOriginalHash: "source-hash", originalText: "原文" }] } };
+    if (url === "/api/rewrite/allocate" && method === "POST") return { groups: [{ windowIds: ["window-quality-retry"], budgets: [{ windowId: "window-quality-retry", targetDelta: 500 }] }] };
+    if (url.startsWith("/api/rewrite/checkpoints?") && method === "GET") return { checkpoints: [...checkpoints.values()] };
+    if (url === "/api/rewrite/checkpoints" && method === "POST") {
+      const body = JSON.parse(init.body);
+      checkpoints.set(`${body.chapterId}:${body.kind}:${body.windowId}`, body);
+      return { checkpoint: body };
+    }
+    if (url.startsWith("/api/rewrite/checkpoints?") && method === "DELETE") {
+      const query = new URL(url, "http://renovel.test").searchParams;
+      deleted.push({ chapterId: query.get("chapterId"), kind: query.get("kind") });
+      for (const [key, checkpoint] of checkpoints) {
+        if (query.get("kind") && checkpoint.kind !== query.get("kind")) continue;
+        if (query.get("chapterId") && checkpoint.chapterId !== query.get("chapterId")) continue;
+        checkpoints.delete(key);
+      }
+      return { deleted: 1 };
+    }
+    if (url === "/api/rewrite/generate" && method === "POST") {
+      generationCalls += 1;
+      return { replacements: [{ windowId: "window-quality-retry", replacement: `模型输出-${generationCalls}` }] };
+    }
+    if (url === "/api/rewrite/publish" && method === "POST") {
+      publishCalls += 1;
+      published = true;
+      return { result: { quality: [{ chapterId, evaluation: { status: "too_short", actualDelta: 100 } }] } };
+    }
+    if (url === `/api/projects/${projectId}/workbench-checkpoint` && method === "PUT") return { checkpoint: { stage: 5 } };
+    throw new Error(`unexpected quality retry request: ${method} ${url}`);
+  };
+  const bridge = createWorkbenchBridge({ requestJson, authFetch: async () => { throw new Error("authFetch is not part of this test"); }, iframe: () => ({ contentWindow: { postMessage() {} } }) });
+  const first = await bridge.invoke("start_rewrite_stage", { projectId });
+  assert.equal(first.success, true, first.error?.message);
+  assert.equal(generationCalls, 1);
+  assert.equal(publishCalls, 1);
+  assert.ok([...checkpoints.values()].some(checkpoint => checkpoint.kind === "allocation"));
+  assert.ok([...checkpoints.values()].some(checkpoint => checkpoint.kind === "scene"));
+
+  const retry = await bridge.invoke("retry_failed", { projectId, chapterIds: [chapterId], rewriteOnly: true, qualityRetry: true });
+  assert.equal(retry.success, true, retry.error?.message);
+  assert.equal(generationCalls, 2, "quality retry must call the model instead of reusing the scene response");
+  assert.equal(publishCalls, 2);
+  assert.ok(deleted.some(item => item.chapterId === chapterId && item.kind === "scene"), "quality retry must delete only scene checkpoints");
+  assert.ok([...checkpoints.values()].some(checkpoint => checkpoint.kind === "allocation"), "word allocation checkpoint remains reusable");
+});
+
 test("rewrite retries honor the project strategy count when the snapshot is stale", async () => {
   const { createWorkbenchBridge } = await loadBridgeModule();
   globalThis.window ??= { location: { origin: "http://renovel.test" } };
