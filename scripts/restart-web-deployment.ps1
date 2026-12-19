@@ -10,7 +10,16 @@ $hostScript = Join-Path $deployment 'web-host.ps1'
 $tunnelScript = Join-Path $deployment 'named-tunnel.ps1'
 $lanScript = Join-Path $deployment 'lan-gateway.ps1'
 $lanDirectory = Join-Path $deployment 'lan-gateway'
-$lan = 'http://192.168.1.8:8791'
+$lanAddress = Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
+    Where-Object {
+        $_.IPAddress -notmatch '^(127\.|169\.254\.|198\.18\.|172\.29\.)' -and
+        $_.PrefixOrigin -in @('Dhcp', 'Manual') -and
+        $_.InterfaceAlias -match 'WLAN|Wi-Fi|Ethernet'
+    } |
+    Sort-Object @{ Expression = { if ($_.InterfaceAlias -match 'WLAN|Wi-Fi') { 0 } else { 1 } } }, InterfaceIndex |
+    Select-Object -First 1 -ExpandProperty IPAddress
+if (!$lanAddress) { throw 'No preferred WLAN IPv4 address was found.' }
+$lan = "http://${lanAddress}:8791"
 $origins = @('http://127.0.0.1:8790', $lan, 'https://renovel.top')
 $workbenchIndex = Join-Path $deployment 'app/ui/workbench/index.html'
 

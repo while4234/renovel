@@ -4,9 +4,9 @@
 	persist_config off
 }
 
-http://192.168.1.8:8791 {
-	bind 192.168.1.8
-	@outsideWifi not remote_ip 192.168.1.0/24
+http://{$RENOVEL_LAN_ADDRESS}:8791 {
+	bind {$RENOVEL_LAN_ADDRESS}
+	@outsideWifi not remote_ip {$RENOVEL_LAN_NETWORK}
 	route {
 		respond @outsideWifi 403
 		header {
@@ -18,21 +18,21 @@ http://192.168.1.8:8791 {
 		handle /api/* {
 			@foreignOrigin {
 				header Origin *
-				not header Origin http://192.168.1.8:8791
+				not header Origin {$RENOVEL_LAN_ORIGIN}
 			}
-			@localOrigin header Origin http://192.168.1.8:8791
+			@localOrigin header Origin {$RENOVEL_LAN_ORIGIN}
 			route {
 				respond @foreignOrigin 403
 				reverse_proxy @localOrigin 127.0.0.1:4317 {
 					request_buffers 4KiB
 					header_up Origin {$RENOVEL_ALLOWED_ORIGIN}
 					header_up X-Forwarded-Proto http
-					header_down Access-Control-Allow-Origin http://192.168.1.8:8791
+				header_down Access-Control-Allow-Origin {$RENOVEL_LAN_ORIGIN}
 				}
 				reverse_proxy 127.0.0.1:4317 {
 					request_buffers 4KiB
 					header_up X-Forwarded-Proto http
-					header_down Access-Control-Allow-Origin http://192.168.1.8:8791
+					header_down Access-Control-Allow-Origin {$RENOVEL_LAN_ORIGIN}
 				}
 			}
 		}

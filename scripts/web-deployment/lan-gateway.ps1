@@ -2,7 +2,19 @@
 param([ValidateSet('Start', 'Stop', 'Status')][string]$Action = 'Status')
 
 $ErrorActionPreference = 'Stop'
-$lan = '192.168.1.8'
+$lan = Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
+    Where-Object {
+        $_.IPAddress -notmatch '^(127\.|169\.254\.|198\.18\.|172\.29\.)' -and
+        $_.PrefixOrigin -in @('Dhcp', 'Manual') -and
+        $_.InterfaceAlias -match 'WLAN|Wi-Fi|Ethernet'
+    } |
+    Sort-Object @{ Expression = { if ($_.InterfaceAlias -match 'WLAN|Wi-Fi') { 0 } else { 1 } } }, InterfaceIndex |
+    Select-Object -First 1 -ExpandProperty IPAddress
+if (!$lan) { throw 'No preferred WLAN IPv4 address was found.' }
+$lanOrigin = "http://${lan}:8791"
+$lanParts = $lan.Split('.')
+if ($lanParts.Count -ne 4) { throw "Unsupported WLAN IPv4 address: $lan" }
+$lanNetwork = "$($lanParts[0]).$($lanParts[1]).$($lanParts[2]).0/24"
 $gateway = Join-Path $PSScriptRoot 'lan-gateway'
 $stateFile = Join-Path $gateway 'verification.json'
 $binary = Join-Path $PSScriptRoot 'tools\caddy\caddy.exe'
@@ -24,12 +36,11 @@ if ($Action -eq 'Stop') {
     return
 }
 if ($process) { return }
-if (!(Get-NetIPAddress -InterfaceAlias WLAN -IPAddress $lan -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.AddressState -eq 'Preferred' })) {
-    throw "The WLAN interface must retain $lan. Check its DHCP reservation."
-}
 $config = Join-Path $gateway 'Caddyfile'
 $env:RENOVEL_ALLOWED_ORIGIN = 'https://renovel.top'
+$env:RENOVEL_LAN_ADDRESS = $lan
+$env:RENOVEL_LAN_ORIGIN = $lanOrigin
+$env:RENOVEL_LAN_NETWORK = $lanNetwork
 $env:RENOVEL_WEB_UI_DIR = (Join-Path $PSScriptRoot 'app\ui').Replace('\', '/')
 & $binary validate --config $config --adapter caddyfile | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'LAN Caddy config validation failed.' }
@@ -43,7 +54,7 @@ try {
         $listener = Get-NetTCPConnection -LocalAddress $lan -LocalPort 8791 -State Listen -ErrorAction SilentlyContinue
         if ($listener.OwningProcess -eq $process.Id) {
             [pscustomobject]@{
-                LanUrl = "http://${lan}:8791/"
+                LanUrl = "$lanOrigin/"
                 Proxy = @{
                     Id = $process.Id
                     Path = $process.Path

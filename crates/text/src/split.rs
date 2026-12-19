@@ -923,6 +923,18 @@ fn normalize_heading_title(value: &str) -> String {
         .trim()
         .to_owned();
     loop {
+        // Some text exports wrap every chapter heading in separator marks,
+        // such as `=== 第1章 标题 ===`. They are presentation noise rather
+        // than part of the heading grammar, so remove them before parsing.
+        let without_separators = title
+            .trim()
+            .trim_matches(is_heading_separator)
+            .trim()
+            .to_owned();
+        if without_separators != title {
+            title = without_separators;
+            continue;
+        }
         let without_hashes = title.trim_start_matches('#').trim_start().to_owned();
         if without_hashes != title {
             title = without_hashes;
@@ -952,6 +964,13 @@ fn normalize_heading_title(value: &str) -> String {
         break;
     }
     title
+}
+
+fn is_heading_separator(character: char) -> bool {
+    matches!(
+        character,
+        '=' | '＝' | '-' | '—' | '–' | '_' | '*' | '＊' | '~' | '～'
+    )
 }
 
 fn matching_outer_brackets(value: &str) -> Option<(char, char)> {
@@ -1940,6 +1959,35 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|node| node.rule == "chinese-parenthesized")
+        );
+    }
+
+    #[test]
+    fn supports_separator_wrapped_chinese_headings() {
+        let text = "简介\n=== 第1章 英文 ===\n正文一\n=== 第2章 qq衣物 ===\n正文二\n===第3章 女仆装===\n正文三\n";
+        let preview = assert_lossless(text, SplitOptions::default());
+        assert_eq!(preview.chapter_count, 3);
+        assert_eq!(
+            preview
+                .nodes
+                .iter()
+                .filter(|node| node.kind == DocumentNodeKind::Chapter)
+                .map(|node| node.chapter_number)
+                .collect::<Vec<_>>(),
+            vec![Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(
+            preview
+                .nodes
+                .iter()
+                .filter(|node| node.kind == DocumentNodeKind::Chapter)
+                .map(|node| node.title.as_deref().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            vec![
+                "=== 第1章 英文 ===",
+                "=== 第2章 qq衣物 ===",
+                "===第3章 女仆装==="
+            ]
         );
     }
 

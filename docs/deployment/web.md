@@ -42,10 +42,13 @@ browser served from another local port must be listed in
 
 ## Same-LAN phone access
 
-On the deployed Windows host, open `http://192.168.1.8:8791/` from the
-same Wi-Fi network. The deployed HTTPS address is `https://renovel.top/`.
-Both addresses use the same application database and management password.
-The router's DHCP reservation must keep the WLAN address at `192.168.1.8`.
+On the deployed Windows host, open the current WLAN address on port `8791`
+from the same Wi-Fi network. The deployed HTTPS address is
+`https://renovel.top/`. Both addresses use the same application database and
+management password. The standalone deployment detects the preferred WLAN
+IPv4 address at every start and updates the LAN gateway, allowed origin and
+verification URL together. For example, when Windows reports `192.168.1.7`,
+open `http://192.168.1.7:8791/`.
 
 The existing `RENovel-Web-Standalone` scheduled task supervises the loopback
 API, the fixed LAN gateway and the named Cloudflare Tunnel. It starts when the
