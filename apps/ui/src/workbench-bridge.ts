@@ -4764,9 +4764,39 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const requestedIds = Array.isArray(value.chapterIds)
             ? new Set(value.chapterIds.map((chapterId) => stringValue(chapterId)).filter(Boolean))
             : new Set<string>();
+          const rewriteOnly = value.rewriteOnly === true;
+          const qualityRetry = value.qualityRetry === true;
+          // Quality retries must be derived from the durable workspace as well
+          // as the caller's chapter cache.  A completed automatic run can leave
+          // the legacy chapter list stale, which previously made the button
+          // report that no chapters needed retry even though currentRewrite
+          // still carried a `too_short` quality result.
+          if (command === "retry_failed" && rewriteOnly && value.qualityRetry === true) {
+            try {
+              const workspace = await options.requestJson<Record<string, unknown>>(executionWorkspacePath(projectId));
+              const chapters = Array.isArray(workspace.chapters) ? workspace.chapters.map(record) : [];
+              for (const chapter of chapters) {
+                const rewrite = record(chapter.currentRewrite ?? chapter.current_rewrite);
+                const evaluation = record(
+                  rewrite.qualityEvaluation
+                    ?? rewrite.quality_evaluation
+                    ?? rewrite.evaluation
+                    ?? rewrite.quality,
+                );
+                const status = stringValue(
+                  evaluation.status ?? rewrite.qualityStatus ?? rewrite.quality_status,
+                ).trim().toLowerCase();
+                if (status === "too_short") {
+                  const chapterId = stringValue(chapter.id);
+                  if (chapterId) requestedIds.add(chapterId);
+                }
+              }
+            } catch {
+              // Preserve explicit IDs when a workspace refresh races a retry.
+            }
+          }
           const automaticExecution = automaticExecutions.get(projectId);
           const identificationOnly = value.identificationOnly === true;
-          const rewriteOnly = value.rewriteOnly === true;
           if (command === "retry_failed" && rewriteOnly && requestedIds.size === 0) {
             if (compactWebImport && webObservedProject === projectId) for (const [chapterId, outcome] of webObservedOutcomes) {
               if (outcome.status === "error") requestedIds.add(chapterId);
@@ -4800,6 +4830,13 @@ export function createWorkbenchBridge(options: BridgeOptions) {
               automaticExecution.terminalRewriteSceneFailures.delete(chapterId);
               automaticExecution.retryReadyAt.delete(key);
               automaticExecution.rewriteRetries.delete(chapterId);
+               // A quality-short chapter already has a published, usable
+               // revision. Force this explicit repair through planning instead
+               // of letting the resumable-rewrite fence treat it as complete.
+               if (rewriteExecution) {
+                 rewriteExecution.forceChapterIds ??= new Set();
+                 rewriteExecution.forceChapterIds.add(chapterId);
+               }
               automaticExecution.retrying.add(key);
               const chapterTitle = stringValue(outcomes.get(chapterId)?.chapterTitle, chapterId);
               outcomes.set(chapterId, { status: "queued", chapterTitle });
@@ -5167,6 +5204,7 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           emit("pipeline-project-status", { projectId, status: "running", currentStage: 4 });
           let rewriteReady = await executeRewrite(projectId, requestedIds.size ? requestedIds : undefined, {
             ...(await rewriteExecutionOptionsForProject(projectId)),
+            ...(qualityRetry ? { forceChapterIds: new Set(requestedIds) } : {}),
           });
           if (rewriteReady) {
             try {
@@ -7536,6 +7574,10 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           const summaryStatus = summaryStageStatus(summary, "summary");
           const identificationStatus = summaryStageStatus(summary, "identification");
           if (summaryStatus !== "completed" || identificationStatus !== "completed") return false;
+          // A quality retry can target a chapter whose previous short result is
+          // still a usable fallback. Keep that chapter non-terminal until the
+          // retry has entered and settled in the rewrite worker.
+          if (execution.retrying.has(keyFor(4, chapterId))) return false;
           if (chapterHasResumableRewrite(chapter)) return true;
           return stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status) === "completed"
             || stringValue(rewriteChapterOutcomes.get(projectId)?.get(chapterId)?.status) === "skipped";
@@ -7545,7 +7587,8 @@ export function createWorkbenchBridge(options: BridgeOptions) {
           rewriteExecution
           && ((rewriteExecution.pendingChapters?.size ?? 0) > 0
             || rewriteExecution.activeChapterIds.size > 0
-            || execution.queuedRewrite.size > 0),
+            || execution.queuedRewrite.size > 0
+            || execution.retrying.size > 0),
         );
         if (terminal
           && !hasPendingManualRewrite

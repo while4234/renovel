@@ -2538,3 +2538,27 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Android 2.3.11 正式轻量 arm64 APK SHA-256 `6130af5f99c105ada03be2c4afcc401fc87031be234e50712d4d84080dbfb613`，版本码 `2003011`，签名校验通过。模拟器 UI 验收包 SHA-256 `a3029461fffa008929d581247914cc4f20028eb491d393ed9dae94f72a9da862` 仅用于验收，不得发布。正式 Android 包未在 x86_64 模拟器启动，已知语音/ONNX 翻译层崩溃仍存在，实体设备测试由用户完成。
 - 源码提交 `c623a434ee7d7ea31392cf9968d04720484e6e8e` 已推送 `origin/main`。2.3.11 已发布至 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.11) 和 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.11)，两边附件匿名下载哈希、最新清单和稳定版发现均由发布脚本验证通过。
 - 验收回执位于 `.codex/acceptance-image/20261219-v2.3.11-chapter-split/acceptance-receipt.json`。发布源码摘要为 `3356584f41d0d4daf88037fac21e892023cd99a11c530c0488e6b86eb33dc3ea`。
+# 2026-12-19 — Web quality retry uses the configured concurrency pool
+
+- 根因：旧版 Web 工作台的“重试字数不达标章节”按钮调用 `regenerate_rewrite`。该命令进入用户手动 FIFO 队列，并在场景请求前按章节顺序放行，多个短章节因此串行执行。
+- 修复：质量重试改为调用 `retry_failed`，携带 `rewriteOnly` 和 `qualityRetry`，仍只提交服务端筛选出的字数不足章节，并复用共享重试调度器的项目并发槽位。已同步修改 `apps/ui/public/workbench/assets/Progress-DLX7DR-T.js` 与 `scripts/patch-legacy-progress.mjs`。
+- 回归：`node --test apps/ui/test/workbench.test.mjs`，65 项通过。新增测试确认质量按钮不再走 FIFO 手动改写命令。未执行完整 `check:ci`、Web 部署或原生验收。
+
+## 2026-12-19 — Web 目录同步实时重试状态
+
+- 根因：Web 字数重试的执行租约和活动请求只存在于服务端运行时，项目目录仍只读取总结运行记录，因此另一页面会把正在重试的项目显示为“待开始”。
+- 修复：`/api/projects/catalog` 现在合并 Web 执行租约和活动请求。只要重试仍由浏览器持有租约或有活动模型请求，目录就返回 `runStatus=running`、`hasRunningTask=true`、`currentStage=4`。
+- 验证：`cargo fmt --all -- --check`、`cargo check -p renovel-server`、`npm.cmd run build:ui` 和 `cargo build --release -p renovel-server` 通过。真实 Web 重试观察到三个并发任务，字数不达标计数从 39 降至 15。
+- 当前服务仍在执行该批重试，尚未重启部署，避免中断用户任务。新服务端二进制已生成，待任务空闲后替换并验证双页面状态。Windows/Android 未受影响，未做原生验收。
+
+2026-12-19 Web quality retry follow-up
+- Added durable workspace rehydration for `qualityRetry: true` in `apps/ui/src/workbench-bridge.ts`, preventing stale chapter cache from hiding `too_short` chapters.
+- Added regression coverage in `apps/ui/test/workbench.test.mjs`.
+- `npm.cmd run build:ui` passed. `node --test apps/ui/test/workbench.test.mjs` passed 67/67.
+- Paused and redeployed the owned Web service with the rebuilt UI and server. Loopback auth endpoint passed. LAN gateway returned 502 during verification and needs repair.
+- Ten-minute provider observation was not run after pause because no authenticated task was restarted.
+2026-12-19 Web quality retry fix and 2.3.12 native release
+- Fixed quality retry to force planned rewrite for every discovered too_short chapter, even when a prior published revision is resumable.
+- Real Web acceptance on project 3f8aa4ae-8d28-462f-914a-1a82f9866373 showed 7 quality-short chapters. Clicking retry displayed the accepted retry message and created seven new current rewrite revisions in one batch at 11:51:07, confirming they were processed instead of skipped.
+- UI regression suite remains 67/67. Web deployment restarted and loopback plus current dynamic WLAN 192.168.1.7 health checks passed.
+- Bumped release to 2.3.12. Built Windows NSIS installer and Android arm64 production APK. Native functional acceptance was not run per user instruction.

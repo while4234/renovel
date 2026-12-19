@@ -1437,6 +1437,13 @@ if (!hydratedProgress.includes('rewriteStatistics')) {
   hydratedProgress = hydratedProgress.replace(rewritePanelMarker, rewritePanelReplacement);
   await writeFile(assetPath, hydratedProgress, "utf8");
 }
+const qualityRetryCommandMarker = 'Z("regenerate_rewrite",{projectId:h.currentProject.id,chapterIds:u})';
+const qualityRetryCommandReplacement = 'Z("retry_failed",{projectId:h.currentProject.id,chapterIds:u,rewriteOnly:!0,qualityRetry:!0})';
+if (!hydratedProgress.includes(qualityRetryCommandReplacement)) {
+  if (!hydratedProgress.includes(qualityRetryCommandMarker)) throw new Error("legacy Progress asset is not at the expected revision (quality retry command)");
+  hydratedProgress = hydratedProgress.replace(qualityRetryCommandMarker, qualityRetryCommandReplacement);
+  await writeFile(assetPath, hydratedProgress, "utf8");
+}
 const qualityRetryChapterMarker = 'const u=h.currentChapters.filter(b=>b.needsRewrite&&isQualityTooShort(h.currentProject,b)).map(b=>b.id);';
 const qualityRetryChapterReplacement = 'const chapters=await h.getChapters(h.currentProject.id,!0),u=(Array.isArray(chapters)?chapters:h.currentChapters).filter(b=>b.needsRewrite&&isQualityTooShort(h.currentProject,b)).map(b=>b.id);';
 if (!hydratedProgress.includes('const chapters=await h.getChapters(h.currentProject.id,!0)')) {

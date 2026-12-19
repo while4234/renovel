@@ -806,6 +806,30 @@ test("rewrite statistics stay project-wide across paged chapter navigation", asy
   assert.match(patch, /project-wide quality retry chapters/);
 });
 
+test("quality retry uses the shared retry pool instead of the FIFO manual lane", async () => {
+  const progress = await read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js");
+  const patch = await read("scripts/patch-legacy-progress.mjs");
+  assert.match(progress, /Z\("retry_failed",\{projectId:h\.currentProject\.id,chapterIds:u,rewriteOnly:!0,qualityRetry:!0\}\)/);
+  assert.doesNotMatch(progress, /Z\("regenerate_rewrite",\{projectId:h\.currentProject\.id,chapterIds:u\}\)/);
+  assert.match(patch, /qualityRetryCommandReplacement/);
+});
+
+test("quality retry rehydrates too-short chapter IDs from the durable workspace", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /value\.qualityRetry === true/);
+  assert.match(bridge, /executionWorkspacePath\(projectId\)/);
+  assert.match(bridge, /evaluation\.status \?\? rewrite\.qualityStatus \?\? rewrite\.quality_status/);
+  assert.match(bridge, /status === "too_short"/);
+  assert.match(bridge, /automaticExecution\.forceChapterIds \?\?= new Set\(\)/);
+  assert.match(bridge, /automaticExecution\.forceChapterIds\.add\(chapterId\)/);
+});
+
+test("automatic terminal detection waits for queued quality retries", async () => {
+  const bridge = await read("apps/ui/src/workbench-bridge.ts");
+  assert.match(bridge, /if \(execution\.retrying\.has\(keyFor\(4, chapterId\)\)\) return false/);
+  assert.match(bridge, /execution\.queuedRewrite\.size > 0\s*\|\| execution\.retrying\.size > 0/);
+});
+
 test("rewrite chapter navigation retains compact rows after a cold restart", async () => {
   const patch = await read("scripts/patch-legacy-progress.mjs");
   assert.match(patch, /isRewriteChapter=J=>/);

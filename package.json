@@ -1,6 +1,6 @@
 {
   "name": "renovel",
-  "version": "2.3.11",
+  "version": "2.3.12",
   "private": true,
   "license": "MIT",
   "description": "Shared Rust runtime and cross-platform novel workspace",

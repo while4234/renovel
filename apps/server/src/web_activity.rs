@@ -34,6 +34,15 @@ struct ExecutionLease {
 }
 
 impl ExecutionLeases {
+    pub(super) fn is_active(&self, project_id: EntityId) -> bool {
+        let Ok(mut leases) = self.0.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        leases.retain(|_, lease| lease.expires_at > now);
+        leases.contains_key(&project_id)
+    }
+
     fn update(&self, project_id: EntityId, owner: &str, action: &str) -> bool {
         let Ok(mut leases) = self.0.lock() else {
             return false;
@@ -148,7 +157,7 @@ impl ActiveRequests {
             id,
         }
     }
-    fn tasks(&self, project_id: EntityId) -> Vec<serde_json::Value> {
+    pub(super) fn tasks(&self, project_id: EntityId) -> Vec<serde_json::Value> {
         self.0
             .lock()
             .map(|requests| {

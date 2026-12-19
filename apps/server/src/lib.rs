@@ -2698,6 +2698,24 @@ async fn list_project_catalog(State(state): State<AppState>, headers: HeaderMap)
             let projects = records
                 .into_iter()
                 .map(|record| {
+                    // A Web retry is owned by the browser execution lease and
+                    // may not change the summary run row. Include that live
+                    // process state in the catalog so another page cannot
+                    // show the same project as pending while it is running.
+                    let web_activity_running = state
+                        .web_activity
+                        .as_ref()
+                        .is_some_and(|activity| !activity.tasks(record.project.id).is_empty());
+                    let web_lease_running = state
+                        .web_execution
+                        .as_ref()
+                        .is_some_and(|leases| leases.is_active(record.project.id));
+                    let running = record.has_running_task || web_activity_running || web_lease_running;
+                    let current_stage = if web_activity_running || web_lease_running {
+                        4
+                    } else {
+                        record.checkpoint_stage.unwrap_or(if record.latest_process_stage.as_deref() == Some("identification") { 3 } else { 2 })
+                    };
                     json!({
                         "id": record.project.id,
                         "cover": illustrations.get_cover(record.project.id).ok().flatten(),
@@ -2710,10 +2728,10 @@ async fn list_project_catalog(State(state): State<AppState>, headers: HeaderMap)
                         "rewrittenChapterCount": record.rewritten_chapter_count,
                         "summaryCompletedCount": record.summary_completed_count,
                         "identificationCompletedCount": record.identification_completed_count,
-                        "runStatus": record.latest_run_status,
+                        "runStatus": if running { Some("running") } else { record.latest_run_status.as_deref() },
                         "processStage": record.latest_process_stage,
-                        "hasRunningTask": record.has_running_task,
-                        "currentStage": record.checkpoint_stage.unwrap_or(if record.latest_process_stage.as_deref() == Some("identification") { 3 } else { 2 }),
+                        "hasRunningTask": running,
+                        "currentStage": current_stage,
                         "processingMode": record.processing_mode,
                         "concurrency": record.concurrency,
                         "targetCharacters": record.target_characters,
