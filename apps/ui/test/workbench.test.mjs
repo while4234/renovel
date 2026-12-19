@@ -820,8 +820,8 @@ test("quality retry rehydrates too-short chapter IDs from the durable workspace"
   assert.match(bridge, /executionWorkspacePath\(projectId\)/);
   assert.match(bridge, /evaluation\.status \?\? rewrite\.qualityStatus \?\? rewrite\.quality_status/);
   assert.match(bridge, /status === "too_short"/);
-  assert.match(bridge, /automaticExecution\.forceChapterIds \?\?= new Set\(\)/);
-  assert.match(bridge, /automaticExecution\.forceChapterIds\.add\(chapterId\)/);
+  assert.match(bridge, /rewriteExecution\.forceChapterIds \?\?= new Set\(\)/);
+  assert.match(bridge, /rewriteExecution\.forceChapterIds\.add\(chapterId\)/);
 });
 
 test("automatic terminal detection waits for queued quality retries", async () => {
