@@ -2583,4 +2583,15 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows 升级和 Android 原生功能验收按用户此前授权记录为 `not_run`。正式包通过签名、版本、LITE 语音运行库和无模型权重检查。
 - 发布后文档记录提交 `80e96f80763574cb783823828e8397eeb91fcb55` 已推送，精确 CI run `50496414314` 通过。 最终记录提交 `50192f13f1f38293874820f5aa67ed4b9aa37f6a` 已推送，精确 CI run `50497889349` 通过。
 
+## 2026-12-20 — 2.4.0 导入项目模型配置保存修复与双源发布
+
+- 根因：项目包导入和同步导出只收集 `modelId` / `model_id`，遗漏 `summaryModelId`、`rewriteModelId` 等阶段绑定。项目包不包含模型目录时，导入项目没有为这些外键保留隐藏占位记录。旧项目还可能保留已删除的历史模型，完整 workspace 读取会在项目设置弹窗保存前失败。
+- 修复：`crates/storage/src/sync_package.rs` 统一收集所有阶段模型引用并创建占位记录。`crates/application/src/settings.rs` 允许缺失历史模型的执行快照读取，新的设置保存仍通过模型目录严格校验。旧版 Web bridge 保留两个角色选择并走模型-only 保存，跳过完整稿件与模板文档读取。新增项目包、历史模型和 Web bridge 回归测试。
+- Web 验收：隔离登录环境导入 `renovel-projects-1-7101e5b9.zip`，选择总结模型 LOVE-GPT-5X、改写模型 deepseek-pro，点击保存显示“配置已保存”，重新打开后两个选择仍保持。受管部署已替换 2.4.0 服务和 UI，环回、当前 WLAN `192.168.1.7:8791` 和公网入口的资源版本、认证保护及静态哈希验证通过。受管环回的现有管理口令与本轮提供的口令不一致，因此未在受管入口完成登录后的交互。
+- 源码提交 `c490f4e41098f50a98010c35ef8ac2ab18875910` 已推送到 `origin/main`。精确提交 CI run `50520687275` 通过：https://github.com/while4234/renovel/actions/runs/50520687275
+- `npm.cmd run check:ci` 通过。UI 571 项中 418 通过、153 个既有跳过，Skin 26 项通过，Rust 工作区通过。`npm.cmd run release:check` 通过且 `sourceWorktreeDirty: false`。
+- Windows 2.4.0 LITE 便携程序 SHA-256 `23cee02703aaf853a5d2242eef17462ed40a7afd5975b7da1b9fcb17180fff0c`，NSIS 安装器 SHA-256 `8b3109af1e4f68cc3ccf63d902007d8599e5fd837e81d3416fc433576a1fc41a`。Android arm64 LITE APK SHA-256 `0e4a9da743a67da1421a84168548a801b512bddb4a811694faa82825185674e0`，签名证书与发行身份一致。
+- 2.4.0 已发布到 GitHub：https://github.com/while4234/renovel-releases/releases/tag/v2.4.0 ，Gitee：https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.4.0 。两站八个公开附件、`latest.json` 和 `android-latest.json` 均通过匿名 SHA-256 复核。
+- Windows 桌面功能、Windows 升级安装和 Android 原生功能按用户要求未执行。发布回执 `.codex/acceptance-image/20261220-v2.4.0-model-config/acceptance-receipt.json` 记录为 `not_run`。正式包为 LITE 包，不附带语音模型权重。
+
 
