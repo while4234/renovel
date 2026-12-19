@@ -2527,3 +2527,14 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - 源码提交 `9fd36725d6d65897eaed92f5f386cbc9105edf66` 已推送到 `origin/main`。精确提交 GitHub Actions run `49009202622` 通过（https://github.com/while4234/renovel/actions/runs/49009202622）。
 - 2.3.8 稳定发布至 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.8) 和 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.8)。八个附件的匿名下载 SHA-256、GitHub latest manifests 和 Gitee stable discovery 均由发布脚本验证通过。
 - Web 服务和 UI 已部署到本机、固定 LAN 与公网。`http://127.0.0.1:8790`、`http://192.168.1.8:8791`、`https://renovel.top` 均显示 initialized login，Workbench 入口和设置脚本 HTTP 200。认证浏览器停在未认证登录页，因此真实登录和认证后的项目设置交互未验证。
+## 2026-12-19 — 2.3.11 分隔符章节标题与动态 WLAN 部署
+
+- 章节解析器支持 `=== 第1章 标题 ===`、全角等号、短横线、长横线、下划线、星号和波浪号包裹的标题。解析保留原始标题及 UTF-8 字节边界。
+- 外部样本 `退休勇者买下魔王当女仆.txt` 已验证拆分为 205 章，重建原文无损。重复的第 26 章仅保留为解析警告。
+- Web 部署网关不再写死 `192.168.1.8`。启动时优先读取 WLAN/Wi-Fi 首选 IPv4，动态更新 Caddy 绑定地址、同源校验、局域网网段和验证 URL。当前 WLAN 地址为 `192.168.1.7`，局域网入口为 `http://192.168.1.7:8791/`。
+- 公网 `https://renovel.top`、环回 `http://127.0.0.1:8790` 和当前 WLAN 地址均返回 2.3.11 Workbench bundle。此前公网仍显示 1 章是旧服务实例未替换完成，重启部署后已加载新服务和 UI。
+- `npm.cmd run check:ci` 通过，UI 414 项通过 / 153 项既有跳过，Skin 26 项通过，Rust 工作区、合约、类型检查及 Web 构建通过。章节专项测试与外部样本无损校验通过。
+- Windows 2.3.11 NSIS 安装包 SHA-256 `8a94e1f3da51ff4cf7ecfe387712c1d2239e0dd791d93d2298e00ca972f44575`，已静默安装并启动 2.3.11。便携程序 SHA-256 `a5733ccc53b1b418e087e0a5afae998f57444fed7e5a6cf2df0392f0e892be84`。
+- Android 2.3.11 正式轻量 arm64 APK SHA-256 `6130af5f99c105ada03be2c4afcc401fc87031be234e50712d4d84080dbfb613`，版本码 `2003011`，签名校验通过。模拟器 UI 验收包 SHA-256 `a3029461fffa008929d581247914cc4f20028eb491d393ed9dae94f72a9da862` 仅用于验收，不得发布。正式 Android 包未在 x86_64 模拟器启动，已知语音/ONNX 翻译层崩溃仍存在，实体设备测试由用户完成。
+- 源码提交 `c623a434ee7d7ea31392cf9968d04720484e6e8e` 已推送 `origin/main`。2.3.11 已发布至 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.3.11) 和 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.3.11)，两边附件匿名下载哈希、最新清单和稳定版发现均由发布脚本验证通过。
+- 验收回执位于 `.codex/acceptance-image/20261219-v2.3.11-chapter-split/acceptance-receipt.json`。发布源码摘要为 `3356584f41d0d4daf88037fac21e892023cd99a11c530c0488e6b86eb33dc3ea`。
