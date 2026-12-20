@@ -264,7 +264,10 @@ impl ProjectWizardService {
                 (Some(template_id), Some(template_revision)) if template_revision >= 1 => {
                     match storage.get_template(template_id) {
                         Ok(template) => {
-                            if template.current_revision < template_revision {
+                            if storage
+                                .read_template_revision(template_id, template_revision)
+                                .is_err()
+                            {
                                 errors.push(format!("{role} template revision is missing"));
                             }
                             Ok(Some(template.name))

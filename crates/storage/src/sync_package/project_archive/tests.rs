@@ -358,6 +358,86 @@ fn project_archive_round_trips_selected_content_and_reopens_without_sync() {
 }
 
 #[test]
+fn project_archive_reuses_matching_template_and_model_records() {
+    let root = TempDir::new().unwrap();
+    let origin = database(&root, "origin-matching");
+    let target = database(&root, "target-matching");
+    let source = origin.ensure_wizard_source(EntityId::new_v4()).unwrap();
+    origin
+        .append_source_revision(source.id, 0, "第一章\n正文".as_bytes(), "UTF-8")
+        .unwrap();
+    origin
+        .append_split_revision(
+            source.id,
+            1,
+            "matching-split",
+            "{}",
+            br#"{"nodes":[{"id":"chapter-1","kind":"chapter"}]}"#,
+            1,
+            1,
+        )
+        .unwrap();
+    let model_config =
+        r#"{"provider":"custom","modelId":"matching-model","modelName":"matching-model"}"#;
+    let model = origin
+        .create_model("custom", "matching-model", "同名模型", model_config)
+        .unwrap();
+    let (template, revision) = origin
+        .create_template_with_revision("同名模板", None, br#"{"prompt":"same"}"#)
+        .unwrap();
+    let project = origin
+        .create_project_snapshot(&ProjectCreationRequest {
+            project_name: "匹配依赖项目".into(),
+            source_id: source.id,
+            source_revision: 1,
+            split_revision: 1,
+            model_id: model.id,
+            template_id: template.id,
+            template_revision: revision.revision,
+            mode: "automatic".into(),
+            concurrency: 1,
+            target_characters: 300,
+            config_json: "{}".into(),
+            idempotency_key: "matching-dependencies".into(),
+        })
+        .unwrap()
+        .project_id;
+
+    let local_model = target
+        .create_model("custom", "matching-model", "同名模型", model_config)
+        .unwrap();
+    let (local_template, _) = target
+        .create_template_with_revision("同名模板", None, br#"{"prompt":"same"}"#)
+        .unwrap();
+    let archive = origin
+        .write_project_archive(&[project], &BTreeMap::new(), tempfile::tempfile().unwrap())
+        .unwrap();
+
+    let imported = target.import_project_archive(archive).unwrap();
+    let snapshot = target.get_project_snapshot(imported[0].project_id).unwrap();
+    assert_eq!(snapshot.model_id, local_model.id);
+    assert_eq!(snapshot.template_id, local_template.id);
+    assert_eq!(
+        target
+            .list_model_records()
+            .unwrap()
+            .iter()
+            .filter(|record| record.model.display_name == "同名模型")
+            .count(),
+        1
+    );
+    assert_eq!(
+        target
+            .list_templates(false)
+            .unwrap()
+            .iter()
+            .filter(|template| template.name == "同名模板")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn archive_skips_unavailable_unbound_template_history_and_keeps_used_revisions() {
     let root = TempDir::new().unwrap();
     let origin = database(&root, "legacy");
@@ -394,27 +474,28 @@ fn archive_skips_unavailable_unbound_template_history_and_keeps_used_revisions()
         .unwrap();
     assert_eq!(snapshots.len(), 1);
     let imported_template = snapshots[0].template_id;
-    assert_ne!(imported_template, local.id);
+    assert_eq!(imported_template, local.id);
     assert_eq!(
         target.read_template_revision(local.id, 1).unwrap(),
         b"local"
     );
+    let local_current: i64 = target
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT current_revision FROM templates WHERE id = ?1",
+            [local.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_current, 1);
     assert_eq!(
-        target
-            .read_template_revision(imported_template, bound.revision)
-            .unwrap(),
+        target.read_template_revision(imported_template, 2).unwrap(),
         b"project prompt"
     );
     assert_eq!(
-        target
-            .read_template_revision(imported_template, current.revision)
-            .unwrap(),
+        target.read_template_revision(imported_template, 3).unwrap(),
         b"current prompt"
-    );
-    assert!(
-        target
-            .read_template_revision(imported_template, unused.revision)
-            .is_err()
     );
 
     fs::remove_file(origin.blobs.path_for(&current.blob_hash)).unwrap();
@@ -422,6 +503,54 @@ fn archive_skips_unavailable_unbound_template_history_and_keeps_used_revisions()
     origin.put_blob(b"current prompt").unwrap();
     fs::remove_file(origin.blobs.path_for(&bound.blob_hash)).unwrap();
     assert!(matches!(export(), Err(ProjectArchiveError::Invalid(_))));
+}
+
+#[test]
+fn project_archive_restores_a_soft_deleted_same_name_template_without_copy() {
+    let root = TempDir::new().unwrap();
+    let origin = database(&root, "deleted-origin");
+    let target = database(&root, "deleted-target");
+    let project = origin.create_project("Deleted dependency project").unwrap();
+    let (source_template, source_revision) = origin
+        .create_template_with_revision("same name", None, b"imported content")
+        .unwrap();
+    origin
+        .create_template_snapshot(project.id, source_template.id, source_revision.revision)
+        .unwrap();
+    let (local_template, _) = target
+        .create_template_with_revision("same name", None, b"local content")
+        .unwrap();
+    target.soft_delete_template(local_template.id, 1).unwrap();
+
+    let archive = origin
+        .write_project_archive(
+            &[project.id],
+            &BTreeMap::new(),
+            tempfile::tempfile().unwrap(),
+        )
+        .unwrap();
+    let imported = target.import_project_archive(archive).unwrap();
+    let snapshot = target
+        .list_template_snapshots(imported[0].project_id)
+        .unwrap()
+        .remove(0);
+    assert_eq!(snapshot.template_id, local_template.id);
+    assert_eq!(
+        target
+            .list_templates(false)
+            .unwrap()
+            .iter()
+            .filter(|t| t.name == "same name")
+            .count(),
+        1
+    );
+    assert_eq!(
+        target
+            .read_template_revision(local_template.id, snapshot.template_revision)
+            .unwrap(),
+        b"imported content"
+    );
+    assert!(!target.template_is_deleted(local_template.id).unwrap());
 }
 
 #[test]

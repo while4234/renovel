@@ -71,6 +71,19 @@ test("legacy Web iframe refreshes a stale host bridge before saving allocation m
   assert.equal(run(0, false, true).reloads, 0);
 });
 
+test("mobile Web workbench follows the visual viewport below browser chrome", async () => {
+  const frontend = await read("apps/ui/src/workbench-frontend.tsx");
+  const hostStyles = await read("apps/ui/src/styles.css");
+  const workbenchIndex = await read("apps/ui/public/workbench/index.html");
+  assert.match(frontend, /isNativeRuntime\(\) && !isAndroidRuntime\(\)/);
+  assert.match(frontend, /Math\.min\(window\.innerHeight, viewport\.height\)/);
+  assert.match(frontend, /host\?\.style\.setProperty\("height"/);
+  assert.match(frontend, /root\?\.style\.setProperty\("height"/);
+  assert.match(hostStyles, /\.novel-workbench-frame[\s\S]*height: 100svh/);
+  assert.match(workbenchIndex, /viewport-fit=cover/);
+  assert.match(workbenchIndex, /interactive-widget=resizes-content/);
+});
+
 test("long text workbench keeps the five source-bound stages and both retry lanes", async () => {
   const source = await read("apps/ui/src/workbench.tsx");
   for (const stage of ["summary", "review", "rewrite", "retry", "compare"]) assert.match(source, new RegExp(`\\\"${stage}\\\"`));

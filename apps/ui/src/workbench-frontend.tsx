@@ -48,15 +48,26 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
     return () => { disposed = true; unsubscribe?.(); window.clearTimeout(timer); };
   }, []);
   useEffect(() => {
-    if (!isAndroidRuntime() || !window.visualViewport) return;
+    if ((isNativeRuntime() && !isAndroidRuntime()) || !window.visualViewport) return;
     const viewport = window.visualViewport;
     const frame = frameRef.current;
     if (!frame) return;
-    // Android IME resizes the host visual viewport, but not an iframe's vh.
-    // Give the workbench its visible height so dialog actions stay above it.
+    const host = frame.parentElement;
+    const root = document.getElementById("root");
+    // Some Android browsers keep an iframe's 100dvh at the layout viewport
+    // while the browser toolbar occupies the visual viewport's lower edge.
+    // Follow the visible viewport for Web as well as Android IME resizes so
+    // the final controls remain inside the tappable area.
     const resize = () => {
-      frame.style.height = `${viewport.scale === 1 ? Math.min(window.innerHeight, viewport.height) : window.innerHeight}px`;
+      const height = viewport.scale === 1
+        ? Math.min(window.innerHeight, viewport.height)
+        : window.innerHeight;
+      frame.style.height = `${height}px`;
       frame.style.minHeight = "0";
+      host?.style.setProperty("height", `${height}px`);
+      host?.style.setProperty("min-height", "0");
+      root?.style.setProperty("height", `${height}px`);
+      root?.style.setProperty("min-height", "0");
     };
     resize();
     viewport.addEventListener("resize", resize);
@@ -66,6 +77,10 @@ export function NovelWorkbench({ requestJson, authFetch }: { requestJson: Reques
       window.removeEventListener("resize", resize);
       frame.style.removeProperty("height");
       frame.style.removeProperty("min-height");
+      host?.style.removeProperty("height");
+      host?.style.removeProperty("min-height");
+      root?.style.removeProperty("height");
+      root?.style.removeProperty("min-height");
     };
   }, []);
   if (!bridgeRef.current) {

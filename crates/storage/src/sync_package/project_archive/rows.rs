@@ -6,6 +6,21 @@ use rusqlite::Transaction;
 type Row = Map<String, Value>;
 type Tables = BTreeMap<String, Vec<Row>>;
 
+#[derive(Default)]
+struct ModelIdentity {
+    provider: String,
+    model_id: String,
+    display_name: String,
+}
+
+#[derive(Default)]
+struct PreparedTemplates {
+    ids: BTreeMap<String, String>,
+    revisions: BTreeMap<(String, i64), i64>,
+    fallback_revisions: BTreeMap<String, i64>,
+    current_updates: Vec<(String, i64)>,
+}
+
 const TEMPLATE_BINDINGS: &[(&str, &str)] = &[
     ("templateId", "templateRevision"),
     ("template_id", "template_revision"),
@@ -195,6 +210,473 @@ fn model_ids(tables: &Tables) -> BTreeSet<String> {
     )
 }
 
+fn model_identity_from_config(config: &Value) -> Option<ModelIdentity> {
+    let config = config.as_object()?;
+    let provider = value(config, "provider").unwrap_or_default().trim();
+    let model_id = value(config, "modelId")
+        .or_else(|| value(config, "model_id"))
+        .or_else(|| value(config, "modelName"))
+        .or_else(|| value(config, "model_name"))
+        .unwrap_or_default()
+        .trim();
+    let display_name = value(config, "displayName")
+        .or_else(|| value(config, "display_name"))
+        .or_else(|| value(config, "modelName"))
+        .or_else(|| value(config, "model_name"))
+        .unwrap_or_default()
+        .trim();
+    if provider.is_empty() && model_id.is_empty() && display_name.is_empty() {
+        return None;
+    }
+    Some(ModelIdentity {
+        provider: provider.to_owned(),
+        model_id: model_id.to_owned(),
+        display_name: display_name.to_owned(),
+    })
+}
+
+fn parsed_json(value: &Value) -> Option<Value> {
+    value
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+}
+
+fn remember_model_identity(
+    identities: &mut BTreeMap<String, ModelIdentity>,
+    id: &str,
+    identity: ModelIdentity,
+) {
+    let replace_placeholder = identities
+        .get(id)
+        .is_some_and(|current| current.model_id.starts_with("imported-"));
+    if replace_placeholder || !identities.contains_key(id) {
+        identities.insert(id.to_owned(), identity);
+    }
+}
+
+fn collect_model_identities_from_value(
+    value: &Value,
+    identities: &mut BTreeMap<String, ModelIdentity>,
+) {
+    let Value::Object(object) = value else {
+        if let Some(parsed) = parsed_json(value) {
+            collect_model_identities_from_value(&parsed, identities);
+        }
+        return;
+    };
+
+    for (id_keys, config_keys) in [
+        (
+            ["modelId", "model_id"].as_slice(),
+            ["modelConfig", "model_config"].as_slice(),
+        ),
+        (
+            ["summaryModelId", "summary_model_id"].as_slice(),
+            ["summaryModelConfig", "summary_model_config"].as_slice(),
+        ),
+        (
+            ["rewriteModelId", "rewrite_model_id"].as_slice(),
+            ["rewriteModelConfig", "rewrite_model_config"].as_slice(),
+        ),
+    ] {
+        let Some(id) = id_keys
+            .iter()
+            .find_map(|key| object.get(*key).and_then(Value::as_str))
+            .filter(|id| EntityId::parse_str(id).is_ok())
+        else {
+            continue;
+        };
+        let config = config_keys
+            .iter()
+            .find_map(|key| object.get(*key))
+            .and_then(|value| {
+                value
+                    .as_object()
+                    .map(|_| value.clone())
+                    .or_else(|| parsed_json(value))
+            });
+        if let Some(config) = config.and_then(|value| model_identity_from_config(&value)) {
+            remember_model_identity(identities, id, config);
+        }
+    }
+
+    for value in object.values() {
+        collect_model_identities_from_value(value, identities);
+    }
+}
+
+fn model_identities(tables: &Tables) -> BTreeMap<String, ModelIdentity> {
+    let mut identities = BTreeMap::new();
+    // Only inspect the model/config columns. Prompt documents and novel text
+    // are arbitrary JSON and must never be treated as model metadata.
+    for table in [
+        "project_snapshots",
+        "project_settings",
+        "project_settings_revisions",
+        "summary_runs",
+    ] {
+        for row in table_rows(tables, table) {
+            if let (Some(id), Some(config)) = (
+                value(row, "model_id").filter(|id| EntityId::parse_str(id).is_ok()),
+                row.get("model_config_json").and_then(|value| {
+                    value
+                        .as_object()
+                        .map(|_| value.clone())
+                        .or_else(|| parsed_json(value))
+                }),
+            ) && let Some(identity) = model_identity_from_config(&config)
+            {
+                remember_model_identity(&mut identities, id, identity);
+            }
+            for key in [
+                "config_json",
+                "ai_json",
+                "strategy_json",
+                "snapshot_json",
+                "model_config_json",
+            ] {
+                if let Some(value) = row.get(key) {
+                    if let Some(parsed) = value
+                        .as_object()
+                        .cloned()
+                        .map(Value::Object)
+                        .or_else(|| parsed_json(value))
+                    {
+                        collect_model_identities_from_value(&parsed, &mut identities);
+                    }
+                }
+            }
+        }
+    }
+    identities
+}
+
+fn existing_dependency_mapping(
+    connection: &Connection,
+    tables: &Tables,
+) -> Result<BTreeMap<String, String>, ProjectArchiveError> {
+    let mut mapping = BTreeMap::new();
+    for row in table_rows(tables, "templates") {
+        let (Some(id), Some(name)) = (value(row, "id"), value(row, "name")) else {
+            continue;
+        };
+        let existing: Option<String> = sql(connection
+            .query_row(
+                "SELECT id FROM templates WHERE lower(trim(name)) = lower(trim(?1)) ORDER BY (deleted_at IS NULL) DESC, id LIMIT 1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional())?;
+        if let Some(existing) = existing {
+            mapping.insert(id.to_owned(), existing);
+        }
+    }
+
+    // Stable IDs are the strongest association. This also handles older
+    // archives that omitted the global model catalog entirely.
+    for id in model_ids(tables) {
+        let existing: Option<String> = sql(connection
+            .query_row(
+                "SELECT id FROM models WHERE id = ?1 AND deleted_at IS NULL",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .optional())?;
+        if let Some(existing) = existing {
+            mapping.insert(id, existing);
+        }
+    }
+
+    for (id, identity) in model_identities(tables) {
+        if mapping.contains_key(&id) {
+            continue;
+        }
+        let mut candidates = Vec::new();
+        if !identity.provider.is_empty() && !identity.model_id.is_empty() {
+            let mut statement = sql(connection.prepare(
+                "SELECT id FROM models WHERE deleted_at IS NULL AND lower(trim(provider)) = lower(trim(?1)) AND model_id = ?2 ORDER BY id",
+            ))?;
+            candidates = sql(statement
+                .query_map(params![identity.provider, identity.model_id], |row| {
+                    row.get::<_, String>(0)
+                }))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)?;
+        }
+        if candidates.len() != 1 && !identity.display_name.is_empty() {
+            let mut statement = sql(connection.prepare(
+                "SELECT id FROM models WHERE deleted_at IS NULL AND lower(trim(display_name)) = lower(trim(?1)) ORDER BY id",
+            ))?;
+            candidates = sql(
+                statement.query_map([identity.display_name.as_str()], |row| {
+                    row.get::<_, String>(0)
+                }),
+            )?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)?;
+        }
+        if candidates.len() == 1 {
+            mapping.insert(id, candidates.remove(0));
+        }
+    }
+    Ok(mapping)
+}
+
+fn rewrite_template_bindings(
+    value: &mut Value,
+    mapping: &BTreeMap<String, String>,
+    revisions: &BTreeMap<(String, i64), i64>,
+    fallback_revisions: &BTreeMap<String, i64>,
+    parse_json_strings: bool,
+) {
+    match value {
+        Value::Object(object) => {
+            for (id_key, revision_key) in TEMPLATE_BINDINGS {
+                let Some(id) = object
+                    .get(*id_key)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                if let Some(target) = mapping.get(&id) {
+                    if let Some(value) = object.get_mut(*id_key) {
+                        *value = Value::String(target.clone());
+                    }
+                    if let Some(source_revision) = object.get(*revision_key).and_then(Value::as_i64)
+                        && let Some(revision) = revisions.get(&(id.clone(), source_revision))
+                        && let Some(value) = object.get_mut(*revision_key)
+                    {
+                        *value = Value::from(*revision);
+                    } else if let Some(revision) = fallback_revisions.get(&id)
+                        && let Some(value) = object.get_mut(*revision_key)
+                    {
+                        *value = Value::from(*revision);
+                    }
+                }
+            }
+            if let Some(id) = object
+                .get("template_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                && let Some(target) = mapping.get(&id)
+            {
+                object.insert("template_id".to_owned(), Value::String(target.clone()));
+                if let Some(source_revision) =
+                    object.get("template_revision").and_then(Value::as_i64)
+                    && let Some(revision) = revisions.get(&(id.clone(), source_revision))
+                {
+                    object.insert("template_revision".to_owned(), Value::from(*revision));
+                } else if let Some(revision) = fallback_revisions.get(&id)
+                    && object.contains_key("template_revision")
+                {
+                    object.insert("template_revision".to_owned(), Value::from(*revision));
+                }
+            }
+            if let Some(template) = object.get_mut("promptTemplate") {
+                if let Some(template) = template.as_object_mut() {
+                    if let Some(id) = template
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        && let Some(target) = mapping.get(&id)
+                    {
+                        template.insert("id".to_owned(), Value::String(target.clone()));
+                        if let Some(source_revision) =
+                            template.get("revision").and_then(Value::as_i64)
+                            && let Some(revision) = revisions.get(&(id.clone(), source_revision))
+                        {
+                            template.insert("revision".to_owned(), Value::from(*revision));
+                        } else if let Some(revision) = fallback_revisions.get(&id) {
+                            template.insert("revision".to_owned(), Value::from(*revision));
+                        }
+                    }
+                }
+                rewrite_template_bindings(template, mapping, revisions, fallback_revisions, true);
+            }
+            if let (Some(id), Some(source_revision)) = (
+                object.get("id").and_then(Value::as_str).map(str::to_owned),
+                object.get("revision").and_then(Value::as_i64),
+            ) && object.contains_key("schemaVersion")
+                && let Some(target) = mapping.get(&id)
+            {
+                object.insert("id".to_owned(), Value::String(target.clone()));
+                if let Some(revision) = revisions.get(&(id.clone(), source_revision)) {
+                    object.insert("revision".to_owned(), Value::from(*revision));
+                } else if let Some(revision) = fallback_revisions.get(&id) {
+                    object.insert("revision".to_owned(), Value::from(*revision));
+                }
+            }
+            for (key, value) in object.iter_mut() {
+                let parse = parse_json_strings
+                    || key.ends_with("_json")
+                    || key == "structural_fingerprint"
+                    || key == "promptTemplate";
+                rewrite_template_bindings(value, mapping, revisions, fallback_revisions, parse);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                rewrite_template_bindings(
+                    value,
+                    mapping,
+                    revisions,
+                    fallback_revisions,
+                    parse_json_strings,
+                );
+            }
+        }
+        Value::String(text)
+            if parse_json_strings && (text.starts_with('{') || text.starts_with('[')) =>
+        {
+            if let Ok(mut parsed) = serde_json::from_str::<Value>(text) {
+                rewrite_template_bindings(
+                    &mut parsed,
+                    mapping,
+                    revisions,
+                    fallback_revisions,
+                    true,
+                );
+                *text = parsed.to_string();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn prepare_template_dependencies(
+    connection: &Connection,
+    tables: &mut Tables,
+    dependency_mapping: &BTreeMap<String, String>,
+) -> Result<PreparedTemplates, ProjectArchiveError> {
+    let source_templates = table_rows(tables, "templates").to_vec();
+    let source_revisions = table_rows(tables, "template_revisions").to_vec();
+    let mut prepared = PreparedTemplates::default();
+    let mut planned_hashes = BTreeMap::<(String, String), i64>::new();
+    let mut rows_to_append = Vec::new();
+
+    for template in &source_templates {
+        let Some(source_id) = value(template, "id") else {
+            continue;
+        };
+        let Some(target_id) = dependency_mapping.get(source_id) else {
+            continue;
+        };
+        prepared.ids.insert(source_id.to_owned(), target_id.clone());
+        let (current, deleted): (i64, bool) = sql(connection.query_row(
+            "SELECT current_revision, deleted_at IS NOT NULL FROM templates WHERE id = ?1",
+            [target_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ))?;
+        if deleted {
+            sql(connection.execute(
+                "UPDATE templates SET deleted_at = NULL WHERE id = ?1",
+                [target_id.as_str()],
+            ))?;
+        }
+        let mut next_revision: i64 = sql(connection.query_row(
+            "SELECT COALESCE(MAX(revision), 0) FROM template_revisions WHERE template_id = ?1",
+            [target_id.as_str()],
+            |row| row.get(0),
+        ))?;
+        for revision in source_revisions
+            .iter()
+            .filter(|row| value(row, "template_id") == Some(source_id))
+        {
+            let Some(source_revision) = revision.get("revision").and_then(Value::as_i64) else {
+                continue;
+            };
+            let Some(hash) = value(revision, "blob_hash") else {
+                continue;
+            };
+            let key = (target_id.clone(), hash.to_owned());
+            let target_revision = if let Some(existing) = planned_hashes.get(&key) {
+                *existing
+            } else {
+                let existing: Option<i64> = sql(connection.query_row(
+                    "SELECT revision FROM template_revisions WHERE template_id = ?1 AND blob_hash = ?2 ORDER BY revision LIMIT 1",
+                    params![target_id, hash],
+                    |row| row.get(0),
+                ).optional())?;
+                let target_revision = existing.unwrap_or_else(|| {
+                    next_revision += 1;
+                    next_revision
+                });
+                planned_hashes.insert(key, target_revision);
+                if existing.is_none() {
+                    let mut row = revision.clone();
+                    row.insert("template_id".to_owned(), Value::String(target_id.clone()));
+                    row.insert("revision".to_owned(), Value::from(target_revision));
+                    rows_to_append.push(row);
+                }
+                target_revision
+            };
+            prepared
+                .revisions
+                .insert((source_id.to_owned(), source_revision), target_revision);
+        }
+        let source_current = template
+            .get("current_revision")
+            .and_then(Value::as_i64)
+            .filter(|revision| *revision >= 1);
+        if let Some(source_current) = source_current {
+            let target_current = prepared
+                .revisions
+                .get(&(source_id.to_owned(), source_current))
+                .copied()
+                .unwrap_or(current);
+            prepared
+                .fallback_revisions
+                .insert(source_id.to_owned(), target_current);
+            if deleted {
+                prepared
+                    .current_updates
+                    .push((target_id.clone(), target_current));
+            }
+        } else if current >= 1 {
+            prepared
+                .fallback_revisions
+                .insert(source_id.to_owned(), current);
+        }
+    }
+
+    let mapped_target_ids = prepared.ids.values().cloned().collect::<BTreeSet<_>>();
+    if let Some(templates) = tables.get_mut("templates") {
+        templates.retain(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| !prepared.ids.contains_key(id) && !mapped_target_ids.contains(id))
+        });
+    }
+    if let Some(revisions) = tables.get_mut("template_revisions") {
+        revisions.retain(|row| {
+            row.get("template_id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| !prepared.ids.contains_key(id) && !mapped_target_ids.contains(id))
+        });
+    }
+    for rows in tables.values_mut() {
+        for row in rows {
+            let mut value = Value::Object(std::mem::take(row));
+            rewrite_template_bindings(
+                &mut value,
+                &prepared.ids,
+                &prepared.revisions,
+                &prepared.fallback_revisions,
+                false,
+            );
+            *row = value
+                .as_object_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
+        }
+    }
+    if let Some(revisions) = tables.get_mut("template_revisions") {
+        revisions.extend(rows_to_append);
+    }
+    Ok(prepared)
+}
+
 pub(super) fn capture(
     transaction: &Transaction<'_>,
     id: EntityId,
@@ -294,10 +776,13 @@ pub(super) fn needs_models(
     connection: &Connection,
     project: &ProjectPackage,
 ) -> Result<bool, ProjectArchiveError> {
+    let dependency_mapping = existing_dependency_mapping(connection, &project.tables)?;
     let mut check = sql(connection
         .prepare("SELECT EXISTS(SELECT 1 FROM models WHERE id = ?1 AND deleted_at IS NULL)"))?;
     for id in model_ids(&project.tables) {
-        if !sql(check.query_row([id], |row| row.get::<_, bool>(0)))? {
+        if !sql(check.query_row([&id], |row| row.get::<_, bool>(0)))?
+            && !dependency_mapping.contains_key(&id)
+        {
             return Ok(true);
         }
     }
@@ -471,6 +956,18 @@ impl ArchiveTables {
         blobs: &BlobFiles,
     ) -> Result<(), ProjectArchiveError> {
         ensure_dependency_placeholders(transaction, &mut package.tables)?;
+        let dependency_mapping = existing_dependency_mapping(transaction, &package.tables)?;
+        let template_mapping = dependency_mapping
+            .iter()
+            .filter(|(source, _)| {
+                table_rows(&package.tables, "templates")
+                    .iter()
+                    .any(|row| value(row, "id") == Some(source.as_str()))
+            })
+            .map(|(source, target)| (source.clone(), target.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let prepared_templates =
+            prepare_template_dependencies(transaction, &mut package.tables, &template_mapping)?;
         let mut mapping = BTreeMap::new();
         for table in &self.owned {
             if let Some(key) = &table.key {
@@ -490,7 +987,21 @@ impl ArchiveTables {
                 .iter()
                 .filter_map(|row| value(row, "id"))
             {
-                mapping.insert(id.to_owned(), copy_id(archive, id).to_string());
+                mapping.insert(
+                    id.to_owned(),
+                    dependency_mapping
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| copy_id(archive, id).to_string()),
+                );
+            }
+        }
+        for id in table_rows(&package.tables, "models")
+            .iter()
+            .filter_map(|row| value(row, "id"))
+        {
+            if let Some(existing) = dependency_mapping.get(id) {
+                mapping.insert(id.to_owned(), existing.clone());
             }
         }
         for row in package.tables.get_mut("projects").into_iter().flatten() {
@@ -502,6 +1013,13 @@ impl ArchiveTables {
             row.insert("updated_at".into(), json!(super::super::super::now()));
         }
         prepare_rows(&mut package.tables, &mapping, Some(target))?;
+        if let Some(models) = package.tables.get_mut("models") {
+            models.retain(|row| {
+                row.get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| !mapping.contains_key(id))
+            });
+        }
         restore_model_connections(transaction, &mut package.tables)?;
         for row in table_rows(&package.tables, "templates") {
             if !sql(transaction.query_row(
@@ -516,14 +1034,18 @@ impl ArchiveTables {
                     value(&row, "name").unwrap_or("导入的模板"),
                 )?;
                 row.insert("name".into(), json!(title));
-                // The imported copy has its own identity even when this device
-                // already has the template through configuration sync.
                 row.insert("external_id".into(), Value::Null);
                 insert_rows(transaction, "templates", &[row], false)?;
             }
         }
         for table in ["models", "template_revisions"] {
             insert_rows(transaction, table, table_rows(&package.tables, table), true)?;
+        }
+        for (template_id, current_revision) in &prepared_templates.current_updates {
+            sql(transaction.execute(
+                "UPDATE templates SET current_revision = ?1, current_revision_id = (SELECT id FROM template_revisions WHERE template_id = ?2 AND revision = ?1) WHERE id = ?2",
+                params![current_revision, template_id],
+            ))?;
         }
         for table in &self.owned {
             let rows = table_rows(&package.tables, table.name);
@@ -540,7 +1062,7 @@ impl ArchiveTables {
                 return Err(invalid(format!("项目包关联记录不完整（{}）。", table.name)));
             }
         }
-        repair_imported_template_revisions(transaction, target)?;
+        let _ = prepared_templates;
         if package.source_hash.is_some() {
             validate_imported_workspace(transaction, target, blobs)?;
         }

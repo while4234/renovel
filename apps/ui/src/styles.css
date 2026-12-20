@@ -557,6 +557,18 @@ p { line-height: 1.55; }
   overflow: hidden;
 }
 
+@media (max-width: 900px) {
+  .novel-workbench-host,
+  .novel-workbench-frame {
+    height: 100svh;
+    min-height: 100svh;
+  }
+
+  #root {
+    min-height: 100svh;
+  }
+}
+
 /* The workbench UI is inside an iframe, so its drag CSS cannot reach Tauri's
    outer webview. Keep the host-side strip above the iframe and leave the
    three native-style buttons on the right available to the iframe. */

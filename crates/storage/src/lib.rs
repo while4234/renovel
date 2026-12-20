@@ -5694,7 +5694,12 @@ impl Storage {
                 current,
             });
         }
-        let revision = current + 1;
+        let history_max: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(revision), 0) FROM template_revisions WHERE template_id = ?1",
+            [template_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let revision = current.max(history_max) + 1;
         let revision_id = Uuid::new_v4();
         let timestamp = now();
         transaction.execute(
@@ -5758,7 +5763,12 @@ impl Storage {
                 current,
             });
         }
-        let revision = current + 1;
+        let history_max: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(revision), 0) FROM template_revisions WHERE template_id = ?1",
+            [template_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let revision = current.max(history_max) + 1;
         let id = Uuid::new_v4();
         let timestamp = now();
         transaction.execute(
@@ -5826,7 +5836,12 @@ impl Storage {
                 current,
             });
         }
-        let revision = current + 1;
+        let history_max: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(revision), 0) FROM template_revisions WHERE template_id = ?1",
+            [template_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let revision = current.max(history_max) + 1;
         let id = Uuid::new_v4();
         let timestamp = now();
         transaction.execute(

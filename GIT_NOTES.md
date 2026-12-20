@@ -2595,3 +2595,14 @@ Latest commits: `e3b1aa8` `chore: repackage Android arm64 artifacts`, `c5a6c07` 
 - Windows 桌面功能、Windows 升级安装和 Android 原生功能按用户要求未执行。发布回执 `.codex/acceptance-image/20261220-v2.4.0-model-config/acceptance-receipt.json` 记录为 `not_run`。正式包为 LITE 包，不附带语音模型权重。
 
 
+# 2026-12-20 — 2.4.1 项目包同名模板去重（待发布）
+
+- 根因：项目 ZIP 会带上同名模板的多个历史 revision。旧导入逻辑按名称命中目录后把所有项目绑定压到本地 current revision，历史绑定丢失，重复导入流程又产生“（导入）”模板。
+- 修复：项目包导入按规范化名称复用活动或软删除目录项，追加缺少的历史 revision 并按 `(template_id, template_revision)` 重写项目数据，保持本地当前模板内容不被导入覆盖。软删除同名项原位恢复。模型先按稳定 ID，再按唯一供应商/模型标识或显示名复用，歧义项保留待配置占位。
+- 真实 Web 复现：使用 `renovel-projects-1-91f4ae2f.zip` 首次导入后删除，DELETE 返回 204，删除后目录无项目，再次导入成功且返回同一确定性项目 ID。9 个目标同名模板均保持单个可见目录项，模型数量不增加。
+- Web 已部署：`http://127.0.0.1:8790`、`http://192.168.1.7:8791`、`https://renovel.top` 均 ready。服务端 release SHA-256 `0088627249ac56c808faabf5347faceabcf0617aa976ad96b67e07dc0e8a2f3b`。
+- `npm.cmd run check:ci` 通过，UI 572 项中 419 通过、153 个既有跳过，Skin 26 项，Rust 工作区通过。`release:check -- --strict` 和 `release:package -- docs/release/2.4.1.md` 通过。
+- Windows 2.4.1 LITE portable `9b130816a9d047fb283b4937529293a792739ce902c8e2dab156c12dbc0b7791`，NSIS `617360b992704d0a49ed4f7d63d76b01f18d838266c88cbd60aa0fe5c4c942a`，签名 `6e387dae517012e4d4b84ca4c71e10b664490098888596601712269138fc9448`。Android arm64 LITE APK `44d863812203b9dd0c2889b193ffe0992e2e4fe04eedfe37e5c9c670e1cf9d7e`，使用现有发行证书。
+- 按用户要求未安装 Windows 包、未执行 Windows 功能测试、未执行 Android 原生功能测试。回执 `.codex/acceptance-image/20261220-v2.4.1-template-dedupe/acceptance-receipt.json` 记录 `windowsUpgrade: not_run` 和 `androidNative: not_run`。
+- 当前尚未提交、推送或发布 2.4.1。完成提交后运行双源发布并在发布参数中显式使用 `--allow-windows-upgrade-skip --allow-android-acceptance-skip`。
+
