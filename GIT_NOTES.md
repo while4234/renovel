@@ -6,6 +6,8 @@
 - `npm.cmd run check:ci` 通过，UI 573 项中 420 通过、153 个既有跳过，Skin 26 项，Rust 工作区、契约、类型检查和生产构建通过。`release:check -- --strict` 与 `release:package -- docs/release/2.4.2.md` 通过。
 - Windows 2.4.2 LITE portable SHA-256 `73846206910310f1c6fddb9ac0e2777ce9712657a92137f0108ec994c8de23c1`，NSIS SHA-256 `a802ad3ac2c180d2e90951bf8457b7f70b9c8bebd451f0cef42f2d001a3a3351`。Android arm64 LITE APK SHA-256 `249184ae52104e25fed2d168cea61111925ec10953b0f2d1119dc6f277824905`。发布回执 `.codex/acceptance-image/20261220-pagination-fix/acceptance-receipt.json`。
 - 按用户要求未安装 Windows 包、未重复执行 Windows 功能测试或 Android 原生功能测试。回执记录 `windowsUpgrade: not_run`、`androidNative: not_run`，发布命令需显式使用 `--allow-windows-upgrade-skip --allow-android-acceptance-skip`。
+- 源码提交 `77ba87b544a54099592da9f4263da3cc16399985` 已推送 `origin/main`。2.4.2 已发布并通过附件哈希复核：[GitHub v2.4.2](https://github.com/while4234/renovel-releases/releases/tag/v2.4.2) · [Gitee v2.4.2](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.4.2)。两站 `latest.json` 和 `android-latest.json` 均为 2.4.2，Windows/Android 哈希与本地回执一致。
+- 精确提交 GitHub Actions CI [run 50604329657](https://github.com/while4234/renovel/actions/runs/50604329657) 已成功。发布脚本最后的 Node GitHub 清单读取曾遇到连接超时，使用系统 `curl` 完成 GitHub/Gitee 稳定清单和哈希复核。
 
 # 2026-12-20 — 2.4.1 项目包同名模板去重与双源发布
 

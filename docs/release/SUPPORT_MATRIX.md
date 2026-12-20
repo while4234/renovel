@@ -8,7 +8,7 @@
 | Android | 2.4.2 arm64 LITE APK 已重新构建，APK 签名、包名、版本和无语音模型权重检查通过。APK SHA-256 `249184ae52104e25fed2d168cea61111925ec10953b0f2d1119dc6f277824905`，沿用发行证书。 | 按用户要求未重复 Android 原生功能测试。 |
 | 认证 Web | 2.4.2 UI 重新部署到环回、当前 WLAN `192.168.1.7:8791` 和公网入口。真实选择“女生宿舍”项目，在合并输出第 1 页末章点击“下一章”，章节列表切换为 `2 / 10`，下一页首章“第十章 带小白回家”和正文标题同步更新。 | 本轮未做移动设备真机测试。验收截图位于 `.codex/acceptance-image/20261220-pagination-fix/web-2.4.2-chapter-boundary.png`。 |
 
-完整 `npm.cmd run check:ci`、`release:check -- --strict` 和双端重打包通过。验收回执位于 `.codex/acceptance-image/20261220-pagination-fix/`。Windows 和 Android 原生安装验收按用户要求未重复执行。
+完整 `npm.cmd run check:ci`、`release:check -- --strict` 和双端重打包通过。源码提交 `77ba87b544a54099592da9f4263da3cc16399985` 的 [GitHub Actions CI](https://github.com/while4234/renovel/actions/runs/50604329657) 已成功。2.4.2 已发布至 [GitHub](https://github.com/while4234/renovel-releases/releases/tag/v2.4.2) 与 [Gitee](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.4.2)，两站清单版本和 Windows/Android 哈希已用匿名请求复核。验收回执位于 `.codex/acceptance-image/20261220-pagination-fix/`。Windows 和 Android 原生安装验收按用户要求未重复执行。
 
 ## 2.4.1 项目包同名依赖去重（2026-12-20）
 
