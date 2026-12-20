@@ -430,6 +430,16 @@ test("merge output provides previous and next chapter controls", async () => {
   assert.match(navigation, /(?:onClick|onclick|chapterSelect|previous|next)/i);
 });
 
+test("merge reader drives the visible pager before dispatching a cross-page jump", async () => {
+  const bridge = await read("apps/ui/public/workbench/bridge.js");
+
+  assert.match(bridge, /querySelector\("\[data-renovel-chapter-pagination\]\"\)\s*\|\|\s*navigation\.querySelector\("\[data-renovel-page-items\]\"\)/);
+  assert.match(bridge, /data-renovel-page-input/);
+  assert.match(bridge, /data-renovel-page-jump-button/);
+  assert.match(bridge, /dispatchEvent\(new Event\("input"/);
+  assert.match(bridge, /jump\.click\(\)/);
+});
+
 test("merge chapter navigation keeps boundary and keyboard semantics", async () => {
   const [progress, bridge] = await Promise.all([
     read("apps/ui/public/workbench/assets/Progress-DLX7DR-T.js"),

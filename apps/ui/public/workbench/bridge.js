@@ -1430,7 +1430,11 @@
   function mergeReaderChapterPaginationRoot() {
     var navigation = document.querySelector(".chapter-navigation");
     if (!navigation) return null;
-    var marker = navigation.querySelector("[data-renovel-chapter-pagination], [data-renovel-page-items]");
+    // The footer owns the page controls.  Prefer it over the chapter list so
+    // cross-page reader navigation can drive the visible input and jump
+    // button instead of dispatching onto the virtualized list.
+    var marker = navigation.querySelector("[data-renovel-chapter-pagination]")
+      || navigation.querySelector("[data-renovel-page-items]");
     if (marker) return marker;
     return navigation.hasAttribute("data-renovel-chapter-pagination") || navigation.hasAttribute("data-renovel-page-items")
       ? navigation
@@ -1441,11 +1445,42 @@
     return Math.floor(Number(index) / mergeReaderChapterPageSize) + 1;
   }
 
+  function mergeReaderVisiblePage(pagination) {
+    if (!pagination) return null;
+    var current = pagination.querySelector("[data-renovel-page] .page-current")
+      || pagination.querySelector(".page-current");
+    var value = Number(roleText(current));
+    return Number.isInteger(value) && value > 0 ? value : null;
+  }
+
+  function mergeReaderChangePage(pagination, page) {
+    var current = mergeReaderVisiblePage(pagination);
+    if (current === page) return true;
+    var input = pagination && pagination.querySelector("[data-renovel-page-input]");
+    var jump = pagination && pagination.querySelector("[data-renovel-page-jump-button]");
+    if (input && jump) {
+      input.value = String(page);
+      try { input.dispatchEvent(new Event("input", { bubbles: true })); } catch (_) {}
+      try { input.dispatchEvent(new Event("change", { bubbles: true })); } catch (_) {}
+      jump.click();
+      return true;
+    }
+    var button = pagination && pagination.querySelector(page > (current || 0)
+      ? "[data-renovel-page-next]"
+      : "[data-renovel-page-prev]");
+    if (button && !button.disabled) {
+      button.click();
+      return true;
+    }
+    return false;
+  }
+
   function mergeReaderDispatchChapterGoTo(index, title, chapterId) {
     var pagination = mergeReaderChapterPaginationRoot();
     if (!pagination || !Number.isFinite(Number(index)) || Number(index) < 0) return false;
     var chapterIndex = Math.floor(Number(index));
     var page = mergeReaderChapterPage(chapterIndex);
+    if (mergeReaderChangePage(pagination, page)) return true;
     var detail = {
       index: chapterIndex,
       chapterIndex: chapterIndex,

@@ -1,5 +1,15 @@
 # Platform support matrix
 
+## 2.4.2 合并输出跨页阅读跳转修复（2026-12-20）
+
+| 平台 | 已验证结果 | 未验证范围 |
+| --- | --- | --- |
+| Windows 桌面 | 2.4.2 LITE 便携程序、NSIS 安装包和更新签名已重新构建，版本、签名、哈希和无语音模型权重检查通过。便携程序 SHA-256 `73846206910310f1c6fddb9ac0e2777ce9712657a92137f0108ec994c8de23c1`，NSIS SHA-256 `a802ad3ac2c180d2e90951bf8457b7f70b9c8bebd451f0cef42f2d001a3a3351`。 | 按用户要求未安装 Windows 安装器，也未重复桌面功能测试。 |
+| Android | 2.4.2 arm64 LITE APK 已重新构建，APK 签名、包名、版本和无语音模型权重检查通过。APK SHA-256 `249184ae52104e25fed2d168cea61111925ec10953b0f2d1119dc6f277824905`，沿用发行证书。 | 按用户要求未重复 Android 原生功能测试。 |
+| 认证 Web | 2.4.2 UI 重新部署到环回、当前 WLAN `192.168.1.7:8791` 和公网入口。真实选择“女生宿舍”项目，在合并输出第 1 页末章点击“下一章”，章节列表切换为 `2 / 10`，下一页首章“第十章 带小白回家”和正文标题同步更新。 | 本轮未做移动设备真机测试。验收截图位于 `.codex/acceptance-image/20261220-pagination-fix/web-2.4.2-chapter-boundary.png`。 |
+
+完整 `npm.cmd run check:ci`、`release:check -- --strict` 和双端重打包通过。验收回执位于 `.codex/acceptance-image/20261220-pagination-fix/`。Windows 和 Android 原生安装验收按用户要求未重复执行。
+
 ## 2.4.1 项目包同名依赖去重（2026-12-20）
 
 | 平台 | 已验证结果 | 未验证范围 |

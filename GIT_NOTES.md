@@ -1,3 +1,12 @@
+# 2026-12-20 — 2.4.2 合并输出跨页阅读跳转修复
+
+- 根因：合并阅读器查找分页控件时，`[data-renovel-page-items]` 虚拟章节列表先于分页器 footer 被命中，阅读器正文会切换，但底部分页状态仍停留在旧页。
+- 修复：优先定位 `[data-renovel-chapter-pagination]` footer，使用页码输入、输入事件和跳转按钮切换到目标页，保留章节正文导航和边界键盘行为。新增 `merge-reader` 分页驱动回归测试。
+- 真实 Web 验收：2.4.2 UI 重新部署到 `http://127.0.0.1:8790`、`http://192.168.1.7:8791` 和 `https://renovel.top`。认证后选择“女生宿舍”，在第 1 页末章点击“下一章”，实际显示 `2 / 10`、下一页首章“第十章 带小白回家”，正文标题同步更新。截图 `.codex/acceptance-image/20261220-pagination-fix/web-2.4.2-chapter-boundary.png`。
+- `npm.cmd run check:ci` 通过，UI 573 项中 420 通过、153 个既有跳过，Skin 26 项，Rust 工作区、契约、类型检查和生产构建通过。`release:check -- --strict` 与 `release:package -- docs/release/2.4.2.md` 通过。
+- Windows 2.4.2 LITE portable SHA-256 `73846206910310f1c6fddb9ac0e2777ce9712657a92137f0108ec994c8de23c1`，NSIS SHA-256 `a802ad3ac2c180d2e90951bf8457b7f70b9c8bebd451f0cef42f2d001a3a3351`。Android arm64 LITE APK SHA-256 `249184ae52104e25fed2d168cea61111925ec10953b0f2d1119dc6f277824905`。发布回执 `.codex/acceptance-image/20261220-pagination-fix/acceptance-receipt.json`。
+- 按用户要求未安装 Windows 包、未重复执行 Windows 功能测试或 Android 原生功能测试。回执记录 `windowsUpgrade: not_run`、`androidNative: not_run`，发布命令需显式使用 `--allow-windows-upgrade-skip --allow-android-acceptance-skip`。
+
 # 2026-12-20 — 2.4.1 项目包同名模板去重与双源发布
 
 - 根因：项目 ZIP 会带上同名模板的多个历史 revision。旧导入逻辑按名称命中目录后把所有项目绑定压到本地 current revision，历史绑定丢失，重复导入流程又产生“（导入）”模板。
