@@ -1,3 +1,13 @@
+# 2026-12-20 — 2.4.1 项目包同名模板去重与双源发布
+
+- 根因：项目 ZIP 会带上同名模板的多个历史 revision。旧导入逻辑按名称命中目录后把所有项目绑定压到本地 current revision，历史绑定丢失，重复导入流程又产生“（导入）”模板。
+- 修复：项目包导入按规范化名称复用活动或软删除目录项，追加项目包缺少的历史 revision 并按 `(template_id, template_revision)` 重写项目数据，保持本地当前模板内容不被导入覆盖。模型先按稳定 ID，再按唯一供应商/模型标识或显示名复用，歧义项保留待配置占位。
+- 真实 Web 验收：使用 `renovel-projects-1-91f4ae2f.zip` 首次导入后删除，DELETE 返回 204，删除后目录无项目，再次导入成功且返回同一确定性项目 ID。9 个目标同名模板均保持单个可见目录项，模型数量不增加。
+- Web 已部署：`http://127.0.0.1:8790`、`http://192.168.1.7:8791`、`https://renovel.top` 均 ready。服务端 release SHA-256 `0088627249ac56c808faabf5347faceabcf0617aa976ad96b67e07dc0e8a2f3b`。
+- `npm.cmd run check:ci`、`release:check -- --strict` 和双端构建通过。Windows portable `9b130816a9d047fb283b4937529293a792739ce902c8e2dab156c12dbc0b7791`，NSIS `617360b992704d0a49ed4f7d63d76b01f18d838266c88cbd60aa0fe5c4c942a`，签名 `6e387dae517012e4d4b84ca4c71e10b664490098888596601712269138fc9448`。Android arm64 LITE APK `44d863812203b9dd0c2889b193ffe0992e2e4fe04eedfe37e5c9c670e1cf9d7e`。
+- 2.4.1 已发布并验证：GitHub [v2.4.1](https://github.com/while4234/renovel-releases/releases/tag/v2.4.1)，Gitee [v2.4.1](https://gitee.com/RondleLiu/renovel-releases/releases/tag/v2.4.1)。两站 8 个附件匿名下载 SHA-256 均与本地回执一致，稳定清单版本为 2.4.1。
+- 精确提交 CI run `50576327531` 在发布后继续运行，结果待终态检查。源码提交 `3b56a1bc2e7826aa1b451021eacf8e9f4841e89f` 已推送 `origin/main`。
+- 按用户要求未安装 Windows 包、未执行 Windows 功能测试、未执行 Android 原生功能测试。回执 `.codex/acceptance-image/20261220-v2.4.1-template-dedupe/acceptance-receipt.json` 记录 `windowsUpgrade: not_run` 和 `androidNative: not_run`。
 # 2026-12-13 — 2.3.10 自动模式阶段恢复与防火墙测试修复
 
 - 根因：项目处理模式允许独立修改，但开始流程仍从已创建总结运行的旧快照读取模式。旧快照写着半自动、项目当前设置为自动时，“开始”仍启动总结分支，没有派发识别阶段。服务端切片锁也曾只看旧快照，进一步阻塞自动并发。Web activity 和刷新后的改写任务恢复还存在各自的旧状态判断。
