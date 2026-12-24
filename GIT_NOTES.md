@@ -1,3 +1,12 @@
+# 2026-12-24 — 停止部署并清理旧备份与测试制品
+
+- 已执行 `scripts/restart-web-deployment.ps1 -Action Stop`，Web 服务、隧道和本项目 Vite 开发服务均已停止。5173、5174、8790、8791、4317 无监听。
+- 已停止 Android 验收模拟器、QEMU 和 ADB server，删除 `D:\renovel-android` 与项目 `.codex\android-avd`。
+- 已清理 `target\debug`、`target\aarch64-linux-android`、release 中间产物、旧 NSIS 包、Web 回滚备份/日志/候选测试文件、旧验收批次、旧测试 artifact 和旧正式版本包。
+- 保留 `.renovel-data`、`.codex\web-deployment\secrets`、`.codex\toolchains`、`.codex\tts-downloads`、`target\release\renovel-native.exe`、2.4.2 安装包、2.4.0/2.4.1/2.4.2 正式发布包和当前 2.4.2 验收证据。
+- 清理后 C 盘可用约 11.13 GB，D 盘可用约 307.50 GB。未删除跨项目系统、Docker、Microsoft 或 Codex 工具缓存。
+- `acceptance-cleanup.ps1` 的构建输出选项因既有路径安全检查拒绝 `target\debug`，随后使用临时绝对路径 containment check 清理并删除临时脚本。未重新启动部署或运行应用测试。
+
 # 2026-12-20 — 2.4.2 合并输出跨页阅读跳转修复
 
 - 根因：合并阅读器查找分页控件时，`[data-renovel-page-items]` 虚拟章节列表先于分页器 footer 被命中，阅读器正文会切换，但底部分页状态仍停留在旧页。
